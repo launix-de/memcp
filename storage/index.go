@@ -1470,7 +1470,11 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 		// Its coordinate cannot distinguish main rows; keep it in the index
 		// definition, bounds and delta order, but omit its temporary sort work.
 		// Neither a computed mapper nor a column statistic proves this property.
-		sortCols := make([]int, 0, len(cols))
+		type sortColumn struct {
+			index   int
+			natural bool
+		}
+		sortCols := make([]sortColumn, 0, len(cols))
 		for colIdx, g := range cols {
 			if !s.columnIsSorted(colIdx) {
 				continue
@@ -1478,7 +1482,7 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 			if _, constant := g.source.(*StorageConst); constant && g.mapFn == nil {
 				continue
 			}
-			sortCols = append(sortCols, colIdx)
+			sortCols = append(sortCols, sortColumn{colIdx, s.usesNaturalAscendingOrder(colIdx)})
 		}
 		// Single flat, row-major buffer (materialized[recid*numSortCols+keyIdx]):
 		// one contiguous allocation total. The comparator (called ~N*log(N)
@@ -1494,7 +1498,8 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 			reverse bool
 		}
 		collationKeys := make([]*materializedCollationKeys, numSortCols)
-		for keyIdx, colIdx := range sortCols {
+		for keyIdx, col := range sortCols {
+			colIdx := col.index
 			g := cols[colIdx]
 			// Repeated random comparisons amortize one complete dictionary
 			// decode. Keep this lease through sorting and failure cleanup, never
@@ -1535,9 +1540,25 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 			hybridsort.HybridSort(tmp, func(a, b uint32) bool {
 				rowA := uint(a) * uint(numSortCols)
 				rowB := uint(b) * uint(numSortCols)
-				for keyIdx, colIdx := range sortCols {
+				for keyIdx, col := range sortCols {
+					colIdx := col.index
 					va := materialized[rowA+uint(keyIdx)]
 					vb := materialized[rowB+uint(keyIdx)]
+					if col.natural {
+						// Less compares two native integers as signed int64. Compare
+						// once, including ties, without converting mixed values.
+						if va.IsInt() && vb.IsInt() {
+							left, right := va.Int(), vb.Int()
+							if left != right {
+								return left < right
+							}
+							continue
+						}
+						// Identical dictionary text cannot distinguish these rows.
+						if va == vb && va.IsString() {
+							continue
+						}
+					}
 					if keys := collationKeys[keyIdx]; keys != nil {
 						if va.IsNil() || vb.IsNil() {
 							if va.IsNil() != vb.IsNil() {
