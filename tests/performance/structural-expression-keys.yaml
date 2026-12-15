@@ -1,0 +1,28 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Structural lookup of column references and temporal constants
+  isolated: true
+
+test_cases:
+  - name: A separately constructed column expression finds its own index
+    scm: |
+      (begin
+        (define ids (produceN 256))
+        (define column (lambda (i)
+          (list (quote get_column) "inventory" (concat "item_" i))))
+        (define keys (map ids column))
+        (define probes (map ids column))
+        (define miss (column 256))
+        (define lookup (make_structural_index keys (append probes miss)))
+        (list
+          (reduce ids (lambda (hits i) (begin
+            (define found (lookup (nth probes i)))
+            (if (and (number? found) (equal? found i)) (+ hits 1) hits))) 0)
+          (nil? (lookup miss))))
+    expect:
+      result: [256, true]
+    warmup: 0
+    timing_samples: 101
+    timing_aggregation: total
+    threshold_ms: 3000
