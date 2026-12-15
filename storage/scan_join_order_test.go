@@ -558,3 +558,92 @@ func TestScanJoinOrderSparseCompositeProbePreservesRows(t *testing.T) {
 	assertRows(run(6, 2), nil, nil)
 	assertRows(run(0, 0), nil, nil)
 }
+
+func TestScanJoinOrderCandidateInputRepeatedKeysAcrossShards(t *testing.T) {
+	target := &table{}
+	target.PlannerRowEstimate.value.Store(100000)
+	spec := scanJoinOrderSpec{inputs: []scanJoinOrderInput{
+		{readColIndex: map[string]int{"fk": 0}},
+		{table: target, sourceKeyCols: []scanJoinOrderColumn{{table: 0, column: "fk"}}, targetKeyCols: []string{"id"}},
+	}}
+	streams := make([][]*scanJoinOrderShardStream, 2)
+	for shard := 0; shard < 2; shard++ {
+		stream := &scanJoinOrderShardStream{}
+		for i := 0; i < 4096; i++ {
+			stream.records = append(stream.records, &scanJoinOrderRecord{values: []scm.Scmer{scm.NewInt(int64(i % 128))}})
+		}
+		streams[0] = append(streams[0], stream)
+	}
+	last := streams[0][1]
+	last.records = append(last.records, &scanJoinOrderRecord{values: []scm.Scmer{scm.NewNil()}}, &scanJoinOrderRecord{values: []scm.Scmer{scm.NewInt(50000)}})
+	cols, candidate := scanJoinOrderCandidateInput(&spec, 1, streams)
+	if len(cols) != 1 || cols[0] != "id" || candidate.IsNil() {
+		t.Fatal("duplicate records exhausted the distinct key budget")
+	}
+	for _, tc := range []struct {
+		key  scm.Scmer
+		want bool
+	}{{scm.NewInt(0), true}, {scm.NewInt(127), true}, {scm.NewInt(128), false}, {scm.NewNil(), false}, {scm.NewInt(50000), true}} {
+		if got := scm.ToBool(scm.Apply(candidate, tc.key)); got != tc.want {
+			t.Fatalf("key %v matched %v, want %v", tc.key, got, tc.want)
+		}
+	}
+	// Distinct values that exceed the wire budget must discard the whole
+	// optional predicate, including any earlier shard's accepted keys.
+	for shard, stream := range streams[0] {
+		for i, record := range stream.records {
+			record.values[0] = scm.NewInt(int64(10000*shard + i))
+		}
+	}
+	if _, candidate := scanJoinOrderCandidateInput(&spec, 1, streams); !candidate.IsNil() {
+		t.Fatal("oversized distinct domain left a partial predicate")
+	}
+}
+
+func TestScanJoinOrderCandidateInputScopesRepeatedKeysToOneColumn(t *testing.T) {
+	target := &table{}
+	target.PlannerRowEstimate.value.Store(100000)
+	spec := scanJoinOrderSpec{inputs: []scanJoinOrderInput{
+		{readColIndex: map[string]int{"x": 0, "y": 1}},
+		{table: target, sourceKeyCols: []scanJoinOrderColumn{{table: 0, column: "x"}, {table: 0, column: "y"}}, targetKeyCols: []string{"a", "b"}},
+	}}
+	one, two, three := scm.NewInt(1), scm.NewInt(2), scm.NewInt(3)
+	stream := &scanJoinOrderShardStream{records: []*scanJoinOrderRecord{
+		{values: []scm.Scmer{one, two}},
+		{values: []scm.Scmer{two, three}},
+		{values: []scm.Scmer{two, three}},
+	}}
+	streams := [][]*scanJoinOrderShardStream{{stream}, nil}
+	_, candidate := scanJoinOrderCandidateInput(&spec, 1, streams)
+	if candidate.IsNil() || !scm.ToBool(scm.Apply(candidate, one, two)) || !scm.ToBool(scm.Apply(candidate, two, three)) {
+		t.Fatal("a key from the first column suppressed the same value in the second")
+	}
+	if scm.ToBool(scm.Apply(candidate, three, two)) || scm.ToBool(scm.Apply(candidate, two, one)) {
+		t.Fatal("the predicate mixed distinct column domains")
+	}
+}
+
+func TestScanJoinOrderCandidateInputSignedIntegerEndpoints(t *testing.T) {
+	target := &table{}
+	target.PlannerRowEstimate.value.Store(100000)
+	spec := scanJoinOrderSpec{inputs: []scanJoinOrderInput{
+		{readColIndex: map[string]int{"fk": 0}},
+		{table: target, sourceKeyCols: []scanJoinOrderColumn{{table: 0, column: "fk"}}, targetKeyCols: []string{"id"}},
+	}}
+	stream := &scanJoinOrderShardStream{}
+	for i := 0; i < 1024; i++ {
+		for _, key := range []int64{-1 << 63, 0, 1<<63 - 1} {
+			stream.records = append(stream.records, &scanJoinOrderRecord{values: []scm.Scmer{scm.NewInt(key)}})
+		}
+	}
+	_, candidate := scanJoinOrderCandidateInput(&spec, 1, [][]*scanJoinOrderShardStream{{stream}, nil})
+	if candidate.IsNil() {
+		t.Fatal("repeated signed endpoints exhausted the candidate budget")
+	}
+	for _, key := range []int64{-1 << 63, -1<<63 + 1, -1, 0, 1, 1<<63 - 2, 1<<63 - 1} {
+		want := key == -1<<63 || key == 0 || key == 1<<63-1
+		if got := scm.ToBool(scm.Apply(candidate, scm.NewInt(key))); got != want {
+			t.Fatalf("key %d matched %v, want %v", key, got, want)
+		}
+	}
+}
