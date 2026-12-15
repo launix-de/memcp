@@ -6245,7 +6245,7 @@ lookup for each ordered driver candidate. */
 								(quote group_cache_probe)))
 						nil)
 					(begin
-						(define carriers (union_candidate_carriers input))
+						(define carriers (union_candidate_carriers input true))
 						(if (nil? carriers) nil (candidate_recset_union_parts carriers)))))
 			(begin
 				(define input_src (nth descriptor 0))
@@ -6262,7 +6262,8 @@ lookup for each ordered driver candidate. */
 						(cons (quote list) filtercols)
 						(list (quote lambda)
 							(map filtercols (lambda (col) (symbol (concat alias "." col))))
-							(lower_column_expr_for_alias input_src condition)))))))))
+							(lower_column_expr_for_alias input_src condition))
+						(quoted_runtime_list (list source_col)))))))))
 
 (define membership_keyset_bindings (lambda (memberships)
 	(begin

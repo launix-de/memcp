@@ -5014,7 +5014,7 @@ here: their UNKNOWN rows are in neither SQL truth set. */
 					(if (nil? output_col) nil
 						(list output_src output_col (cadr joined)))))))))
 
-(define candidate_recset_branch_carrier (lambda (branch)
+(define candidate_recset_branch_carrier (lambda (branch keys_only)
 	(if (> (count (qb_sources branch)) 1)
 		(joined_candidate_recset_branch_carrier branch)
 		(match (recset_project_join_branch_parts branch)
@@ -5023,13 +5023,14 @@ here: their UNKNOWN rows are in neither SQL truth set. */
 				(define condition (combine_where (qb_where branch) (source_join_expr src)))
 				(define filtercols (extract_columns_for_alias src condition))
 				(list src source_col
-					(compile_scan_plan (quote scan_recset)
+					(apply compile_scan_plan (merge (list (quote scan_recset)
 						(physical_query_tx_symbol)
 						(source_table_expr src)
 						(cons (quote list) filtercols)
 						(list (quote lambda)
 							(map filtercols (lambda (col) (symbol (concat alias "." col))))
-							(lower_column_expr_for_alias src condition)))))
+							(lower_column_expr_for_alias src condition)))
+						(if keys_only (list (quoted_runtime_list (list source_col))) '())))))
 			_ nil))))
 
 /* UNION commutes with key projection only when every branch supplies the
@@ -5050,9 +5051,12 @@ project independently before their target row identities can be combined. */
 						(cons (quote list) (map carriers (lambda (item) (nth item 2)))))))
 			nil))))
 
-(define union_candidate_carriers (lambda (input)
+(define union_candidate_carriers (lambda (input keys_only)
 	(begin
-		(define carriers (map (union_branches input) candidate_recset_branch_carrier))
+		(define project_keys (and keys_only (reduce (union_branches input) (lambda (simple branch)
+			(and simple (single_source? (qb_sources branch)))) true)))
+		(define carriers (map (union_branches input) (lambda (branch)
+			(candidate_recset_branch_carrier branch project_keys))))
 		(if (or (empty_list? carriers) (reduce carriers
 			(lambda (missing item) (or missing (nil? item))) false))
 			nil carriers))))
@@ -5062,7 +5066,7 @@ project independently before their target row identities can be combined. */
 
 (define project_union_candidate_carriers (lambda (src input target_col)
 	(begin
-		(define carriers (union_candidate_carriers input))
+		(define carriers (union_candidate_carriers input false))
 		(if (nil? carriers) nil
 			(begin
 				(define project (lambda (item)
