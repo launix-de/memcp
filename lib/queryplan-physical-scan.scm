@@ -484,6 +484,53 @@ or keep their own invocation context. */
 			source)
 		_ source)))
 
+/* A conditional point is only a candidate, never filter coverage. Keep the
+original callback and its column dependencies. Only a direct column and one
+immutable outer slot may be read before the first row. */
+(define scan_plan_conditional_point (lambda (columns callback)
+	(match callback
+		'((quote lambda) params '((quote if) '((quote nil?) '((quote outer) 1 slot))
+			'((quote nil?) key) '((quote equal??) test_key test_value)))
+		(begin
+			(define column (if (and (list? params) (equal? (count params) (count columns)))
+				(scan_plan_param_column key params columns) nil))
+			(if (and (symbol? slot) (not (nil? column)) (not (regexp_test column "^[#$]"))
+				(not (has? params 'nil?)) (not (has? params 'equal??))
+				(expression_equal? key test_key)
+				(expression_equal? (list 'outer 1 slot) test_value))
+				(list column slot) nil))
+		_ nil)))
+
+/* EqualSQL can match values outside an ordinary text index interval. Limit
+the point variant to NULL and exact integer bindings on declared integer
+columns. The native slot check selects access only; the original comparison
+still owns the result. Inspect the same table handle consumed by the scan. */
+(define scan_point_compatible? (lambda (handle column value null_test equality)
+	(and (identical? null_test nil?) (identical? equality equal??)
+		(or (nil? value) (and (int? value) (not (nil? handle))
+			(begin
+				(define decl (show handle "column" column false))
+				(and (not (nil? decl))
+					(contains? '("INT" "INTEGER" "BIGINT" "SMALLINT" "TINYINT" "MEDIUMINT")
+						(toUpper (coalesceNil (decl "RawType") ""))))))))))
+
+/* Evaluate the original operands in their original lexical environment.
+Only the access schema and its bindings vary. The fallback keeps the scan's
+ordinary feedback and the exact predicate, even if a callable is shadowed. */
+(define scan_plan_bind_point (lambda (plan columns column slot)
+	(begin
+		(define boundary (scan_boundary "equal" column 0 0 true true "" true -1 '()))
+		(define access (scan_access_schema (list boundary) '() nil false columns))
+		(define operands (cdr plan))
+		(define args (map (produceN (count operands)) (lambda (i) (symbol (concat "__scan_input_" i)))))
+		(define ok (list 'scan_point_compatible? (cadr args) column '__point '__null_test '__equality))
+		(define body (cons (car plan) (merge (list (list (car args) (cadr args)
+			(list 'if '__eligible (list 'quote access) (nth args 2))
+			(list 'if '__eligible (list 'list '__point) (nth args 3))) (slice args 4 (count args))))))
+		(cons (list 'lambda (append args '__point '__null_test '__equality)
+			(list '!begin (list 'define '__eligible ok) body))
+			(append operands slot 'nil? 'equal??)))))
+
 (define compile_scan_plan (lambda arguments
 	(if (< (count arguments) 5) (error "compile_scan_plan expects an operator, transaction, source, filter columns, and filter callback")
 		(match arguments (merge '(operator tx source columns filter) rest)
@@ -514,5 +561,11 @@ or keep their own invocation context. */
 								(match (scan_plan_compile_filter columns filter) '(schema values residual_columns residual)
 									(begin
 										(define mutates (and (equal? operator (quote scan)) (scan_plan_mutates (car rest))))
-										(cons operator (merge (list tx source (if (equal? schema '()) schema (list (quote quote) schema))
-											(scan_plan_values values) (if mutates columns residual_columns) (if mutates filter residual)) rest)))))))))))))
+										(define plan (cons operator (merge (list tx source (if (equal? schema '()) schema (list (quote quote) schema))
+											(scan_plan_values values) (if mutates columns residual_columns) (if mutates filter residual)) rest)))
+										(if (and (not mutates) (list? source) (not (equal? source '()))
+											(expression_equal? (car source) 'table) (not (nil? static)))
+											(match (scan_plan_conditional_point static filter)
+												'(column slot) (scan_plan_bind_point plan static column slot)
+												_ plan)
+											plan))))))))))))
