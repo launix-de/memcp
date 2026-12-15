@@ -1577,7 +1577,8 @@ class SQLTestRunner:
         # session_id must be resolved before setup steps so setup runs in the same session
         session_id = test_case.get("session_id")
 
-        # Per-test setup steps (SQL and/or Scheme, e.g. perf data generation)
+        # A fixture can create a view in one dialect and query it in another.
+        # Setup and cleanup inherit the suite dialect unless the step selects one.
         # Supports {rows} and {database} template placeholders for perf tests
         test_setup_steps = test_case.get("setup")
         self._test_context.cleanup_steps = [
@@ -1618,7 +1619,7 @@ class SQLTestRunner:
                     try:
                         with performance_server_gate():
                             resp = self.execute_sql(
-                                database, sql_code, syntax=self.suite_syntax,
+                                database, sql_code, syntax=self._operation_syntax(step, self.suite_syntax),
                                 session_id=session_id,
                                 timeout=(
                                     max(1, min(int(step.get("timeout", 600)), math.ceil(setup_remaining)))
@@ -2446,7 +2447,7 @@ class SQLTestRunner:
             if "sql" in step:
                 with performance_server_gate():
                     resp = self.execute_sql(
-                        database, step['sql'], syntax=self.suite_syntax,
+                        database, step['sql'], syntax=self._operation_syntax(step, self.suite_syntax),
                         timeout=(
                             max(1, min(int(step.get("timeout", 600)), math.ceil(setup_remaining)))
                             if PERF_TEST_ENABLED else int(step.get("timeout", 600))
@@ -2517,7 +2518,7 @@ class SQLTestRunner:
                 with performance_server_gate():
                     if "sql" in step:
                         response = self.execute_sql(
-                            database, statement, syntax=self.suite_syntax,
+                            database, statement, syntax=self._operation_syntax(step, self.suite_syntax),
                             session_id=step_session_id, timeout=int(step.get("timeout", 30)),
                         )
                     elif "scm" in step:

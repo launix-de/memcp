@@ -666,6 +666,80 @@ class HookDiagnosticsContractTest(unittest.TestCase):
         self.assertIn("./git-pre-commit", test_recipe)
 
 
+class FixtureDialectContractTest(unittest.TestCase):
+    @staticmethod
+    def response(text='{"value":1}', status=200):
+        return SimpleNamespace(status_code=status, text=text, headers={})
+
+    def test_fixture_steps_select_dialects_independently_of_the_consumer(self):
+        for suite, case, step, route, body_route in (
+            ("tsql", {}, {}, "tsql", "tsql"),
+            (None, {"syntax": "tsql"}, {}, "sql", "tsql"),
+            ("tsql", {"syntax": "psql"}, {}, "tsql", "psql"),
+            ("tsql", {"syntax": "psql"}, {"syntax": "mysql"}, "sql", "psql"),
+            ("tsql", {"syntax": "mysql"}, {"syntax": None}, "tsql", "sql"),
+            ("psql", {"syntax": None}, {"syntax": None}, "psql", "psql"),
+        ):
+            with self.subTest(suite=suite, case=case, step=step):
+                runner = SQLTestRunner("http://localhost:19991")
+                runner.suite_syntax = suite
+                with mock.patch.object(runner, "ensure_database"), \
+                        mock.patch("run_sql_tests.requests.post", return_value=self.response()) as post, \
+                        redirect_stdout(io.StringIO()):
+                    self.assertTrue(runner.run_test_case({
+                        "sql": "SELECT 1 AS value", "session_id": "fixture-session",
+                        "setup": [{"sql": "SELECT 101 AS fixture_prepare", **step}],
+                        "cleanup": [{"sql": "SELECT 102 AS fixture_cleanup", **step}],
+                        "expect": {"data": [{"value": 1}]}, **case,
+                    }, "memcp-tests"))
+                phases = set()
+                for call in post.call_args_list:
+                    payload = call.kwargs["data"]
+                    phase = ("prepare" if b"fixture_prepare" in payload else
+                             "cleanup" if b"fixture_cleanup" in payload else "body")
+                    phases.add(phase)
+                    wanted = body_route if phase == "body" else route
+                    self.assertEqual(call.args[0], f"http://localhost:19991/{wanted}/memcp-tests")
+                    self.assertEqual(call.kwargs["headers"]["X-Session-Id"], "fixture-session")
+                self.assertEqual(phases, {"prepare", "body", "cleanup"})
+
+    def test_suite_fixture_steps_can_override_the_suite_dialect(self):
+        for suite, step, route in (
+            ("tsql", {}, "tsql"),
+            ("tsql", {"syntax": "mysql"}, "sql"),
+            (None, {"syntax": "tsql"}, "tsql"),
+            ("psql", {"syntax": None}, "psql"),
+        ):
+            with self.subTest(suite=suite, step=step):
+                runner = SQLTestRunner("http://localhost:19991")
+                runner.suite_syntax = suite
+                operation = {"sql": "SELECT 1 AS value", **step}
+                with mock.patch.object(runner, "ensure_database"), \
+                        mock.patch("run_sql_tests.requests.post", return_value=self.response()) as post, \
+                        redirect_stdout(io.StringIO()):
+                    self.assertTrue(runner.run_setup([operation], "memcp-tests"))
+                    self.assertTrue(runner.run_cleanup([operation], "memcp-tests"))
+                self.assertEqual([call.args[0] for call in post.call_args_list],
+                                 [f"http://localhost:19991/{route}/memcp-tests"] * 2)
+
+    def test_scm_operation_keeps_its_route_with_sql_fixture_steps(self):
+        runner = SQLTestRunner("http://localhost:19991")
+        def respond(url, **kwargs):
+            return self.response("true" if url.endswith("/scm") else '{"value":1}')
+        with mock.patch.object(runner, "ensure_database"), \
+                mock.patch("run_sql_tests.requests.post", side_effect=respond) as post, \
+                redirect_stdout(io.StringIO()):
+            self.assertTrue(runner.run_test_case({
+                "scm": "true", "syntax": "tsql", "expect": {"result": True},
+                "setup": [{"sql": "SELECT 1 AS value", "syntax": "tsql"}],
+                "cleanup": [{"sql": "SELECT 1 AS value", "syntax": "tsql"}],
+            }, "memcp-tests"))
+        self.assertEqual([call.args[0] for call in post.call_args_list], [
+            "http://localhost:19991/tsql/memcp-tests", "http://localhost:19991/scm",
+            "http://localhost:19991/tsql/memcp-tests",
+        ])
+
+
 class UnicodeSCMTransportContractTest(unittest.TestCase):
     def test_scm_case_uses_selected_fixture_database(self):
         runner = SQLTestRunner("http://localhost:19991")
