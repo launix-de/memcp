@@ -484,3 +484,113 @@ func TestJITParserManyUnicodeTerminalsReleaseInput(t *testing.T) {
 		}
 	}
 }
+
+func TestJITParserInputRepresentations(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	const parserName = "jit_test_parser_input_entry"
+	parser := Eval(Read(t.Name(), `(parser '((define text (regex "(?s).*" false false)) $) text "")`, true), &Globalenv)
+	Globalenv.Vars[Symbol(parserName)] = parser
+	defer delete(Globalenv.Vars, Symbol(parserName))
+	static := compileJITExpressionTestProc(t, `(lambda (input) (jit_test_parser_input_entry input))`)
+	template := compileJITExpressionTestProc(t, `(lambda (input marker)
+		((parser '((define text (regex "(?s).*" false false)) $) (list text marker) "") input))`)
+	raw := "alpha"
+	packed := []byte{0x12, 0x34}
+	buffer, offsets := BuildStringConcatBuffer([]string{"shared-first", "shared-second"})
+	inputs := []struct {
+		name  string
+		value Scmer
+	}{
+		{"plain", NewString(raw)},
+		{"empty", NewString("")},
+		{"cstring-raw", NewCString(unsafe.StringData(raw), 0, 0, len(raw))},
+		{"cstring-packed", NewCString(&packed[0], 11, 0, 4)},
+		{"bstring-standard", NewBString(unsafe.StringData(raw), len(raw), false, false)},
+		{"bstring-url-unpadded", NewBString(&packed[0], len(packed), true, true)},
+		{"concat-first", NewBufferString(buffer, offsets[0])},
+		{"concat-second", NewBufferString(buffer, offsets[1])},
+		{"symbol", NewSymbol("alpha")},
+		{"nil", NewNil()},
+		{"boolean", NewBool(true)},
+		{"integer", NewInt(1234)},
+		{"integer-low-byte-one", NewInt(1)},
+		{"integer-wide-low-byte-one", NewInt(257)},
+		{"float", NewFloat(12.5)},
+		{"list", NewSlice([]Scmer{NewString("alpha"), NewInt(2)})},
+	}
+	marker := NewString("kept")
+	for _, input := range inputs {
+		t.Run(input.name, func(t *testing.T) {
+			// The public parser receiver converts with String too, including the
+			// storage-installed CString decoder when that package owns the codec.
+			want := parser.Parser().Execute(String(input.value), &Globalenv)
+			if got := Apply(static, input.value); !Equal(got, want) {
+				t.Fatalf("static parser = %s, interpreted receiver = %s", String(got), String(want))
+			}
+			wantTemplate := NewSlice([]Scmer{want, marker})
+			if got := Apply(template, input.value, marker); !Equal(got, wantTemplate) {
+				t.Fatalf("template parser = %s, want %s", String(got), String(wantTemplate))
+			}
+		})
+	}
+	// The compiled public receiver enters the third shared parser emitter.
+	jitCompileParserRoots(&Globalenv, []*ScmParser{parser.Parser()})
+	if parser.Parser().Compiled == nil {
+		t.Fatal("public parser entry was not compiled")
+	}
+	for _, input := range inputs {
+		if got := parser.Parser().Execute(String(input.value), &Globalenv); got.String() != String(input.value) {
+			t.Fatalf("compiled public receiver changed %s input: %s", input.name, String(got))
+		}
+	}
+}
+
+func TestJITParserNormalizedInputSurvivesActionsAndResultGC(t *testing.T) {
+	if !jitEnabled {
+		t.Skip("requires GOEXPERIMENT=jit")
+	}
+	compiled := compileJITExpressionTestProc(t, `(lambda (produce collect marker)
+		((parser '((parser empty (collect)) (define text (regex "(?s).*" false false)) $)
+			(list text marker) "") (produce)))`)
+	for round := 0; round < 8; round++ {
+		for _, representation := range []string{"plain", "cstring", "bstring", "concat"} {
+			t.Run(fmt.Sprintf("%s/%d", representation, round), func(t *testing.T) {
+				var want string
+				produced, collected := 0, 0
+				produce := NewFunc(func(...Scmer) Scmer {
+					text := strings.Repeat(fmt.Sprintf("input-%d-", round), 1024)
+					produced++
+					var input Scmer
+					switch representation {
+					case "plain":
+						input = NewString(text)
+					case "cstring":
+						input = NewCString(unsafe.StringData(text), 0, 0, len(text))
+					case "bstring":
+						input = NewBString(unsafe.StringData(text), len(text), false, false)
+					case "concat":
+						buffer, offsets := BuildStringConcatBuffer([]string{text + "first", text + "second"})
+						input = NewBufferString(buffer, offsets[1])
+					}
+					want = strings.Clone(String(input))
+					return input
+				})
+				collect := NewFunc(func(...Scmer) Scmer {
+					collected++
+					runtime.GC()
+					_ = growJITCallbackTestStack(64)
+					return NewBool(true)
+				})
+				marker := NewString(fmt.Sprintf("result-%d", round))
+				got := Apply(compiled, produce, collect, marker)
+				runtime.GC()
+				values := got.Slice()
+				if produced != 1 || collected != 1 || len(values) != 2 || values[0].String() != want || !Equal(values[1], marker) {
+					t.Fatalf("input/result lifetime changed: produced=%d collected=%d got=%s", produced, collected, String(got))
+				}
+			})
+		}
+	}
+}

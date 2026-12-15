@@ -81,6 +81,43 @@ func jitParserTemplateForExpr(ctx *JITContext, expr Scmer) (*JITParserTemplate, 
 	}, true
 }
 
+// jitParserInput establishes a flat, rooted text value once for the complete
+// parser invocation. A rooted compressed value keeps its dictionary alive but
+// is not a plain string header. In particular, Concat aux is an entry offset,
+// CString aux carries its codec, and BString bytes still require Base64 text.
+func jitParserInput(ctx *JITContext, input JITValueDesc) JITValueDesc {
+	input = jitRootScmer(ctx, ctx.StabilizeForNested(input))
+	if input.Loc == LocImm && input.Imm.GetTag() == tagString {
+		input.Type = tagString
+		return input
+	}
+
+	// Keep the incoming value intact and publish either edge into one dedicated
+	// root. Inspect its actual Scmer tag: an integer's aux low byte is payload,
+	// and a logical string annotation does not describe an encoded byte layout.
+	off := ctx.AllocStack(16)
+	ctx.PrepareScmerStackTarget(off)
+	text := JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: off, Rooted: true}
+	ctx.EmitCopyScmerToDesc(&text, &input)
+	text.Type = JITTypeUnknown
+	plain := ctx.EmitTagEqualsBorrowed(&text, tagString, JITValueDesc{Loc: LocAny})
+	// Both edges share the initialized text root and this scalar predicate.
+	// Restore their allocator/root state after copying the slow result: its
+	// result and callsite spills were never initialized on the plain edge.
+	branchState := ctx.SnapshotAllocState()
+	ctx.EmitCmpRegImm32(plain.Reg, 0)
+	ready := ctx.ReserveLabel()
+	ctx.EmitJump(CondNotEqual, ready)
+	converted := JITEmitGoCallResults(ctx, GoFuncAddr(jitParserInputString), []JITValueDesc{text})[0]
+	converted.Type, converted.Rooted = tagString, true
+	ctx.EmitCopyScmerToDesc(&text, &converted)
+	ctx.RestoreAllocState(branchState)
+	ctx.MarkLabel(ready)
+	ctx.FreeReg(plain.Reg)
+	text.Type = tagString
+	return text
+}
+
 func jitEmitStaticParser(ctx *JITContext, parser *ScmParser, input JITValueDesc, result JITValueDesc) JITValueDesc {
 	program, entryRule := parser.JITProgram, parser.JITRule
 	if program == nil {
@@ -89,7 +126,7 @@ func jitEmitStaticParser(ctx *JITContext, parser *ScmParser, input JITValueDesc,
 	}
 	programValue := NewAny(program)
 	ctx.TrackImm(programValue)
-	input = jitRootScmer(ctx, input)
+	input = jitParserInput(ctx, input)
 	resultOff := ctx.AllocSpill(16)
 	ctx.setStackPointer(jitStackRootFrameBP, resultOff, true)
 	parserResult := JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: resultOff, Rooted: true}
@@ -115,7 +152,7 @@ func jitEmitParserTemplate(ctx *JITContext, template *JITParserTemplate, input J
 	program, entryRule := jitBuildParserTemplateProgram(template)
 	programValue := NewAny(program)
 	ctx.TrackImm(programValue)
-	input = jitRootScmer(ctx, input)
+	input = jitParserInput(ctx, input)
 	resultOff := ctx.AllocSpill(16)
 	ctx.setStackPointer(jitStackRootFrameBP, resultOff, true)
 	parserResult := JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: resultOff, Rooted: true}
@@ -1614,12 +1651,14 @@ func jitEmitParserProgram(ctx *JITContext, _ []Scmer, descs []JITValueDesc, resu
 	if !ok || program == nil || len(program.rules) == 0 {
 		panic("jit: invalid parser program")
 	}
-	return jitEmitParserProgramCore(ctx, program, descs[1], descs[2], descs[3], result, program.inlineActions, 0)
+	return jitEmitParserProgramCore(ctx, program, jitParserInput(ctx, descs[1]), descs[2], descs[3], result, program.inlineActions, 0)
 }
 
 func jitEmitParserProgramCore(ctx *JITContext, program *jitParserProgram, input, state, entry JITValueDesc, result JITValueDesc, inlineActions bool, skipperRule int) JITValueDesc {
 	emitter := &jitParserEmitter{ctx: ctx, program: program, input: input, state: state, entry: entry, inlineActions: inlineActions, skipperRule: skipperRule}
-	emitter.input.Type = tagString
+	if input.Type != tagString {
+		panic("jit: parser core requires normalized text")
+	}
 	emitter.state.Type = tagAny
 	emitter.entry.Type = tagInt
 	emitter.positionOff = ctx.AllocStack(8)

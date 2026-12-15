@@ -1247,6 +1247,12 @@ func jitParserReturnRuleValueNative(state *jitParserState, position int64, value
 	return jitParserCompleteRule(state, int(position), value, true)
 }
 
+// Inline parser entries accept the same values as Eval/Apply. Keep text
+// conversion at the receiving boundary, before any native byte cursor is made.
+func jitParserInputString(input Scmer) Scmer {
+	return NewString(String(input))
+}
+
 func jitParserAcquireStateNative(programValue, input Scmer) Scmer {
 	program, ok := programValue.Any().(*jitParserProgram)
 	if !ok || program == nil {
