@@ -4963,6 +4963,22 @@ below any of them could change which membership rows the subquery returns. */
 
 (define direct_positive_in_term_rewrite_using (lambda (expr outer_sources ctx mode)
 	(match expr
+		((symbol sql_type_expr) formula type collation)
+		/* The annotation does not change BOOLEAN truth, but is still part of
+		the SQL result contract. Cross it only for this proven positive conjunct;
+		OR truth-cloud, NOT, CASE and value consumers keep their existing owner. */
+		(if (and (expression_equal? mode true)
+			(equal? (sql_datatype_name type) "BOOLEAN"))
+			(begin
+				(define rewritten (direct_positive_in_term_rewrite_using
+					formula outer_sources ctx mode))
+				(if (nil? rewritten) nil
+					(list (list 'sql_type_expr (nth rewritten 0) type collation)
+						(nth rewritten 1) (nth rewritten 2))))
+			nil)
+		((quote sql_type_expr) formula type collation)
+		(direct_positive_in_term_rewrite_using
+			(list 'sql_type_expr formula type collation) outer_sources ctx mode)
 		((symbol inner_select_in) probe subquery)
 		(if (uctx_get ctx (quote defer-subquery-rewrites) false)
 			(list (make_dependent_subquery_marker
