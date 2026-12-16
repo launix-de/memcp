@@ -6575,7 +6575,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 		(if (source_outer? src) (nth tail 2) (cons matched (nth tail 2)))
 		(nth tail 3)))))
 
-(define flatten_source_list (lambda (sources ctx preceding)
+(define flatten_source_list (lambda (sources ctx preceding consumer_where)
 	(if (empty_list? sources)
 		(list '() '() '() '())
 		(begin
@@ -6589,7 +6589,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 			(define relation (if (literal_only_union_block? raw_relation)
 				(literal_union_relation raw_relation) raw_relation))
 			(define tail (flatten_source_list rest ctx
-				(if (nil? preceding) nil (append preceding src))))
+				(if (nil? preceding) nil (append preceding src)) consumer_where))
 			(define tail_sources (nth tail 0))
 			(define tail_rewrites (nth tail 1))
 			(define tail_wheres (nth tail 2))
@@ -6630,9 +6630,11 @@ bindings are stable here, unlike mutable SQL session variables. */
 										tail_wheres
 										(cons (nth staged 2) (merge (list (qb_stages inner) tail_stages)))))
 								(if (ordered_limited_derived_supported? inner src)
-									(if (and (empty_list? (qb_stages inner)) (single_source? (qb_sources inner)))
-										/* The existing stage-free window recipe remains unchanged. A relation with
-										owned helpers must retain its complete producer below ORDER/LIMIT. */
+									/* An outer subquery introduces its own helpers during decorrelation.
+									Finish the page before that join, instead of materializing a rank
+									column for the producer as well as ranking in the consumer. */
+									(if (and (empty_list? (qb_stages inner)) (single_source? (qb_sources inner))
+										(not (expr_contains_subquery? consumer_where)))
 										(begin
 											(define staged (make_ordered_limited_derived_rewrite src alias inner))
 											(define requalified_inner_stages (requalify_stages_for_derived (source_alias (car (qb_sources inner))) alias (qb_stages inner)))
@@ -7239,7 +7241,8 @@ consumed it; the union's result_titles fact retains the public projection. */
 									(qb_sources block) outer_direct_consumers))
 								(define flattened_sources (flatten_source_list prepruned_sources child_ctx
 									(if (reduce prepruned_sources (lambda (found src)
-										(or found (source_lateral? src))) false) '() nil)))
+										(or found (source_lateral? src))) false) '() nil)
+									(qb_where block)))
 								(define raw_flattened_source_list (nth flattened_sources 0))
 								/* Existing logical stages may already retain the source as a
 								correlation domain. Only eliminate bindings before any stages
