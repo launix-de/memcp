@@ -2058,7 +2058,6 @@ func (t *storageShard) scanFirstRecord(access scanAccess, conditionCols []string
 	skipShardReadLock := t.hasWriteOwnerForTx(currentTx)
 	t.ensureMainCount(skipShardReadLock, currentTx)
 	preparedIndex := t.ensureScanAccessColumns(access, skipShardReadLock, currentTx)
-	recsetBoundaryCoversCondition := recSetHooksCoverCondition(access, t.t, conditionCols, condition)
 
 	var ccols []ColumnStorage
 	var cReaders []ColumnReader
@@ -2078,10 +2077,7 @@ func (t *storageShard) scanFirstRecord(access scanAccess, conditionCols []string
 				continue
 			}
 			if k == "$recset_contains" {
-				fnptr := recSetContainsClosure(t)
-				if recsetBoundaryCoversCondition {
-					fnptr = recSetAlreadyMatchedClosure()
-				}
+				fnptr := recSetContainsClosure(t, recSetBoundaryMatch(access, t.t))
 				conditionGetters[i] = func(id uint32, _ uint32) scm.Scmer {
 					return scm.NewClosure(fnptr, id)
 				}
@@ -2333,7 +2329,6 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 		}
 	}
 	skipShardReadLock := ownsWrite || lockMutationExclusively
-	recsetBoundaryCoversCondition := recSetHooksCoverCondition(access, t.t, conditionCols, condition)
 
 	// condition column readers
 	var ccols []ColumnStorage
@@ -2352,10 +2347,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 				continue
 			}
 			if k == "$recset_contains" {
-				fnptr := recSetContainsClosure(t)
-				if recsetBoundaryCoversCondition {
-					fnptr = recSetAlreadyMatchedClosure()
-				}
+				fnptr := recSetContainsClosure(t, recSetBoundaryMatch(access, t.t))
 				getter := func(id uint32, batchid uint32) scm.Scmer {
 					return scm.NewClosure(fnptr, id)
 				}
@@ -2665,7 +2657,6 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 	skipShardReadLock := ownsWrite || lockMutationExclusively
 	t.ensureMainCount(skipShardReadLock, currentTx)
 	preparedIndex := t.ensureScanAccessColumns(access, skipShardReadLock, currentTx)
-	recsetBoundaryCoversCondition := recSetHooksCoverCondition(access, t.t, conditionCols, condition)
 
 	var ccols []ColumnStorage
 	var cReaders []ColumnReader
@@ -2687,10 +2678,7 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 				continue
 			}
 			if k == "$recset_contains" {
-				fnptr := recSetContainsClosure(t)
-				if recsetBoundaryCoversCondition {
-					fnptr = recSetAlreadyMatchedClosure()
-				}
+				fnptr := recSetContainsClosure(t, recSetBoundaryMatch(access, t.t))
 				conditionGetters[i] = func(id uint32, _ uint32) scm.Scmer {
 					return scm.NewClosure(fnptr, id)
 				}

@@ -1,0 +1,45 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: A candidate set and a residual membership probe may reference different subsets of the same table
+setup:
+  - sql: DROP TABLE IF EXISTS residual_members
+  - sql: CREATE TABLE residual_members (id INT PRIMARY KEY, bucket INT)
+  - sql: INSERT INTO residual_members VALUES (1, 10), (2, 20), (3, 10), (4, 30)
+test_cases:
+  - name: Ordered union candidates still require membership in the requested branch
+    scm: |
+      (begin
+        (define tbl (table "memcp-tests" false "residual_members" false nil))
+        (define left_rows (scan_recset nil tbl '() '() '("bucket") (lambda (k) (equal? k 10))))
+        (define right_rows (scan_recset nil tbl '() '() '("bucket") (lambda (k) (equal? k 20))))
+        (define candidates (recset_union nil (list left_rows right_rows)))
+        (scan_order nil candidates '() '() '("$recset_contains")
+          (eval (list (quote lambda) (list (quote member)) (list (quote member) (quote left_rows))))
+          '("id") '(<) 0 0 10 '("id")
+          (lambda (acc id) (append acc (list id))) '() false))
+    expect:
+      result: [[1], [3]]
+  - name: Unordered scan checks a disjoint set on the same table
+    scm: |
+      (begin
+        (define tbl (table "memcp-tests" false "residual_members" false nil))
+        (define candidates (scan_recset nil tbl '() '() '("bucket") (lambda (k) (equal? k 10))))
+        (define wanted (scan_recset nil tbl '() '() '("bucket") (lambda (k) (equal? k 20))))
+        (scan nil candidates '() '() '("$recset_contains")
+          (eval (list (quote lambda) (list (quote member)) (list (quote member) (quote wanted)))) '("id") (lambda (acc id) (+ acc id)) 0 +))
+    expect:
+      result: 0
+  - name: A matching set retains all selected IDs
+    scm: |
+      (begin
+        (define tbl (table "memcp-tests" false "residual_members" false nil))
+        (define candidates (scan_recset nil tbl '() '() '("bucket") (lambda (k) (equal? k 10))))
+        (scan_order nil candidates '() '() '("$recset_contains")
+          (eval (list (quote lambda) (list (quote member)) (list (quote member) (quote candidates))))
+          '("id") '(<) 0 0 10 '("id")
+          (lambda (acc id) (append acc (list id))) '() false))
+    expect:
+      result: [[1], [3]]
+cleanup:
+  - sql: DROP TABLE IF EXISTS residual_members

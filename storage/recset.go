@@ -449,7 +449,26 @@ func recSetNot(currentTx *TxContext, item *recSet) *recSet {
 	return recSetDifference(currentTx, []*recSet{visible, item})
 }
 
-func recSetContainsClosure(shard *storageShard) *func(uint32, ...scm.Scmer) scm.Scmer {
+// A scan boundary proves membership only in that exact RecSet. A union
+// can restrict the scan while the residual still probes one of its branches.
+// Keep one identity for the common fast path and test any other set normally.
+func recSetBoundaryMatch(bounds scanAccess, backingTable *table) *recSet {
+	indexBounds := newScanIndexBounds(bounds)
+	for i := 0; i < indexBounds.len() && i < bounds.len(); i++ {
+		if !matcherKindEqual(bounds.boundaryAnalyzer(i), RecSetMatcher) {
+			continue
+		}
+		lower := bounds.boundValue(i, false)
+		if lower.IsCustom(TagRecSet) {
+			if set := RecSetFromScmer(lower); set != nil && set.table == backingTable {
+				return set
+			}
+		}
+	}
+	return nil
+}
+
+func recSetContainsClosure(shard *storageShard, matched *recSet) *func(uint32, ...scm.Scmer) scm.Scmer {
 	var cachedRecSet *recSet
 	var cachedShard *recSetShard
 	fn := func(recid uint32, args ...scm.Scmer) scm.Scmer {
@@ -457,18 +476,14 @@ func recSetContainsClosure(shard *storageShard) *func(uint32, ...scm.Scmer) scm.
 			return scm.NewBool(false)
 		}
 		rs := RecSetFromScmer(args[0])
+		if matched != nil && rs == matched {
+			return scm.NewBool(true)
+		}
 		if rs != cachedRecSet {
 			cachedRecSet = rs
 			cachedShard = rs.shardEntry(shard)
 		}
 		return scm.NewBool(cachedShard.contains(recid))
-	}
-	return &fn
-}
-
-func recSetAlreadyMatchedClosure() *func(uint32, ...scm.Scmer) scm.Scmer {
-	fn := func(_ uint32, _ ...scm.Scmer) scm.Scmer {
-		return scm.NewBool(true)
 	}
 	return &fn
 }
@@ -571,7 +586,6 @@ func (t *storageShard) collectRecSet(access scanAccess, conditionCols []string, 
 	skipShardReadLock := t.hasWriteOwnerForTx(currentTx)
 	t.ensureMainCount(skipShardReadLock, currentTx)
 	preparedIndex := t.ensureScanAccessColumns(access, skipShardReadLock, currentTx)
-	recsetBoundaryCoversCondition := recSetHooksCoverCondition(access, t.t, conditionCols, condition)
 
 	var ccols []ColumnStorage
 	var cReaders []ColumnReader
@@ -588,10 +602,7 @@ func (t *storageShard) collectRecSet(access scanAccess, conditionCols []string, 
 		conditionGetters = make([]mapArgGetter, len(conditionCols))
 		for i, k := range conditionCols {
 			if k == "$recset_contains" {
-				fnptr := recSetContainsClosure(t)
-				if recsetBoundaryCoversCondition {
-					fnptr = recSetAlreadyMatchedClosure()
-				}
+				fnptr := recSetContainsClosure(t, recSetBoundaryMatch(access, t.t))
 				getter := func(id uint32, batchid uint32) scm.Scmer {
 					return scm.NewClosure(fnptr, id)
 				}
@@ -1473,7 +1484,7 @@ func (t *storageShard) recSetPartExists(part *recSetShard, conditionCols []strin
 	conditionGetters := make([]mapArgGetter, len(conditionCols))
 	for i, k := range conditionCols {
 		if k == "$recset_contains" {
-			fnptr := recSetContainsClosure(t)
+			fnptr := recSetContainsClosure(t, nil)
 			getter := func(id uint32, batchid uint32) scm.Scmer {
 				return scm.NewClosure(fnptr, id)
 			}
@@ -1561,7 +1572,7 @@ func (t *storageShard) scanRecSetPart(part *recSetShard, conditionCols []string,
 	conditionGetters := make([]mapArgGetter, len(conditionCols))
 	for i, k := range conditionCols {
 		if k == "$recset_contains" {
-			fnptr := recSetContainsClosure(t)
+			fnptr := recSetContainsClosure(t, nil)
 			getter := func(id uint32, batchid uint32) scm.Scmer {
 				return scm.NewClosure(fnptr, id)
 			}
@@ -1737,7 +1748,7 @@ func (t *storageShard) filterRecSetPart(part *recSetShard, conditionCols []strin
 		conditionGetters = make([]mapArgGetter, len(conditionCols))
 		for i, k := range conditionCols {
 			if k == "$recset_contains" {
-				fnptr := recSetContainsClosure(t)
+				fnptr := recSetContainsClosure(t, nil)
 				getter := func(id uint32, batchid uint32) scm.Scmer {
 					return scm.NewClosure(fnptr, id)
 				}

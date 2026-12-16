@@ -913,79 +913,6 @@ func orderedScanIndexUsageWeight(bounds scanAccess, rows, kept int) float64 {
 	return orderedIndexUsageWeight(rows, kept)
 }
 
-func recSetBoundaryCallCount(conditionCols []string, condition scm.Scmer) int {
-	var p scm.Proc
-	if condition.IsProc() {
-		p = condition.Proc().Snapshot()
-	} else if si, ok := condition.Any().(scm.Proc); ok {
-		p = si
-	} else {
-		return 0
-	}
-	var params []scm.Scmer
-	if p.Params.IsSlice() {
-		params = p.Params.Slice()
-	}
-	paramIsRecSetContains := func(node scm.Scmer) bool {
-		if node.IsSymbol() {
-			name := node.String()
-			for i, sym := range params {
-				if i < len(conditionCols) && sym.IsSymbol() && sym.String() == name {
-					return conditionCols[i] == "$recset_contains"
-				}
-			}
-		}
-		if node.IsNthLocalVar() {
-			idx := int(node.NthLocalVar())
-			return idx < len(conditionCols) && conditionCols[idx] == "$recset_contains"
-		}
-		return false
-	}
-	var walk func(scm.Scmer) int
-	walk = func(node scm.Scmer) int {
-		if !node.IsSlice() {
-			return 0
-		}
-		items := node.Slice()
-		if len(items) == 0 {
-			return 0
-		}
-		count := 0
-		if paramIsRecSetContains(items[0]) {
-			count++
-		}
-		for _, item := range items[1:] {
-			count += walk(item)
-		}
-		return count
-	}
-	return walk(p.Body)
-}
-
-func recSetHooksCoverCondition(bounds scanAccess, backingTable *table, conditionCols []string, condition scm.Scmer) bool {
-	want := recSetBoundaryCallCount(conditionCols, condition)
-	if want == 0 {
-		return false
-	}
-	covered := 0
-	indexBounds := newScanIndexBounds(bounds)
-	for i := 0; i < indexBounds.len() && i < bounds.len(); i++ {
-		if !matcherKindEqual(bounds.boundaryAnalyzer(i), RecSetMatcher) {
-			continue
-		}
-		lower := bounds.boundValue(i, false)
-		if !lower.IsCustom(TagRecSet) {
-			return false
-		}
-		set := RecSetFromScmer(lower)
-		if set == nil || set.table != backingTable {
-			return false
-		}
-		covered++
-	}
-	return covered == want
-}
-
 // scanOrderMulti performs an ordered scan across one or more tables, merging
 // results from all tables' shards into a single globally sorted stream.
 // Each table has its own filter, sort columns and fused map-reducer, while sort
@@ -2000,7 +1927,6 @@ func (t *storageShard) scan_order(access scanAccess, conditionCols []string, con
 	if ss == nil {
 		ss = SessionStateFromTx(currentTx)
 	}
-	recsetBoundaryCoversCondition := recSetHooksCoverCondition(access, t.t, conditionCols, condition)
 	conditionProgram := scm.PrepareSerialProc(condition)
 	conditionAlwaysTrue := scanConditionAlwaysTrue(&conditionProgram, len(conditionCols)) ||
 		scanAccessProvesCondition(conditionCols, condition, access)
@@ -2042,10 +1968,7 @@ func (t *storageShard) scan_order(access scanAccess, conditionCols []string, con
 		conditionGetters = make([]mapArgGetter, len(conditionCols))
 		for i, k := range conditionCols { // iterate over columns
 			if k == "$recset_contains" {
-				fnptr := recSetContainsClosure(t)
-				if recsetBoundaryCoversCondition {
-					fnptr = recSetAlreadyMatchedClosure()
-				}
+				fnptr := recSetContainsClosure(t, recSetBoundaryMatch(access, t.t))
 				getter := func(id uint32, batchid uint32) scm.Scmer {
 					return scm.NewClosure(fnptr, id)
 				}

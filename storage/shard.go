@@ -2566,7 +2566,7 @@ func (t *storageShard) initMapReducer(mr *ShardMapReducer, cols []string, mapRed
 			continue
 		}
 		if col == "$recset_contains" {
-			fnptr := recSetContainsClosure(t)
+			fnptr := recSetContainsClosure(t, nil)
 			getter := func(id uint32, batchid uint32) scm.Scmer {
 				return scm.NewClosure(fnptr, id)
 			}
@@ -4046,13 +4046,9 @@ func (t *storageShard) EstimateFilteredRows(conditionCols []string, condition sc
 		return filteredRowEstimate{population: "shard_rows", coverage: "exact"}
 	}
 	preparedIndex := t.ensureScanAccessColumns(bounds, false, currentTx)
-	recsetBoundaryCoversCondition := recSetHooksCoverCondition(bounds, t.t, conditionCols, condition)
 	for i, col := range conditionCols {
 		if col == "$recset_contains" {
-			fnptr := recSetContainsClosure(t)
-			if recsetBoundaryCoversCondition {
-				fnptr = recSetAlreadyMatchedClosure()
-			}
+			fnptr := recSetContainsClosure(t, recSetBoundaryMatch(bounds, t.t))
 			conditionGetters[i] = func(id uint32, _ uint32) scm.Scmer {
 				return scm.NewClosure(fnptr, id)
 			}
