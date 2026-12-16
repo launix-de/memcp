@@ -1194,9 +1194,17 @@ func (t *table) beforeInsertOutputColumns(dict scm.Scmer, columns []string, decl
 	return result
 }
 
+// A catalog checkpoint runs inside prepareSchemaCommit on the private
+// decision binding. Admission is already closed and commitLocked rolls back
+// the entire preparation on failure. Opening a public savepoint here would
+// re-enter the decision. Ordinary catalog edits still need their own undo.
+func (t *table) needsAfterTriggerSavepoint(tx *TxContext) bool {
+	return tx != nil && !tx.hasStatementUndo() && !(tx.decisionExecutor != nil && nativeCatalogRelation(t))
+}
+
 // ExecuteTriggers executes all triggers for a specific timing (AFTER triggers).
 // oldRow is nil for INSERT, newRow is nil for DELETE.
-// If a transaction is active, a savepoint is created before each trigger;
+// Unless the statement or commit preparation owns rollback, create a savepoint;
 // on panic the savepoint is rolled back before re-panicking.
 // Triggers with Async=true are launched in a background goroutine (fire-and-forget).
 func (t *table) ExecuteTriggers(timing TriggerTiming, oldRow, newRow dataset, tx *TxContext, input *nativeMutationInput) {
@@ -1247,7 +1255,7 @@ func (t *table) ExecuteTriggers(timing TriggerTiming, oldRow, newRow dataset, tx
 			tx := tr.invocation
 			var sp Savepoint
 			hasSavepoint := false
-			if tx != nil && !tx.hasStatementUndo() {
+			if t.needsAfterTriggerSavepoint(tx) {
 				sp = tx.CreateSavepoint()
 				hasSavepoint = true
 			}
@@ -1321,7 +1329,7 @@ func (t *table) ExecuteTriggersBatch(timing TriggerTiming, rows []dataset, isOld
 				func() {
 					var sp Savepoint
 					hasSavepoint := false
-					if tx != nil && !tx.hasStatementUndo() {
+					if t.needsAfterTriggerSavepoint(tx) {
 						sp = tx.CreateSavepoint()
 						hasSavepoint = true
 					}
@@ -1361,7 +1369,7 @@ func (t *table) ExecuteTriggersBatch(timing TriggerTiming, rows []dataset, isOld
 				func() {
 					var sp Savepoint
 					hasSavepoint := false
-					if tx != nil && !tx.hasStatementUndo() {
+					if t.needsAfterTriggerSavepoint(tx) {
 						sp = tx.CreateSavepoint()
 						hasSavepoint = true
 					}
