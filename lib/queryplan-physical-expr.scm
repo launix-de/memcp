@@ -8522,6 +8522,18 @@ invent a group; global aggregates retain the existing seed-empty contract. */
 							(runtime_cons_list_expr (map ags (lambda (_ag) cardinality)))))
 						(list (quote list))))
 				count_plan))
+		/* A global SUM always emits one group, including an empty join.
+		Carry the declared scalar state through the existing shard reducers
+		and construct the key and payload once, after the final combine. */
+		(and seed_empty (equal? keys '(1)) (equal? (count ags) 1)
+			(not (nil? (ungrouped_aggregate_parts keys key_names ags)))
+			(or (equal? (cadr (car ags)) (quote sql_sum_reduce))
+				(equal? (cadr (car ags)) sql_sum_reduce)))
+		(begin
+			(define ag (car ags))
+			(runtime_cons_list_expr (list (runtime_cons_list_expr keys)
+				(runtime_cons_list_expr (list (aggregate_finalize_expr ag
+					(build_query_ungrouped_aggregate_state_plan input ag)))))))
 		(build_query_grouped_dictionary_plan input keys key_names ags seed_empty))))
 
 (define build_query_grouped_dictionary_plan (lambda (input keys key_names ags seed_empty)

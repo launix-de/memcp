@@ -1,0 +1,185 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Global and grouped sums over duplicate composite join keys
+  requires_tds: true
+
+setup:
+  - sql: DROP TABLE IF EXISTS sum_probe_labels
+  - sql: DROP TABLE IF EXISTS sum_probe_rows
+  - sql: DROP TABLE IF EXISTS sum_probe_keys
+  - sql: CREATE TABLE sum_probe_keys (k INT)
+  - sql: CREATE TABLE sum_probe_rows (k INT, g INT, v INT)
+  - sql: CREATE TABLE sum_probe_labels (k INT, g INT)
+  - sql: INSERT INTO sum_probe_keys VALUES (0),(1),(1),(3),(5),(6),(NULL)
+  - sql: INSERT INTO sum_probe_rows VALUES (1,1,4),(1,1,3),(1,2,99),(3,3,NULL),(5,5,-2),(NULL,1,100)
+  - sql: INSERT INTO sum_probe_labels VALUES (1,1),(1,1),(3,3),(5,5),(5,NULL)
+
+test_cases:
+  - name: Duplicate matches include both endpoint groups in sql
+    syntax: sql
+    sql: |
+      SELECT SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k
+    expect:
+      rows: 1
+      data:
+        - {total: 26}
+
+  - name: An empty join produces one NULL sum in sql
+    syntax: sql
+    sql: |
+      SELECT SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k WHERE k.k=6
+    expect:
+      rows: 1
+      data:
+        - {total: null}
+
+  - name: An all NULL join produces one NULL sum in sql
+    syntax: sql
+    sql: |
+      SELECT SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k WHERE k.k=3
+    expect:
+      rows: 1
+      data:
+        - {total: null}
+
+  - name: Left extension preserves unmatched rows in sql
+    syntax: sql
+    sql: |
+      SELECT SUM(COALESCE(r.v,7)) AS total FROM sum_probe_keys k LEFT JOIN sum_probe_rows r ON r.k=k.k WHERE k.k=6
+    expect:
+      rows: 1
+      data:
+        - {total: 7}
+
+  - name: Grouped keys retain separate sums in sql
+    syntax: sql
+    sql: |
+      SELECT k.k AS bucket, SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k GROUP BY k.k ORDER BY k.k
+    expect:
+      rows: 3
+      data:
+        - {bucket: 1, total: 28}
+        - {bucket: 3, total: null}
+        - {bucket: 5, total: -2}
+
+  - name: An empty explicit group emits no rows in sql
+    syntax: sql
+    sql: |
+      SELECT k.k AS bucket, SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k WHERE k.k=6 GROUP BY k.k
+    expect:
+      rows: 0
+
+  - name: Duplicate matches include both endpoint groups in psql
+    syntax: psql
+    sql: |
+      SELECT SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k
+    expect:
+      rows: 1
+      data:
+        - {total: 26}
+
+  - name: An empty join produces one NULL sum in psql
+    syntax: psql
+    sql: |
+      SELECT SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k WHERE k.k=6
+    expect:
+      rows: 1
+      data:
+        - {total: null}
+
+  - name: An all NULL join produces one NULL sum in psql
+    syntax: psql
+    sql: |
+      SELECT SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k WHERE k.k=3
+    expect:
+      rows: 1
+      data:
+        - {total: null}
+
+  - name: Left extension preserves unmatched rows in psql
+    syntax: psql
+    sql: |
+      SELECT SUM(COALESCE(r.v,7)) AS total FROM sum_probe_keys k LEFT JOIN sum_probe_rows r ON r.k=k.k WHERE k.k=6
+    expect:
+      rows: 1
+      data:
+        - {total: 7}
+
+  - name: Grouped keys retain separate sums in psql
+    syntax: psql
+    sql: |
+      SELECT k.k AS bucket, SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k GROUP BY k.k ORDER BY k.k
+    expect:
+      rows: 3
+      data:
+        - {bucket: 1, total: 28}
+        - {bucket: 3, total: null}
+        - {bucket: 5, total: -2}
+
+  - name: An empty explicit group emits no rows in psql
+    syntax: psql
+    sql: |
+      SELECT k.k AS bucket, SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k WHERE k.k=6 GROUP BY k.k
+    expect:
+      rows: 0
+
+  - name: Duplicate matches include both endpoint groups in tsql
+    syntax: tsql
+    sql: |
+      SELECT SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k
+    expect:
+      rows: 1
+      data:
+        - {total: 26}
+
+  - name: An empty join produces one NULL sum in tsql
+    syntax: tsql
+    sql: |
+      SELECT SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k WHERE k.k=6
+    expect:
+      rows: 1
+      data:
+        - {total: null}
+
+  - name: An all NULL join produces one NULL sum in tsql
+    syntax: tsql
+    sql: |
+      SELECT SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k WHERE k.k=3
+    expect:
+      rows: 1
+      data:
+        - {total: null}
+
+  - name: Left extension preserves unmatched rows in tsql
+    syntax: tsql
+    sql: |
+      SELECT SUM(COALESCE(r.v,7)) AS total FROM sum_probe_keys k LEFT JOIN sum_probe_rows r ON r.k=k.k WHERE k.k=6
+    expect:
+      rows: 1
+      data:
+        - {total: 7}
+
+  - name: Grouped keys retain separate sums in tsql
+    syntax: tsql
+    sql: |
+      SELECT k.k AS bucket, SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k GROUP BY k.k ORDER BY k.k
+    expect:
+      rows: 3
+      data:
+        - {bucket: 1, total: 28}
+        - {bucket: 3, total: null}
+        - {bucket: 5, total: -2}
+
+  - name: An empty explicit group emits no rows in tsql
+    syntax: tsql
+    sql: |
+      SELECT k.k AS bucket, SUM(r.v) AS total FROM sum_probe_keys k JOIN sum_probe_rows r ON r.k=k.k JOIN sum_probe_labels l ON l.g=r.g AND l.k=k.k WHERE k.k=6 GROUP BY k.k
+    expect:
+      rows: 0
+
+cleanup:
+  - sql: DROP TABLE IF EXISTS sum_probe_labels
+  - sql: DROP TABLE IF EXISTS sum_probe_rows
+  - sql: DROP TABLE IF EXISTS sum_probe_keys

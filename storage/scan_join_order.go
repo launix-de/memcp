@@ -1479,6 +1479,9 @@ func reduceScanJoinOrderShardCombination(currentTx *TxContext, spec *scanJoinOrd
 	}
 	records := make([]*scanJoinOrderRecord, len(combination))
 	mapReduceArgs := make([]scm.Scmer, len(spec.mapCols)+1)
+	// A deeper input can run while its parent's duplicate range is still
+	// being scanned. Reuse key storage only at the same recursion depth.
+	keys := make([][]scm.Scmer, len(combination))
 	var enumerate func(int)
 	enumerate = func(inputIndex int) {
 		if inputIndex == len(combination) {
@@ -1497,11 +1500,18 @@ func reduceScanJoinOrderShardCombination(currentTx *TxContext, spec *scanJoinOrd
 		}
 		input := &spec.inputs[inputIndex]
 		partial := &scanJoinOrderTuple{records: records[:inputIndex]}
-		key := scanJoinOrderTupleKey(spec, partial, input.sourceKeyCols, nil)
+		key := scanJoinOrderTupleKey(spec, partial, input.sourceKeyCols, keys[inputIndex])
+		keys[inputIndex] = key
 		if scanJoinOrderKeyHasNull(key) {
 			return
 		}
 		inner := combination[inputIndex].records
+		// Unpartitioned streams can be disjoint even when the planner has
+		// no partition bounds. Use the same sorted key as the lower bound.
+		if len(inner) == 0 || compareScanJoinOrderRecordKey(input, inner[0], key) > 0 ||
+			compareScanJoinOrderRecordKey(input, inner[len(inner)-1], key) < 0 {
+			return
+		}
 		start := sort.Search(len(inner), func(i int) bool {
 			return compareScanJoinOrderRecordKey(input, inner[i], key) >= 0
 		})
