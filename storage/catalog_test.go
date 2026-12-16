@@ -861,7 +861,7 @@ func TestCatalogMaterializationRetainsOnlyMatchingInitializer(t *testing.T) {
 	proposal := catalogRowsFromTable(tbl)
 	db.schemalock.Lock()
 	defer db.schemalock.Unlock()
-	db.editCatalogLocked(nil, &proposal, 1<<catalogTables, []string{tbl.Name})
+	db.editCatalogLocked(nil, &proposal, 1<<catalogTables, []string{tbl.Name}, catalogReplace)
 	rows := db.catalogRowsLocked(nil)
 	before := catalogDocumentFromRows(db.Name, &rows)
 	db.materializeCatalogTableLocked(tbl, &rows, scm.NewNil())
@@ -884,7 +884,7 @@ func TestCatalogMaterializationRetainsOnlyMatchingInitializer(t *testing.T) {
 			}
 		}
 	}
-	db.editCatalogLocked(nil, &rows, 1<<catalogTables, nil)
+	db.editCatalogLocked(nil, &rows, 1<<catalogTables, nil, catalogReplace)
 	accepted := db.catalogRowsLocked(nil)
 	db.materializeCatalogTableLocked(tbl, &accepted, scm.NewNil())
 	if tbl.OnInit.Load() != nil {
@@ -1363,7 +1363,7 @@ func TestCatalogEditsFollowOriginalTransaction(t *testing.T) {
 						if indexed {
 							owners = []string{tbl.Name}
 						}
-						if !db.editCatalogLocked(tx, &rows, 1<<catalogColumns, owners) {
+						if !db.editCatalogLocked(tx, &rows, 1<<catalogColumns, owners, catalogReplace) {
 							t.Fatal("catalog mutation was not staged")
 						}
 						if tx.State != TxActive || tx.ID != id || tx.SnapshotEpoch != epoch {
@@ -2599,7 +2599,7 @@ func TestCatalogCheckpointCannotReplaceReceivedGenerationDuringIO(t *testing.T) 
 	rows := db.catalogRowsLocked(nil)
 	catalogTestSetColumnName(rows[catalogColumns][0], "checkpoint_definition")
 	db.schemalock.Lock()
-	db.editCatalogLocked(nil, &rows, 1<<catalogColumns, nil)
+	db.editCatalogLocked(nil, &rows, 1<<catalogColumns, nil, catalogReplace)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -2645,7 +2645,7 @@ func TestCatalogCheckpointDoesNotPublishDuringNativeHandover(t *testing.T) {
 	rows := db.catalogRowsLocked(nil)
 	catalogTestSetColumnName(rows[catalogColumns][0], "checkpoint_definition")
 	db.schemalock.Lock()
-	db.editCatalogLocked(nil, &rows, 1<<catalogColumns, nil)
+	db.editCatalogLocked(nil, &rows, 1<<catalogColumns, nil, catalogReplace)
 	live := db.catalog.live[catalogColumns]
 	cell := r.shardCell(live)
 	handover, err := cell.ownstate.BeginHandover(context.Background(), cell.drainWrites, true)

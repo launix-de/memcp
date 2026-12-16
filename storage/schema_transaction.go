@@ -836,7 +836,7 @@ func (tx *TxContext) markExternalSchemaDirty(db *database) {
 		panic("schema revision requires one admitted database declaration")
 	}
 	rows[catalogDatabases][0][1] = scm.NewString(*db.catalog.revision.Load())
-	db.editCatalogLocked(tx, &rows, 1<<catalogDatabases, nil)
+	db.editCatalogLocked(tx, &rows, 1<<catalogDatabases, nil, catalogReplace)
 }
 
 // changedOnly retains the checkpoint/export selection. Known descriptive

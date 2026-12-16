@@ -242,7 +242,7 @@ func TestCatalogInitializerRepairDoesNotAdmitOrdinaryCatalogEdits(t *testing.T) 
 	defer db.schemalock.Unlock()
 	rows := db.catalogRowsLocked(nil)
 	catalogMigrationExpectPanic(t, "admitted base root", func() {
-		db.editCatalogLocked(tx, &rows, catalogAllRelations, nil)
+		db.editCatalogLocked(tx, &rows, catalogAllRelations, nil, catalogReplace)
 	})
 }
 

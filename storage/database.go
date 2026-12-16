@@ -1285,7 +1285,7 @@ func (db *database) initializeSchemaSnapshot(document []byte, catalogSnapshot bo
 			// Rooted recovered private edits still require their real accepted
 			// checkpoint/authority owner. Keep the strict editor refusal until
 			// that route is ported; never publish foreign RAM generations.
-			db.editCatalogLocked(nil, &rows, catalogAllRelations, nil)
+			db.editCatalogLocked(nil, &rows, catalogAllRelations, nil, catalogReplace)
 		}
 		raw = catalogDocumentFromRows(db.Name, &rows)
 	}

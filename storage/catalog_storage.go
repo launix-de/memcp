@@ -989,10 +989,20 @@ func (db *database) adoptedCacheRegistration(adopted []*table) func() {
 	}
 }
 
+type catalogEditMode uint8
+
+const (
+	catalogReplace catalogEditMode = iota
+	catalogRefresh
+)
+
 // editCatalogLocked atomically applies definition edits through the native
 // transaction owner. It never rebuilds definitions from the runtime directory.
 // The caller owns schemalock.
-func (db *database) editCatalogLocked(tx *TxContext, rows *catalogRows, relations uint16, tableOwners []string) bool {
+func (db *database) editCatalogLocked(tx *TxContext, rows *catalogRows, relations uint16, tableOwners []string, mode catalogEditMode) bool {
+	if mode == catalogRefresh && relations != 1<<catalogTables {
+		panic("catalog refresh requires the table relation")
+	}
 	// A stale/private descriptor must not create or publish tenant partitions.
 	if GetDatabase(db.Name) != db {
 		panic("catalog edit lost its actual tenant relation generation")
@@ -1070,12 +1080,13 @@ func (db *database) editCatalogLocked(tx *TxContext, rows *catalogRows, relation
 			wanted[catalogRowKey(fields, row)]++
 		}
 		recids, existing := catalogShardRecords(tx, shard, columns, tableOwners)
-		// Commit preparation only refreshes physical fields of existing
+		// A checkpoint only refreshes physical fields of existing
 		// table declarations. Emit one UPDATE per changed row. A DELETE
 		// followed by INSERT would transiently remove an unchanged group
-		// key and run nested cache DML after producer admission closed.
+		// key and run nested cache DML under a rebuilding shard's lock
+		// or after commit preparation has closed producer admission.
 		var checkpoint map[string][]scm.Scmer
-		if tx.decisionExecutor != nil && relation == catalogTables {
+		if mode == catalogRefresh {
 			checkpoint = make(map[string][]scm.Scmer, len(rows[i]))
 			for _, row := range rows[i] {
 				name := catalogTableName(row)
@@ -1182,7 +1193,7 @@ func (db *database) proposeCatalogTablesLocked(tx *TxContext, tables ...*table) 
 	}
 	// A new compiled callback can share an unchanged persisted declaration.
 	// Keep that runtime state without decoding the same canonical rows again.
-	if !db.editCatalogLocked(tx, &rows, catalogAllRelations&^(1<<catalogDatabases|1<<catalogProcedures), owners) {
+	if !db.editCatalogLocked(tx, &rows, catalogAllRelations&^(1<<catalogDatabases|1<<catalogProcedures), owners, catalogReplace) {
 		return
 	}
 	for _, t := range tables {
@@ -1218,7 +1229,7 @@ func (db *database) prepareReplicaCatalog() {
 	defer db.schemalock.Unlock()
 	rows := db.catalogRowsLocked(nil)
 	rows = db.catalogDefinitionProposal(&rows)
-	if !db.editCatalogLocked(nil, &rows, catalogAllRelations, nil) {
+	if !db.editCatalogLocked(nil, &rows, catalogAllRelations, nil, catalogReplace) {
 		return
 	}
 	for _, t := range db.tables.GetAll() {
@@ -1268,7 +1279,7 @@ func (db *database) dropCatalogTableLocked(tx *TxContext, name string) {
 		}
 		rows[i] = kept
 	}
-	db.editCatalogLocked(tx, &rows, catalogAllRelations, nil)
+	db.editCatalogLocked(tx, &rows, catalogAllRelations, nil, catalogReplace)
 }
 
 // Rename all owned definitions in one native decision. A reader's snapshot
@@ -1298,7 +1309,7 @@ func (db *database) renameCatalogTableLocked(tx *TxContext, oldname, newname str
 			}
 		}
 	}
-	db.editCatalogLocked(tx, &rows, catalogAllRelations, nil)
+	db.editCatalogLocked(tx, &rows, catalogAllRelations, nil, catalogReplace)
 }
 
 func (db *database) editCatalogProcedureLocked(tx *TxContext, name string, proposal *ProcedureDescription) *ProcedureDescription {
@@ -1328,7 +1339,7 @@ func (db *database) editCatalogProcedureLocked(tx *TxContext, name string, propo
 		rows.add(catalogProcedures, db.Name, []scm.Scmer{scm.NewInt(int64(i))}, definition)
 	}
 	rows = db.catalogDefinitionProposal(&rows)
-	db.editCatalogLocked(tx, &rows, catalogAllRelations, nil)
+	db.editCatalogLocked(tx, &rows, catalogAllRelations, nil, catalogReplace)
 	if proposal == nil {
 		return nil
 	}
@@ -1423,7 +1434,7 @@ func (db *database) checkpointCatalogLocked(tx *TxContext, tables ...*table) {
 			row[i] = catalogCell(field.kind, marshalCatalogValue(value))
 		}
 	}
-	db.editCatalogLocked(tx, &rows, 1<<catalogTables, owners)
+	db.editCatalogLocked(tx, &rows, 1<<catalogTables, owners, catalogRefresh)
 }
 
 // materializeCatalogTableLocked publishes a local runtime projection of the
@@ -1803,7 +1814,7 @@ func (db *database) initializeEmptyCatalog() {
 	systemSchema()
 	var rows catalogRows
 	rows.add(catalogDatabases, db.Name, nil, map[string]json.RawMessage{"incarnation": marshalCatalogValue(db.incarnationID()), "catalog_version": marshalCatalogValue(db.catalogVersion)})
-	db.editCatalogLocked(nil, &rows, catalogAllRelations, nil)
+	db.editCatalogLocked(nil, &rows, catalogAllRelations, nil, catalogReplace)
 }
 
 func foreignCatalogTables(t *table) []*table {
@@ -1901,7 +1912,7 @@ func (db *database) bootstrapCatalogRuntime(document []byte) {
 			return
 		}
 		rows := catalogRowsFromDocument(data)
-		db.editCatalogLocked(nil, &rows, catalogAllRelations, nil)
+		db.editCatalogLocked(nil, &rows, catalogAllRelations, nil, catalogReplace)
 	})
 }
 

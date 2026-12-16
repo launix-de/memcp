@@ -1473,7 +1473,7 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 			db.catalogMu.Unlock()
 		} else if r.cluster == nil {
 			rows := replacement.catalogRowsLocked(nil)
-			db.editCatalogLocked(nil, &rows, catalogAllRelations, nil)
+			db.editCatalogLocked(nil, &rows, catalogAllRelations, nil, catalogReplace)
 			publishCatalogShards(db.Name, &db.catalog.live)
 		}
 		for _, table := range db.tables.GetAll() {

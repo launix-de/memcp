@@ -155,7 +155,7 @@ func TestCatalogStaleEditorRejectsBeforeAnyNamespacePublication(t *testing.T) {
 					t.Fatalf("stale editor was not refused by its actual namespace owner: %v", failure)
 				}
 			}()
-			stale.editCatalogLocked(tx, &rows, catalogAllRelations, nil)
+			stale.editCatalogLocked(tx, &rows, catalogAllRelations, nil, catalogReplace)
 		}()
 		if GetDatabase(db.Name) != db || catalogPrivatePublishedCut(db) != cut || !bytes.Equal(stored, db.persistence.ReadSchema()) {
 			t.Fatal("stale refusal poisoned the current namespace")
