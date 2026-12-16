@@ -449,14 +449,15 @@ func (a scanAccess) resolveBatchValue(value scm.Scmer, batched bool, subindex in
 
 // impossible reports non-null-safe SQL comparison probes whose runtime operand is NULL.
 // NULL is otherwise also the unbounded-range sentinel, so this check must use
-// the schema slot rather than the materialized boundary value.
+// the schema slot rather than the materialized boundary value. Only equality
+// can compare a bound NULL. A range never inherits that exception.
 func (a scanAccess) impossible() bool {
 	for i := 0; i < a.len(); i++ {
 		boundary, values := a.boundaryParts(i)
-		if boundary.lowerSlot >= 0 && values[boundary.lowerSlot].IsNil() && ((boundary.analyzer == RangeMatcher || boundary.analyzer == EqualMatcher) && !boundary.nullSafe) {
+		if boundary.lowerSlot >= 0 && values[boundary.lowerSlot].IsNil() && (boundary.analyzer == RangeMatcher || (boundary.analyzer == EqualMatcher && !boundary.nullSafe)) {
 			return true
 		}
-		if boundary.upperSlot >= 0 && values[boundary.upperSlot].IsNil() && boundary.analyzer == RangeMatcher && !boundary.nullSafe {
+		if boundary.upperSlot >= 0 && values[boundary.upperSlot].IsNil() && boundary.analyzer == RangeMatcher {
 			return true
 		}
 	}
@@ -473,7 +474,7 @@ func (a scanAccess) impossibleBatch(stride int, batchdata []scm.Scmer, batchid i
 			if slot <= -2 && (boundary.analyzer == RangeMatcher || boundary.analyzer == EqualMatcher) {
 				subindex := -slot - 2
 				position := batchid*stride + subindex
-				if position < 0 || position >= len(batchdata) || (!boundary.nullSafe && batchdata[position].IsNil()) {
+				if position < 0 || position >= len(batchdata) || ((boundary.analyzer == RangeMatcher || !boundary.nullSafe) && batchdata[position].IsNil()) {
 					return true
 				}
 			}
