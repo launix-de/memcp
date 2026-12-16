@@ -965,6 +965,10 @@ func (db *database) publishInitializedCatalog(root *catalogRoot, adopted []*tabl
 		}
 	}
 	publishCatalogShards(db.Name, &db.catalog.live)
+	return db.adoptedCacheRegistration(adopted)
+}
+
+func (db *database) adoptedCacheRegistration(adopted []*table) func() {
 	// Registration may run cache eviction. The accepted caller invokes this
 	// completion only after releasing schema ownership, never for a private
 	// replacement or for a retained table's discarded replacement clone.

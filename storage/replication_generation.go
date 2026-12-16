@@ -315,7 +315,10 @@ func (r *replicationManager) schemaTransferData(db *database) []byte {
 	}
 	partitions := make(map[string]uuid.UUID, len(catalogRelations))
 	for i, relation := range catalogRelations {
-		shard := db.catalog.live[i]
+		// A live handoff can advance the system partition independently of
+		// the declaration owner's last local checkpoint.
+		topology := systemSchemaTables[i].activeTopology()
+		shard := topology.shards[catalogPartitionIndex(topology.dimensions[0], scm.NewString(db.Name))]
 		if shard == nil || shard.catalogOwner != db.Name || shard.t != systemSchemaTables[i] || shard.catalogPrivate.Load() {
 			panic("cluster schema lost its catalog partition")
 		}
@@ -1275,6 +1278,8 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 					shard := loadDiskShard(db, catalogBackendDatabase(), catalogRelationID(i), id, catalogFormatVersion, false)
 					r.declareShard(shard, source, false)
 					db.catalog.live[i] = shard
+					// The rendered document is not a fingerprint of native rows.
+					db.catalog.liveFP[i] = [32]byte{}
 				}
 				publishCatalogShards(db.Name, &db.catalog.live)
 				db.publishInitializedCatalog(nil, db.tables.GetAll())()
@@ -1466,7 +1471,7 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 			db.catalog.liveVersion.Add(1)
 			publishCatalogShards(db.Name, &db.catalog.live)
 			db.catalogMu.Unlock()
-		} else {
+		} else if r.cluster == nil {
 			rows := replacement.catalogRowsLocked(nil)
 			db.editCatalogLocked(nil, &rows, catalogAllRelations, nil)
 			publishCatalogShards(db.Name, &db.catalog.live)
@@ -1624,7 +1629,16 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 			db.publishTableNamesLocked(db.catalogView().pendingNames)
 		}
 	}
-	registerAdoptedCaches := db.publishInitializedCatalog(readCatalogRoot(data), adopted)
+	// A live schema grant describes declarations. The independent catalog
+	// cells retain their payload, permission and publication owner. Replaying
+	// the rendered declarations as catalog writes would request M during a
+	// shared schema read and can overwrite an already installed successor.
+	var registerAdoptedCaches func()
+	if len(catalogIDs) != 0 {
+		registerAdoptedCaches = db.adoptedCacheRegistration(adopted)
+	} else {
+		registerAdoptedCaches = db.publishInitializedCatalog(readCatalogRoot(data), adopted)
+	}
 	r.schemaShards(db, source, false)
 	if native && r.cluster == nil {
 		if !schemaOwned {

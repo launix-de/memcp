@@ -2306,20 +2306,22 @@ func TestCatalogMaterializationPreservesTriggerBeforeTargetBinding(t *testing.T)
 
 func TestCatalogPeerPublicationInitializesColdForeignAnchor(t *testing.T) {
 	tbl, engine := createDurabilityTestTable(t, "catalog-peer-publication", 0)
-	accepted := stripCatalogRoot(engine.ReadSchema())
+	r := replicaRecoveryFixture()
+	r.cluster = &nodeCluster{manager: r, self: clusterMember{ID: r.id}}
+	tbl.schema.save(nil, nil)
+	accepted := r.schemaTransferData(tbl.schema)
+	anchor := stripCatalogRoot(engine.ReadSchema())
 	// A shared tenant anchor may have been checkpointed by another node.
 	// Its system-backend generations are intentionally absent on this node.
 	root := &catalogRoot{Version: catalogFormatVersion, Shards: make(map[string]string)}
 	for _, relation := range catalogRelations {
 		root.Shards[relation.name] = uuid.NewString()
 	}
-	engine.WriteSchema(attachCatalogRoot(accepted, root))
+	engine.WriteSchema(attachCatalogRoot(anchor, root))
 	cold := newDatabase()
 	cold.Name, cold.persistence, cold.srState = tbl.schema.Name, engine, COLD
 	databases.Set(cold.Name, cold)
 	defer databases.Set(tbl.schema.Name, tbl.schema)
-	r := replicaRecoveryFixture()
-	r.cluster = &nodeCluster{manager: r, self: clusterMember{ID: r.id}}
 	if err := r.installSchema(uuid.NewString(), cold.Name, engine, accepted, false); err != nil {
 		t.Fatal(err)
 	}

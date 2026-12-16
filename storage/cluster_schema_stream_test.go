@@ -291,3 +291,23 @@ func TestClusterSchemaDirectoryRequiresDistinctCompletePartitions(t *testing.T) 
 	ids["foreign"] = uuid.New()
 	check(false)
 }
+
+func TestClusterSchemaDirectoryUsesPublishedSuccessor(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "cluster-schema-catalog-successor", 0)
+	db := tbl.schema
+	r := replicaRecoveryFixture()
+	r.cluster = &nodeCluster{manager: r, self: clusterMember{ID: r.id}}
+	r.schemaShards(db, r.id, true)
+	before := db.catalog.live[catalogColumns]
+	after := newCatalogShard(db, catalogColumns, nil)
+	if err := r.replaceCatalogShard(before.replicationResource(), before, after); err != nil {
+		t.Fatal(err)
+	}
+	if before.uuid == after.uuid || db.catalog.live[catalogColumns] != before {
+		t.Fatal("expected a physical successor independent of the local declaration")
+	}
+	_, ids, err := clusterCatalogDirectory(r.schemaTransferData(db))
+	if err != nil || ids[catalogColumns] != after.uuid {
+		t.Fatalf("schema stream did not follow the published catalog generation: %v", err)
+	}
+}
