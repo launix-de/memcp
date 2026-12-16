@@ -543,6 +543,54 @@ func (u *storageShard) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// The recovery check for stored lookups and actual row replay must agree on
+// transaction visibility, including decisions owned by another backend.
+func (u *storageShard) replayDecision(localCommitted map[string]struct{}) func(string) bool {
+	decisions := make(map[string]bool)
+	return func(txID string) bool {
+		if txID == "" {
+			return true
+		}
+		if _, exists := localCommitted[txID]; exists {
+			return true
+		}
+		if committed, exists := decisions[txID]; exists {
+			return committed
+		}
+		// Storage placement does not own a catalog transaction. Its WAL is
+		// on the system backend, but shares the tenant's original decision.
+		committed := u.authorityDatabase().transactionCommitted(txID)
+		decisions[txID] = committed
+		return committed
+	}
+}
+
+// A committed source mutation may have reached its WAL but not the dependent
+// column checkpoint. Drain the read-only stream even once a change is known.
+func (s *storageShard) hasCommittedLookupChanges() bool {
+	local, entries, _ := s.home().persistence.ReplayLog(s.uuid.String(), true)
+	committed := s.replayDecision(local)
+	changed := false
+	for entry := range entries {
+		if changed {
+			continue
+		}
+		switch e := entry.(type) {
+		case LogEntryInsert:
+			changed = committed(e.txID)
+		case LogEntryDelete:
+			changed = committed(e.txID)
+		case LogEntryUndelete:
+			changed = committed(e.txID)
+		case LogEntryInsertHidden, LogEntryCommit:
+			// A hidden insert becomes visible only through an undelete.
+		default:
+			panic("unknown source log entry")
+		}
+	}
+	return changed
+}
+
 func (u *storageShard) load() {
 	// The table identity is initialized before publication. Cold loading must
 	// not rewrite it while schema checkpoints serialize this generation.
@@ -557,23 +605,7 @@ func (u *storageShard) load() {
 		var log chan interface{}
 		localCommitted, log, logfile := u.home().persistence.ReplayLog(u.uuid.String(), false)
 		u.logfile = logfile
-		decisions := make(map[string]bool)
-		isCommitted := func(txID string) bool {
-			if txID == "" {
-				return true
-			}
-			if _, exists := localCommitted[txID]; exists {
-				return true
-			}
-			if committed, exists := decisions[txID]; exists {
-				return committed
-			}
-			// Storage placement does not own a catalog transaction. Its WAL is
-			// on the system backend, but shares the tenant's original decision.
-			committed := u.authorityDatabase().transactionCommitted(txID)
-			decisions[txID] = committed
-			return committed
-		}
+		isCommitted := u.replayDecision(localCommitted)
 		entryCount := 0
 		for logentry := range log {
 			entryCount++
@@ -795,6 +827,15 @@ func (u *storageShard) ensureColumnLoaded(colName string, alreadyLocked bool, cu
 			u.plannerMainRows.Store(uint32(cnt))
 		}
 		columnstorage = u.attachColumnRuntime(colName, columnstorage)
+		// Legacy lookups and those predating source WAL replay can be stale. Drop
+		// only the untrusted values on this first load. The revision makes
+		// their replacement eligible for the next ordinary checkpoint.
+		if proxy, ok := columnstorage.(*StorageComputeProxy); ok {
+			if c := u.schemaColumn(colName); c != nil && c.storedLookup.Load() &&
+				(proxy.storedVersion < storageComputeProxyVersion || c.lookupRecovery[u.uuid]) {
+				proxy.InvalidateAll()
+			}
+		}
 		u.columns[colName] = columnstorage
 		return columnstorage
 	}
@@ -1186,6 +1227,25 @@ func (s *storageShard) claimEviction() (*mosi.Handover, bool) {
 	return nil, true
 }
 
+// A source mutation can change a stored lookup without adding or removing
+// any rows in this shard. A freshly loaded or rebuilt proxy starts at revision
+// zero. Logical changes advance it, ordinary reads and warming do not.
+// Caller holds s.mu. Consult only the published declarations and resident
+// columns so testing a cold shard never loads its contents.
+func (s *storageShard) hasPendingComputedWritesLocked() bool {
+	if s.t == nil || s.t.RuntimeOnly || s.t.PersistencyMode == Cache || s.t.PersistencyMode == Memory {
+		return false
+	}
+	for name, storage := range s.columns {
+		if proxy, ok := storage.(*StorageComputeProxy); ok && proxy.revision.Load() != 0 {
+			if col := s.schemaColumn(name); col != nil && !col.RuntimeOnly {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // shardCleanup is called by the CacheManager when evicting a shard.
 // Returns false if the shard lock cannot be acquired (non-blocking).
 func shardCleanup(ptr any, freedByType *[numEvictableTypes]int64) bool {
@@ -1217,7 +1277,7 @@ func shardCleanup(ptr any, freedByType *[numEvictableTypes]int64) bool {
 	}
 	// Sloppy/Logged shards with pending deltas must be flushed to disk before eviction.
 	// If there are deltas, we can't evict now — a rebuild is needed first.
-	if len(s.deltaRows()) > 0 || s.deletions.Count() > 0 {
+	if len(s.deltaRows()) > 0 || s.deletions.Count() > 0 || s.hasPendingComputedWritesLocked() {
 		s.mu.Unlock()
 		return false // has unflushed deltas, skip eviction (rebuild will flush them)
 	}
@@ -1257,7 +1317,7 @@ func (s *storageShard) evictionOffer(currentSize int64) evictionOffer {
 		return evictionOffer{}
 	}
 	if s.t != nil && (s.t.PersistencyMode == Memory ||
-		(s.t.PersistencyMode != Cache && (len(s.deltaRows()) > 0 || s.deletions.Count() > 0))) {
+		(s.t.PersistencyMode != Cache && (len(s.deltaRows()) > 0 || s.deletions.Count() > 0 || s.hasPendingComputedWritesLocked()))) {
 		return evictionOffer{}
 	}
 	if !s.indexMutex.TryLock() {
@@ -4483,6 +4543,7 @@ func (t *storageShard) rebuild(all bool) *storageShard {
 	var deltaColumnsSnapshot map[string]int
 	var insertsSnapshot []scm.Scmer
 	var mainCount uint32
+	var needsCheckpoint bool
 	var maxInsertIndex int
 	var deletions NonLockingReadMap.NonBlockingBitMap
 	var rollbackProtected NonLockingReadMap.NonBlockingBitMap
@@ -4500,14 +4561,15 @@ func (t *storageShard) rebuild(all bool) *storageShard {
 			maxInsertIndex = len(t.deltaRows())
 			deletions = t.deletions.Copy()
 			rollbackProtected = t.rollbackProtected.Copy()
-			if !all && maxInsertIndex == 0 && deletions.Count() == 0 {
+			needsCheckpoint = all || maxInsertIndex > 0 || deletions.Count() > 0 || t.hasPendingComputedWritesLocked()
+			if !needsCheckpoint {
 				// Keep one owner of the column map, indexes and lazy-loaded
 				// storages. A replacement sharing those objects would guard
 				// them with a different mutex while old readers are still live.
 				t.mu.Unlock()
 				return t
 			}
-			if all || maxInsertIndex > 0 || deletions.Count() > 0 {
+			if needsCheckpoint {
 				// Materialize cold columns before publishing t.next. The initial
 				// snapshot and rebuild publication must become visible atomically;
 				// only the bounded final catch-up reacquires the source afterward.
@@ -4615,7 +4677,7 @@ func (t *storageShard) rebuild(all bool) *storageShard {
 	// The expensive build can now run without blocking source mutations. Their
 	// delta suffix and delete recids are replayed by the bounded final catch-up.
 
-	if all || maxInsertIndex > 0 || deletions.Count() > 0 {
+	if needsCheckpoint {
 		result.uuid, _ = uuid.NewRandom() // new uuid, serialize
 
 		var b strings.Builder

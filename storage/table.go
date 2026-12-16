@@ -119,10 +119,12 @@ type column struct {
 	// dependencies. Preparation filters are invocation-local, not that identity.
 	// Preparation hints are not stored. Ordered columns retain their separate OrcFilter.
 	// ComputorDependencies contains logical schema/table pairs, never topology IDs.
-	ComputorDependencies     []string     `json:",omitempty"`
-	partitioningRangeTraffic atomic.Int64 // advisory ordered/range demand, sampled once per operator setup
-	partitioningTraffic      atomic.Int64 // runtime query/UNIQUE routing hints; never persisted
-	PartitioningScore        int          // count this up to increase the chance of partitioning for this column
+	ComputorDependencies     []string           `json:",omitempty"`
+	storedLookup             atomic.Bool        // runtime evidence of a registered same-database source dependency
+	lookupRecovery           map[uuid.UUID]bool // immutable, allocated only for dependencies with committed WAL
+	partitioningRangeTraffic atomic.Int64       // advisory ordered/range demand, sampled once per operator setup
+	partitioningTraffic      atomic.Int64       // runtime query/UNIQUE routing hints; never persisted
+	PartitioningScore        int                // count this up to increase the chance of partitioning for this column
 	AutoIncrement            bool
 	Default                  scm.Scmer
 	DefaultExpression        string
@@ -159,6 +161,17 @@ type column struct {
 	OrcMapCols        []string  `json:",omitempty"` // additional input columns passed to OrcMapReduceFn
 	OrcMapReduceFn    scm.Scmer // (lambda (acc $set mapcols...) ...) — accumulates and writes via $set
 	OrcReduceInit     scm.Scmer // initial accumulator value (neutral element)
+}
+
+// Only the generations admitted during recovery may contain stale values.
+// A later rebuild creates new UUIDs and must retain the repaired values.
+func (c *column) markLookupRecovery(shards []*storageShard) {
+	c.lookupRecovery = make(map[uuid.UUID]bool, len(shards))
+	for _, shard := range shards {
+		if shard != nil {
+			c.lookupRecovery[shard.uuid] = true
+		}
+	}
 }
 
 func (c *column) hasDefault() bool {

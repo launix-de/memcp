@@ -17,6 +17,7 @@ Copyright (C) 2024-2026  Carl-Philip Hänsch
 package storage
 
 import "io"
+import "strings"
 import "fmt"
 import "sync"
 import "sync/atomic"
@@ -119,7 +120,8 @@ type StorageComputeProxy struct {
 	// ORC support: when isOrdered=true, single-row lazy compute is disabled.
 	// Validity is tracked per-row via validMask (1=valid, 0=needs compute).
 	// Invalidation sets bits to 0; on-demand recompute sets them back to 1.
-	isOrdered bool
+	isOrdered     bool
+	storedVersion uint8 // read from the proxy itself, independent of the catalog version
 	// Invalidation telemetry compares measured selective maintenance with the
 	// last complete or suffix recompute. It is an operator-local runtime gate:
 	// exact row invalidation is retained when it is cheaper, while broad fanout
@@ -1093,7 +1095,10 @@ func (p *StorageComputeProxy) finish() {
 // storageComputeProxyVersion is the current binary format version for StorageComputeProxy.
 // Increment this constant and add a new deserializeComputeProxyV* helper whenever the
 // layout after the magic byte changes. Never delete old helpers.
-const storageComputeProxyVersion = 3
+const (
+	storageComputeScalarVersion = 3
+	storageComputeProxyVersion  = 4
+)
 
 // StorageComputeProxy binary layout (magic byte 50 consumed by shard loader):
 //
@@ -1117,9 +1122,18 @@ const storageComputeProxyVersion = 3
 //	   via binary.Write(uint), so persisted data may miss the bitmap payload.
 //	2: writes validMask indices as uint32 and keeps the trailing isOrdered byte.
 //	3: uint64 JSON lengths and exact persistent scalar envelopes.
+//	4: same layout, for local stored lookups checkpointed with dependency
+//	   changes. Older writers could silently omit an updated lookup value.
+//	   Independent computations continue using v3.
 func (p *StorageComputeProxy) Serialize(f io.Writer) {
-	binary.Write(f, binary.LittleEndian, uint8(50))                         // magic byte
-	binary.Write(f, binary.LittleEndian, uint8(storageComputeProxyVersion)) // version byte
+	binary.Write(f, binary.LittleEndian, uint8(50)) // magic byte
+	version := uint8(storageComputeScalarVersion)
+	if p.shard != nil && p.shard.t != nil && !p.isOrdered {
+		if c := p.shard.schemaColumn(p.colName); c != nil && c.storedLookup.Load() {
+			version = storageComputeProxyVersion
+		}
+	}
+	binary.Write(f, binary.LittleEndian, version)
 	binary.Write(f, binary.LittleEndian, p.count)
 
 	// inputCols
@@ -1179,11 +1193,74 @@ func (p *StorageComputeProxy) Serialize(f io.Writer) {
 	binary.Write(f, binary.LittleEndian, isOrderedByte)
 }
 
+// A local stored lookup retains its generated cleanup trigger in the catalog.
+// The reverse edges hold process-local targets and are excluded from storage.
+// Read only the recipe prefix of one proxy per dependent column. Never scan
+// rows, populate the column map, or evaluate the stored procedure here.
+func (db *database) restoreStoredLookupTriggers() {
+	sources := computeSources{loading: db, changed: make(map[*table]bool)}
+	for _, t := range db.tables.GetAll() {
+		if t.RuntimeOnly || t.PersistencyMode == Memory || t.PersistencyMode == Cache {
+			continue
+		}
+		for _, tr := range t.Triggers {
+			if !tr.IsSystem || tr.Timing != AfterDropTable {
+				continue
+			}
+			name, ok := strings.CutPrefix(tr.Name, ".self_cleanup:"+t.Name+":")
+			if !ok {
+				continue
+			}
+			for _, c := range t.Columns {
+				if c.Name != name || c.RuntimeOnly || len(c.OrcSortCols) != 0 {
+					continue
+				}
+				for _, shard := range t.ActiveShards() {
+					if shard == nil {
+						continue
+					}
+					recipe := shard.storedLookupRecipe(name)
+					if recipe == nil {
+						continue
+					}
+					// Later shards need the same recipe even if they have no persisted proxy.
+					c.Computor = recipe.computor
+					t.publishReadProgramSnapshot()
+					refs := sources.extractScanJoinInfoBody(recipe.computor, nil)
+					for i := 0; i+1 < len(c.ComputorDependencies); i += 2 {
+						refs = append(refs, scanJoinInfo{schema: c.ComputorDependencies[i], table: c.ComputorDependencies[i+1], unknownReads: true})
+					}
+					t.registerComputeTriggersWithRefs(name, recipe.computor, refs, sources)
+					break
+				}
+			}
+		}
+	}
+}
+
+func (s *storageShard) storedLookupRecipe(name string) *StorageComputeProxy {
+	reader := s.home().persistence.ReadColumn(s.uuid.String(), name)
+	defer reader.Close()
+	if missing, ok := reader.(interface{ Missing() bool }); ok && missing.Missing() {
+		return nil
+	}
+	var head [2]byte
+	readStorageBytes(reader, head[:1])
+	if head[0] != 50 {
+		return nil
+	}
+	readStorageBytes(reader, head[1:])
+	var recipe StorageComputeProxy
+	recipe.readRecipe(reader, head[1])
+	return &recipe
+}
+
 // Deserialize reads the proxy from the given reader.
 // Note: magic byte 50 is already consumed by the caller.
 func (p *StorageComputeProxy) Deserialize(f io.Reader) uint {
 	var version uint8
 	binary.Read(f, binary.LittleEndian, &version)
+	p.storedVersion = version
 	switch version {
 	case 0:
 		return p.deserializeComputeProxyV0(f)
@@ -1191,7 +1268,7 @@ func (p *StorageComputeProxy) Deserialize(f io.Reader) uint {
 		return p.deserializeComputeProxyV1(f)
 	case 2:
 		return p.deserializeComputeProxyV2(f)
-	case 3:
+	case storageComputeScalarVersion, storageComputeProxyVersion:
 		return p.deserializeComputeProxyV3(f)
 	default:
 		panic(fmt.Sprintf("StorageComputeProxy: unknown version %d", version))
@@ -1227,26 +1304,40 @@ func (p *StorageComputeProxy) readValidMaskV2(f io.Reader) error {
 	return nil
 }
 
-func (p *StorageComputeProxy) deserializeComputeProxyV0(f io.Reader) uint {
-	binary.Read(f, binary.LittleEndian, &p.count)
-
-	// inputCols
-	var numCols uint16
-	binary.Read(f, binary.LittleEndian, &numCols)
-	p.inputCols = make([]string, numCols)
-	for i := uint16(0); i < numCols; i++ {
-		var slen uint16
-		binary.Read(f, binary.LittleEndian, &slen)
-		buf := make([]byte, slen)
-		io.ReadFull(f, buf)
-		p.inputCols[i] = string(buf)
+// readRecipe stops before the materialized values. Dependency restoration
+// needs the same decoded procedure as a later lazy column read.
+func (p *StorageComputeProxy) readRecipe(reader io.Reader, version uint8) {
+	if version > storageComputeProxyVersion {
+		panic(fmt.Errorf("StorageComputeProxy: unknown version %d", version))
 	}
-
+	if err := binary.Read(reader, binary.LittleEndian, &p.count); err != nil {
+		panic(err)
+	}
+	var columns uint16
+	if err := binary.Read(reader, binary.LittleEndian, &columns); err != nil {
+		panic(err)
+	}
+	p.inputCols = make([]string, columns)
+	for index := range p.inputCols {
+		var length uint16
+		if err := binary.Read(reader, binary.LittleEndian, &length); err != nil {
+			panic(err)
+		}
+		name := make([]byte, int(length))
+		readStorageBytes(reader, name)
+		p.inputCols[index] = string(name)
+	}
+	if version >= storageComputeScalarVersion {
+		p.computor = upgradePersistedTableCalls(readComputeProxyValue(reader))
+		return
+	}
 	// computor from JSON
 	var computorLen uint32
-	binary.Read(f, binary.LittleEndian, &computorLen)
+	if err := binary.Read(reader, binary.LittleEndian, &computorLen); err != nil {
+		panic(err)
+	}
 	computorBuf := make([]byte, computorLen)
-	if _, err := io.ReadFull(f, computorBuf); err != nil {
+	if _, err := io.ReadFull(reader, computorBuf); err != nil {
 		panic(fmt.Errorf("StorageComputeProxy: read computor: %w", err))
 	}
 	// Serialize uses Scmer's persistence encoding for procedures, symbols and
@@ -1256,7 +1347,10 @@ func (p *StorageComputeProxy) deserializeComputeProxyV0(f io.Reader) uint {
 		panic(fmt.Errorf("StorageComputeProxy: decode computor: %w", err))
 	}
 	p.computor = upgradePersistedTableCalls(p.computor)
+}
 
+func (p *StorageComputeProxy) deserializeComputeProxyV0(f io.Reader) uint {
+	p.readRecipe(f, 0)
 	// compressed flag
 	var compressedFlag uint8
 	binary.Read(f, binary.LittleEndian, &compressedFlag)
@@ -1340,24 +1434,7 @@ func readComputeProxyValue(reader io.Reader) scm.Scmer {
 }
 
 func (p *StorageComputeProxy) deserializeComputeProxyV3(reader io.Reader) uint {
-	if err := binary.Read(reader, binary.LittleEndian, &p.count); err != nil {
-		panic(err)
-	}
-	var columns uint16
-	if err := binary.Read(reader, binary.LittleEndian, &columns); err != nil {
-		panic(err)
-	}
-	p.inputCols = make([]string, columns)
-	for index := range p.inputCols {
-		var length uint16
-		if err := binary.Read(reader, binary.LittleEndian, &length); err != nil {
-			panic(err)
-		}
-		name := make([]byte, int(length))
-		readStorageBytes(reader, name)
-		p.inputCols[index] = string(name)
-	}
-	p.computor = upgradePersistedTableCalls(readComputeProxyValue(reader))
+	p.readRecipe(reader, 3)
 	var compressed, hasMain uint8
 	if err := binary.Read(reader, binary.LittleEndian, &compressed); err != nil {
 		panic(err)

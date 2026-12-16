@@ -1,0 +1,119 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Read computed lookups after one source change and restart
+  isolated: true
+  restart_after_setup: true
+setup:
+- sql: DROP TABLE IF EXISTS cold_driver
+- sql: DROP TABLE IF EXISTS cold_base
+- sql: CREATE TABLE cold_base (id INT PRIMARY KEY, val INT)
+- sql: CREATE TABLE cold_driver (id INT PRIMARY KEY, source_id INT)
+- scm: |
+    (begin
+      (define source (table "memcp-tests" false "cold_base" false))
+      (define target (table "memcp-tests" false "cold_driver" false))
+      (insert source (list "id" "val") (map (produceN 256) (lambda (n) (list (+ n 1) (+ n 1)))))
+      (insert target (list "id" "source_id") (map (produceN 256) (lambda (n) (list (+ n 1) (+ n 1)))))
+      (rebuild source true false)
+      (rebuild target true false)
+      (createcolumn target "score" "INT" (list) (list) (list "source_id")
+        (lambda (source_id)
+          (scan nil (table "memcp-tests" false "cold_base" false)
+            (list 369436175368192 (scan_boundary "equal" "id" 0 0 true true "" false)) (list source_id)
+            (list "id") (lambda (id) (equal? id (outer 1 source_id)))
+            (list "val") (lambda (acc val) val)
+            0 (lambda (old value) value) false)))
+      (createcolumn target "range_score" "INT" (list) (list) (list "source_id")
+        (lambda (source_id)
+          (scan nil (table "memcp-tests" false "cold_base" false)
+            (list) (list)
+            (list "id") (lambda (id) (and (<= id (outer 1 source_id)) (>= id (outer 1 source_id))))
+            (list "val") (lambda (acc val) val)
+            0 (lambda (old value) value) false))))
+- sql: SELECT SUM(score) AS total,SUM(range_score) AS range_total FROM cold_driver
+  expect: {data: [{total: 32896, range_total: 32896}]}
+- scm: (rebuild (table "memcp-tests" false "cold_driver" false) true false)
+# Only the referenced table changes after the driver's checkpoint.
+- sql: UPDATE cold_base SET val=1128 WHERE id=128
+  expect: {affected_rows: 1}
+- sql: SELECT SUM(score) AS total,SUM(range_score) AS range_total FROM cold_driver
+  expect: {data: [{total: 33896, range_total: 33896}]}
+- scm: |
+    (begin
+      (define s (scan nil (table "memcp-tests" false "cold_driver" false) (list) (list) (list) (lambda () true)
+        (list "score") (lambda (acc v) (+ acc v)) 0 + false))
+      (if (equal? s 33896) true (error "pre-restart driver sum " s)))
+test_cases:
+- name: Update a cold source before reading the driver
+  sql: UPDATE cold_base SET val=1127 WHERE id=127
+  expect: {affected_rows: 1}
+- name: Original source persists
+  sql: SELECT id,val FROM cold_base WHERE id BETWEEN 127 AND 129 ORDER BY id
+  expect: {rows: 3, data: [{id: 127, val: 1127}, {id: 128, val: 1128}, {id: 129, val: 129}]}
+- name: First read after changing the parent
+  sql: SELECT id,score,range_score FROM cold_driver WHERE id BETWEEN 127 AND 129 ORDER BY id
+  expect: {rows: 3, data: [{id: 127, score: 1127, range_score: 1127}, {id: 128, score: 1128, range_score: 1128}, {id: 129, score: 129, range_score: 129}]}
+- name: Full sum
+  sql: SELECT SUM(score) AS total,SUM(range_score) AS range_total FROM cold_driver
+  expect: {rows: 1, data: [{total: 34896, range_total: 34896}]}
+- name: A subsequent update reaches the reopened dependent column
+  sql: UPDATE cold_base SET val=2129 WHERE id=129
+  expect: {affected_rows: 1}
+- name: Reopened computation keeps its earlier repair and updates the next row
+  sql: SELECT id,score,range_score FROM cold_driver WHERE id BETWEEN 127 AND 129 ORDER BY id
+  expect: {rows: 3, data: [{id: 127, score: 1127, range_score: 1127}, {id: 128, score: 1128, range_score: 1128}, {id: 129, score: 2129, range_score: 2129}]}
+- name: Add a new referencing row after recovery
+  sql: INSERT INTO cold_driver (id,source_id) VALUES (257,129)
+  expect: {affected_rows: 1}
+- name: New row uses both recovered recipes
+  sql: SELECT id,score,range_score FROM cold_driver WHERE id=257
+  expect: {rows: 1, data: [{id: 257, score: 2129, range_score: 2129}]}
+- name: Save the updated lookup and the new referencing row
+  sql: SHUTDOWN
+  restart_timeout: 300
+  expect: {rows: 0}
+- name: Begin a source change to be rolled back
+  session_id: stored-lookup-rollback
+  sql: BEGIN
+- name: Change the source within the transaction
+  session_id: stored-lookup-rollback
+  sql: UPDATE cold_base SET val=9000 WHERE id=128
+  expect: {affected_rows: 1}
+- name: Confirm the transaction has a private source value
+  session_id: stored-lookup-rollback
+  sql: SELECT val FROM cold_base WHERE id=128
+  expect: {data: [{val: 9000}]}
+- name: Discard the private source change
+  session_id: stored-lookup-rollback
+  sql: ROLLBACK
+- name: Crash after the source rollback
+  scm: (crash)
+  expect: {interrupted_ok: true}
+- name: Reopen after rollback
+  action: restart
+- name: Both lookups retain the committed value after rollback
+  sql: SELECT id,score,range_score FROM cold_driver WHERE id=128
+  expect: {data: [{id: 128, score: 1128, range_score: 1128}]}
+- name: Commit a change to the row used by two references
+  sql: UPDATE cold_base SET val=3129 WHERE id=129
+  expect: {affected_rows: 1}
+- name: Crash after commit before a new checkpoint
+  scm: (crash)
+  expect: {interrupted_ok: true}
+- name: Reopen with committed source changes
+  action: restart
+- name: Read dependent rows before any direct source read
+  sql: SELECT id,score,range_score FROM cold_driver WHERE id IN (128,129,257) ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 128, score: 1128, range_score: 1128}
+    - {id: 129, score: 3129, range_score: 3129}
+    - {id: 257, score: 3129, range_score: 3129}
+- name: Source replay agrees with the dependent rows
+  sql: SELECT id,val FROM cold_base WHERE id IN (128,129) ORDER BY id
+  expect: {rows: 2, data: [{id: 128, val: 1128}, {id: 129, val: 3129}]}
+cleanup:
+- sql: DROP TABLE IF EXISTS cold_driver
+- sql: DROP TABLE IF EXISTS cold_base

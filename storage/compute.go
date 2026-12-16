@@ -147,7 +147,7 @@ func (t *table) computeColumnDDLLocked(tx *TxContext, name string, inputCols []s
 				for i := 0; i+1 < len(dependencies); i += 2 {
 					refs = append(refs, scanJoinInfo{schema: dependencies[i], table: dependencies[i+1], unknownReads: true})
 				}
-				t.registerComputeTriggersWithRefs(name, computor, refs)
+				t.registerComputeTriggersWithRefs(name, computor, refs, computeSources{})
 			}
 			t.schema.schemalock.Unlock()
 			metadataLocked = false
@@ -944,7 +944,45 @@ func (t *table) registerORCSelfTriggers(name string) *column {
 
 type tableRef struct{ schema, table string }
 
-func scanTableReference(expr scm.Scmer) (tableRef, bool) {
+// During recovery use only the unpublished local schema. Calling GetTable
+// on it would recursively enter the same loadOnce.
+type computeSources struct {
+	loading *database
+	changed map[*table]bool // recovery only, at most one WAL inspection per source
+}
+
+func (sources computeSources) changedSinceCheckpoint(t *table) bool {
+	if t.PersistencyMode != Safe && t.PersistencyMode != Logged {
+		return false
+	}
+	if changed, ok := sources.changed[t]; ok {
+		return changed
+	}
+	for _, shard := range t.ActiveShards() {
+		if shard != nil && shard.hasCommittedLookupChanges() {
+			sources.changed[t] = true
+			return true
+		}
+	}
+	sources.changed[t] = false
+	return false
+}
+
+func (sources computeSources) lookup(schema string, foldSchema bool, name string, foldName bool) *table {
+	if db := sources.loading; db != nil {
+		if schema != db.Name && !(foldSchema && scm.CaseFoldKey(schema) == scm.CaseFoldKey(db.Name)) {
+			return nil
+		}
+		return db.lookupLoadedTable(name, foldName)
+	}
+	db := GetDatabase(schema, foldSchema)
+	if db == nil {
+		return nil
+	}
+	return db.GetTable(name, foldName)
+}
+
+func (sources computeSources) scanTableReference(expr scm.Scmer) (tableRef, bool) {
 	expr = stripSourceInfo(expr)
 	if expr.IsCustom(TagTable) {
 		t := TableFromScmer(expr)
@@ -955,15 +993,11 @@ func scanTableReference(expr scm.Scmer) (tableRef, bool) {
 		if (len(items) == 5 || len(items) == 6) && callHeadIs(items[0], "table") {
 			schema, name := scm.String(items[1]), scm.String(items[3])
 			if items[2].Bool() || items[4].Bool() {
-				db := GetDatabase(schema, items[2].Bool())
-				if db == nil {
-					return tableRef{}, false
-				}
-				t := db.GetTable(name, items[4].Bool())
+				t := sources.lookup(schema, items[2].Bool(), name, items[4].Bool())
 				if t == nil || t.publishedName.Load() == nil {
 					return tableRef{}, false
 				}
-				return tableRef{schema: db.Name, table: *t.publishedName.Load()}, true
+				return tableRef{schema: t.schema.Name, table: *t.publishedName.Load()}, true
 			}
 			return tableRef{schema: schema, table: name}, true
 		}
@@ -1021,7 +1055,7 @@ func (t *table) resolveComputeInputCols(inputCols []string) ([]string, bool) {
 // filter lambda. If the filter cannot be analyzed, the info is returned with
 // empty srcCols/inputCols so callers can fall back to full invalidation.
 func extractScanJoinInfo(computor scm.Scmer) []scanJoinInfo {
-	return extractScanJoinInfoBody(computor, nil)
+	return computeSources{}.extractScanJoinInfoBody(computor, nil)
 }
 
 // orderedKeysetSourceAST unwraps only physical sequencing and the operator's
@@ -1041,7 +1075,7 @@ func orderedKeysetSourceAST(expr scm.Scmer) ([]scm.Scmer, bool) {
 	return nil, false
 }
 
-func extractScanJoinInfoBody(expr scm.Scmer, outerParams []scm.Scmer) []scanJoinInfo {
+func (sources computeSources) extractScanJoinInfoBody(expr scm.Scmer, outerParams []scm.Scmer) []scanJoinInfo {
 	expr = stripSourceInfo(expr)
 	if expr.IsProc() {
 		proc := expr.Proc()
@@ -1052,7 +1086,7 @@ func extractScanJoinInfoBody(expr scm.Scmer, outerParams []scm.Scmer) []scanJoin
 				params = paramExpr.Slice()
 			}
 		}
-		return extractScanJoinInfoBody(proc.Body, params)
+		return sources.extractScanJoinInfoBody(proc.Body, params)
 	}
 	if !expr.IsSlice() {
 		return nil
@@ -1066,7 +1100,7 @@ func extractScanJoinInfoBody(expr scm.Scmer, outerParams []scm.Scmer) []scanJoin
 				params = paramExpr.Slice()
 			}
 		}
-		return extractScanJoinInfoBody(items[2], params)
+		return sources.extractScanJoinInfoBody(items[2], params)
 	}
 	if len(items) >= 7 && callHeadIs(items[0], "scan", "scan_order", "scan_order_keys", "scalar_scan", "scalar_scan_order") {
 		tableIdx := 2
@@ -1083,7 +1117,7 @@ func extractScanJoinInfoBody(expr scm.Scmer, outerParams []scm.Scmer) []scanJoin
 				prefixCols = extractStringListFromAST(source[4])
 			}
 		}
-		if ref, ok := scanTableReference(tableExpr); ok {
+		if ref, ok := sources.scanTableReference(tableExpr); ok {
 			info.schema, info.table = ref.schema, ref.table
 		}
 		condCols := extractStringListFromAST(items[condColsIdx])
@@ -1125,15 +1159,15 @@ func extractScanJoinInfoBody(expr scm.Scmer, outerParams []scm.Scmer) []scanJoin
 		// scans in the filter and mapper are; otherwise source mutations leave a
 		// cached aggregate valid even though its projected input changed.
 		result := []scanJoinInfo{info}
-		result = append(result, extractScanJoinInfoBody(items[tableIdx], outerParams)...)
+		result = append(result, sources.extractScanJoinInfoBody(items[tableIdx], outerParams)...)
 		for _, item := range items[filterIdx+1:] {
-			result = append(result, extractScanJoinInfoBody(item, outerParams)...)
+			result = append(result, sources.extractScanJoinInfoBody(item, outerParams)...)
 		}
 		return result
 	}
 	var result []scanJoinInfo
 	for _, item := range items {
-		result = append(result, extractScanJoinInfoBody(item, outerParams)...)
+		result = append(result, sources.extractScanJoinInfoBody(item, outerParams)...)
 	}
 	return result
 }
@@ -1422,10 +1456,10 @@ func computorInputColumn(name string, computorParams []scm.Scmer) (string, bool)
 
 // findScanNode walks a computor expression and returns the scan AST node
 // (as a []Scmer slice) for the given source schema+table. Returns nil if not found.
-func findScanNode(expr scm.Scmer, schema, table string) []scm.Scmer {
+func (sources computeSources) findScanNode(expr scm.Scmer, schema, table string) []scm.Scmer {
 	expr = stripSourceInfo(expr)
 	if expr.IsProc() {
-		return findScanNode(expr.Proc().Body, schema, table)
+		return sources.findScanNode(expr.Proc().Body, schema, table)
 	}
 	if !expr.IsSlice() {
 		return nil
@@ -1440,14 +1474,14 @@ func findScanNode(expr scm.Scmer, schema, table string) []scm.Scmer {
 					tableExpr = source[1]
 				}
 			}
-			ref, ok := scanTableReference(tableExpr)
+			ref, ok := sources.scanTableReference(tableExpr)
 			if ok && ref.schema == schema && ref.table == table {
 				return items
 			}
 		}
 	}
 	for _, item := range items {
-		if found := findScanNode(item, schema, table); found != nil {
+		if found := sources.findScanNode(item, schema, table); found != nil {
 			return found
 		}
 	}
@@ -2100,10 +2134,10 @@ func (t *table) installComputeDependencyTrigger(trigger TriggerDescription) {
 // AfterInvalidate edges propagate changes through nested computed caches. It also
 // installs AfterDropTable so that dropping a source table cascades to the target.
 func (t *table) registerComputeTriggers(name string, computor scm.Scmer) {
-	t.registerComputeTriggersWithRefs(name, computor, extractScanJoinInfo(computor))
+	t.registerComputeTriggersWithRefs(name, computor, extractScanJoinInfo(computor), computeSources{})
 }
 
-func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer, refs []scanJoinInfo) {
+func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer, refs []scanJoinInfo, sources computeSources) {
 	targetSchema := t.schema.Name
 	var targetColumn *column
 	for _, col := range t.Columns {
@@ -2122,11 +2156,7 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 	var registeredNames []triggerRef
 	registeredInvalidationSources := make(map[*table]bool)
 	for refIdx, ref := range refs {
-		srcDB := GetDatabase(ref.schema)
-		if srcDB == nil {
-			continue
-		}
-		srcTable := srcDB.GetTable(ref.table)
+		srcTable := sources.lookup(ref.schema, false, ref.table, false)
 		if srcTable == nil {
 			continue
 		}
@@ -2156,7 +2186,7 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 		var scanNode []scm.Scmer
 		incremental := false
 		if selective {
-			scanNode = findScanNode(computor, ref.schema, ref.table)
+			scanNode = sources.findScanNode(computor, ref.schema, ref.table)
 			if scanNode != nil && isAdditiveAggregate(scanNode) {
 				incremental = true
 			}
@@ -2251,6 +2281,21 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 			}
 			registeredNames = append(registeredNames, triggerRef{ref.schema, dropTriggerName})
 		}
+	}
+	if !targetColumn.RuntimeOnly && !t.RuntimeOnly && t.PersistencyMode != Cache && t.PersistencyMode != Memory {
+		local := len(registeredInvalidationSources) > 0 && t.schema.localLookupCheckpoints()
+		for source := range registeredInvalidationSources {
+			local = local && source.schema == t.schema
+		}
+		if local && sources.loading != nil {
+			for source := range registeredInvalidationSources {
+				if sources.changedSinceCheckpoint(source) {
+					targetColumn.markLookupRecovery(t.ActiveShards())
+					break
+				}
+			}
+		}
+		targetColumn.storedLookup.Store(local)
 	}
 	// Register self-cleanup on target table: when this keytable is dropped,
 	// remove all triggers we placed on source tables.
