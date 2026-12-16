@@ -1737,6 +1737,37 @@ func (s *storageShard) registerCursorExtent(tx *TxContext, owner scm.Scmer) *par
 	return &extent
 }
 
+// A DELETE cannot relocate a row. A complete assignment set also proves
+// disjoint writes when no BEFORE program can replace the partition key.
+// Unspecified mutation callbacks must allow for a move.
+func (t *table) mayMovePartition(tx *TxContext, access scanAccess) bool {
+	if access.producerInput.exactEventFor(t, tx, nativeMutationDelete) {
+		return false
+	}
+	if tx == nil || tx.mutationOperation == nil {
+		return true
+	}
+	op := tx.mutationOperation
+	op.mu.Lock()
+	effect := op.effects[t]
+	op.mu.Unlock()
+	if effect == nil {
+		return true
+	}
+	if effect.event == nativeMutationDelete {
+		return false
+	}
+	if effect.assignments == nil {
+		return true
+	}
+	for _, dimension := range access.columnInput.topology.dimensions {
+		if _, assigned := effect.assignments[dimension.Column]; assigned {
+			return true
+		}
+	}
+	return len(t.mutationTriggers(BeforeUpdate, tx.mutationInputFor(t), tx)) != 0
+}
+
 // A partition-key UPDATE or a self-insert can append to a shard whose worker
 // has not run yet. Capture only the immutable extents before any mapper runs.
 // The admitted topology fixes main rows. The normal scan still applies
@@ -1920,6 +1951,9 @@ func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessS
 			executionAccess.runtime = &runtime
 		} else if partitionUpdate || executionAccess.producerInput.readsInsertTarget(t, currentTx) {
 			limits = t.partitionMutationLimits(currentTx, executionAccess)
+		}
+		if partitionUpdate && t.mayMovePartition(currentTx, executionAccess) {
+			executionAccess.ensureRuntime().partitionMoves = true
 		}
 		var values scanResultCollector
 		done := t.iterateShardsParallel(currentTx, executionAccess, values.prepare, func(s *storageShard, solo bool, acquisitionFailure any) {

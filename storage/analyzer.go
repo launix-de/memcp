@@ -186,6 +186,7 @@ type scanAccessRuntime struct {
 	mutationExtent *partitionMutationExtent // pre-write extent of this partition, including earlier statements in this transaction
 	initializer    *nativeColumnInitializer // invocation-only original-T construction; no serialized schema authority
 	mutation       bool                     // invocation-owned: acquire M before selecting cluster mutation rows
+	partitionMoves bool                     // one source at a time when another source can be its destination
 	// prefixMerge is immutable invocation-owned state, borrowed under the scan
 	// shard rights and lock. It retains no index or mutable shard container.
 	prefixMerge *orderedPrefixAccess

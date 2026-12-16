@@ -378,12 +378,22 @@ func countRelevantShards(schema []shardDimension, access scanAccess, shards []*s
 }
 
 func runParallelShardScans(currentTx *TxContext, shards []*storageShard, topology *tableShardTopology, policy *scanAccessRuntime, callback func(*storageShard, bool, any)) <-chan struct{} {
-	return runFanoutTasks(currentTx, len(shards), func(i int, _ bool) {
+	run := func(i int, _ bool) {
 		shard := shards[i]
 		defer topology.releaseOperation()
 		defer shard.activeScanners.Add(-1)
 		runAcquiredShardScan(currentTx, shard, false, policy, callback)
-	})
+	}
+	// The sources are also possible destinations. Two workers of this
+	// statement must not contend for each other's destination TryLock.
+	// Keep every registration and deliver one result per registered shard.
+	if policy != nil && policy.partitionMoves {
+		for i := range shards {
+			run(i, true)
+		}
+		return nil
+	}
+	return runFanoutTasks(currentTx, len(shards), run)
 }
 
 func (t *table) iterateShardsParallel(currentTx *TxContext, access scanAccess, prepare func(int), callback func(*storageShard, bool, any)) <-chan struct{} {
