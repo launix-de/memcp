@@ -291,6 +291,57 @@ test_cases:
         - id: 1
           v: "b"
 
+  - name: "PostgreSQL conflict separates existing columns from case-folded incoming names"
+    syntax: postgresql
+    sql: |
+      INSERT INTO pg_upsert (id, v) VALUES (1, 'c'), (2, 'd')
+      ON CONFLICT (id) DO UPDATE SET v = CONCAT(v, pg_upsert.v, EXCLUDED.V)
+    expect: {}
+
+  - name: "PostgreSQL conflict reads both existing values before replacing the row"
+    syntax: postgresql
+    sql: SELECT id, v FROM pg_upsert ORDER BY id
+    expect:
+      rows: 2
+      data:
+        - {id: 1, v: "bbc"}
+        - {id: 2, v: "d"}
+
+  - name: "PostgreSQL conflict resolves quoted incoming names"
+    syntax: postgresql
+    sql: |
+      INSERT INTO pg_upsert (id, v) VALUES (2, 'e')
+      ON CONFLICT (id) DO UPDATE SET v = "excluded"."v"
+    expect: {}
+
+  - name: "PostgreSQL conflict rejects an undeclared incoming column"
+    syntax: postgresql
+    sql: |
+      INSERT INTO pg_upsert (id, v) VALUES (1, 'bad')
+      ON CONFLICT (id) DO UPDATE SET v = excluded.missing
+    expect: {error: true}
+
+  - name: "PostgreSQL conflict preserves case for quoted incoming aliases"
+    syntax: postgresql
+    sql: |
+      INSERT INTO pg_upsert (id, v) VALUES (1, 'bad')
+      ON CONFLICT (id) DO UPDATE SET v = "EXCLUDED".v
+    expect: {error: true}
+
+  - name: "PostgreSQL rejects incoming names outside the conflict assignment"
+    syntax: postgresql
+    sql: SELECT excluded.v FROM pg_upsert
+    expect: {error: true}
+
+  - name: "PostgreSQL conflict failures preserve both complete rows"
+    syntax: postgresql
+    sql: SELECT id, v FROM pg_upsert ORDER BY id
+    expect:
+      rows: 2
+      data:
+        - {id: 1, v: "bbc"}
+        - {id: 2, v: "e"}
+
   - name: "PostgreSQL drop pg_upsert"
     syntax: postgresql
     sql: |

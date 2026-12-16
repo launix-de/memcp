@@ -1792,7 +1792,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(set updaterows2 (if (nil? updaterows) nil
 				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_duplicate_update_value (coalesce schema2 schema) tbl value tx planning_session)))))
+					(sql_duplicate_update_value (coalesce schema2 schema) tbl value (list "VALUES") tx planning_session)))))
 			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 true))
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
 			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
@@ -1863,7 +1863,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(set updaterows2 (if (nil? updaterows) nil
 				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_duplicate_update_value (coalesce schema2 schema) tbl value tx planning_session)))))
+					(sql_duplicate_update_value (coalesce schema2 schema) tbl value (list "VALUES") tx planning_session)))))
 			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 true))
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
 			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
@@ -1900,7 +1900,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(set updaterows2 (if (nil? updaterows) nil
 				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_duplicate_update_value (coalesce schema2 schema) tbl value tx planning_session)))))
+					(sql_duplicate_update_value (coalesce schema2 schema) tbl value (list "VALUES") tx planning_session)))))
 			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 true))
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
 			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))

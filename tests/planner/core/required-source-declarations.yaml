@@ -139,7 +139,7 @@ test_cases:
               (list "v" (list 'get_column alias false "value" false))
               true (list) nil (list) 1 nil (list) (list) (list)))
             (define bound (cadr (sql_duplicate_update_value
-              "memcp-tests" name (list 'inner_select query) tx nil)))
+              "memcp-tests" name (list 'inner_select query) (list "VALUES") tx nil)))
             (define inner (source_alias (car (qb_sources bound))))
             (define ref (cadr (qb_fields bound)))
             (list (not (equal? inner alias)) (equal? (nth ref 1) inner) (nth ref 3)))))
