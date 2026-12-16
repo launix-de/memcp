@@ -558,9 +558,9 @@ SQL value type or captured request object enters the resulting plan. */
 				(list (quote compile_ns) (- (nanotime) compile_started))
 				(list (quote execution_cost) (planning_session "__memcp_queryplan_candidate_cost"))
 				(list (quote work_profile) (planning_session "__memcp_queryplan_parameter_work"))
-				(list (quote parameters) (merge_unique (list
+				(list (quote parameters) (distinct_binding_expressions (merge (list
 					(query_expr_session_reads raw_plan)
-					(query_expr_session_reads guard)))))
+					(query_expr_session_reads guard))))))
 			guard_formula))))
 
 (define sql_queryplan_preparation_expr (lambda (preparation)

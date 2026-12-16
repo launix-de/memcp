@@ -267,21 +267,43 @@ an override intended for a sibling edge. */
 		(list "execution_ns" (qassoc_get cost (quote execution_ns) 0))
 		(list "total_ns" (qassoc_get cost (quote total_ns) 0)))))
 
+/* Domain keys are expressions. Truth coercion would conflate a boolean
+	key with an unrelated nonempty name. Keep the first occurrence in
+	operator/argument order, indexing only the completed dependency list. */
+(define distinct_binding_expressions (lambda (items)
+	(if (< (count items) 2) items (begin
+		(define seen (make_structural_catalog 'ast))
+		(filter items (lambda (item)
+			(if (seen item) false (begin (seen item true) true))))))))
+
+(define group_key_expr_index (lambda (keys expr)
+	(find (produceN (count keys)) (lambda (i) (expression_equal? expr (nth keys i))) nil)))
+
+/* Preserve explicit GROUP BY positions, including repeated expressions. */
+(define group_keys_with_session_bindings (lambda (explicit_keys session_keys)
+	(merge (list explicit_keys (filter session_keys (lambda (expr)
+		(nil? (group_key_expr_index explicit_keys expr))))))))
+
+/* Guard formulas do not execute quoted values. Logical declarations may
+	contain quoted dependencies. Only unary applications can be reads. */
+(define collect_session_reads (lambda (expr executable)
+	(match expr
+		(cons head tail) (begin
+			(define unary (equal? (count tail) 1))
+			(if (and executable unary (expression_equal? head 'quote)) '() (begin
+				(define read (if unary (query_session_read_expr expr) nil))
+				(if (nil? read)
+					(merge (cons (collect_session_reads head executable)
+						(map tail (lambda (child) (collect_session_reads child executable)))))
+					(list read)))))
+		_ '())))
+
+(define planner_guard_runtime_session_reads (lambda (expr)
+	(distinct_binding_expressions (collect_session_reads expr true))))
+
 /* Runtime statistic expressions recur throughout dynamic-programming costs.
 Bind each unique expression once in the final guard instead of rereading the
 catalog for every comparison. The binding catalog is compile-local as well. */
-(define planner_guard_runtime_session_reads (lambda (expr)
-	(match expr
-		((symbol quote) _value) '()
-		_ (begin
-			(define read (query_session_read_expr expr))
-			(if (not (nil? read)) (list read)
-				(match expr
-					(cons head tail) (merge_unique (cons
-						(planner_guard_runtime_session_reads head)
-						(map tail planner_guard_runtime_session_reads)))
-					_ '())))))))
-
 (define planner_guard_runtime_binding (lambda (expr planning_session dependencies)
 	(begin
 		(define planning_session (planner_effective_session planning_session))
@@ -299,8 +321,8 @@ catalog for every comparison. The binding catalog is compile-local as well. */
 							expr
 							/* Opaque metadata consumers declare their interpreted inputs;
 							ordinary quoted data must not count as a runtime session read. */
-							(merge_unique (list (planner_guard_runtime_session_reads expr)
-								(coalesceNil dependencies '())))))
+							(distinct_binding_expressions (merge (list (planner_guard_runtime_session_reads expr)
+								(coalesceNil dependencies '()))))))
 						(if (nil? binding_catalog)
 							(bindings key binding)
 							(begin
@@ -1899,15 +1921,7 @@ expression: ordinary unary calls are not session reads. */
 		_ nil)))
 
 (define query_expr_session_reads (lambda (expr)
-	(begin
-		(define read_expr (query_session_read_expr expr))
-		(if (not (nil? read_expr))
-			(list read_expr)
-			(match expr
-				(cons head tail) (merge_unique (cons
-					(query_expr_session_reads head)
-					(map tail query_expr_session_reads)))
-				_ '())))))
+	(distinct_binding_expressions (collect_session_reads expr false))))
 
 (define query_session_read? (lambda (expr)
 	(not (nil? (query_session_read_expr expr)))))
@@ -2160,13 +2174,6 @@ drivers use the same cache through the row-local preparation fallback. */
 							(equal? to_kind (range_bound_cut_kind bound))))))
 			_ false))) false)))
 
-(define unique_correlation_pairs (lambda (pairs)
-	(reduce (coalesceNil pairs '()) (lambda (acc pair)
-		(if (contains? acc pair)
-			acc
-			(merge acc (list pair))))
-		'())))
-
 (define correlation_pair_domain_key (lambda (pair)
 	(nth pair 1)))
 
@@ -2182,7 +2189,7 @@ drivers use the same cache through the row-local preparation fallback. */
 			(begin
 				(define replaced (nth acc 0))
 				(define rewritten (nth acc 1))
-				(if (equal? (correlation_pair_domain_key current) domain_key)
+				(if (expression_equal? (correlation_pair_domain_key current) domain_key)
 					(list true (merge rewritten (list
 						(if (correlation_pair_preferred? current pair) pair current))))
 					(list replaced (merge rewritten (list current))))))
@@ -2192,7 +2199,7 @@ drivers use the same cache through the row-local preparation fallback. */
 			(merge (nth result 1) (list pair))))))
 
 (define domain_correlation_pairs (lambda (pairs)
-	(reduce (unique_correlation_pairs pairs) upsert_domain_correlation_pair '())))
+	(reduce (distinct_binding_expressions (coalesceNil pairs '())) upsert_domain_correlation_pair '())))
 
 (define correlation_inner_keys (lambda (inner_default pairs)
 	(map (coalesceNil pairs '()) (lambda (pair)
@@ -2232,7 +2239,7 @@ drivers use the same cache through the row-local preparation fallback. */
 	(map (coalesceNil pairs '()) (lambda (pair) (nth pair 1)))))
 
 (define correlation_domain (lambda (pairs)
-	(merge_unique (list (correlation_lookup_keys pairs)))))
+	(distinct_binding_expressions (correlation_lookup_keys pairs))))
 
 /* Equality decorrelation makes each outer lookup expression equivalent to its
 inner key. Rewrite later scalar expressions to that local representative before
@@ -2291,7 +2298,7 @@ then matched without repeated deep comparisons. */
 		(if (and (empty_list? corr_keys) (empty_list? explicit_group_keys))
 			'(1)
 			(reduce explicit_group_keys (lambda (acc key)
-				(if (contains? acc key)
+				(if (not (nil? (group_key_expr_index acc key)))
 					acc
 					(merge acc (list key))))
 				corr_keys)))))
@@ -2441,9 +2448,9 @@ drifting on source-join pairs or residual outer references. */
 			(not (contains? (source_aliases (if (query_block? block) (qb_sources block) (quote ()))) alias)))))
 		(define accessing (btw2025_query_block_accessing_aliases block outer_sources))
 		(define accessing_after_simple (btw2025_accessing_after_simple block outer_sources))
-		(define domain (merge_unique (list
-			(correlation_domain lookup_pairs)
-			residual_outer_refs)))
+		(define domain (distinct_binding_expressions (merge (list
+			(correlation_lookup_keys lookup_pairs)
+			residual_outer_refs))))
 		(define key_accessing_after_simple (merge_unique (map (correlation_inner_keys inner_default lookup_pairs) (lambda (key)
 			(btw2025_expr_accessing_aliases key outer_aliases)))))
 		(define residual_accessing_after_simple (merge_unique (list accessing_after_simple key_accessing_after_simple)))
@@ -3281,8 +3288,7 @@ general recursive boolean proof above. */
 		(define session_keys (query_expr_session_reads inner))
 		(define explicit_keys (map (coalesceNil (qb_group inner) '()) (lambda (expr)
 			(canonical_column_expr_for_alias inner_default expr))))
-		(define keys (merge (list explicit_keys (filter session_keys (lambda (expr)
-			(not (contains? explicit_keys expr)))))))
+		(define keys (group_keys_with_session_bindings explicit_keys session_keys))
 		(define stage_id (concat "scalar-group-top:" (stable_structural_hash (list subquery keys ags (qb_order inner)) true)))
 		(define stage (make_group_stage
 			stage_id

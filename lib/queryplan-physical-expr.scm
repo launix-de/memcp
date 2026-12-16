@@ -7155,9 +7155,6 @@ cost. Building additional state (snapshot contributions) waits for a later call.
 (define group_stage_session_domain_keys (lambda (stage)
 	(query_expr_session_reads (gs_domain stage))))
 
-(define group_key_expr_index (lambda (keys expr)
-	((make_structural_index keys (list expr)) expr)))
-
 (define group_stage_session_key_pairs (lambda (stage keys key_names)
 	(map (group_stage_session_domain_keys stage) (lambda (expr)
 		(begin
@@ -7239,8 +7236,7 @@ NULL is UNKNOWN. Keep SQL collation for non-NULL values. */
 		(define session_keys (query_expr_session_reads block))
 		(define explicit_keys (map (coalesceNil (qb_group block) '()) (lambda (expr)
 			(canonical_column_expr_for_alias alias expr))))
-		(define keys (merge (list explicit_keys (filter session_keys (lambda (expr)
-			(not (contains? explicit_keys expr)))))))
+		(define keys (group_keys_with_session_bindings explicit_keys session_keys))
 		(define group_order (group_order_items_for_alias alias keys (qb_order block)))
 		(define visible_ags (stage_aggregates_for_fields (qb_fields block)))
 		(define having_ags (extract_aggregates (coalesceNil (qb_having block) true)))
@@ -7321,7 +7317,8 @@ invocation result is still constant here; cache reuse is a separate property. */
 		(define field_passthrough_keys (field_passthrough_keys_for_alias alias (qb_fields block)))
 		(define passthrough_keys (external_column_refs_for_alias alias (coalesceNil (qb_having block) true)))
 		(define session_keys (query_expr_session_reads block))
-		(define keys (merge_unique (list group_keys field_passthrough_keys passthrough_keys session_keys)))
+		(define keys (distinct_binding_expressions
+			(merge (list group_keys field_passthrough_keys passthrough_keys session_keys))))
 		(define group_order (group_order_items_for_alias alias keys (qb_order block)))
 		(define visible_ags (stage_aggregates_for_fields (qb_fields block)))
 		(define having_ags (extract_aggregates (coalesceNil (qb_having block) true)))

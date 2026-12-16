@@ -237,6 +237,43 @@ test_cases:
       (lambda (read) (if (nil? read) nil (list (string (car read)) (cadr read)))))
   expect:
     result: [null, null, null, [session, visible], [session, true], [session_globalvar, visible], [session_globalvar, true]]
+- name: Session dependencies span operators and arguments without counting setters or transaction handles
+  scm: |
+    (begin
+      (define key (list (quote session) "owner"))
+      (define expr (list key 11
+        (list (quote session) "write" (list session_globalvar "binding"))
+        (list (quote session) "__memcp_tx")
+        (list (quote session_globalvar) "binding")
+        (list (quote session) true)
+        key))
+      (map (query_expr_session_reads expr)
+        (lambda (read) (list (string (car read)) (cadr read)))))
+  expect:
+    result: [[session, owner], [session_globalvar, binding], [session, true]]
+- name: Guard dependencies exclude quoted data while declaration domains retain their inputs
+  scm: |
+    (begin
+      (define key (list (quote session) "owner"))
+      (define expr (list (quote list) (list (quote quote) key)
+        (list (quote session) true) (list (quote session) "another")))
+      (list (map (query_expr_session_reads expr) cadr)
+        (map (planner_guard_runtime_session_reads expr) cadr)))
+  expect:
+    result: [[owner, true, another], [true, another]]
+- name: Session keys retain their distinct coordinates through correlation and group lookup
+  scm: |
+    (begin
+      (define keys (list (list (quote session) true) (list (quote session) "1")
+        (list (quote session) "owner")))
+      (define pairs (session_domain_pairs (cons (quote list) keys)))
+      (define lookup (make_group_key_index keys keys))
+      (define domain (correlation_domain (domain_correlation_pairs pairs)))
+      (list (map domain cadr) (map keys lookup)
+        (map (group_keys_with_session_bindings (list (car keys) (car keys)) keys) cadr)
+        (map keys (lambda (expr) (group_key_expr_index keys expr)))))
+  expect:
+    result: [[true, "1", owner], [0, 1, 2], [true, true, "1", owner], [0, 1, 2]]
 cleanup:
 - sql: DROP TABLE IF EXISTS parameter_values_initialized
 - sql: DROP TABLE IF EXISTS parameter_values_child

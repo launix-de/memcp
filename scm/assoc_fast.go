@@ -607,7 +607,8 @@ type structuralIndexEntry struct {
 	value Scmer
 }
 
-// NewStructuralIndex eagerly indexes keys and every node below roots. The
+// NewStructuralIndex indexes compiler expressions with the same type-stable
+// identity as expression_equal?. It eagerly hashes descendants of roots. The
 // returned lookup closure performs read-only map access and is therefore safe
 // for parallel planner walkers without a mutex.
 func NewStructuralIndex(a ...Scmer) Scmer {
@@ -619,11 +620,11 @@ func NewStructuralIndex(a ...Scmer) Scmer {
 	memo := make(map[Scmer]uint64)
 	entries := make(map[uint64][]structuralIndexEntry, len(keys))
 	for i, key := range keys {
-		hash := hashStructuralKey(key, memo)
+		hash := hashASTKey(key, memo)
 		entries[hash] = append(entries[hash], structuralIndexEntry{key: key, value: NewInt(int64(i))})
 	}
 	for _, root := range roots {
-		hashStructuralKey(root, memo)
+		hashASTKey(root, memo)
 	}
 	return NewFunc(func(args ...Scmer) Scmer {
 		if len(args) != 1 {
@@ -642,10 +643,10 @@ func NewStructuralIndex(a ...Scmer) Scmer {
 			if expr.GetTag() == tagSlice || expr.GetTag() == tagFastDict {
 				panic("structural index lookup received an expression outside its roots")
 			}
-			hash = hashStructuralKey(expr, memo)
+			hash = hashASTKey(expr, memo)
 		}
 		for _, entry := range entries[hash] {
-			if structuralEqual(entry.key, expr) {
+			if astStructuralEqual(entry.key, expr) {
 				return entry.value
 			}
 		}

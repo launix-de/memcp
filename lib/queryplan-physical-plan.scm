@@ -2952,18 +2952,17 @@ kinds inherit the global aggregate consumer without expression-specific code. */
 				(define direct_prepared (if (global_membership_row_count_block? probe_rewritten)
 					(prepare_simple_query_block_physical_core probe_rewritten) nil))
 				(define direct_core (if (nil? direct_prepared) nil (nth direct_prepared 1)))
-				(define direct_stage (if (nil? direct_core) nil
-					(make_group_stage_for_query_block direct_core)))
 				/* Physical membership preparation is shared with ordinary SELECT
 				lowering. Once it exposes an exact driver carrier, a global row count
 				has no reusable grouping dimension: the fused join reducer dominates a
 				predicate-specific one-row group table. Selectivity-dependent choices
 				remain inside the ordinary membership and join cost models. */
-				(define direct_row_count (and (not (nil? direct_stage))
+				(define direct_row_count (and (not (nil? direct_core))
 					(or (expr_contains_driver_membership? (qb_where direct_core))
 						(global_row_count_access_path_selected? direct_core))))
 				(if direct_row_count
 					(begin
+						(define direct_stage (make_group_stage_for_query_block direct_core))
 						(define direct_prelude (nth direct_prepared 0))
 						(define direct_postlude (nth direct_prepared 2))
 						(planner_record_physical_decision
