@@ -541,9 +541,18 @@ func compileComputedScanIndex(mapper scm.Scmer, mapCols []string) scm.Scmer {
 	if !isRawDataset(ctx.params, expr) {
 		panic("compiled scan index mapper contains a runtime-dependent formula")
 	}
-	cols, fn := buildComputedFn(expr, ctx.proc.Params, ctx.proc.En, mapCols)
-	if fn.IsNil() || len(cols) != len(mapCols) {
-		panic("compiled scan index mapper could not be materialized")
+	// Materialization preserves the body identity only when it replaces no
+	// captures. An already numbered mapper with the exact physical input
+	// layout can then be used directly, even on repeated inner index probes.
+	fn := mapper
+	if !mapper.IsProc() || expr != ctx.proc.Body || !ctx.proc.NumberedOnly ||
+		ctx.proc.NumVars != len(mapCols) || len(ctx.params) != len(mapCols) ||
+		slices.ContainsFunc(mapCols, isScanPseudoColName) {
+		var cols []string
+		cols, fn = buildComputedFn(expr, ctx.proc.Params, ctx.proc.En, mapCols)
+		if fn.IsNil() || len(cols) != len(mapCols) {
+			panic("compiled scan index mapper could not be materialized")
+		}
 	}
 	return scm.NewSlice([]scm.Scmer{
 		scm.NewString(canonicalColName(expr, ctx.params, mapCols)),
