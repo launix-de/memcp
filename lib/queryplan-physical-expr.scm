@@ -6366,7 +6366,12 @@ mapping uses the native unary callback selected here. */
 
 (define aggregate_map_value_expr (lambda (ag expr)
 	(if (count_distinct_descriptor? ag)
-		(list (quote cons) expr (list (quote list)))
+		/* A one-row group can publish its first mapped value without
+		calling the reducer. Seed NULL with the empty set and evaluate
+		the operand only once. */
+		(list (list (quote lambda) (list (quote value))
+			(list (quote if) (list (quote nil?) (quote value))
+				(list (quote list)) (list (quote list) (quote value)))) expr)
 		expr)))
 
 (define extract_aggregates (lambda (expr)

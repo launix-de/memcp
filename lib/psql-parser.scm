@@ -330,7 +330,6 @@ arithmetic; leave expressions containing columns or functions untouched. */
 
 		/* Recognize the quantifier before a speculative COUNT argument
 		can interpret DISTINCT (expr) as a function call. */
-		/* COUNT(DISTINCT expr): unique counting */
 		(parser '((atom "COUNT" true) "(" (atom "DISTINCT" true) (define e psql_expression) ")") '('count_distinct e))
 
 		/* aggregate-as-window: KEYWORD(expr) OVER (...) → window_func node (must precede plain aggregate rules) */
