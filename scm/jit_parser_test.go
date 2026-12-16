@@ -390,6 +390,25 @@ func TestJITParserTemplatesFuseNamedCaptures(t *testing.T) {
 	}
 }
 
+func TestJITParserRuleActionKeepsCursorForTrailingComments(t *testing.T) {
+	compiled := compileJITExpressionTestProc(t, `(lambda (scope input) (begin
+		(define word (parser (regex "[a-z]+" false true)))
+		((parser '((? (define qualifier word) ".") (define name word))
+			(list (if (or (nil? qualifier) (equal?? qualifier "local")) scope qualifier) name)) input)))`)
+	for _, tc := range []struct{ scope, input, owner, name string }{
+		{"west", "local.alpha", "west", "alpha"},
+		{"east", "beta /* end */", "east", "beta"},
+		{"north", "other.gamma/* end */ ", "other", "gamma"},
+		{"south", "local /* gap */ . delta /* tail */", "south", "delta"},
+	} {
+		got := Apply(compiled, NewString(tc.scope), NewString(tc.input))
+		want := NewSlice([]Scmer{NewString(tc.owner), NewString(tc.name)})
+		if !Equal(got, want) {
+			t.Fatalf("parse %q: got %s, want %s", tc.input, String(got), String(want))
+		}
+	}
+}
+
 func TestJITParserGeneratorKeepsNestedCaptureListsDistinct(t *testing.T) {
 	compiled := compileJITExpressionTestProc(t, `(lambda (input) (begin
 		(define word (parser (regex "[a-z]+" false false)))

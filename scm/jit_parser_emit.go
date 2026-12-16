@@ -1792,7 +1792,11 @@ func jitEmitParserProgramCore(ctx *JITContext, program *jitParserProgram, input,
 }
 
 func (emitter *jitParserEmitter) emitRuleReturn(ruleID int, success bool) {
-	position := emitter.loadPosition()
+	// A rule action may itself compile a nested expression and restore its
+	// allocator snapshot. The cursor already has a stable parser-frame home.
+	// Pass that slot to the return helper instead of keeping a register live
+	// across binding lookups, action calls and the allocator restore.
+	position := JITValueDesc{Loc: LocStack, Type: tagInt, StackOff: emitter.positionOff, NoHeapPointer: true}
 	if success && emitter.inlineActions {
 		// Grammar branches leave only descriptor-owned values live. Generator
 		// lowering starts a new expression region and may immediately reserve a
@@ -1895,7 +1899,6 @@ func (emitter *jitParserEmitter) emitRuleReturn(ruleID int, success bool) {
 		results := emitter.ctx.EmitGoCall(GoFuncAddr(jitParserReturnRuleValueNative), args, 3, &resultsBuf, nil)
 		emitter.ctx.FreeDesc(&sp)
 		emitter.ctx.FreeDesc(&value)
-		emitter.ctx.FreeDesc(&position)
 		emitter.ctx.EmitStoreRegMem(results[0], emitter.ctx.StackReg, emitter.continuationOff)
 		emitter.ctx.EmitStoreRegMem(results[1], emitter.ctx.StackReg, emitter.positionOff)
 		emitter.ctx.EmitCmpRegImm32(results[2], 0)
@@ -1912,7 +1915,6 @@ func (emitter *jitParserEmitter) emitRuleReturn(ruleID int, success bool) {
 	var resultsBuf [16]Reg
 	results := emitter.ctx.EmitGoCall(GoFuncAddr(jitParserReturnRuleNative), args, 3, &resultsBuf, nil)
 	emitter.ctx.FreeDesc(&sp)
-	emitter.ctx.FreeDesc(&position)
 	emitter.ctx.EmitStoreRegMem(results[0], emitter.ctx.StackReg, emitter.continuationOff)
 	emitter.ctx.EmitStoreRegMem(results[1], emitter.ctx.StackReg, emitter.positionOff)
 	emitter.ctx.EmitCmpRegImm32(results[2], 0)
