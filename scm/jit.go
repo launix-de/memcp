@@ -2759,16 +2759,6 @@ func jitCollectLambdaFreeSymbols(expr Scmer, scope *jitCaptureScope[struct{}], s
 					}
 				}
 			}
-		case SyntaxBegin, SyntaxBeginMut:
-			start := 1
-			if jitSyntaxKind(list[0]) == SyntaxBeginMut && len(list) > 1 {
-				jitCollectLambdaFreeSymbols(list[1], scope, seen, out)
-				start++
-			}
-			for _, item := range list[start:] {
-				jitCollectLambdaFreeSymbols(item, scope.child(bound), seen, out)
-			}
-			return
 		case SyntaxLambda:
 			if len(list) < 3 {
 				return
@@ -3170,20 +3160,17 @@ func jitBindLambdaCapturesAtDepth(expr Scmer, scope *jitCaptureScope[NthLocalVar
 			bound[2] = jitBindLambdaCapturesAtDepth(items[2], scope.child(innerSymbols), outerVars, namedOuterVars, depth+1)
 			return NewSlice(bound)
 		}
-		if string(head) == "begin" {
+		if start, scoped := jitLexicalSequence(items[0]); start != 0 {
 			bound := append([]Scmer(nil), items...)
-			for index := 1; index < len(items); index++ {
-				bound[index] = jitBindLambdaCapturesAtDepth(items[index], scope.child(symbols), outerVars, namedOuterVars, depth+1)
-			}
-			return NewSlice(bound)
-		}
-		if string(head) == "begin_mut" {
-			bound := append([]Scmer(nil), items...)
-			if len(items) > 1 {
+			if start == 2 && len(items) > 1 {
 				bound[1] = jitBindLambdaCapturesAtDepth(items[1], scope, outerVars, namedOuterVars, depth)
 			}
-			for index := 2; index < len(items); index++ {
-				bound[index] = jitBindLambdaCapturesAtDepth(items[index], scope.child(symbols), outerVars, namedOuterVars, depth+1)
+			if scoped {
+				scope = scope.child(scope.names)
+				depth++
+			}
+			for index := start; index < len(items); index++ {
+				bound[index] = jitBindLambdaCapturesAtDepth(items[index], scope, outerVars, namedOuterVars, depth)
 			}
 			return NewSlice(bound)
 		}
@@ -3211,7 +3198,21 @@ func jitBindLambdaCapturesAtDepth(expr Scmer, scope *jitCaptureScope[NthLocalVar
 		}
 		if (string(head) == "define" || string(head) == "set" || string(head) == "setN") && len(items) == 3 {
 			bound := append([]Scmer(nil), items...)
+			// Share the capture map until the first shadow. A normal RHS
+			// reads the previous binding, a recursive lambda sees itself.
+			name, named := jitNamedDefinition(items)
+			_, captured := scope.names[name]
+			shadow := named && captured
+			recursive := shadow && jitIsLambdaForm(items[2])
+			if recursive {
+				scope.names = maps.Clone(scope.names)
+				delete(scope.names, name)
+			}
 			bound[2] = jitBindLambdaCapturesAtDepth(items[2], scope, outerVars, namedOuterVars, depth)
+			if shadow && !recursive {
+				scope.names = maps.Clone(scope.names)
+				delete(scope.names, name)
+			}
 			return NewSlice(bound)
 		}
 	}

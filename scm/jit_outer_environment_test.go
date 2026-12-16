@@ -1072,3 +1072,44 @@ func TestNamedOuterAcrossDeclarationScopes(t *testing.T) {
 		})
 	}
 }
+
+func TestSequenceCapturesRespectDeclarationOrder(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		free bool
+		want int64
+	}{
+		{"(!begin (begin (define tx 12) tx) tx)", true, 67},
+		{"(!begin (begin_mut 1 (set tx 12) tx) tx)", true, 67},
+		{"(begin (define tx 12) (+ tx (outer 1 tx)))", true, 79},
+		{"(begin (define tx (+ tx 1)) tx)", true, 68},
+		{"(begin (set tx 12) tx)", false, 12},
+		{"(!begin (define tx 12) tx)", false, 12},
+		{"(begin (define tx 12) (begin (define tx 19) (outer 1 tx)))", false, 12},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			body := Read(t.Name(), tc.body, false)
+			free := false
+			for _, name := range jitLambdaFreeSymbols(NewSlice(nil), body) {
+				if name == "tx" {
+					free = true
+				}
+			}
+			if free != tc.free {
+				t.Fatalf("tx free = %v, want %v", free, tc.free)
+			}
+			// A second use can require the same outer capture even if this
+			// expression only contains reads of a shadowing declaration.
+			slots := map[Symbol]NthLocalVar{"tx": 0}
+			bound := jitBindLambdaCaptures(body, slots, nil, nil)
+			env := &Env{Vars: Vars{"tx": NewInt(-1)}, VarsNumbered: []Scmer{NewInt(67)}, Outer: &Globalenv}
+			got := Eval(bound, env)
+			if !got.IsInt() || got.Int() != tc.want {
+				t.Fatalf("bound sequence returned %v, want %d", got, tc.want)
+			}
+			if _, ok := slots["tx"]; !ok {
+				t.Fatal("local definition mutated caller's capture table")
+			}
+		})
+	}
+}
