@@ -515,14 +515,17 @@ domains (for example dashboard time windows). */
 					(or found (logical_expr_contains_null_literal? item))) false))
 			_ false))))
 
+(define fold_literal_is? (lambda (item value)
+	(if (and (list? item) (not (empty_list? item))) false (equal? item value))))
+
 (define fold_literal_and (lambda (items)
 	(match items
 		(cons item rest) (begin
 			(define folded_item (fold_single_literal_expr '() item))
 			(define folded_rest (fold_literal_and rest))
-			(if (or (equal? folded_item false) (equal? folded_rest false)) false
-				(if (equal? folded_item true) folded_rest
-					(if (equal? folded_rest true) folded_item
+			(if (or (fold_literal_is? folded_item false) (fold_literal_is? folded_rest false)) false
+				(if (fold_literal_is? folded_item true) folded_rest
+					(if (fold_literal_is? folded_rest true) folded_item
 						(list (quote and) folded_item folded_rest)))))
 		_ true)))
 
@@ -531,9 +534,9 @@ domains (for example dashboard time windows). */
 		(cons item rest) (begin
 			(define folded_item (fold_single_literal_expr '() item))
 			(define folded_rest (fold_literal_or rest))
-			(if (or (equal? folded_item true) (equal? folded_rest true)) true
-				(if (equal? folded_item false) folded_rest
-					(if (equal? folded_rest false) folded_item
+			(if (or (fold_literal_is? folded_item true) (fold_literal_is? folded_rest true)) true
+				(if (fold_literal_is? folded_item false) folded_rest
+					(if (fold_literal_is? folded_rest false) folded_item
 						(list (quote or) folded_item folded_rest)))))
 		_ false)))
 
@@ -1746,41 +1749,24 @@ silently stops seeing the join as a keyed lookup at all. */
 		duplicate_insensitive))))
 
 
-/* Walk an expression tree and collect every column name referenced from a
-specific derived-table alias. The result is a flat assoc-list col_name->true. */
-(define collect_alias_col_refs_deep (lambda (alias expr acc)
+/* One pass over this block's consumers, including ON terms. Keep the
+unqualified projection separate so * protects every source and t.* protects
+only t. The caller delays this walk until it sees a derived relation. */
+(define derived_columns_add (lambda (state alias column)
+	(if (nil? alias)
+		(list (set_assoc (car state) column true) (cadr state))
+		(begin
+			(define owners (cadr state))
+			(list (car state) (set_assoc owners alias
+				(set_assoc (get_assoc owners alias '()) column true)))))))
+
+(define collect_derived_columns (lambda (state expr)
 	(match expr
-		((symbol get_column) tblvar _ col _) (if (equal? tblvar alias)
-			(set_assoc acc col true)
-			acc)
-		((quote get_column) tblvar _ col _) (if (equal? tblvar alias)
-			(set_assoc acc col true)
-			acc)
-		(cons head tail) (reduce tail
-			(lambda (acc2 item) (collect_alias_col_refs_deep alias item acc2))
-			(collect_alias_col_refs_deep alias head acc))
-		_ acc)))
-
-(define collect_alias_col_refs_from_exprs (lambda (alias exprs)
-	(reduce (coalesceNil exprs '())
-		(lambda (acc expr) (collect_alias_col_refs_deep alias expr acc))
-		'())))
-
-/* True if expr is or contains t.* or * for the given alias. */
-(define expr_derived_star_ref (lambda (alias expr)
-	(match expr
-		((symbol get_column) tblvar _ "*" _) (or (nil? tblvar) (equal? tblvar alias))
-		((quote get_column) tblvar _ "*" _) (or (nil? tblvar) (equal? tblvar alias))
-		(cons head tail) (or (expr_derived_star_ref alias head)
-			(reduce tail
-				(lambda (found item) (or found (expr_derived_star_ref alias item)))
-				false))
-		_ false)))
-
-(define has_derived_star_ref (lambda (alias exprs)
-	(reduce (coalesceNil exprs '())
-		(lambda (found expr) (or found (expr_derived_star_ref alias expr)))
-		false)))
+		(list? items) (match items
+			((symbol get_column) alias _ col _) (derived_columns_add state alias col)
+			((quote get_column) alias _ col _) (derived_columns_add state alias col)
+			_ (reduce items collect_derived_columns state))
+		_ state)))
 
 /* Filter a stride-2 field list (title1 expr1 ...) to entries in needed. */
 (define filter_fields_by_needed (lambda (fields needed)
@@ -1819,28 +1805,20 @@ specific derived-table alias. The result is a flat assoc-list col_name->true. */
 				(source_outer? src)
 				(source_join_expr src) (source_declarations src))))))
 
-/* Pre-prune one derived-table source: drop inner fields not in needed.
-outer_direct_consumers already includes all outer ON conditions. */
-(define prune_derived_src (lambda (src outer_direct_consumers)
-	(begin
-		(define relation (normalize_query_ast (source_relation src)))
-		(if (not (query_block? relation))
-			src
-			(begin
-				(define alias (source_alias src))
-				(if (has_derived_star_ref alias outer_direct_consumers)
-					src
-					(begin
-						(define needed (collect_alias_col_refs_from_exprs alias outer_direct_consumers))
-						(if (empty_list? needed)
-							src
-							(prune_derived_src_apply src relation alias needed)))))))))
-
-/* For each derived-table source, drop inner projected columns not referenced
-by the outer block's direct consumers (fields/where/group/having/order/hidden). */
 (define prune_unreferenced_derived_fields (lambda (sources outer_direct_consumers)
-	(map (coalesceNil sources '())
-		(lambda (src) (prune_derived_src src outer_direct_consumers)))))
+	(begin
+		(define columns (once (lambda ()
+			(reduce (coalesceNil outer_direct_consumers '()) collect_derived_columns (list '() '())))))
+		(map (coalesceNil sources '()) (lambda (src)
+			(begin
+				(define relation (normalize_query_ast (source_relation src)))
+				(if (not (query_block? relation)) src
+					(begin
+						(define alias (source_alias src))
+						(define refs (columns))
+						(define needed (if (nil? alias) (car refs) (get_assoc (cadr refs) alias '())))
+						(if (or (empty_list? needed) (has_assoc? (car refs) "*") (has_assoc? needed "*"))
+							src (prune_derived_src_apply src relation alias needed))))))))))
 
 (define btw2025_expr_accessing_aliases (lambda (expr outer_aliases)
 	(merge_unique (map (coalesceNil outer_aliases '()) (lambda (alias)
@@ -6715,32 +6693,65 @@ Each flattenable region still owns its alias counts and root path. */
 		((quote get_column) tblvar _ "*" _) (or (nil? tblvar) (equal? tblvar alias))
 		_ false)))
 
-(define rewrite_derived_ref (lambda (alias projection expr)
-	/* Operator barriers keep their own binding namespace. A derived alias in
-	the enclosing block may have the same spelling as a stage's local input;
-	substituting there would turn base columns into that stage's own outputs. */
-	(if (match expr
-		(cons (symbol query-block) _parts)
-		(contains? (source_aliases (qb_sources expr)) alias)
-		(cons (symbol group-stage) _parts)
-		(contains? (source_aliases
-			(if (query_block? (gs_input expr)) (qb_sources (gs_input expr))
-				(match (gs_input expr)
-					'(_alias _schema _relation _outer _join _declarations) (list (gs_input expr))
-					_ '()))) alias)
-		_ false)
-		expr
+/* Apply ordered substitutions at references. Only rules later than the
+matching projection may rewrite its replacement. A nested producer masks
+its own aliases for every rule, including those applied to a replacement. */
+(define rewrite_derived_column (lambda (rewrites expr alias name ignorecase)
+	(match rewrites
+		(cons rule tail)
+		(match rule
+			'(owner projection)
+			(if (equal? owner alias)
+				(begin
+					(define value (field_expr_by_title projection name ignorecase))
+					(if (nil? value) (rewrite_derived_column tail expr alias name ignorecase)
+						(rewrite_derived_ref_chain tail value)))
+				(rewrite_derived_column tail expr alias name ignorecase))
+			_ (rewrite_derived_column tail expr alias name ignorecase))
+		_ expr)))
+
+(define derived_rules_in_scope (lambda (rules sources)
+	(begin
+		(define names (source_aliases sources))
+		(filter rules (lambda (rule) (not (contains? names (car rule))))))))
+
+/* Column declarations describe the source. Only relation and ON contain
+expressions that can reference an eliminated projection. */
+(define rewrite_derived_source (lambda (rules src)
+	(source_with_relation
+		(source_with_join_expr src (rewrite_derived_ref_chain rules (source_join_expr src)))
+		(rewrite_derived_ref_chain rules (source_relation src)))))
+
+(define rewrite_derived_ref_chain (lambda (rules expr)
+	(if (empty_list? rules) expr
 		(match expr
-			((symbol get_column) tblvar _tbl_ignorecase col col_ignorecase) (if (equal? tblvar alias)
-				(coalesceNil (field_expr_by_title projection col col_ignorecase) expr)
-				expr)
-			((quote get_column) tblvar _tbl_ignorecase col col_ignorecase) (if (equal? tblvar alias)
-				(coalesceNil (field_expr_by_title projection col col_ignorecase) expr)
-				expr)
-			(cons head tail) (cons
-				(rewrite_derived_ref alias projection head)
-				(map tail (lambda (item) (rewrite_derived_ref alias projection item))))
+			((symbol get_column) alias _tbl_ignorecase col col_ignorecase)
+			(rewrite_derived_column rules expr alias col col_ignorecase)
+			((quote get_column) alias _tbl_ignorecase col col_ignorecase)
+			(rewrite_derived_column rules expr alias col col_ignorecase)
+			(cons (symbol query-block) (cons schema (cons sources operands)))
+			(begin
+				(define local (derived_rules_in_scope rules sources))
+				(if (empty_list? local) expr
+					(cons 'query-block (cons schema (cons
+						(map sources (lambda (src) (rewrite_derived_source local src)))
+						(map operands (lambda (item) (rewrite_derived_ref_chain local item))))))))
+			(cons (symbol group-stage) (cons id (cons input operands)))
+			(begin
+				(define sources (if (query_block? input) (qb_sources input)
+					(match input '(_alias _schema _relation _outer _join _declarations) (list input) _ '())))
+				(define local (derived_rules_in_scope rules sources))
+				(if (empty_list? local) expr
+					(cons 'group-stage (cons id (cons
+						(if (and (not (query_block? input)) (not (empty_list? sources)))
+							(rewrite_derived_source local input)
+							(rewrite_derived_ref_chain local input))
+						(map operands (lambda (item) (rewrite_derived_ref_chain local item))))))))
+			(list? items) (map items (lambda (item) (rewrite_derived_ref_chain rules item)))
 			_ expr))))
+
+(define rewrite_derived_ref (lambda (alias projection expr)
+	(rewrite_derived_ref_chain (list (list alias projection)) expr)))
 
 (define rewrite_derived_fields (lambda (alias projection fields)
 	(match (coalesceNil fields '())
@@ -6774,13 +6785,6 @@ Each flattenable region still owns its alias counts and root path. */
 (define requalify_source_join_exprs (lambda (old_alias new_alias sources)
 	(map (coalesceNil sources '()) (lambda (src)
 		(requalify_source_join_expr old_alias new_alias src)))))
-
-(define rewrite_derived_ref_chain (lambda (rewrites expr)
-	(reduce (coalesceNil rewrites '()) (lambda (acc rewrite)
-		(match rewrite
-			'(alias projection) (rewrite_derived_ref alias projection acc)
-			_ acc))
-		expr)))
 
 /* Flattening visits the right suffix first, but consumers apply its rewrites
 left to right. Close every later projection over an eliminated alias now:

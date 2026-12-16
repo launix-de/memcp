@@ -1120,13 +1120,13 @@ parameters, or session values is invariant for one query execution. It may be
 bound once outside row callbacks; a column reference would make that unsafe. */
 (define query_invariant_presence_stage? (lambda (stage)
 	(and (presence_probe_stage? stage)
-		(and (stage_result_reusable? stage)
-			(and (source_is_base_table? (gs_input stage))
-				(and (not (stage_has_residual_outer_refs? stage))
-					(reduce (qassoc_get (gs_facts stage) (quote lookup-keys) '())
-						(lambda (invariant key)
-							(and invariant (not (expr_contains_column_ref? key))))
-						true)))))))
+		(source_is_base_table? (gs_input stage))
+		(reduce (qassoc_get (gs_facts stage) (quote lookup-keys) '())
+			(lambda (invariant key)
+				(and invariant (not (expr_contains_column_ref? key))))
+			true)
+		(not (stage_has_residual_outer_refs? stage))
+		(stage_result_reusable? stage))))
 
 (define query_invariant_probe_requested_col (lambda (_stage)
 	(aggregate_col_name aggregate_count_descriptor)))
@@ -1143,55 +1143,34 @@ bound once outside row callbacks; a column reference would make that unsafe. */
 		(qassoc_get (gs_facts stage) (quote query_invariant_probe_bindings) '())
 		requested_col)))
 
-(define group_stage_with_query_invariant_probe_binding (lambda (stage requested_col)
-	(group_stage_with_facts stage
-		(qassoc_set (gs_facts stage) (quote query_invariant_probe_bindings)
-			(set_assoc
-				(qassoc_get (gs_facts stage) (quote query_invariant_probe_bindings) '())
-				requested_col
-				(symbol (query_invariant_probe_binding_key stage requested_col)))))))
-
+/* Decide eligibility and compute the binding once per actual declaration.
+Positions belong to this immutable stage list only. Two stage IDs can share
+one binding, and two occurrences of the same ID can have different inputs.
+Keep all eligible occurrences until the actual DEFINE emission below. */
 (define query_invariant_probe_entries_for_stages (lambda (stages)
-	(nth (reduce (filter (lowering_catalog_stages stages) query_invariant_presence_stage?)
-		(lambda (state stage)
+	(filter (mapIndex (lowering_catalog_stages stages) (lambda (position stage)
+		(if (query_invariant_presence_stage? stage)
 			(begin
 				(define requested_col (query_invariant_probe_requested_col stage))
 				(define key (query_invariant_probe_binding_key stage requested_col))
-				(if (has_assoc? (nth state 1) key)
-					state
-					(list
-						(cons (list stage requested_col) (nth state 0))
-						(set_assoc (nth state 1) key true)))))
-		(list '() '())) 0)))
-
-(define query_invariant_probe_key_set (lambda (entries)
-	(reduce entries (lambda (keys entry)
-		(match entry
-			'(stage requested_col)
-			(set_assoc keys (query_invariant_probe_binding_key stage requested_col) true)
-			_ keys)) '())))
-
-(define stage_with_query_invariant_probe_binding_using (lambda (binding_keys stage)
-	(if (not (query_invariant_presence_stage? stage))
-		stage
-		(begin
-			(define requested_col (query_invariant_probe_requested_col stage))
-			(if (has_assoc? binding_keys (query_invariant_probe_binding_key stage requested_col))
-				(group_stage_with_query_invariant_probe_binding stage requested_col)
-				stage)))))
+				(define annotated (group_stage_with_facts stage
+					(qassoc_set (gs_facts stage) (quote query_invariant_probe_bindings)
+						(set_assoc (qassoc_get (gs_facts stage) (quote query_invariant_probe_bindings) '())
+							requested_col (symbol key)))))
+				(list position annotated requested_col key))
+			nil)))
+		(lambda (entry) (not (nil? entry))))))
 
 (define stage_lookup_with_query_invariant_probe_bindings (lambda (stages entries)
 	(begin
-		(define binding_keys (query_invariant_probe_key_set entries))
+		(define by_position (reduce entries (lambda (index entry)
+			(set_assoc index (string (car entry)) (cadr entry))) '()))
 		(lowering_catalog_with_planning_session
 			(lowering_catalog_rebind stages
-				(map (lowering_catalog_stages stages) (lambda (stage)
-					(stage_with_query_invariant_probe_binding_using binding_keys stage))))
+				(mapIndex (lowering_catalog_stages stages) (lambda (position stage)
+					(get_assoc by_position (string position) stage))))
 			(lowering_catalog_planning_session stages)))))
 
-/* A closed physical producer cannot capture the main plan's lexical invariant
-binding. Mark only its invariant stages for an inline query-scoped probe; the
-ordinary scalar lowerer keeps its established outer-binding behavior. */
 (define stage_lookup_with_inline_query_invariant_probes (lambda (stages)
 	(lowering_catalog_with_planning_session
 		(lowering_catalog_rebind stages
@@ -1213,18 +1192,20 @@ ordinary scalar lowerer keeps its established outer-binding behavior. */
 
 (define query_invariant_probe_binding (lambda (entry)
 	(match entry
-		'(stage requested_col) (begin
-			(define annotated_stage
-				(group_stage_with_query_invariant_probe_binding stage requested_col))
-			(list
-				(quote define)
-				(symbol (query_invariant_probe_binding_key stage requested_col))
-				(lower_scalar_first_probe_expr '() nil annotated_stage requested_col
-					(list annotated_stage) 1 (quote value))))
+		'(_position stage requested_col key)
+		(list (quote define) (symbol key)
+			(lower_scalar_first_probe_expr '() nil stage requested_col (list stage) 1 (quote value)))
 		_ (neumann_fail "build_queryplan" "malformed query-invariant probe binding"))))
 
 (define query_invariant_probe_bindings (lambda (entries)
-	(map (reverse entries) query_invariant_probe_binding)))
+	(begin
+		(define unique (reduce entries (lambda (state entry)
+			(begin
+				(define key (nth entry 3))
+				(if (has_assoc? (car state) key) state
+					(list (set_assoc (car state) key true) (cons entry (cadr state))))))
+			(list '() '())))
+		(map (reverse (cadr unique)) query_invariant_probe_binding))))
 
 (define rewrite_query_invariant_probe_expr (lambda (expr)
 	(match expr
@@ -2368,9 +2349,9 @@ would still have to project that value over the segment. */
 
 (define scalar_first_probe_query_invariant? (lambda (stage requested_col)
 	(and (presence_probe_stage? stage)
-		(and (stage_result_reusable? stage)
-			(or (qassoc_get (gs_facts stage) (quote inline_query_invariant_probe) false)
-				(not (nil? (query_invariant_probe_binding_for_col stage requested_col))))))))
+		(or (qassoc_get (gs_facts stage) (quote inline_query_invariant_probe) false)
+			(not (nil? (query_invariant_probe_binding_for_col stage requested_col))))
+		(stage_result_reusable? stage))))
 
 (define query_invariant_scalar_first_probe_key (lambda (stage requested_col)
 	(concat
@@ -2523,9 +2504,9 @@ would still have to project that value over the segment. */
 						order_exprs dirs offset_value partition_limit (physical_query_tx_symbol)))
 				_ (neumann_fail "build_queryplan" "scalar-first probe has no physical operator"))))
 		(define memoized_lowered (if
-			(and (query_result_reusable_using_stages? probe_stages stage)
-				(or (qassoc_get (gs_facts stage) (quote segment_invariant_scalar_probe) false)
-					(qassoc_get (gs_facts stage) (quote fixed_lookup_domain) false)))
+			(and (or (qassoc_get (gs_facts stage) (quote segment_invariant_scalar_probe) false)
+					(qassoc_get (gs_facts stage) (quote fixed_lookup_domain) false))
+				(query_result_reusable_using_stages? probe_stages stage))
 			(list
 				(physical_query_session_symbol)
 				"get_or_compute_scoped"

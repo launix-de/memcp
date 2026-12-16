@@ -6231,10 +6231,12 @@ operator, "0" and "1" have the same truth values as false and true; keep this
 local to the boolean fold so string-valued expressions elsewhere remain
 untouched. */
 (define boolean_fold_true_literal? (lambda (expr)
-	(or (literal_true? expr) (or (equal? expr "1") (equal? expr 1)))))
+	(if (and (list? expr) (not (empty_list? expr))) false
+		(or (literal_true? expr) (or (equal? expr "1") (equal? expr 1))))))
 
 (define boolean_fold_false_literal? (lambda (expr)
-	(or (literal_false? expr) (or (equal? expr "0") (equal? expr 0)))))
+	(if (and (list? expr) (not (empty_list? expr))) false
+		(or (literal_false? expr) (or (equal? expr "0") (equal? expr 0))))))
 
 (define boolean_fold_not (lambda (folded_inner)
 	(if (boolean_fold_true_literal? folded_inner)

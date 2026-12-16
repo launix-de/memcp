@@ -1537,10 +1537,11 @@ Use one context for eager selection, lazy exclusion and carrier identity. */
 		(set_assoc keys (stage_prepare_backbone_signature catalog stage) true)) '())))
 
 (define stages_without_prepare_backbones (lambda (catalog stages prepared)
-	(begin
-		(define prepared_backbones (stage_prepare_backbone_set catalog prepared))
-		(filter (coalesceNil stages '()) (lambda (stage)
-			(not (has_assoc? prepared_backbones (stage_prepare_backbone_signature catalog stage))))))))
+	(if (empty_list? prepared) (coalesceNil stages '())
+		(begin
+			(define prepared_backbones (stage_prepare_backbone_set catalog prepared))
+			(filter (coalesceNil stages '()) (lambda (stage)
+				(not (has_assoc? prepared_backbones (stage_prepare_backbone_signature catalog stage)))))))))
 
 (define stage_prepare_identity (lambda (catalog stage)
 	(if (not (group_stage? stage))
@@ -1788,12 +1789,13 @@ outer joins. */
 							(lambda (dependency) (and (group_stage? dependency)
 								(nil? (stage_by_id raw_stage_lookup (gs_id dependency)))))))
 						(lowering_catalog_with_local_stages raw_stage_lookup missing_dependencies))))
-				(define invariant_probe_entries (query_invariant_probe_entries_for_stages raw_stage_lookup))
 				/* A boolean RecSet producer is also executed by cardinality observations,
 				before the main query's lexical bindings exist. Keep invariant probes as
 				query-scoped markers inside that closed producer; its own lowering memoizes
 				them once. Other result sinks retain the established outer binding. */
 				(define closed_boolean_sink (equal? result_sink (quote boolean-recset)))
+				(define invariant_probe_entries (if closed_boolean_sink '()
+					(query_invariant_probe_entries_for_stages raw_stage_lookup)))
 				(define stage_lookup (if closed_boolean_sink
 					(stage_lookup_with_inline_query_invariant_probes raw_stage_lookup)
 					(stage_lookup_with_query_invariant_probe_bindings
@@ -5891,18 +5893,21 @@ fix). */
 						true)))))))
 
 (define lazy_stage_prepare_bindings (lambda (stages selected)
-	(begin
-		(define dependency_graph (stage_dependency_graph stages))
-		(define lazy_stages (stage_dependency_closure_many_using_graph
-			dependency_graph (collect_stage_prepares stages selected)))
-		(define invocation (filter lazy_stages (lambda (stage)
-			(invocation_group_stage? stages stage))))
-		(merge (list
-			(lower_unique_stage_prepares_with_graph dependency_graph stages invocation)
-			(map invocation prepared_stage_binding)
-			(map (filter lazy_stages (lambda (stage)
-				(not (invocation_group_stage? stages stage)))) (lambda (stage)
-					(lazy_stage_prepare_binding dependency_graph stage stages))))))))
+	(if (empty_list? selected) '()
+		(begin
+			(define dependency_graph (stage_dependency_graph stages))
+			(define lazy_stages (stage_dependency_closure_many_using_graph
+				dependency_graph (collect_stage_prepares stages selected)))
+			(define groups (reduce lazy_stages (lambda (groups stage)
+				(if (invocation_group_stage? stages stage)
+					(list (cons stage (car groups)) (cadr groups))
+					(list (car groups) (cons stage (cadr groups))))) (list '() '())))
+			(define invocation (reverse (car groups)))
+			(merge (list
+				(lower_unique_stage_prepares_with_graph dependency_graph stages invocation)
+				(map invocation prepared_stage_binding)
+				(map (reverse (cadr groups)) (lambda (stage)
+					(lazy_stage_prepare_binding dependency_graph stage stages)))))))))
 
 (define prepared_stage_binding (lambda (stage)
 	(list
