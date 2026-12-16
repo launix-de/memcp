@@ -1922,19 +1922,19 @@ not the grouped carrier. The latter prepares the ordinary stage and then
 projects its completed truth values; source_parts keeps the direct producer's
 separate ownership proof before choosing that faster implementation. */
 (define scalar_first_probe_recset_eligible? (lambda (stages graph stage src keys probe_work_rows carrier_work_rows requested_col allow_grouped_domain_projection planning_session)
-	(and (query_result_reusable_using_stages? stages stage)
-		(and (single_real_source? (qb_sources src))
-			(source_is_base_table? (single_real_source (qb_sources src)))
-			(empty_list? (qb_group src))
-			(nil? (qb_having src))
-			(empty_list? (qb_order src))
-			(nil? (qb_limit src))
-			(nil? (qb_offset src))
-			(not (nil? (scalar_first_probe_recset_key_index
-				stage (single_real_source (qb_sources src)) keys allow_grouped_domain_projection)))
-			(stage_boolean_shaped? graph stage requested_col)
-			(scalar_first_probe_recset_cost_preferred?
-				stage probe_work_rows carrier_work_rows planning_session)))))
+	(and (single_real_source? (qb_sources src))
+		(source_is_base_table? (single_real_source (qb_sources src)))
+		(empty_list? (qb_group src))
+		(nil? (qb_having src))
+		(empty_list? (qb_order src))
+		(nil? (qb_limit src))
+		(nil? (qb_offset src))
+		(not (nil? (scalar_first_probe_recset_key_index
+			stage (single_real_source (qb_sources src)) keys allow_grouped_domain_projection)))
+		(stage_boolean_shaped? graph stage requested_col)
+		(query_result_reusable_using_stages? stages stage)
+		(scalar_first_probe_recset_cost_preferred?
+			stage probe_work_rows carrier_work_rows planning_session))))
 
 (define scalar_first_probe_recset_eligible_base? (lambda (graph stage src keys probe_work_rows carrier_work_rows requested_col allow_grouped_domain_projection planning_session)
 	(and (not (nil? (scalar_first_probe_recset_key_index
@@ -4307,7 +4307,7 @@ an explicit stronger proof before they may authorize a native row mutation. */
 							"column" key_col false) planning_session '()))
 					(list (quote quote) (sql_mutation_column_contract declaration))) planning_session "semantic")))) nil)
 		(or
-			(join_optimizer_at_most_one_unbound_source? stages src)
+			(join_optimizer_at_most_one_unbound_stage? stage)
 			(reduce key_sets (lambda (unique key_cols)
 				(or unique
 					(and (not (empty_list? key_cols))

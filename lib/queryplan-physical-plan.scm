@@ -1559,10 +1559,10 @@ Use one context for eager selection, lazy exclusion and carrier identity. */
 			(filter (coalesceNil stages '()) (lambda (stage)
 				(not (has_assoc? prepared_backbones (stage_prepare_backbone_signature catalog stage)))))))))
 
-(define stage_prepare_identity (lambda (catalog stage)
+(define stage_prepare_identity (lambda (invocation stage)
 	(if (not (group_stage? stage))
 		(logical_stage_key stage)
-		(if (invocation_group_stage? catalog stage)
+		(if invocation
 			(list 'invocation (gs_id stage))
 			(begin
 				(define cache (group_stage_cache stage))
@@ -1599,7 +1599,7 @@ Use one context for eager selection, lazy exclusion and carrier identity. */
 			(define prepared_stage (if (and (not invocation) (group_stage? stage))
 				(group_stage_with_initializer_owner stage initializer_owner cache)
 				stage))
-			(define identity (stage_prepare_identity catalog prepared_stage))
+			(define identity (stage_prepare_identity invocation prepared_stage))
 			(define next_group_caches (if (and shared_group_cache initializer_owner)
 				(set_assoc initialized_group_caches group_cache_key true)
 				initialized_group_caches))
@@ -3660,13 +3660,12 @@ mapper handles source-generation translation without changing logical stages. */
 			(list (quote get_column) (source_alias (nth candidate 0)) false "$record_ref" false)))))
 
 (define nested_scalar_recmap_scalar_marker (lambda (expr)
-	(if (not (list? expr))
-		nil
-		(if (and (not (empty_list? expr))
-			(and (symbol? (car expr))
-				(equal? (string (car expr)) "scalar_first_probe")))
-			(if (>= (count expr) 3) (list (nth expr 1) (nth expr 2)) nil)
-			(reduce expr (lambda (found item)
+	(if (not (list? expr)) nil
+		(match expr
+			((symbol quote) _datum) nil
+			(cons (symbol scalar_first_probe) (cons stage (cons column _rest)))
+			(if (group_stage? stage) (list stage column) nil)
+			_ (reduce expr (lambda (found item)
 				(if (not (nil? found)) found
 					(nested_scalar_recmap_scalar_marker item))) nil)))))
 
@@ -3967,7 +3966,7 @@ outer CASE/short-circuit expression must keep its existing row-bound probe. */
 		(define src (gs_input stage))
 		(define condition (coalesceNil
 			(qassoc_get (gs_facts stage) (quote condition) true) true))
-		(if (or (not (equal? condition true)) (not (stage_result_reusable? stage)))
+		(if (not (equal? condition true))
 			nil
 			(begin
 				(define fields (reduce (gs_aggregates stage) (lambda (result ag)
@@ -3981,9 +3980,9 @@ outer CASE/short-circuit expression must keep its existing row-bound probe. */
 						(make_query_block (qb_schema src) (qb_sources src) fields (qb_where src)
 							'() nil '() nil nil '() (qb_stages src) (qb_facts src))
 						nil)))
-				(if (nil? candidate_block)
-					nil
-					(nested_scalar_recmap_candidate stages candidate_block)))))))
+				(define candidate (if (nil? candidate_block) nil
+					(nested_scalar_recmap_candidate stages candidate_block)))
+				(if (and (not (nil? candidate)) (stage_result_reusable? stage)) candidate nil))))))
 
 (define rewrite_nested_scalar_recmap_expr (lambda (candidate expr)
 	(if (nil? candidate)
@@ -4728,20 +4727,21 @@ this candidate remains available to costing after null rejection. */
 		(define drivers (filter (qb_sources block) source_is_base_table?))
 		(define outputs (filter (qb_sources block) (lambda (src)
 			(stage_output_relation? (source_relation src)))))
-		(if (or (not (single_source? drivers)) (empty_list? outputs)
-			(not (stage_result_reusable? stage))) '()
+		(if (or (not (single_source? drivers)) (empty_list? outputs)) '()
 			(begin
 				(define candidates (reduce outputs (lambda (found output)
 						(merge (list found (group_range_recmap_candidates_for_output
 							stages stage block (car drivers) output found)))) '()))
-				(define map_exprs (reduce candidates (lambda (found item)
+				(define eligible (if (and (not (empty_list? candidates)) (stage_result_reusable? stage))
+					candidates '()))
+				(define map_exprs (reduce eligible (lambda (found item)
 					(begin
 						(define expr (cadr (nth (nth item 5) 2)))
 						(if (nil? (find found (lambda (prior) (equal? prior expr)) nil))
 							(merge (list found (list expr))) found))) '()))
 				(map map_exprs (lambda (map_expr)
 					(begin
-						(define compatible (filter candidates (lambda (item)
+						(define compatible (filter eligible (lambda (item)
 							(equal? map_expr (cadr (nth (nth item 5) 2))))))
 						(list (car drivers) (nth (car compatible) 3) compatible map_expr)))))))))
 

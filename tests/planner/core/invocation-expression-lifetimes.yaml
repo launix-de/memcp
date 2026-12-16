@@ -665,4 +665,14 @@ test_cases:
           (scalar_access_probe_expr_volatile? (list 'quote nested))))))
   expect:
     result: [[true, false, false], [true, false, false], [true, true, false], [true, true, false], [true, true, false], [true, true, false]]
+- name: A quoted probe inside a volatile aggregate remains data
+  scm: |
+    (begin
+      (define src (list "a" "memcp-tests" "classifier_pure_source" false nil nil))
+      (define value (list 'list (list 'now) (list 'quote (list 'scalar_first_probe 1 2))))
+      (define stage (make_group_stage "quoted-operand" src (list) (list 1)
+        (list (list value '+ 0)) nil (list) (list) nil nil (list)))
+      (nil? (group_stage_nested_scalar_recmap_candidate (list stage) stage)))
+  expect:
+    result: true
 cleanup: []

@@ -18,6 +18,7 @@ quote data stays opaque. No projected expression is evaluated or emitted. */
 	(define walk (lambda (walk node)
 		(match node
 			((symbol quote) _datum) node
+			((symbol get_column) _owner _ci _name _cci) (list 'quote node)
 			((symbol literal-rows) _columns _data) (list 'quote node)
 			((symbol stage-output) _id) (list 'quote node)
 			((symbol sql_type_expr) formula _type _collation) (walk walk formula)
@@ -148,6 +149,7 @@ AST equality preserves the distinction between symbols, strings and callables. *
 		(or (and (not scalar_checked) (query_expr_execution_input? node))
 			(match node
 				((symbol quote) _datum) false
+				((symbol get_column) _owner _ci _name _cci) false
 				((symbol now)) true
 				((symbol literal-rows) _columns _data) false
 				((symbol local-relation) _symbol _columns) true
@@ -155,7 +157,7 @@ AST equality preserves the distinction between symbols, strings and callables. *
 				(resolver id (lambda (stage owner covered) (walk walk stage owner covered)))
 				((symbol neumann-ir) _kind root stages _context _return)
 				(begin
-					(define local_resolver (fresh_invocation_scope_resolver stages resolver nil true))
+					(define local_resolver (if (empty_list? stages) resolver (fresh_invocation_scope_resolver stages resolver nil true)))
 					(or (walk walk root local_resolver true)
 						(walk_stages walk stages local_resolver)))
 				((symbol group-stage) _id input domain keys aggregates having output order limit offset facts)
@@ -168,7 +170,7 @@ AST equality preserves the distinction between symbols, strings and callables. *
 						(lambda (fresh child) (or fresh (walk walk child resolver true))) false))
 				((symbol query-block) _db sources fields condition grouping having ordering limit offset hidden stages facts)
 				(begin
-					(define local_resolver (fresh_invocation_scope_resolver stages resolver nil true))
+					(define local_resolver (if (empty_list? stages) resolver (fresh_invocation_scope_resolver stages resolver nil true)))
 					(or (qassoc_get facts 'fresh_invocation false)
 						(reduce sources (lambda (fresh source)
 							(or fresh (source_fresh walk source local_resolver))) false)

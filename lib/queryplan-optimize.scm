@@ -144,23 +144,20 @@ ON terms remain owned by the query-block until physical lowering. */
 			(stage_for_output_relation stages (source_relation src)) nil)
 		(stage_for_group_cache_source stages src))))
 
-(define join_optimizer_at_most_one_unbound_source? (lambda (stages src)
-	(begin
-		(define stage (join_optimizer_source_stage stages src))
-		(and (group_stage? stage)
-			(and (equal? (stage_result_max_rows_per_partition stage) 1)
-				(begin
-					(define partition_by (qassoc_get (gs_facts stage) (quote partition_by) '()))
-					(or (empty_list? partition_by) (equal? partition_by '(1)))))))))
+(define join_optimizer_at_most_one_unbound_stage? (lambda (stage)
+	(and (group_stage? stage)
+		(equal? (stage_result_max_rows_per_partition stage) 1)
+		(begin
+			(define partition_by (qassoc_get (gs_facts stage) (quote partition_by) '()))
+			(or (empty_list? partition_by) (equal? partition_by '(1)))))))
 
 (define join_optimizer_guaranteed_singleton_source? (lambda (stages src)
-	(and (join_optimizer_at_most_one_unbound_source? stages src)
-		(begin
-			(define stage (join_optimizer_source_stage stages src))
-			(define partition_by (qassoc_get (gs_facts stage) (quote partition_by) '()))
-			(and (equal? (qassoc_get (gs_facts stage) (quote preserve_empty_domain) false) true)
-				(or (equal? partition_by '(1))
-					(not (stage_has_residual_outer_refs? stage))))))))
+	(begin
+		(define stage (join_optimizer_source_stage stages src))
+		(and (join_optimizer_at_most_one_unbound_stage? stage)
+			(equal? (qassoc_get (gs_facts stage) (quote preserve_empty_domain) false) true)
+			(or (equal? (qassoc_get (gs_facts stage) (quote partition_by) '()) '(1))
+				(not (stage_has_residual_outer_refs? stage)))))))
 
 (define join_optimizer_inner_source? (lambda (stages src)
 	(or (not (source_outer? src))
