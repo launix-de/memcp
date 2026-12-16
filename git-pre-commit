@@ -142,12 +142,13 @@ if [ "$#" -gt 0 ]; then
     fi
 else
     if ! test_files=$(python3 - <<'PY'
+import os
 import re
 import sys
 from pathlib import Path
 
 import yaml
-from run_sql_tests import suite_requires_cluster
+from run_sql_tests import select_sql_group, suite_requires_cluster, suite_restart_weight
 
 root = Path("tests")
 taxonomy = {
@@ -161,7 +162,7 @@ taxonomy = {
 }
 name_pattern = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\.yaml$")
 errors = []
-selected = []
+weights = {}
 
 for path in sorted(root.rglob("*.yaml")):
     relative = path.relative_to(root)
@@ -187,12 +188,12 @@ for path in sorted(root.rglob("*.yaml")):
     if suite_requires_cluster(metadata):
         print(f"Cluster suite: {path} (process-runner CI)", file=sys.stderr)
     elif metadata.get("ci", True) is not False:
-        selected.append(str(path))
+        weights[str(path)] = suite_restart_weight(spec)
 
 if errors:
     print("\n".join(f"ERROR: {error}" for error in errors), file=sys.stderr)
     raise SystemExit(1)
-print("\n".join(selected))
+print("\n".join(select_sql_group(weights, os.environ.get("MEMCP_SQL_GROUP", ""))))
 PY
     ); then
         exit 1
@@ -455,12 +456,12 @@ debug_sequential_tests=()
 if ! suite_modes=$(python3 - "${test_files_arr[@]}" <<'PY'
 import sys
 
-from run_sql_tests import suite_execution_mode, suite_scan_debugging
+from run_sql_tests import suite_schedule
 
 modes = []
 for path in sys.argv[1:]:
-    mode = suite_execution_mode(path)
-    modes.append(("debug_" if suite_scan_debugging(path) else "") + mode)
+    mode, debugging = suite_schedule(path)
+    modes.append(("debug_" if debugging else "") + mode)
 # Do not publish a successful prefix if a later suite fails validation.
 print("\n".join(modes))
 PY

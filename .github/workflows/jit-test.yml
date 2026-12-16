@@ -23,7 +23,11 @@ jobs:
     uses: ./.github/workflows/detect-changes.yml
 
   jit-test:
-    name: jit-test
+    name: jit-test (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [ordinary, restart-1, restart-2, restart-3]
     needs: changes
     if: ${{ needs.changes.outputs.relevant == 'true' }}
     # setup-php requires the packaged CLI IMAP extension available on Noble.
@@ -129,6 +133,7 @@ jobs:
       - name: Run concurrent tests with JIT enabled
         timeout-minutes: 30
         env:
+          MEMCP_SQL_GROUP: ${{ matrix.group }}
           MEMCP_TEST_LOGDIR: ${{ runner.temp }}/memcp-test-diagnostics
         run: bash git-pre-commit
 
@@ -136,12 +141,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: jit-test-diagnostics
+          name: jit-test-diagnostics-${{ matrix.group }}
           path: ${{ runner.temp }}/memcp-test-diagnostics/
           if-no-files-found: warn
           retention-days: 7
 
       - name: Verify dump and restore compatibility with JIT enabled
+        if: matrix.group == 'ordinary'
         env:
           MEMCP_RECOVERY_MARIADB_PASSWORD: recovery-test
         run: >-
@@ -149,6 +155,26 @@ jobs:
           --mariadb-host=127.0.0.1
           --mariadb-port=3306
           --mysqldump=mariadb-dump
+
+  required-sql:
+    name: jit-test
+    needs: [changes, jit-test]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every selected SQL group
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RELEVANT: ${{ needs.changes.outputs.relevant }}
+          RESULT: ${{ needs.jit-test.result }}
+        run: |
+          test "$CHANGES" = success
+          case "$RELEVANT" in
+            true) test "$RESULT" = success ;;
+            false) test "$RESULT" = skipped ;;
+            *) exit 1 ;;
+          esac
 
   jit-cross-test:
     name: jit-cross-test (${{ matrix.arch }})

@@ -24,7 +24,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from run_sql_tests import suite_execution_mode
+from run_sql_tests import suite_execution_mode_for_spec
 
 
 TABLE_MUTATION = re.compile(
@@ -60,7 +60,7 @@ def mutable_table_collisions(root: Path = Path("tests")):
         # Exclusive suites never overlap any other suite. Reusing a fixture or
         # a shared diagnostic table there is therefore safe; isolation remains
         # a scheduling property rather than a request for separate storage.
-        if suite_execution_mode(str(path)) != "parallel":
+        if suite_execution_mode_for_spec(spec if isinstance(spec, dict) else {}) != "parallel":
             continue
         for sql in sql_fragments(spec):
             for match in TABLE_MUTATION.finditer(sql):
