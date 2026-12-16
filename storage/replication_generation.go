@@ -11,8 +11,6 @@ warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
 
 package storage
 
-import "sync/atomic"
-
 import "io"
 import "fmt"
 import "sync"
@@ -21,6 +19,7 @@ import "context"
 import "reflect"
 import "runtime"
 import "strings"
+import "sync/atomic"
 import "crypto/sha256"
 import "encoding/json"
 import "encoding/binary"
@@ -32,6 +31,7 @@ import "github.com/launix-de/memcp/storage/mosi"
 // memory is bounded by the connection queue; schema JSON uses the existing
 // byte-slice persistence API, while column/blob bytes go directly to writers.
 type replicaImport struct {
+	catalogInput    *replicaCatalogInput // native format fact, never serialized or permission
 	untrusted       bool
 	columnAdmission *replicaColumnAdmission
 	header          mosiPacket
@@ -294,6 +294,21 @@ func (r *replicationManager) shardCell(shard *storageShard) *replicaCell {
 	return c
 }
 
+// schemaTransferData captures the current native declaration owner. Runtime
+// relations participate in coherence but never enter backend recovery metadata.
+func (r *replicationManager) schemaTransferData(db *database) []byte {
+	if r.cluster == nil {
+		return db.persistence.ReadSchema()
+	}
+	db.schemalock.RLock()
+	defer db.schemalock.RUnlock()
+	data, err := db.marshalSchema(true)
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+
 // prepareResource rebuilds exactly one logical shard, never its siblings. Its
 // sealed MOSI handover is already owned and native transactions have drained. The
 // existing rebuild forwards mutations and retains old reader generations.
@@ -321,7 +336,7 @@ func (r *replicationManager) prepareResource(resource mosiResource) (content str
 			}
 		}
 		db.save(nil, nil)
-		return r.schemaDigest(db.persistence.ReadSchema())
+		return r.schemaDigest(r.schemaTransferData(db))
 	}
 	c := r.resourceCell(resource)
 	shard := c.publishedShard()
@@ -380,7 +395,35 @@ func (r *replicationManager) prepareResource(resource mosiResource) (content str
 		}
 		reader.Close()
 	}
-	rebuilt := shard.rebuild(force)
+	var rebuilt *storageShard
+	if isCatalogResource(resource) && shard.catalogVersion < catalogFormatVersion {
+		for {
+			encoding, err := admitCanonicalCatalogRebuild(c, shard)
+			if err != nil {
+				return "", err
+			}
+			rebuilt = shard.rebuild(true, shardRebuildOptions{catalogEncoding: encoding})
+			if rebuilt == shard {
+				return "", fmt.Errorf("canonical catalog rebuild did not advance its source")
+			}
+			if rebuilt.catalogVersion == catalogFormatVersion {
+				break
+			}
+			if rebuilt.catalogVersion != shard.catalogVersion {
+				return "", fmt.Errorf("canonical catalog successor has an unrelated codec")
+			}
+			// A completed ordinary rebuild may already own next. Publish that
+			// real raw successor and re-admit it under the SAME handover.
+			shard.flushRebuildSuccessor(rebuilt)
+			if err := r.replaceShard(shard.replicationResource(), shard, rebuilt); err != nil {
+				return "", err
+			}
+			shard, c = rebuilt, c.resolved()
+		}
+	} else {
+		rebuilt = shard.rebuild(force)
+	}
+	shard.flushRebuildSuccessor(rebuilt)
 	if table.PersistencyMode != Memory && table.PersistencyMode != Cache && table.Name != ".blobs" {
 		if _, valid := readBlobManifest(rebuilt.home().persistence.ReadColumn(rebuilt.uuid.String(), blobManifestColumn)); !valid {
 			if _, valid := backfillBlobManifest(rebuilt, true); !valid {
@@ -395,7 +438,7 @@ func (r *replicationManager) prepareResource(resource mosiResource) (content str
 			// its predecessor. Persist local placement before publishing it;
 			// preparing a handover must not checkpoint independent catalog rows.
 			rebuilt.home().persistence.SyncNamespace()
-			if err := r.saveBackup(resource, rebuilt.uuid.String()); err != nil {
+			if err := r.saveBackup(resource, rebuilt.uuid.String(), nil); err != nil {
 				return "", err
 			}
 		}
@@ -450,18 +493,19 @@ func (r *replicationManager) replaceShard(resource mosiResource, previous, repla
 // ownership. The active outgoing registry protects its backend objects from
 // reclamation; no writer lock is retained by the network.
 type replicaTransfer struct {
-	routes    []shardForward
-	engine    PersistenceEngine
-	schema    []byte
-	shard     *storageShard
-	columns   []*column
-	content   string
-	volatile  bool
-	blobTable bool
-	payload   ReadAccess // existing eviction lease, only for volatile streamed RAM
-	manager   *replicationManager
-	database  string
-	released  bool // exclusively owned by the sending caller
+	catalogInput *replicaCatalogInput // actual retained source format/home, not a permission
+	routes       []shardForward
+	engine       PersistenceEngine
+	schema       []byte
+	shard        *storageShard
+	columns      []*column
+	content      string
+	volatile     bool
+	blobTable    bool
+	payload      ReadAccess // existing eviction lease, only for volatile streamed RAM
+	manager      *replicationManager
+	database     string
+	released     bool // exclusively owned by the sending caller
 }
 
 // Caller owns the database persistence lifecycle while binding the content.
@@ -478,7 +522,7 @@ func (r *replicationManager) captureResource(resource mosiResource, content stri
 		}
 	}()
 	if resource.Shard == "" {
-		transfer.schema = append([]byte(nil), db.persistence.ReadSchema()...)
+		transfer.schema = append([]byte(nil), r.schemaTransferData(db)...)
 		actual, err := r.schemaDigest(transfer.schema)
 		if err != nil {
 			return nil, err
@@ -499,12 +543,14 @@ func (r *replicationManager) captureResource(resource mosiResource, content stri
 	}
 	cell := r.resourceCell(resource)
 	shard := cell.current.Load()
+	diagnosticSelectedHistory := false
 	if shard != nil && content != "" && shard.uuid.String() != content {
 		shard = nil
 		if history := cell.retiredShards.Load(); history != nil {
 			for _, entry := range *history {
 				if previous := entry.Value(); previous != nil && previous.uuid.String() == content {
 					shard = previous
+					diagnosticSelectedHistory = true
 					break
 				}
 			}
@@ -515,6 +561,13 @@ func (r *replicationManager) captureResource(resource mosiResource, content stri
 	}
 	transfer.shard, transfer.content = shard, shard.uuid.String()
 	transfer.engine = shard.home().persistence
+	if isCatalogResource(resource) && shard.catalogVersion != 0 {
+		input, err := captureReplicaCatalogInput(mosiPacket{Resource: resource, Content: transfer.content}, transfer.engine, shard.home(), shard)
+		if err != nil {
+			return nil, err
+		}
+		transfer.catalogInput = input
+	}
 	transfer.columns = shard.t.columnDeclarations()
 	transfer.volatile = shard.t.PersistencyMode == Memory || shard.t.PersistencyMode == Cache
 	transfer.blobTable = shard.t.Name == ".blobs"
@@ -523,6 +576,7 @@ func (r *replicationManager) captureResource(resource mosiResource, content stri
 	}
 	transfer.manager, transfer.database = r, resource.Database
 	r.transfers.Store(transfer, shard.home().Name)
+	diagnosticCatalogStaticCapture(resource, content, transfer, diagnosticSelectedHistory)
 	complete = true
 	return transfer, nil
 }
@@ -563,10 +617,16 @@ func (r *replicationManager) sendResource(peer *mosiPeer, header mosiPacket, tra
 		header.Forwards = transfer.routes
 	}
 	header.Kind = "begin"
+	header.CatalogInput = nil
+	if transfer.catalogInput != nil {
+		descriptor := transfer.catalogInput.descriptor()
+		header.CatalogInput = &descriptor
+	}
 	if err := peer.post(header); err != nil {
 		return err
 	}
-	header.Forwards = nil // routes are introduced once, before streaming payload
+	header.CatalogInput = nil // the content descriptor belongs only to begin
+	header.Forwards = nil     // routes are introduced once, before streaming payload
 	if header.Resource.Shard == "" {
 		if len(transfer.routes) != 0 {
 			routes, err := json.Marshal(transfer.routes)
@@ -590,7 +650,7 @@ func (r *replicationManager) sendResource(peer *mosiPeer, header mosiPacket, tra
 			if column.Computor.IsNil() {
 				var reader io.ReadCloser
 				if volatile {
-					reader = replicaColumnStream(shard.getColumnStorageOrPanic(column.Name, false, nil))
+					reader = replicaColumnStream(shard.getColumnStorageInput(column.Name, false, shard.initializedColumnInput(shard.t.bindColumnInput(nil)), nil))
 				} else {
 					reader = transfer.engine.ReadColumn(header.Content, column.Name)
 				}
@@ -611,7 +671,7 @@ func (r *replicationManager) sendResource(peer *mosiPeer, header mosiPacket, tra
 		if volatile {
 			for _, column := range transfer.columns {
 				if column.Computor.IsNil() {
-					appendColumnBlobReferences(shard.getColumnStorageOrPanic(column.Name, false, nil), references, shard.main_count)
+					appendColumnBlobReferences(shard.getColumnStorageInput(column.Name, false, shard.initializedColumnInput(shard.t.bindColumnInput(nil)), nil), references, shard.main_count)
 				}
 			}
 		} else if !transfer.blobTable {
@@ -649,6 +709,11 @@ func replicaColumnStream(column ColumnStorage) io.ReadCloser {
 }
 
 func (r *replicationManager) startImport(packet mosiPacket) (*replicaImport, error) {
+	if packet.CatalogInput != nil {
+		if err := r.rejectCatalogDescriptorConflict(packet); err != nil {
+			return nil, err
+		}
+	}
 	db := databases.Get(packet.Resource.Database)
 	home := replicaPersistenceDatabase(packet.Resource)
 	var engine PersistenceEngine
@@ -686,7 +751,25 @@ func (r *replicationManager) startImport(packet mosiPacket) (*replicaImport, err
 			}
 		}
 	}
-	return &replicaImport{header: packet, engine: engine, home: home, knownContent: known}, nil
+	transfer := &replicaImport{header: packet, engine: engine, home: home, knownContent: known}
+	if packet.CatalogInput != nil {
+		if err := r.rejectCatalogDescriptorConflict(packet); err != nil {
+			return nil, err
+		}
+		input, err := bindReplicaCatalogDescriptor(packet, engine, home)
+		if err != nil {
+			return nil, err
+		}
+		transfer.catalogInput = input
+		if cell := r.lookupCell(packet.Resource); cell != nil {
+			if current := cell.current.Load(); current != nil && current.uuid.String() == packet.Content &&
+				current.t == systemSchemaTables[input.relation] && current.catalogOwner == input.database && current.catalogHome != nil &&
+				(current.catalogVersion == 0 || current.catalogVersion == input.version) && current.catalogHome.persistence != nil && current.catalogHome.persistence.StorageIdentity() == input.storage {
+				transfer.knownContent = true // actual completed local UUID: never reopen existing immutable columns
+			}
+		}
+	}
+	return transfer, nil
 }
 
 func (transfer *replicaImport) abort() {
@@ -854,6 +937,14 @@ func (r *replicationManager) finishImport(source string, transfer *replicaImport
 	if transfer.objectKind != "" {
 		return fmt.Errorf("incomplete resource transfer")
 	}
+	if transfer.catalogInput != nil {
+		header := transfer.header
+		descriptor := transfer.catalogInput.descriptor()
+		header.CatalogInput = &descriptor
+		if err := r.rejectCatalogDescriptorConflict(header); err != nil {
+			return err
+		}
+	}
 	resource := transfer.header.Resource
 	if resource.Shard == "" {
 		var routes []shardForward
@@ -905,8 +996,16 @@ func (r *replicationManager) finishImport(source string, transfer *replicaImport
 	shard.t = table
 	var nativeRows [][]scm.Scmer
 	if isCatalogResource(resource) {
-		shard.catalogOwner, shard.catalogHome = db.Name, catalogBackendDatabase()
-		shard.catalogPrivate.Store(true)
+		if transfer.catalogInput == nil {
+			shard.catalogOwner, shard.catalogHome = db.Name, catalogBackendDatabase()
+			shard.catalogPrivate.Store(true)
+		} else {
+			shard.catalogOwner = db.Name
+			shard.catalogPrivate.Store(true)
+			if err := transfer.catalogInput.bindPrivateDecoder(transfer, shard); err != nil {
+				return err
+			}
+		}
 		relation, _ := catalogResourceRelation(resource)
 		if transfer.untrusted || relation == catalogTables {
 			_, nativeRows = catalogShardRecords(nil, shard, catalogRelationColumns(relation), nil)
@@ -1001,6 +1100,15 @@ func (r *replicationManager) finishImport(source string, transfer *replicaImport
 	return nil
 }
 
+func schemaImportMaintenance(db *database) (release func(), err error) {
+	defer func() {
+		if failure := recover(); failure != nil {
+			err = fmt.Errorf("native schema installation admission: %v", failure)
+		}
+	}()
+	return db.admitNativeMaintenance(db.admitLocalCatalog(true)), nil
+}
+
 func (r *replicationManager) installSchema(source, name string, engine PersistenceEngine, data []byte, backup bool) error {
 	native := readCatalogRoot(data) != nil
 	if !native {
@@ -1026,10 +1134,20 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 	if identity.Name != name {
 		return fmt.Errorf("schema identity mismatch")
 	}
+	probe := newDatabase()
+	if err := json.Unmarshal(data, probe); err != nil {
+		return err
+	}
+	if err := validateIncomingCatalogAuthority(nil, probe); err != nil {
+		return err
+	}
 	// Construct metadata privately through the existing loader; no data shards
 	// are read at this boundary. Existing unchanged tables stay in their live
 	// database, preserving ongoing DML and runtime content ownership.
 	db := databases.Get(name)
+	definitionChanged := true
+	var declarationCut *catalogSnapshot
+	var declarationRevision, declarationIncarnation string
 	schemaOwned := false
 	defer func() {
 		if schemaOwned {
@@ -1051,12 +1169,63 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 	}
 	if db != nil {
 		if native || r.cluster != nil {
-			db.loadOnce.Do(func() { db.initializeSchemaSnapshot(data, backup) })
+			db.loadOnce.Do(func() { db.initializeSchemaSnapshot(data, backup, catalogNamespaceCurrent) })
 		} else {
 			db.ensureLoaded()
 		}
+		if err := validateIncomingCatalogAuthority(db, probe); err != nil {
+			return err
+		}
+		// GetWrite holds this SAME owner until its original decision completes.
+		// Cold load above may itself need GetWrite; never acquire it before load.
+		if !db.catalogPublicationMu.TryLock() {
+			return fmt.Errorf("schema installation conflicts with native catalog publication; retry installation")
+		}
+		defer db.catalogPublicationMu.Unlock()
+		if databases.Get(name) != db {
+			return fmt.Errorf("schema installation database was replaced")
+		}
+		if db.schemaRecoveryRequired.Load() {
+			return fmt.Errorf("schema installation requires recovery of its original publication")
+		}
+		// A completed uncertain original may have released its capabilities but
+		// still retain an immutable preimage. Never erase it from a same-revision
+		// import; creator-only CREATE is excluded by publication ownership above.
+		for _, current := range db.tables.GetAll() {
+			if current.schemaDescription.Load() != nil || publicSchemaDescriptionTable(current) && current.creator.Load() != nil {
+				return fmt.Errorf("schema installation conflicts with an original declaration publication")
+			}
+		}
+		// Definition admission precedes persistence/schema ownership. An
+		// unchanged native revision only moves physical ownership; it does not
+		// replace a transaction's logical declaration.
+		definitionChanged = !native
+		if native {
+			current := db.catalog.revision.Load()
+			definitionChanged = current == nil || *current != readCatalogRoot(data).Revision
+			if !definitionChanged && current != nil && *current != "" && db.catalog.rootReady.Load() {
+				// These are the installed loader/export owner's canonical facts,
+				// under the existing publication cut, never a pending writer view.
+				declarationCut = db.legacyCatalog.Load()
+				declarationRevision, declarationIncarnation = *current, db.incarnationID()
+			}
+		}
+		if definitionChanged {
+			if !db.definitionMu.TryLock() {
+				return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction")
+			}
+			defer db.definitionMu.Unlock()
+			releaseMaintenance, err := schemaImportMaintenance(db)
+			if err != nil {
+				return err
+			}
+			defer releaseMaintenance()
+		}
 		db.persistenceLifecycle.Lock()
 		defer db.persistenceLifecycle.Unlock()
+		if databases.Get(name) != db || db.persistence == nil || engine == nil || db.persistence.StorageIdentity() != engine.StorageIdentity() {
+			return fmt.Errorf("schema installation database or backend was replaced")
+		}
 		db.schemalock.Lock()
 		schemaOwned = true
 		// A queued local checkpoint must finish before the incoming schema is
@@ -1066,6 +1235,12 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 			db.getSaveCond().Wait()
 		}
 		db.saveMu.Unlock()
+		// Native callbacks/definitions cannot be replaced while borrowed.
+		for _, table := range db.tables.GetAll() {
+			if table.triggerDeclarationsInUse() {
+				return fmt.Errorf("native trigger declarations are in use; retry after the transaction finishes")
+			}
+		}
 	}
 	if db != nil && r.cluster == nil && !native {
 		var err error
@@ -1074,23 +1249,21 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 			return err
 		}
 	}
-	if r.cluster == nil && !native {
-		engine.WriteSchema(data)
-	}
 	replacement := newDatabase()
 	replacement.Name, replacement.persistence, replacement.srState = name, engine, COLD
-	if native || r.cluster != nil {
-		replacement.persistence = clusterSchemaView{engine, data}
-	}
+	replacement.persistence = clusterSchemaView{engine, data}
 	var admittedDocument []byte
 	var admittedRoot *catalogRoot
 	var admittedRows catalogRows
 	if native && backup {
-		replacement.loadOnce.Do(func() { admittedDocument = replacement.initializeSchemaSnapshot(data, true) })
+		replacement.loadOnce.Do(func() { admittedDocument = replacement.initializeSchemaSnapshot(data, true, catalogNamespacePrivate) })
 	} else {
-		replacement.ensureLoaded()
+		replacement.loadOnce.Do(func() { replacement.initializeSchemaSnapshot(nil, false, catalogNamespacePrivate) })
 	}
 	replacement.persistence = engine
+	if err := validateIncomingCatalogAuthority(db, replacement); err != nil {
+		return err
+	}
 	if native && r.cluster == nil {
 		if backup {
 			admittedRows = catalogRowsFromDocument(admittedDocument)
@@ -1124,20 +1297,28 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 			return err
 		}
 	}
-	if native && db != nil {
-		current, incoming := db.catalog.revision.Load(), replacement.catalog.revision.Load()
-		changed := current == nil || incoming == nil || *current != *incoming
-		if changed {
-			if !db.definitionMu.TryLock() {
-				return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction")
-			}
-			defer db.definitionMu.Unlock()
-		}
+	if r.cluster == nil && !native {
+		engine.WriteSchema(data)
 	}
+	// Private initializeSchemaSnapshot ALWAYS loads the actual native rows:
+	// loadCatalogDocument/recovery computes this canonical revision from them.
+	// The advertised root string alone is not an unchanged-cut proof; neither
+	// is an equal name or an absent/changed incarnation.
+	retainDeclarationData := false
+	if native && db != nil && !definitionChanged && declarationCut != nil && declarationRevision != "" && declarationIncarnation != "" {
+		acceptedRevision := replacement.catalog.revision.Load()
+		currentRevision := db.catalog.revision.Load()
+		retainDeclarationData = acceptedRevision != nil && *acceptedRevision == declarationRevision &&
+			currentRevision != nil && *currentRevision == declarationRevision &&
+			replacement.incarnationID() == declarationIncarnation && db.incarnationID() == declarationIncarnation &&
+			db.legacyCatalog.Load() == declarationCut && declarationCut.version == db.catalogVersion
+	}
+	var adopted []*table
 	if db == nil {
 		databases.Set(name, replacement)
 		initial = nil
 		db = replacement
+		adopted = db.tables.GetAll()
 	} else {
 		defer replacement.closeTransactionLog()
 		if native {
@@ -1161,23 +1342,29 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 				continue
 			}
 			if replacement.tables.Get(table.Name) == nil {
-				for _, shard := range table.ActiveShards() {
-					if shard == nil {
-						continue
-					}
-					cell := r.shardCell(shard)
-					cell.retainShard(shard)
-					cell.current.CompareAndSwap(shard, nil)
-				}
+				r.retireTablePayload(table)
+				table.releaseStatementTriggerMemory(db)
 				db.tables.Remove(table.Name)
 			}
 		}
 		for _, table := range replacement.tables.GetAll() {
 			r.restoreTableRoutes(table)
 			previous := db.tables.Get(table.Name)
-			if previous != nil && native && r.cluster == nil {
-				db.materializeCatalogTableLocked(previous, &admittedRows)
-				previous.reserveLocalAutoIncrement(atomic.LoadUint64(&table.Auto_increment), 0)
+			if previous != nil && previous.RuntimeIdentity == table.RuntimeIdentity && native && r.cluster == nil {
+				declarations := scm.NewNil()
+				if retainDeclarationData && previous.RuntimeIdentity != "" &&
+					!previous.RuntimeOnly && !previous.Ephemeral && !previous.ScopedSchema && previous.callerRelationScope() == nil &&
+					previous.creator.Load() == nil && previous.schemaDescription.Load() == nil && previous.committedAt(declarationCut.version) &&
+					db.legacyCatalog.Load() == declarationCut {
+					// Select the accepted/public side of any native publication
+					// lineage, never the current writer's working snapshot.
+					if public := previous.catalogVisibleMetadata(); public != nil && public.metadata != nil &&
+						public.metadata.catalogVersion <= declarationCut.version && db.legacyCatalog.Load() == declarationCut {
+						declarations = public.metadata.declarations
+					}
+				}
+				db.materializeCatalogTableLocked(previous, &admittedRows, declarations)
+				previous.mergeImportedAllocator(table.localTableAllocator(), atomic.LoadUint64(&table.Auto_increment))
 				resolve := func(shards []*storageShard) []*storageShard {
 					result := append([]*storageShard(nil), shards...)
 					for i, incoming := range result {
@@ -1213,7 +1400,8 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 				}
 			}
 			if previous != nil && r.sameReplicaDeclaration(previous, table) {
-				previous.reserveLocalAutoIncrement(atomic.LoadUint64(&table.Auto_increment), 0)
+				previous.mergeImportedAllocator(table.localTableAllocator(), atomic.LoadUint64(&table.Auto_increment))
+				previous.CatalogVersion.Store(table.CatalogVersion.Load())
 				if r.cluster != nil {
 					for _, incoming := range table.ActiveShards() {
 						if incoming == nil {
@@ -1258,6 +1446,10 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 			// when publishing the new metadata. Replacing that payload from a
 			// schema checkpoint can expose stale rows to subsequent mutations.
 			table.schema = db
+			table.moveStatementTriggerMemoryOwner(db)
+			if previous != nil {
+				previous.releaseStatementTriggerMemory(db)
+			}
 			for _, shard := range table.ActiveShards() {
 				if shard == nil {
 					continue
@@ -1269,6 +1461,7 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 				}
 			}
 			db.tables.Set(table.Name, table)
+			adopted = append(adopted, table)
 			if table.Name == ".blobs" {
 				db.blobRefState().table.Store(table)
 			}
@@ -1276,13 +1469,23 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 		for _, definition := range db.procedures.GetAll() {
 			if replacement.procedures.Get(definition.Name) == nil {
 				db.procedures.Remove(definition.Name)
+				definition.releaseSourceMemory(db)
 			}
 		}
 		for _, definition := range replacement.procedures.GetAll() {
-			db.procedures.Set(definition.Name, definition)
+			definition.moveSourceMemoryOwner(db)
+			if previous := db.procedures.Set(definition.Name, definition); previous != nil && previous != definition {
+				previous.releaseSourceMemory(db)
+			}
 		}
-		db.publishTableNamesLocked()
+		if db.incarnationID() != replacement.incarnationID() {
+			db.catalogProofVersion.Store(0)
+		}
+		db.catalogVersion = replacement.catalogVersion
+		db.incarnation.Store(replacement.incarnation.Load())
+		db.publishTableNamesLocked(db.catalogView().pendingNames)
 	}
+	registerAdoptedCaches := db.publishInitializedCatalog(readCatalogRoot(data), adopted)
 	r.schemaShards(db, source, false)
 	if native && r.cluster == nil {
 		if !schemaOwned {
@@ -1295,6 +1498,11 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 		schemaOwned = false
 		db.commitSchemaSnapshot(attachCatalogRoot(admittedDocument, admittedRoot), true, db.schemalock.Unlock)
 	}
+	if schemaOwned {
+		schemaOwned = false
+		db.schemalock.Unlock()
+	}
+	registerAdoptedCaches()
 	return nil
 }
 
@@ -1305,13 +1513,26 @@ func (r *replicationManager) sameReplicaDeclaration(previous, incoming *table) b
 	return bytes.Equal(r.replicaDeclaration(previous, true), r.replicaDeclaration(incoming, true))
 }
 
+// retireTablePayload releases catalog ownership while native cursors and
+// in-flight cluster handles keep their exact immutable generations alive.
+func (r *replicationManager) retireTablePayload(table *table) {
+	for _, shard := range table.ActiveShards() {
+		if shard == nil {
+			continue
+		}
+		cell := r.shardCell(shard)
+		cell.retainShard(shard)
+		cell.current.CompareAndSwap(shard, nil)
+	}
+}
+
 func (r *replicationManager) replicaDeclaration(table *table, includeTopology bool) []byte {
 	encoded, _ := json.Marshal(table)
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(encoded, &fields) != nil {
 		return encoded
 	}
-	for _, key := range []string{"Auto_increment", "planner_row_estimate", "key_frequencies", "filter_feedback", "shard_forwards"} {
+	for _, key := range []string{"Auto_increment", "allocator", "planner_row_estimate", "key_frequencies", "filter_feedback", "shard_forwards", "catalog_version"} {
 		delete(fields, key)
 	}
 	for _, key := range []string{"Shards", "PShards"} {
@@ -1411,6 +1632,7 @@ func (r *replicationManager) transmitResource(ctx context.Context, peerID string
 			if err := r.cluster.transferSchemaLocations(ctx, peerID, header); err != nil {
 				return err
 			}
+			return r.transmitSchemaContent(ctx, peerID, header)
 		} else if !isCatalogResource(header.Resource) && (header.Resource.Shard != header.Content || header.State == "M") {
 			// Preparation may have published a new physical UUID. Make its
 			// current owner routable before the reference wakes the requester;
@@ -1433,6 +1655,10 @@ func (r *replicationManager) transmitResource(ctx context.Context, peerID string
 		}
 		return r.step(ctx, peerID, header)
 	}
+	return r.transmitSchemaContent(ctx, peerID, header)
+}
+
+func (r *replicationManager) transmitSchemaContent(ctx context.Context, peerID string, header mosiPacket) error {
 	peer := r.peer(peerID)
 	if peer == nil {
 		return fmt.Errorf(mosi.NetworkError)
@@ -1506,17 +1732,41 @@ func (r *replicationManager) abortImports(source string) {
 // Completed data placement names safety copies independently of RAM ownership.
 // Both masters and slaves can checkpoint data before their independent catalog
 // partition: GC must retain those generations on either side of replication.
-func replicationBackupRecords(db *database) []replicaRecord {
+func replicationBackupRecords(db *database, storageIdentity string) ([]replicaRecord, error) {
 	r := replication.Load()
 	if r == nil {
-		return nil
+		return nil, nil
 	}
-	// Completed generations are durability roots on slaves too, even before
-	// their topology checkpoint. Retaining bytes establishes no MOSI rights.
+	// The actual physical backend identity is bound once by the caller under
+	// its lifecycle capability, before entering importPublication. This root
+	// snapshot and its deletion proof remain inside that publication cut.
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	var records []replicaRecord
+	backups := make([]replicaBackup, 0, len(r.backups))
 	for _, backup := range r.backups {
+		backups = append(backups, backup)
+	}
+	r.mu.Unlock()
+	var records []replicaRecord
+	for _, backup := range backups {
+		if backup.Native != nil {
+			if err := backup.Native.validate(mosiPacket{Resource: backup.Resource, Content: backup.Content}); err != nil {
+				return nil, err
+			}
+			// Only the explicitly recorded physical namespace selects this GC
+			// root. Codec, logical resource owner and copy origin select no home.
+			if backup.Native.Home != db.Name {
+				continue
+			}
+			if db.persistence == nil {
+				return nil, fmt.Errorf("catalog backup lost its recorded cleanup placement")
+			}
+			if storageIdentity == "" || storageIdentity != backup.Native.Storage {
+				return nil, fmt.Errorf("catalog backup requires its recorded cleanup backend")
+			}
+			records = append(records, replicaRecord{Resource: backup.Resource, Content: backup.Content})
+			continue
+		}
+		// Permanent descriptor-absent backups keep their original dispatch.
 		if isCatalogResource(backup.Resource) {
 			if db.Name == "system" {
 				records = append(records, replicaRecord{Resource: backup.Resource, Content: backup.Content})
@@ -1529,7 +1779,7 @@ func replicationBackupRecords(db *database) []replicaRecord {
 			}
 		}
 	}
-	return records
+	return records, nil
 }
 
 func (r *replicationManager) restoreBackup(record replicaRecord) error {
@@ -1553,8 +1803,29 @@ func (r *replicationManager) restoreBackup(record replicaRecord) error {
 	if record.Content == "" {
 		return fmt.Errorf("slave has no completed shard backup")
 	}
-	home := replicaPersistenceDatabase(record.Resource)
-	transfer := &replicaImport{header: mosiPacket{Resource: record.Resource, Content: record.Content}, engine: home.persistence, home: home}
+	header := mosiPacket{Resource: record.Resource, Content: record.Content}
+	r.mu.Lock()
+	backup := r.backups[r.resourceKey(record.Resource)]
+	r.mu.Unlock()
+	var input *replicaCatalogInput
+	var home *database
+	if backup.Native != nil {
+		if backup.Content != record.Content {
+			return fmt.Errorf("catalog backup content changed")
+		}
+		var err error
+		input, err = backup.Native.restore(header)
+		if err != nil {
+			return err
+		}
+		home = input.home
+	} else {
+		home = replicaPersistenceDatabase(record.Resource)
+	}
+	if home == nil || home.persistence == nil {
+		return fmt.Errorf("missing backup backend")
+	}
+	transfer := &replicaImport{header: header, engine: home.persistence, home: home, catalogInput: input}
 	return r.finishImport(r.id, transfer)
 }
 
@@ -1656,7 +1927,7 @@ func (r *replicationManager) schemaDigest(data []byte) (string, error) {
 			return "", err
 		}
 		omitNullFields(fields)
-		for _, key := range []string{"Auto_increment", "planner_row_estimate", "key_frequencies", "filter_feedback", "shard_forwards"} {
+		for _, key := range []string{"Auto_increment", "allocator", "planner_row_estimate", "key_frequencies", "filter_feedback", "shard_forwards", "catalog_version"} {
 			delete(fields, key)
 		}
 		for _, key := range []string{"Shards", "PShards"} {
@@ -1731,7 +2002,7 @@ func (r *replicationManager) completeLocalShard(resource mosiResource) (string, 
 	}
 	// This verifies surrendered local bytes before recovery publishes their
 	// rights. Decode column declarations privately, as for the hello inventory.
-	db.loadOnce.Do(func() { db.initializeSchemaSnapshot(nil, true) })
+	db.loadOnce.Do(func() { db.initializeSchemaSnapshot(nil, true, catalogNamespaceCurrent) })
 	db.persistenceLifecycle.RLock()
 	defer db.persistenceLifecycle.RUnlock()
 	if resource.Shard == "" {

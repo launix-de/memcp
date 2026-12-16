@@ -20,6 +20,7 @@ package scm
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"math/bits"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"reflect"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -2715,7 +2717,7 @@ func (scope *jitCaptureScope[T]) selectFrame(distance int64) *jitCaptureScope[T]
 }
 
 func jitCollectLambdaFreeSymbols(expr Scmer, scope *jitCaptureScope[struct{}], seen map[Symbol]struct{}, out *[]Symbol) {
-	if expr.IsSourceInfo() {
+	for expr.IsSourceInfo() {
 		expr = expr.SourceInfo().value
 	}
 	bound := scope.names
@@ -2741,6 +2743,13 @@ func jitCollectLambdaFreeSymbols(expr Scmer, scope *jitCaptureScope[struct{}], s
 		switch jitSyntaxKind(list[0]) {
 		case SyntaxQuote:
 			return
+		case SyntaxParser:
+			// Keep generator captures without treating grammar definitions
+			// as publications in the surrounding Scheme scope.
+			for _, item := range list[1:] {
+				jitCollectLambdaFreeSymbols(item, &jitCaptureScope[struct{}]{names: maps.Clone(bound), parent: scope.parent}, seen, out)
+			}
+			return
 		case SyntaxOuter:
 			if len(list) == 3 && list[2].WithoutSourceInfo().IsSymbol() {
 				if distance, ok := outerDepthLiteral(list[1]); ok {
@@ -2764,10 +2773,7 @@ func jitCollectLambdaFreeSymbols(expr Scmer, scope *jitCaptureScope[struct{}], s
 			if len(list) < 3 {
 				return
 			}
-			innerBound := make(map[Symbol]struct{}, len(bound)+4)
-			for k := range bound {
-				innerBound[k] = struct{}{}
-			}
+			innerBound := maps.Clone(bound)
 			jitAddLambdaBoundParams(list[1], innerBound)
 			jitCollectLambdaFreeSymbols(list[2], scope.child(innerBound), seen, out)
 			return
@@ -2777,10 +2783,7 @@ func jitCollectLambdaFreeSymbols(expr Scmer, scope *jitCaptureScope[struct{}], s
 			}
 			index := 2
 			for index+1 < len(list) {
-				branchBound := make(map[Symbol]struct{}, len(bound)+4)
-				for symbol := range bound {
-					branchBound[symbol] = struct{}{}
-				}
+				branchBound := maps.Clone(bound)
 				jitAddMatchPatternBoundSymbols(list[index], branchBound)
 				jitCollectLambdaFreeSymbols(list[index+1], scope.child(branchBound), seen, out)
 				index += 2
@@ -2788,6 +2791,28 @@ func jitCollectLambdaFreeSymbols(expr Scmer, scope *jitCaptureScope[struct{}], s
 			if index < len(list) {
 				jitCollectLambdaFreeSymbols(list[index], scope, seen, out)
 			}
+			return
+		}
+		if start, scoped := jitLexicalSequence(list[0]); start != 0 {
+			if start == 2 && len(list) > 1 {
+				jitCollectLambdaFreeSymbols(list[1], scope, seen, out)
+			}
+			if scoped {
+				scope = scope.child(maps.Clone(bound))
+			}
+			for index := start; index < len(list); index++ {
+				jitCollectLambdaFreeSymbols(list[index], scope, seen, out)
+			}
+			return
+		}
+		if name, defined := jitNamedDefinition(list); defined {
+			rhs := scope
+			if jitIsLambdaForm(list[2]) {
+				rhs = &jitCaptureScope[struct{}]{names: maps.Clone(bound), parent: scope.parent}
+				rhs.names[name] = struct{}{}
+			}
+			jitCollectLambdaFreeSymbols(list[2], rhs, seen, out)
+			bound[name] = struct{}{}
 			return
 		}
 		for _, item := range list {
@@ -2822,6 +2847,15 @@ const (
 func jitExpressionRuntimeEnvUse(expr Scmer) jitRuntimeEnvUse {
 	for expr.IsSourceInfo() {
 		expr = expr.SourceInfo().value
+	}
+	// A computed call head can select an actual special-form value. These
+	// values retain caller syntax even when they are not the immediate head.
+	// Symbol aliases require lexical scope analysis, not declaration spelling.
+	if expr.GetTag() == tagSpecialForm {
+		switch jitSyntaxKind(expr) {
+		case SyntaxEval, SyntaxParser:
+			return jitRuntimeEnvDynamicSyntax
+		}
 	}
 	if !expr.IsSlice() {
 		return 0
@@ -7266,7 +7300,7 @@ func jitCompileModePublish(recursiveLambdas bool, waitForPublication, install bo
 		}
 	}
 	if JITLog {
-		fmt.Printf("JIT: compile %s\n", SerializeToString(v, &Globalenv))
+		fmt.Printf("JIT: compile %s\n", jitDiagnosticCompileIdentity(v))
 	}
 
 	switch tag {
@@ -7355,6 +7389,7 @@ func jitCompileModePublish(recursiveLambdas bool, waitForPublication, install bo
 					jep.CaptureKeys = plan.CaptureKeys
 					jep.CaptureSymbols = plan.CaptureSymbols
 				}
+				maybeLogJITProcIdentity(jep, len(buf.stackMaps))
 				runtime.AddCleanup(jep, releaseJITEntryPoint, jitCodeLease{
 					pool:  &globalJITPool,
 					arena: arena,
@@ -7423,6 +7458,94 @@ type execBuf struct {
 	stackMaps       []jitStackMap
 	dependencies    []*JITEntryPoint
 	stackFrameSize  int32
+}
+
+// jitDiagnosticSyntax reads syntax only. Opaque values and nested Proc values
+// stay opaque: no Env, captures, export/serialization contracts or callbacks.
+// Bounds also make cyclic/large literal data safe to inspect diagnostically.
+func jitDiagnosticSyntax(value Scmer) string {
+	var out strings.Builder
+	remaining := 8192
+	var write func(Scmer, int)
+	write = func(value Scmer, depth int) {
+		if remaining <= 0 || depth > 64 || out.Len() >= 65536 {
+			out.WriteString("<diagnostic-limit>")
+			return
+		}
+		remaining--
+		switch value.GetTag() {
+		case tagSourceInfo:
+			write(value.SourceInfo().value, depth+1)
+		case tagSlice:
+			out.WriteByte('(')
+			for index, item := range value.Slice() {
+				if index != 0 {
+					out.WriteByte(' ')
+				}
+				write(item, depth+1)
+				if remaining <= 0 || out.Len() >= 65536 {
+					break
+				}
+			}
+			out.WriteByte(')')
+		case tagNil:
+			out.WriteString("nil")
+		case tagBool:
+			fmt.Fprintf(&out, "%t", value.Bool())
+		case tagInt:
+			fmt.Fprintf(&out, "%d", value.Int())
+		case tagFloat:
+			fmt.Fprintf(&out, "%g", value.Float())
+		case tagNthLocalVar:
+			fmt.Fprintf(&out, "(var %d)", value.NthLocalVar())
+		case tagSymbol:
+			text := string(value.Symbol())
+			if len(text) > 1024 {
+				text = text[:1024] + "<diagnostic-symbol-limit>"
+			}
+			out.WriteString(text)
+		case tagString:
+			text := value.String()
+			if len(text) > 1024 {
+				text = text[:1024] + "<diagnostic-string-limit>"
+			}
+			fmt.Fprintf(&out, "%q", text)
+		case tagFunc, tagSpecialForm:
+			if declaration := DeclarationForValue(value); declaration != nil {
+				text := declaration.Name
+				if len(text) > 1024 {
+					text = text[:1024] + "<diagnostic-name-limit>"
+				}
+				out.WriteString(text)
+			} else {
+				fmt.Fprintf(&out, "<opaque-tag:%d>", value.GetTag())
+			}
+		default:
+			// Encoded strings also remain opaque: flattening a complete concat,
+			// compressed or binary value before truncation is not bounded work.
+			fmt.Fprintf(&out, "<opaque-tag:%d>", value.GetTag())
+		}
+	}
+	write(value, 0)
+	return out.String()
+}
+
+func jitDiagnosticCompileIdentity(value Scmer) string {
+	if value.GetTag() == tagProc && value.Proc() != nil {
+		proc := value.Proc()
+		return "params=" + jitDiagnosticSyntax(proc.Params) + " body=" + jitDiagnosticSyntax(proc.Body)
+	}
+	return jitDiagnosticSyntax(value)
+}
+
+func maybeLogJITProcIdentity(entry *JITEntryPoint, stackMaps int) {
+	if os.Getenv("MEMCP_JIT_DUMP_DIR") == "" {
+		return
+	}
+	fmt.Printf("jitdump: proc code=%p bytes=%d frame=%d stack-maps=%d capture-base=%d capture-count=%d num-vars=%d hidden=%d params=%q body=%q\n",
+		entry.CodePtr, entry.CodeLen, entry.StackFrameSize, stackMaps, entry.CaptureBase, entry.CaptureCount,
+		entry.Proc.NumVars, len(entry.HiddenArgs),
+		jitDiagnosticSyntax(entry.Proc.Params), jitDiagnosticSyntax(entry.Proc.Body))
 }
 
 func maybeDumpJITCode(base unsafe.Pointer, code []byte) {

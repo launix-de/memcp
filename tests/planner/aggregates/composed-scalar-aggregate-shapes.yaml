@@ -894,15 +894,121 @@ test_cases:
   - name: conditional_sum_presence_offset_remains_explicitly_unsupported
     sql: |
       SELECT p.id, COALESCE((SELECT SUM(CASE WHEN i.state THEN 1 ELSE 0 END) FROM csa_item i WHERE i.parent_id=p.id LIMIT 1 OFFSET 1) > 0, TRUE) AS enabled FROM csa_parent p ORDER BY p.id
-    # Valid SQL implementation gap: check behavior, warn until implemented.
     expect: {"rows": 5, "data": [{"id": 1, "enabled": true}, {"id": 2, "enabled": true}, {"id": 3, "enabled": true}, {"id": 4, "enabled": true}, {"id": 5, "enabled": true}]}
-    noncritical: true
   - name: conditional_sum_presence_validates_missing_column
     sql: SELECT p.id, COALESCE((SELECT SUM(CASE WHEN i.missing_flag THEN 1 ELSE 0 END)
       FROM csa_item i WHERE i.parent_id=p.id) > 0, TRUE) AS enabled FROM csa_parent
       p ORDER BY p.id
     expect:
       error: true
+
+  # At most one owner can match. An empty grouped subquery has no row,
+  # whereas ungrouped COUNT returns a row containing zero.
+  - name: Correlated range aggregates distinguish missing groups from all-NULL values
+    setup: &range_setup
+      - sql: |
+          INSERT INTO csa_interval VALUES
+            (3, 2, 1, 10), (4, 3, 1, 10), (5, NULL, 1, 10),
+            (6, 3, 1, 9), (7, 4, 1, 10), (8, 5, 1, 10)
+      - sql: |
+          INSERT INTO csa_balance VALUES
+            (3, 2, 0, NULL, 10), (4, 3, 0, 7, 10), (5, 3, 0, 7, 10),
+            (6, 3, 0, 90, NULL), (7, NULL, 0, 90, 10), (8, 5, 0, 0, 10)
+    cleanup: &range_cleanup
+      - sql: DELETE FROM csa_balance WHERE id BETWEEN 3 AND 8
+      - sql: DELETE FROM csa_interval WHERE id BETWEEN 3 AND 8
+    sql: &range_aggregates |
+      SELECT w.id,
+        (SELECT SUM(b.actual_value) FROM csa_balance b
+         WHERE b.owner_id=w.owner_id AND b.valid_at<=w.ended_at) AS total,
+        (SELECT SUM(b.actual_value) FROM csa_balance b
+         WHERE b.owner_id=w.owner_id AND b.valid_at<=w.ended_at GROUP BY b.owner_id) AS grouped_total,
+        (SELECT COUNT(*) FROM csa_balance b
+         WHERE b.owner_id=w.owner_id AND b.valid_at<=w.ended_at) AS n,
+        (SELECT COUNT(*) FROM csa_balance b
+         WHERE b.owner_id=w.owner_id AND b.valid_at<=w.ended_at GROUP BY b.owner_id) AS grouped_n
+      FROM csa_interval w ORDER BY w.id
+    expect: &range_results
+      rows: 8
+      data:
+        - {id: 1, total: 2, grouped_total: 2, n: 1, grouped_n: 1}
+        - {id: 2, total: null, grouped_total: null, n: 0, grouped_n: null}
+        - {id: 3, total: null, grouped_total: null, n: 1, grouped_n: 1}
+        - {id: 4, total: 14, grouped_total: 14, n: 2, grouped_n: 2}
+        - {id: 5, total: null, grouped_total: null, n: 0, grouped_n: null}
+        - {id: 6, total: null, grouped_total: null, n: 0, grouped_n: null}
+        - {id: 7, total: null, grouped_total: null, n: 0, grouped_n: null}
+        - {id: 8, total: 0, grouped_total: 0, n: 1, grouped_n: 1}
+  - name: PSQL preserves empty and all-NULL correlated range aggregates
+    syntax: psql
+    setup: *range_setup
+    cleanup: *range_cleanup
+    sql: *range_aggregates
+    expect: *range_results
+  - name: TSQL preserves empty and all-NULL correlated range aggregates
+    syntax: tsql
+    setup: *range_setup
+    cleanup: *range_cleanup
+    sql: *range_aggregates
+    expect: *range_results
+
+  - name: A scalar aggregate applies bounds to its one output row
+    sql: |
+      SELECT p.id,
+        (SELECT COUNT(*) FROM csa_item i WHERE i.parent_id=p.id LIMIT 1 OFFSET 0) AS kept,
+        (SELECT COUNT(*) FROM csa_item i WHERE i.parent_id=p.id LIMIT 1 OFFSET 1) AS skipped,
+        (SELECT COUNT(*) FROM csa_item i WHERE i.parent_id=p.id LIMIT 0) AS suppressed
+      FROM csa_parent p ORDER BY p.id
+    expect: &scalar_bounds
+      rows: 5
+      data:
+        - {id: 1, kept: 2, skipped: null, suppressed: null}
+        - {id: 2, kept: 1, skipped: null, suppressed: null}
+        - {id: 3, kept: 1, skipped: null, suppressed: null}
+        - {id: 4, kept: 1, skipped: null, suppressed: null}
+        - {id: 5, kept: 0, skipped: null, suppressed: null}
+  - name: PostgreSQL scalar aggregates apply bounds after aggregation
+    syntax: psql
+    sql: |
+      SELECT p.id,
+        (SELECT COUNT(*) FROM csa_item i WHERE i.parent_id=p.id LIMIT 1 OFFSET 0) AS kept,
+        (SELECT COUNT(*) FROM csa_item i WHERE i.parent_id=p.id LIMIT 1 OFFSET 1) AS skipped,
+        (SELECT COUNT(*) FROM csa_item i WHERE i.parent_id=p.id LIMIT 0) AS suppressed
+      FROM csa_parent p ORDER BY p.id
+    expect: *scalar_bounds
+  - name: An offset cannot hide an invalid aggregate input
+    sql: SELECT (SELECT SUM(i.missing_score) FROM csa_item i LIMIT 1 OFFSET 1) FROM csa_parent
+    expect: {error: true}
+
+  - name: TSQL TOP limits the scalar aggregate output
+    syntax: tsql
+    sql: |
+      SELECT p.id,
+        (SELECT TOP (1) COUNT(*) FROM csa_item i WHERE i.parent_id=p.id) AS kept,
+        (SELECT TOP (0) COUNT(*) FROM csa_item i WHERE i.parent_id=p.id) AS suppressed
+      FROM csa_parent p ORDER BY p.id
+    expect:
+      rows: 5
+      data:
+        - {id: 1, kept: 2, suppressed: null}
+        - {id: 2, kept: 1, suppressed: null}
+        - {id: 3, kept: 1, suppressed: null}
+        - {id: 4, kept: 1, suppressed: null}
+        - {id: 5, kept: 0, suppressed: null}
+  - name: HAVING can remove the single aggregate row before OFFSET
+    sql: |
+      SELECT p.id,
+        (SELECT COUNT(*) FROM csa_item i WHERE i.parent_id=p.id HAVING COUNT(*) > 1 LIMIT 1 OFFSET 0) AS kept,
+        (SELECT COUNT(*) FROM csa_item i WHERE i.parent_id=p.id HAVING COUNT(*) > 1 LIMIT 1 OFFSET 1) AS skipped
+      FROM csa_parent p ORDER BY p.id
+    expect:
+      rows: 5
+      data:
+        - {id: 1, kept: 2, skipped: null}
+        - {id: 2, kept: null, skipped: null}
+        - {id: 3, kept: null, skipped: null}
+        - {id: 4, kept: null, skipped: null}
+        - {id: 5, kept: null, skipped: null}
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS cq_large_parent"

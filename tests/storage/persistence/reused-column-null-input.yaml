@@ -1,0 +1,63 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  isolated: true
+  description: Explicit NULL input belongs to the current declaration after column
+    name reuse and recovery
+setup:
+- sql: DROP TABLE IF EXISTS readded_null_values
+- sql: CREATE TABLE readded_null_values(id INT PRIMARY KEY,payload INT DEFAULT 5)
+- sql: INSERT INTO readded_null_values(id,payload) VALUES(1,7),(2,NULL)
+test_cases:
+- name: Retire original defaulted column
+  sql: ALTER TABLE readded_null_values DROP COLUMN payload
+- name: Create a distinct same-name initialized declaration
+  sql: ALTER TABLE readded_null_values ADD payload INT DEFAULT 12
+- name: Existing rows use the new declaration initialization
+  sql: SELECT id,payload FROM readded_null_values ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: 12
+    - id: 2
+      payload: 12
+- name: Explicit NULL and omitted default use different current inputs
+  sql: INSERT INTO readded_null_values(id,payload) VALUES(3,NULL)
+- name: Omitted current value uses its default
+  sql: INSERT INTO readded_null_values(id) VALUES(4)
+- name: Complete current rows preserve explicit NULL before recovery
+  sql: SELECT id,payload FROM readded_null_values ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      payload: 12
+    - id: 2
+      payload: 12
+    - id: 3
+      payload: null
+    - id: 4
+      payload: 12
+- name: Crash current reused declaration
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: Recover reused declaration
+  action: restart
+- name: Complete recovered rows preserve explicit NULL
+  sql: SELECT id,payload FROM readded_null_values ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      payload: 12
+    - id: 2
+      payload: 12
+    - id: 3
+      payload: null
+    - id: 4
+      payload: 12
+cleanup:
+- sql: DROP TABLE IF EXISTS readded_null_values

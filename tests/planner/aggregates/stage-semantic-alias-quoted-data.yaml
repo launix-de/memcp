@@ -11,7 +11,7 @@ setup:
 - scm: |
     (globalvars "__safq_stage" (lambda (alias condition domain value)
       (begin
-        (define source_decl (list alias "memcp-tests" "safq_values" false nil))
+        (define source_decl (list alias "memcp-tests" "safq_values" false nil nil))
         (if (and (equal? (source_alias source_decl) alias)
           (equal? (source_schema source_decl) "memcp-tests")
           (equal? (source_relation source_decl) "safq_values")) true
@@ -120,7 +120,7 @@ test_cases:
 - name: Physical helper rewriting preserves quoted data with both quote heads
   scm: |
     (begin
-     (define src (list "a" "memcp-tests" "safq_values" false nil))
+     (define src (list "a" "memcp-tests" "safq_values" false nil nil))
      (define data (list 'get_column "a" false "value" false))
      (define a (list 'quote data)) (define b (list quote data))
      (and (identical? (canonical_helper_expr_using src a) a)
@@ -146,7 +146,7 @@ test_cases:
 - name: Distinct quoted literal aliases retain distinct full aggregate recipes and column names
   scm: |
     (begin
-     (define input (list "i" "memcp-tests" "safq_values" false nil))
+     (define input (list "i" "memcp-tests" "safq_values" false nil nil))
      (define a (list (list 'quote (list 'get_column "outer_a" false "value" false)) "first" nil))
      (define b (list (list 'quote (list 'get_column "outer_b" false "value" false)) "first" nil))
      (and (expression_equal? (canonical_aggregate_recipe a) a) (expression_equal? (canonical_aggregate_recipe b) b)
@@ -271,7 +271,7 @@ test_cases:
             (list) nil (list) limit nil (list) (list) (list))))
         (define parent (lambda (input)
           (make_query_block "memcp-tests"
-            (list (list "x" "memcp-tests" input false nil))
+            (list (list "x" "memcp-tests" input false nil nil))
             (list "n" (cons 'aggregate aggregate_count_descriptor))
             true (list) nil (list) nil nil (list) (list) (list))))
         (define stage_id (lambda (block) (gs_id (make_group_stage_for_query_block block))))
@@ -351,7 +351,7 @@ test_cases:
   scm: |
     (begin
       (define schema "memcp-tests")
-      (define input (list "a" schema "safq_values" false nil))
+      (define input (list "a" schema "safq_values" false nil nil))
       (define payload (list 'quote (list 'get_column "a" false "value" false)))
       (define old_group (concat ".grp:safq_values:" (stable_structural_hash
         (list "canonical-group-keytable-v8" schema payload (list 1) true) true)))
@@ -385,7 +385,7 @@ test_cases:
             (list) nil (list) limit nil (list) (list) (list))))
         (define parent (lambda (input)
           (make_query_block "memcp-tests"
-            (list (list "x" "memcp-tests" input false nil))
+            (list (list "x" "memcp-tests" input false nil nil))
             (list "n" (cons 'aggregate aggregate_count_descriptor))
             true (list) nil (list) nil nil (list) (list) (list))))
         (define stage (lambda (input) (make_group_stage_for_query_block (parent input))))

@@ -1,0 +1,249 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Observe row work before acquiring the transaction-long definition writer.
+# ACID hides pending rows; BEGIN retains the native direct-write/undo mode.
+metadata:
+  isolated: true
+  description: Engine DDL carries the executing original across earlier writes, independent reads, rollback
+    and restart
+setup:
+- sql: DROP TABLE IF EXISTS engine_owner_sql_rollback
+- sql: DROP TABLE IF EXISTS engine_owner_sql_promote
+- sql: DROP TABLE IF EXISTS engine_owner_psql_rollback
+- sql: DROP TABLE IF EXISTS engine_owner_psql_promote
+- sql: CREATE TABLE engine_owner_sql_rollback(id INT PRIMARY KEY, value INT)
+- sql: INSERT INTO engine_owner_sql_rollback VALUES(1,10)
+- sql: CREATE TABLE engine_owner_sql_promote(id INT PRIMARY KEY, value INT) ENGINE=MEMORY
+- sql: INSERT INTO engine_owner_sql_promote VALUES(1,10)
+- sql: CREATE TABLE engine_owner_psql_rollback(id INT PRIMARY KEY, value INT)
+- sql: INSERT INTO engine_owner_psql_rollback VALUES(1,10)
+- sql: CREATE TABLE engine_owner_psql_promote(id INT PRIMARY KEY, value INT) ENGINE=MEMORY
+- sql: INSERT INTO engine_owner_psql_promote VALUES(1,10)
+test_cases:
+- name: SQL START ACID TRANSACTION engine rollback retains the original rows and independent observer
+  steps:
+  - sql: START ACID TRANSACTION
+    session_id: engine-original-sql
+  - sql: UPDATE engine_owner_sql_rollback SET value=20 WHERE id=1
+    session_id: engine-original-sql
+  - sql: SELECT id,value FROM engine_owner_sql_rollback ORDER BY id
+    session_id: engine-original-sql-observer
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        value: 10
+  - sql: ALTER TABLE engine_owner_sql_rollback ENGINE=MEMORY
+    session_id: engine-original-sql
+  - sql: INSERT INTO engine_owner_sql_rollback VALUES(2,30)
+    session_id: engine-original-sql
+  - sql: SELECT id,value FROM engine_owner_sql_rollback ORDER BY id
+    session_id: engine-original-sql
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        value: 20
+      - id: 2
+        value: 30
+  - sql: ROLLBACK
+    session_id: engine-original-sql
+  - sql: SELECT id,value FROM engine_owner_sql_rollback ORDER BY id
+    session_id: engine-original-sql
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        value: 10
+  critical: true
+- name: SQL BEGIN engine rollback retains the original rows and independent observer
+  steps:
+  - sql: BEGIN
+    session_id: engine-original-sql
+  - sql: UPDATE engine_owner_sql_rollback SET value=20 WHERE id=1
+    session_id: engine-original-sql
+  - sql: SELECT id,value FROM engine_owner_sql_rollback ORDER BY id
+    session_id: engine-original-sql-observer
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        value: 20
+  - sql: ALTER TABLE engine_owner_sql_rollback ENGINE=MEMORY
+    session_id: engine-original-sql
+  - sql: INSERT INTO engine_owner_sql_rollback VALUES(2,30)
+    session_id: engine-original-sql
+  - sql: SELECT id,value FROM engine_owner_sql_rollback ORDER BY id
+    session_id: engine-original-sql
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        value: 20
+      - id: 2
+        value: 30
+  - sql: ROLLBACK
+    session_id: engine-original-sql
+  - sql: SELECT id,value FROM engine_owner_sql_rollback ORDER BY id
+    session_id: engine-original-sql
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        value: 10
+  critical: true
+- name: PSQL BEGIN engine rollback retains the original rows and independent observer
+  steps:
+  - sql: BEGIN
+    session_id: engine-original-psql
+    syntax: psql
+  - sql: UPDATE engine_owner_psql_rollback SET value=20 WHERE id=1
+    session_id: engine-original-psql
+    syntax: psql
+  - sql: SELECT id,value FROM engine_owner_psql_rollback ORDER BY id
+    session_id: engine-original-psql-observer
+    syntax: psql
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        value: 20
+  - sql: ALTER TABLE engine_owner_psql_rollback ENGINE=MEMORY
+    session_id: engine-original-psql
+    syntax: psql
+  - sql: INSERT INTO engine_owner_psql_rollback VALUES(2,30)
+    session_id: engine-original-psql
+    syntax: psql
+  - sql: SELECT id,value FROM engine_owner_psql_rollback ORDER BY id
+    session_id: engine-original-psql
+    syntax: psql
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        value: 20
+      - id: 2
+        value: 30
+  - sql: ROLLBACK
+    session_id: engine-original-psql
+    syntax: psql
+  - sql: SELECT id,value FROM engine_owner_psql_rollback ORDER BY id
+    session_id: engine-original-psql
+    syntax: psql
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        value: 10
+  critical: true
+- name: SQL engine promotion commits earlier and later rows through one original
+  critical: true
+  steps:
+  - sql: BEGIN
+    session_id: engine-original-sql
+  - sql: UPDATE engine_owner_sql_promote SET value=11 WHERE id=1
+    session_id: engine-original-sql
+  - sql: SELECT id,value FROM engine_owner_sql_promote ORDER BY id
+    session_id: engine-original-sql-observer
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        value: 11
+  - sql: ALTER TABLE engine_owner_sql_promote ENGINE=SAFE
+    session_id: engine-original-sql
+  - sql: INSERT INTO engine_owner_sql_promote VALUES(2,22)
+    session_id: engine-original-sql
+  - sql: SELECT id,value FROM engine_owner_sql_promote ORDER BY id
+    session_id: engine-original-sql
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        value: 11
+      - id: 2
+        value: 22
+  - sql: COMMIT
+    session_id: engine-original-sql
+- name: PSQL engine promotion commits earlier and later rows through one original
+  critical: true
+  steps:
+  - sql: BEGIN
+    session_id: engine-original-psql
+    syntax: psql
+  - sql: UPDATE engine_owner_psql_promote SET value=11 WHERE id=1
+    session_id: engine-original-psql
+    syntax: psql
+  - sql: SELECT id,value FROM engine_owner_psql_promote ORDER BY id
+    session_id: engine-original-psql-observer
+    syntax: psql
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        value: 11
+  - sql: ALTER TABLE engine_owner_psql_promote ENGINE=SAFE
+    session_id: engine-original-psql
+    syntax: psql
+  - sql: INSERT INTO engine_owner_psql_promote VALUES(2,22)
+    session_id: engine-original-psql
+    syntax: psql
+  - sql: SELECT id,value FROM engine_owner_psql_promote ORDER BY id
+    session_id: engine-original-psql
+    syntax: psql
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        value: 11
+      - id: 2
+        value: 22
+  - sql: COMMIT
+    session_id: engine-original-psql
+    syntax: psql
+- name: Restart after both original engine promotion decisions
+  action: restart
+  critical: true
+- name: SQL promoted engine recovers both committed rows
+  sql: SELECT id,value FROM engine_owner_sql_promote ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      value: 11
+    - id: 2
+      value: 22
+  critical: true
+- name: PSQL promoted engine recovers both committed rows
+  sql: SELECT id,value FROM engine_owner_psql_promote ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      value: 11
+    - id: 2
+      value: 22
+  critical: true
+  syntax: psql
+- name: SQL rolled-back engine retains persistent predecessor after restart
+  sql: SELECT id,value FROM engine_owner_sql_rollback ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      value: 10
+  critical: true
+- name: PSQL rolled-back engine retains persistent predecessor after restart
+  sql: SELECT id,value FROM engine_owner_psql_rollback ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      value: 10
+  critical: true
+  syntax: psql
+cleanup:
+- sql: DROP TABLE IF EXISTS engine_owner_sql_rollback
+- sql: DROP TABLE IF EXISTS engine_owner_sql_promote
+- sql: DROP TABLE IF EXISTS engine_owner_psql_rollback
+- sql: DROP TABLE IF EXISTS engine_owner_psql_promote

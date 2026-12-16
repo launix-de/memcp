@@ -133,7 +133,18 @@ func (r *replicationManager) applyResourcePacket(source string, packet *mosiPack
 			}
 			return err
 		}
-		if r.master {
+		if r.cluster != nil && packet.Resource.Shard == "" {
+			cell := r.resourceCell(packet.Resource)
+			cell.acquire.Lock()
+			r.mu.Lock()
+			record := r.directory.Records[r.resourceKey(packet.Resource)]
+			r.mu.Unlock()
+			_, err := r.cluster.referenceSource(source, *packet, cell, record)
+			cell.acquire.Unlock()
+			if err != nil {
+				return err
+			}
+		} else if r.master {
 			if value, expected := r.steps.Load(packet.ID); expected {
 				step := value.(*replicaStep)
 				if !step.matches(source, *packet) {
@@ -179,15 +190,7 @@ func (r *replicationManager) applyResourcePacket(source string, packet *mosiPack
 				r.forwardResource(route.From, route.To)
 			}
 		}
-		publicationName := packet.Resource.Database
-		if transfer.home != nil {
-			publicationName = transfer.home.Name
-		}
-		publication := r.resourceCell(mosiResource{Database: publicationName})
-		publication.importPublication.Lock()
-		r.imports.Store(key, transfer)
-		publication.importPublication.Unlock()
-		return nil
+		return r.registerPendingImport(key, transfer)
 	case "object", "chunk", "object_end", "end":
 		key := source + "/" + packet.ID
 		value, exists := r.imports.Load(key)
@@ -206,6 +209,14 @@ func (r *replicationManager) applyResourcePacket(source string, packet *mosiPack
 		}
 		if packet.Kind != "end" {
 			return transfer.packet(*packet)
+		}
+		if r.cluster != nil && packet.Resource.Shard == "" {
+			defer r.imports.Delete(key)
+			defer transfer.abort()
+			if transfer.objectKind != "" {
+				return fmt.Errorf("incomplete resource transfer")
+			}
+			return r.cluster.installReferenceSchema(source, transfer.header, transfer.schema.Bytes())
 		}
 		if err := func() error {
 			defer r.imports.Delete(key)
@@ -251,13 +262,16 @@ func (r *replicationManager) applyResourcePacket(source string, packet *mosiPack
 						publication := r.resourceCell(mosiResource{Database: db.Name})
 						publication.importPublication.Lock()
 						defer publication.importPublication.Unlock()
+						if err := r.captureKnownCatalogImportInput(transfer, db); err != nil {
+							return err
+						}
 					}
 					return r.finishImport(source, transfer)
 				}(); err != nil {
 					return err
 				}
 				if !transfer.superseded {
-					return r.saveBackup(packet.Resource, packet.Content)
+					return r.saveBackup(packet.Resource, packet.Content, transfer.catalogInput)
 				}
 				return nil
 			}(); err != nil {

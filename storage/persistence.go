@@ -347,20 +347,3 @@ func unmarshalPersistedRows(payload json.RawMessage, precise bool) [][]scm.Scmer
 	}
 	return rows
 }
-
-// Ordinary rows retain their legacy encoding. Native dates require the
-// historical versioned envelope so WAL replay preserves their typed payload.
-func marshalLogRows(rows [][]scm.Scmer) (json.RawMessage, bool) {
-	for _, row := range rows {
-		for _, value := range row {
-			if scm.HasNativeDate(value) {
-				return marshalPersistedRows(rows), true
-			}
-		}
-	}
-	encoded, err := json.Marshal(rows)
-	if err != nil {
-		panic(err)
-	}
-	return encoded, false
-}

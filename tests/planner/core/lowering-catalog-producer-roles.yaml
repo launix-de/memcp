@@ -548,7 +548,7 @@ test_cases:
     (define duplicate (group_stage_with_facts
       (make_group_stage "duplicate" input (list) (list) (list ag1) nil (list) (list) nil nil (list))
       (list (list 'group_cache cache))))
-    (define src (list "carrier" "catalog-proof" ".grp:linear-proof" false nil))
+    (define src (list "carrier" "catalog-proof" ".grp:linear-proof" false nil nil))
     (define catalog (lowering_catalog_with_planning_session (make_lowering_catalog (list first duplicate second)) context))
     (define found (stage_for_group_cache_source catalog src))
     (define key (stage_dependency_group_cache_key "catalog-proof" ".grp:linear-proof"))
@@ -559,10 +559,10 @@ test_cases:
       (expression_equal? (gs_aggregates indexed) (list ag1 ag2))
       (expression_equal? (gs_aggregates local_indexed) (list ag1 ag2))
       (identical? (stage_by_id catalog "second") second)
-      (nil? (stage_for_group_cache_source catalog (list "missing" "catalog-proof" ".grp:missing" false nil)))
-      (nil? (stage_for_group_cache_source catalog (list "ordinary" "catalog-proof" "user_table" false nil)))
+      (nil? (stage_for_group_cache_source catalog (list "missing" "catalog-proof" ".grp:missing" false nil nil)))
+      (nil? (stage_for_group_cache_source catalog (list "ordinary" "catalog-proof" "user_table" false nil nil)))
       (expression_equal? (gs_aggregates (stage_for_group_cache_source catalog
-        (list "another-alias" "catalog-proof" ".grp:linear-proof" false nil))) (list ag1 ag2))
+        (list "another-alias" "catalog-proof" ".grp:linear-proof" false nil nil))) (list ag1 ag2))
       ((lowering_catalog_planning_session catalog) "role"))
     )
   expect:
@@ -593,7 +593,7 @@ test_cases:
     (define local (group_stage_with_facts
       (make_group_stage "local" input (list) (list) (list ag2) nil (list) (list) nil nil (list))
       (list (list 'group_cache cache))))
-    (define src (list "carrier" "catalog-proof" ".prejoin:linear-parent" false nil))
+    (define src (list "carrier" "catalog-proof" ".prejoin:linear-parent" false nil nil))
     (define parent (lowering_catalog_with_planning_session (make_lowering_catalog (list base)) context))
     (define child (lowering_catalog_with_local_stages parent (list local)))
     (define found (stage_for_group_cache_source child src))
@@ -605,7 +605,7 @@ test_cases:
       (identical? (stage_for_group_cache_source parent src) base)
       (identical? (stage_by_id child "base") base)
       ((lowering_catalog_planning_session child) "role")
-      (nil? (stage_for_group_cache_source child (list "x" "other-schema" ".prejoin:linear-parent" false nil))))
+      (nil? (stage_for_group_cache_source child (list "x" "other-schema" ".prejoin:linear-parent" false nil nil))))
     )
   expect:
     result:
@@ -689,3 +689,52 @@ test_cases:
         (qb_fields result) (qb_where result) (qb_limit result) (qb_offset result) (qb_hidden result)))
   expect:
     result: [true, true, "yes", [["value", 7]], true, 3, 1, ["hidden"]]
+
+- name: Empty producer selection preserves the active caller and clears the old stage
+  scm: "(begin\n  (define input (make_query_block \"catalog-proof\" (list) (list \"value\" 7) true\n    (list)\
+    \ nil (list) 3 1 (list) (list) (list)))\n  (define old (make_group_stage \"previous\" input (list) (list)\
+    \ (list) nil (list) (list) nil nil (list)))\n  (define context (newsession))\n  (define base (lowering_catalog_with_planning_session\
+    \ (make_indexed_lowering_catalog (list old) nil) context))\n  (define catalog (lowering_catalog_with_input_profile\
+    \ base 'caller))\n  (define block (query_block_with_full_stage_catalog (query_block_with_stage_catalog input\
+    \ (list) catalog)))\n  (define current (query_block_stage_lookup block))\n  (list (nil? (stage_by_id current\
+    \ \"previous\")) (identical? (stage_by_id catalog \"previous\") old)\n    (identical? (lowering_catalog_planning_session\
+    \ current) context)\n    (lowering_catalog_input_profile current) (qb_fields block)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - symbol: caller
+    - - value
+      - 7
+- name: Named aggregate sources exclude fresh producers while scoped references keep their exact declaration
+  scm: "(begin\n  (define input (make_query_block \"catalog-proof\" (list) (list \"value\" 7) true\n    (list)\
+    \ nil (list) nil nil (list) (list) (list)))\n  (define relation \".grp:shared\")\n  (define cache (make_group_cache\
+    \ \"catalog-proof\" relation (list)))\n  (define stage (lambda (id expr)\n    (make_group_stage id input (list)\
+    \ (list 1) (list (list expr + 0))\n      nil (list) (list) nil nil (list (list 'group_cache cache)))))\n \
+    \ (define stable (stage \"stable\" 1))\n  (define fresh (stage \"fresh\" (list 'uuid_v1)))\n  (define src\
+    \ (list \"carrier\" \"catalog-proof\" relation false nil nil))\n  (define scoped (source_with_relation src\
+    \ (list 'scoped-stage-table \"fresh\")))\n  (define key (stage_dependency_group_cache_key \"catalog-proof\"\
+    \ relation))\n  (define check (lambda (members) (begin\n    (define catalog (make_indexed_lowering_catalog\
+    \ members nil))\n    (define caller (lowering_catalog_with_input_profile catalog 'caller))\n    (list (identical?\
+    \ stable (stage_for_group_cache_source catalog src))\n      (identical? stable (get_assoc (stage_dependency_group_cache_index\
+    \ catalog) key))\n      (identical? fresh (stage_for_group_cache_source catalog scoped))\n      (nil? (stage_for_group_cache_source\
+    \ caller src))\n      (nil? (get_assoc (stage_dependency_group_cache_index caller) key))\n      (identical?\
+    \ fresh (stage_for_group_cache_source caller scoped))))))\n  (list (check (list fresh stable))\n    (check\
+    \ (cons stable (map (produceN 24) (lambda (i)\n      (if (equal? i 0) fresh (stage (concat \"other\" i) (list\
+    \ 'uuid_v1)))))))\n    (nil? (stage_for_group_cache_source (list fresh) src))))"
+  expect:
+    result:
+    - - true
+      - true
+      - true
+      - true
+      - true
+      - true
+    - - true
+      - true
+      - true
+      - true
+      - true
+      - true
+    - true

@@ -531,9 +531,9 @@ test_cases:
         (try (lambda () (begin
           (with_autocommit s nil nil sql (lambda (tx)
             (sql_execute_formula s tx (sql_queryplan_compile_formula tx
-              (parse_sql "memcp-tests" sql nil s tx))
+              (parse_sql "memcp-tests" sql nil s tx) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
               (lambda (row) (error "expected client failure after canonical initialization"))
-              (lambda (fields) true))))
+              (lambda (fields) true) '())))
           false)) (lambda (failure)
             (strlike (concat failure) "%expected client failure after canonical initialization%"))))
     expect:

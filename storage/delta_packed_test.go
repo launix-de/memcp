@@ -103,16 +103,14 @@ func TestPackedDeltaDefaultPanicDiscardsBothTails(t *testing.T) {
 		defer s.mu.Unlock()
 		defer func() { failure = recover() }()
 		s.insertDataset(columns, [][]scm.Scmer{
-			{scm.NewNil(), scm.NewInt(111)}, // consumes one slot on the old page
-			{scm.NewNil()},                  // exercises the native default error before publication
+			{scm.NewInt(65), scm.NewInt(111)}, // consumes one slot on the old page
+			{scm.NewInt(66)},                  // exercises the native default error before publication
 		}, func(first int64) {
 			callbacks++
-			if first != 65 || s.insertRows.Load() != before || len(s.deltaRows()) != 65 || !before.spare[0].IsNil() {
-				t.Fatal("ID callback observed an unfinished row")
-			}
-		}, nil, 0)
+			t.Fatal("shard cannot issue IDs after table-level reservation")
+		}, nil, nil, nil, 0)
 	}()
-	if failure != "unsupported default expression: INVALID_FOR_TEST" || callbacks != 1 || s.insertRows.Load() != before {
+	if failure != "unsupported default expression: INVALID_FOR_TEST" || callbacks != 0 || s.insertRows.Load() != before {
 		t.Fatalf("wrong failure, callback count or publication: %v, %d", failure, callbacks)
 	}
 	for _, cell := range before.spare {
@@ -174,7 +172,7 @@ func TestPackedDeltaRetainsIdentityAcrossACIDRollback(t *testing.T) {
 	retained := indexPair{itemid: 64, data: staged.rows[64].Slice()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.insertDataset(columns, values, nil, nil, 1)
+	s.insertDataset(columns, values, nil, nil, nil, nil, 1)
 	repeated := s.insertRows.Load()
 	if len(repeated.rows) != 66 || repeated.payloadBytes != staged.payloadBytes || len(repeated.spare) != 62 || &repeated.rows[65].Slice()[0] != &retained.data[0] {
 		t.Fatal("repeat after rollback allocated another payload or lost the prior backing")
@@ -182,7 +180,7 @@ func TestPackedDeltaRetainsIdentityAcrossACIDRollback(t *testing.T) {
 	if !s.deletions.Get(64) || s.rollbackProtected.Get(64) || s.deletions.Get(65) || s.rollbackProtected.Get(65) {
 		t.Fatal("repeat inherited transaction visibility or a rollback reservation")
 	}
-	s.insertDataset(columns, [][]scm.Scmer{{scm.NewFloat(65), scm.NewNil()}}, nil, nil, 1)
+	s.insertDataset(columns, [][]scm.Scmer{{scm.NewFloat(65), scm.NewNil()}}, nil, nil, nil, nil, 1)
 	changed := s.insertRows.Load()
 	if len(changed.spare) != 60 || changed.payloadBytes != staged.payloadBytes || &changed.rows[66].Slice()[0] == &retained.data[0] || retained.data[0] != scm.NewInt(65) || changed.rows[66].Slice()[0] != scm.NewFloat(65) {
 		t.Fatal("changed physical tag reused or corrupted the retained payload")

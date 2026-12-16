@@ -41,6 +41,9 @@ const (
 	SyntaxBegin
 	SyntaxBeginMut
 	SyntaxOuter
+	// SyntaxConditionalOperands evaluates only explicit operands in the current
+	// frame. Every operand is conditional; no implicit syntax is evaluated.
+	SyntaxConditionalOperands
 )
 
 // Declaration describes a built-in or Scheme-defined function.

@@ -269,7 +269,18 @@ test_cases:
     contains: drop the foreign key constraint
   noncritical: true
 - name: Native candidate-key removal protects strict references
-  scm: (dropkey (table "memcp-tests" false "tsql_fk_parent" false) "PRIMARY")
+  # Earlier noncritical DROP probes are destructive when supported. Build the
+  # exact native reference independently; keep the original query/error oracle.
+  setup:
+  - sql: DROP TABLE IF EXISTS dbo.tsql_fk_child
+  - sql: DROP TABLE IF EXISTS dbo.tsql_fk_parent
+  - sql: CREATE TABLE dbo.tsql_fk_parent ([First] INT,[Second] INT,PRIMARY KEY([First],[Second]))
+  - sql: INSERT dbo.tsql_fk_parent VALUES(1,10),(2,20),(3,30),(4,40)
+  - sql: CREATE TABLE dbo.tsql_fk_child(id INT PRIMARY KEY,a INT,b INT)
+  - scm: "(createforeignkey (table \"memcp-tests\" false \"tsql_fk_child\" false nil) \"FK child]parent\" '(\"a\"\
+      \ \"b\")\n  (table \"memcp-tests\" false \"tsql_fk_parent\" false nil) '(\"First\" \"Second\") \"restrict\"\
+      \ \"restrict\")\n"
+  scm: "(dropkey (table \"memcp-tests\" false \"tsql_fk_parent\" false nil) \"PRIMARY\")"
   expect:
     error: true
     contains: drop the foreign key constraint
@@ -320,7 +331,7 @@ test_cases:
     error: true
     contains: foreign key constraint
   cleanup:
-  - scm: (dropforeignkey (table "memcp-tests" false "tsql_fk_checked_insert" false) "FK_checked_insert")
+  - scm: "(dropforeignkey (table \"memcp-tests\" false \"tsql_fk_checked_insert\" false nil) \"FK_checked_insert\")"
   - sql: DROP TABLE IF EXISTS dbo.tsql_fk_checked_insert
   - sql: DROP TABLE IF EXISTS dbo.tsql_fk_checked_parent
   noncritical: true
@@ -331,11 +342,11 @@ test_cases:
   setup:
   - sql: CREATE TABLE dbo.tsql_fk_enforcement_parent ([First] INT,[Second] INT,PRIMARY KEY([First],[Second]))
   - scm: |
-      (if (find ((show (table "memcp-tests" false "tsql_fk_alter" false) "constraints") "ForeignKeys")
+      (if (find ((show (table "memcp-tests" false "tsql_fk_alter" false nil) "constraints") "ForeignKeys")
             (lambda (key) (equal? (key "Id") "FK_alter_parent")))
         true
-        (createforeignkey (table "memcp-tests" false "tsql_fk_alter" false) "FK_alter_parent" '("a" "b")
-          (table "memcp-tests" false "tsql_fk_enforcement_parent" false) '("First" "Second") "restrict" "restrict"))
+        (createforeignkey (table "memcp-tests" false "tsql_fk_alter" false nil) "FK_alter_parent" '("a" "b")
+          (table "memcp-tests" false "tsql_fk_enforcement_parent" false nil) '("First" "Second") "restrict" "restrict"))
   sql: INSERT dbo.tsql_fk_alter VALUES (1,7,70)
   expect:
     error: true
@@ -831,5 +842,138 @@ test_cases:
   sql: DROP TABLE IF EXISTS fk_zero_child_no_action
 - name: Zero parent independent cleanup 6
   sql: DROP TABLE IF EXISTS fk_zero_only_no_action
+
+- name: Folded inline FK names bind canonical native endpoints
+  setup:
+  - &id002
+    sql: DROP TABLE IF EXISTS dbo.binding_fk_child
+  - &id003
+    sql: DROP TABLE IF EXISTS dbo.binding_fk_bad_local
+  - &id004
+    sql: DROP TABLE IF EXISTS dbo.binding_fk_bad_duplicate
+  - &id005
+    sql: DROP TABLE IF EXISTS dbo.binding_fk_bad_parent
+  - &id006
+    sql: DROP TABLE IF EXISTS dbo.binding_fk_parent
+  - sql: CREATE TABLE dbo.binding_fk_parent([ParentKey] INT PRIMARY KEY)
+  - sql: INSERT dbo.binding_fk_parent VALUES(7)
+  sql: CREATE TABLE dbo.binding_fk_child(id INT PRIMARY KEY,ParentRef INT,CONSTRAINT binding_fk_key FOREIGN KEY([PARENTREF])
+    REFERENCES dbo.[BINDING_FK_PARENT]([parentkey]))
+- name: Canonical inline FK accepts matching and exempt NULL references
+  sql: INSERT dbo.binding_fk_child VALUES(1,7),(2,NULL)
+  expect:
+    affected_rows: 2
+- name: Canonical inline FK rejects an absent parent value
+  sql: INSERT dbo.binding_fk_child VALUES(3,8)
+  expect:
+    error: true
+    contains: foreign key constraint
+- name: Failed canonical inline insertion preserves both complete child rows
+  sql: SELECT id,ParentRef FROM dbo.binding_fk_child ORDER BY id
+  expect:
+    rows: 2
+    data: &id001
+    - id: 1
+      ParentRef: 7
+    - id: 2
+      ParentRef: null
+- name: Canonical inline FK rejects a referenced parent key update
+  sql: UPDATE dbo.binding_fk_parent SET ParentKey=8 WHERE ParentKey=7
+  expect:
+    error: true
+    contains: foreign key constraint
+- name: Inline FK rejects a missing local identifier before construction
+  sql: CREATE TABLE dbo.binding_fk_bad_local(p INT,FOREIGN KEY(missing) REFERENCES dbo.binding_fk_parent(ParentKey))
+  expect:
+    error: true
+    contains: unknown foreign key column
+- name: Rejected local identifier leaves its relation name available
+  sql: CREATE TABLE dbo.binding_fk_bad_local(p INT)
+- name: Inline FK rejects a duplicated folded local identifier
+  sql: CREATE TABLE dbo.binding_fk_bad_duplicate(p INT,FOREIGN KEY(p,[P]) REFERENCES dbo.binding_fk_parent(ParentKey,ParentKey))
+  expect:
+    error: true
+    contains: duplicate foreign key column
+- name: Rejected duplicate declaration leaves its relation name available
+  sql: CREATE TABLE dbo.binding_fk_bad_duplicate(p INT)
+- name: Inline FK rejects an absent parent relation before construction
+  sql: CREATE TABLE dbo.binding_fk_bad_parent(p INT,FOREIGN KEY(p) REFERENCES dbo.binding_fk_missing(id))
+  expect:
+    error: true
+    contains: foreign key endpoint does not exist
+- name: Canonical inline FK catalog reports the bound display names
+  sql: sp_fkeys @fktable_name=N'BINDING_FK_CHILD'
+  expect:
+    rows: 1
+    data:
+    - PKTABLE_QUALIFIER: memcp-tests
+      PKTABLE_OWNER: dbo
+      PKTABLE_NAME: binding_fk_parent
+      PKCOLUMN_NAME: ParentKey
+      FKTABLE_QUALIFIER: memcp-tests
+      FKTABLE_OWNER: dbo
+      FKTABLE_NAME: binding_fk_child
+      FKCOLUMN_NAME: ParentRef
+      KEY_SEQ: 1
+      UPDATE_RULE: 1
+      DELETE_RULE: 1
+      FK_NAME: binding_fk_key
+      PK_NAME: PRIMARY
+      DEFERRABILITY: 7
+- name: Rejected canonical key update preserves the complete parent row
+  sql: SELECT ParentKey FROM dbo.binding_fk_parent
+  expect:
+    rows: 1
+    data:
+    - ParentKey: 7
+- name: Canonical binding failures retain every nullable child row
+  sql: SELECT id,ParentRef FROM dbo.binding_fk_child ORDER BY id
+  expect:
+    rows: 2
+    data: *id001
+  cleanup:
+  - *id002
+  - *id003
+  - *id004
+  - *id005
+  - *id006
+
+- name: Create one declared alias used by both FK endpoints
+  sql: CREATE TYPE dbo.alias_binding_fk_scalar FROM INT NULL
+  setup:
+  - sql: DROP TABLE IF EXISTS alias_binding_fk_child
+  - sql: DROP TABLE IF EXISTS alias_binding_fk_parent
+  - sql: DROP TYPE IF EXISTS dbo.alias_binding_fk_scalar
+- name: Create the actual declared alias candidate key
+  sql: CREATE TABLE dbo.alias_binding_fk_parent(k dbo.alias_binding_fk_scalar PRIMARY KEY)
+- name: Bind the alias FK through the actual statement metadata view
+  sql: CREATE TABLE dbo.alias_binding_fk_child(id INT PRIMARY KEY,k dbo.alias_binding_fk_scalar,CONSTRAINT alias_binding_fk_key
+    FOREIGN KEY(k) REFERENCES dbo.alias_binding_fk_parent(k))
+- name: Insert the actual alias parent value
+  sql: INSERT dbo.alias_binding_fk_parent VALUES(7)
+  expect:
+    affected_rows: 1
+- name: Insert one matching and one NULL alias reference
+  sql: INSERT dbo.alias_binding_fk_child VALUES(1,7),(2,NULL)
+  expect:
+    affected_rows: 2
+- name: Alias foreign declarations reject absent parent values
+  sql: INSERT dbo.alias_binding_fk_child VALUES(3,8)
+  expect:
+    error: true
+    contains: foreign key constraint
+- name: Explicit alias declaration binding retains the complete child rows
+  sql: SELECT id,k FROM dbo.alias_binding_fk_child ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      k: 7
+    - id: 2
+      k: null
+  cleanup:
+  - sql: DROP TABLE IF EXISTS alias_binding_fk_child
+  - sql: DROP TABLE IF EXISTS alias_binding_fk_parent
+  - sql: DROP TYPE IF EXISTS dbo.alias_binding_fk_scalar
 
 cleanup: []

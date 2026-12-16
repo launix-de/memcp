@@ -1349,3 +1349,253 @@ test_cases:
         expect: {error: true}
       - session_id: tx_savepoint_lifetime
         sql: ROLLBACK
+
+  - name: mysql native private writers keep UNIQUE reservations and abort isolation
+    syntax: mysql
+    session_id: private_writer_key_a_mysql
+    setup:
+    - sql: DROP TABLE IF EXISTS private_writer_keys_mysql
+    - sql: CREATE TABLE private_writer_keys_mysql (id INT PRIMARY KEY,value INT)
+    steps:
+    - sql: START ACID TRANSACTION
+      session_id: private_writer_key_a_mysql
+      syntax: mysql
+    - sql: START ACID TRANSACTION
+      session_id: private_writer_key_b_mysql
+      syntax: mysql
+    - sql: INSERT INTO private_writer_keys_mysql VALUES(1,11)
+      session_id: private_writer_key_a_mysql
+      expect:
+        affected_rows: 1
+    - sql: INSERT INTO private_writer_keys_mysql VALUES(2,22)
+      session_id: private_writer_key_b_mysql
+      expect:
+        affected_rows: 1
+    - sql: SELECT id,value FROM private_writer_keys_mysql ORDER BY id
+      session_id: private_writer_key_b_mysql
+      expect:
+        rows: 1
+        data:
+        - id: 2
+          value: 22
+    - sql: INSERT INTO private_writer_keys_mysql VALUES(3,33),(1,12)
+      session_id: private_writer_key_b_mysql
+      expect:
+        error: true
+        contains: UNIQUE
+    - sql: SELECT id,value FROM private_writer_keys_mysql ORDER BY id
+      session_id: private_writer_key_a_mysql
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 11
+    - sql: SELECT id,value FROM private_writer_keys_mysql ORDER BY id
+      session_id: private_writer_key_b_mysql
+      expect:
+        error: true
+        contains: aborted
+    - sql: SELECT id,value FROM private_writer_keys_mysql ORDER BY id
+      session_id: private_writer_key_observer_mysql
+      expect:
+        rows: 0
+        data: []
+    - sql: ROLLBACK
+      syntax: mysql
+      session_id: private_writer_key_b_mysql
+    - sql: START ACID TRANSACTION
+      syntax: mysql
+      session_id: private_writer_key_b_mysql
+    - sql: INSERT INTO private_writer_keys_mysql VALUES(2,22)
+      session_id: private_writer_key_b_mysql
+      expect:
+        affected_rows: 1
+    - sql: COMMIT
+      session_id: private_writer_key_a_mysql
+      syntax: mysql
+    - sql: COMMIT
+      session_id: private_writer_key_b_mysql
+      syntax: mysql
+    - sql: SELECT id,value FROM private_writer_keys_mysql ORDER BY id
+      session_id: private_writer_key_a_mysql
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 11
+        - id: 2
+          value: 22
+    cleanup:
+    - sql: ROLLBACK
+      session_id: private_writer_key_a_mysql
+      syntax: mysql
+    - sql: ROLLBACK
+      session_id: private_writer_key_b_mysql
+      syntax: mysql
+    - sql: DROP TABLE IF EXISTS private_writer_keys_mysql
+  - name: postgresql native private writers keep UNIQUE reservations and abort isolation
+    syntax: postgresql
+    session_id: private_writer_key_a_postgresql
+    setup:
+    - sql: DROP TABLE IF EXISTS private_writer_keys_postgresql
+    - sql: CREATE TABLE private_writer_keys_postgresql (id INT PRIMARY KEY,value INT)
+    steps:
+    - sql: START ACID TRANSACTION
+      session_id: private_writer_key_a_postgresql
+      syntax: mysql
+    - sql: START ACID TRANSACTION
+      session_id: private_writer_key_b_postgresql
+      syntax: mysql
+    - sql: INSERT INTO private_writer_keys_postgresql VALUES(1,11)
+      session_id: private_writer_key_a_postgresql
+      expect:
+        affected_rows: 1
+    - sql: INSERT INTO private_writer_keys_postgresql VALUES(2,22)
+      session_id: private_writer_key_b_postgresql
+      expect:
+        affected_rows: 1
+    - sql: SELECT id,value FROM private_writer_keys_postgresql ORDER BY id
+      session_id: private_writer_key_b_postgresql
+      expect:
+        rows: 1
+        data:
+        - id: 2
+          value: 22
+    - sql: INSERT INTO private_writer_keys_postgresql VALUES(3,33),(1,12)
+      session_id: private_writer_key_b_postgresql
+      expect:
+        error: true
+        contains: UNIQUE
+    - sql: SELECT id,value FROM private_writer_keys_postgresql ORDER BY id
+      session_id: private_writer_key_a_postgresql
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 11
+    - sql: SELECT id,value FROM private_writer_keys_postgresql ORDER BY id
+      session_id: private_writer_key_b_postgresql
+      expect:
+        error: true
+        contains: aborted
+    - sql: SELECT id,value FROM private_writer_keys_postgresql ORDER BY id
+      session_id: private_writer_key_observer_postgresql
+      expect:
+        rows: 0
+        data: []
+    - sql: ROLLBACK
+      syntax: mysql
+      session_id: private_writer_key_b_postgresql
+    - sql: START ACID TRANSACTION
+      syntax: mysql
+      session_id: private_writer_key_b_postgresql
+    - sql: INSERT INTO private_writer_keys_postgresql VALUES(2,22)
+      session_id: private_writer_key_b_postgresql
+      expect:
+        affected_rows: 1
+    - sql: COMMIT
+      session_id: private_writer_key_a_postgresql
+      syntax: mysql
+    - sql: COMMIT
+      session_id: private_writer_key_b_postgresql
+      syntax: mysql
+    - sql: SELECT id,value FROM private_writer_keys_postgresql ORDER BY id
+      session_id: private_writer_key_a_postgresql
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 11
+        - id: 2
+          value: 22
+    cleanup:
+    - sql: ROLLBACK
+      session_id: private_writer_key_a_postgresql
+      syntax: mysql
+    - sql: ROLLBACK
+      session_id: private_writer_key_b_postgresql
+      syntax: mysql
+    - sql: DROP TABLE IF EXISTS private_writer_keys_postgresql
+  - name: tsql native private writers keep UNIQUE reservations and abort isolation
+    syntax: tsql
+    session_id: private_writer_key_a_tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS private_writer_keys_tsql
+    - sql: CREATE TABLE private_writer_keys_tsql (id INT PRIMARY KEY,value INT)
+    steps:
+    - sql: START ACID TRANSACTION
+      session_id: private_writer_key_a_tsql
+      syntax: mysql
+    - sql: START ACID TRANSACTION
+      session_id: private_writer_key_b_tsql
+      syntax: mysql
+    - sql: INSERT INTO private_writer_keys_tsql VALUES(1,11)
+      session_id: private_writer_key_a_tsql
+      expect:
+        affected_rows: 1
+    - sql: INSERT INTO private_writer_keys_tsql VALUES(2,22)
+      session_id: private_writer_key_b_tsql
+      expect:
+        affected_rows: 1
+    - sql: SELECT id,value FROM private_writer_keys_tsql ORDER BY id
+      session_id: private_writer_key_b_tsql
+      expect:
+        rows: 1
+        data:
+        - id: 2
+          value: 22
+    - sql: INSERT INTO private_writer_keys_tsql VALUES(3,33),(1,12)
+      session_id: private_writer_key_b_tsql
+      expect:
+        error: true
+        contains: UNIQUE
+    - sql: SELECT id,value FROM private_writer_keys_tsql ORDER BY id
+      session_id: private_writer_key_a_tsql
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 11
+    - sql: SELECT id,value FROM private_writer_keys_tsql ORDER BY id
+      session_id: private_writer_key_b_tsql
+      expect:
+        error: true
+        contains: aborted
+    - sql: SELECT id,value FROM private_writer_keys_tsql ORDER BY id
+      session_id: private_writer_key_observer_tsql
+      expect:
+        rows: 0
+        data: []
+    - sql: ROLLBACK
+      syntax: mysql
+      session_id: private_writer_key_b_tsql
+    - sql: START ACID TRANSACTION
+      syntax: mysql
+      session_id: private_writer_key_b_tsql
+    - sql: INSERT INTO private_writer_keys_tsql VALUES(2,22)
+      session_id: private_writer_key_b_tsql
+      expect:
+        affected_rows: 1
+    - sql: COMMIT
+      session_id: private_writer_key_a_tsql
+      syntax: mysql
+    - sql: COMMIT
+      session_id: private_writer_key_b_tsql
+      syntax: mysql
+    - sql: SELECT id,value FROM private_writer_keys_tsql ORDER BY id
+      session_id: private_writer_key_a_tsql
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 11
+        - id: 2
+          value: 22
+    cleanup:
+    - sql: ROLLBACK
+      session_id: private_writer_key_a_tsql
+      syntax: mysql
+    - sql: ROLLBACK
+      session_id: private_writer_key_b_tsql
+      syntax: mysql
+    - sql: DROP TABLE IF EXISTS private_writer_keys_tsql

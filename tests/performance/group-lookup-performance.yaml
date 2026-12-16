@@ -98,10 +98,10 @@ setup:
       )
   - scm: |
       (begin
-        (insert (table "memcp-tests" false "lookup_group_items" false) '("id" "code" "bucket" "label")
+        (insert (table "memcp-tests" false "lookup_group_items" false nil) '("id" "code" "bucket" "label")
           (map (produceN 20000) (lambda (i)
             (list i (concat "c" i) (concat "b" (mod i 4)) (concat "label " i)))))
-        (rebuild (table "memcp-tests" false "lookup_group_items" false) true false)
+        (rebuild (table "memcp-tests" false "lookup_group_items" false nil) true false)
         20000)
 
 cleanup:
@@ -255,9 +255,9 @@ test_cases:
       - sql: "CREATE TABLE ungrouped_aggregate_perf (id INT PRIMARY KEY, value INT)"
       - scm: |
           (begin
-            (insert (table "memcp-tests" false "ungrouped_aggregate_perf" false) '("id" "value")
+            (insert (table "memcp-tests" false "ungrouped_aggregate_perf" false nil) '("id" "value")
               (map (produceN {rows}) (lambda (i) (list i i))))
-            (rebuild (table "memcp-tests" false "ungrouped_aggregate_perf" false) true false)
+            (rebuild (table "memcp-tests" false "ungrouped_aggregate_perf" false nil) true false)
             {rows})
     sql: "SELECT SUM(value) AS total FROM ungrouped_aggregate_perf"
     expect:
@@ -290,17 +290,17 @@ test_cases:
         (session "schema" "memcp-tests")
         (define resultrow (lambda (_row) true))
         (define formula
-          (cached_parse (newcachemap) (list parse_sql) "memcp-tests"
+          (cached_parse (newcachemap) "sql" (list parse_sql) "memcp-tests"
             "SELECT bucket AS value, COUNT(*) AS amount FROM lookup_group_items WHERE TRUE GROUP BY bucket"
-            (lambda (_schema _table _write) true) "root" session true))
+            (lambda (_schema _table _write) true) "root" session true nil))
         (define elapsed
           (with_session session (lambda ()
             (with_autocommit session nil 0 "group lookup setup" (lambda (tx) (begin
-              (sql_execute_formula session tx formula resultrow (lambda (_fields) nil))
+              (sql_execute_formula session tx formula resultrow (lambda (_fields) nil) '())
               (define started (nanotime))
               (reduce (produceN iterations)
                 (lambda (count _index) (begin
-                  (sql_execute_formula session tx formula resultrow (lambda (_fields) nil))
+                  (sql_execute_formula session tx formula resultrow (lambda (_fields) nil) '())
                   (+ count 1))) 0)
               (- (nanotime) started)))))))
         (define average_ns (/ elapsed iterations))

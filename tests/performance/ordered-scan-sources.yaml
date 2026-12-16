@@ -122,9 +122,9 @@ test_cases:
       - scm: |
           (begin
             (set rows (map (produceN {rows}) (lambda (i) (list i (- i (* 100 (floor (/ i 100)))) (* i 71)))))
-            (insert (table "{database}" false "pb_order_fact" false) '("id" "category" "value") rows)
+            (insert (table "{database}" false "pb_order_fact" false nil) '("id" "category" "value") rows)
             (set dims (map (produceN 100) (lambda (i) (list i (concat "cat_" i)))))
-            (insert (table "{database}" false "pb_order_dim" false) '("cat_id" "label") dims)
+            (insert (table "{database}" false "pb_order_dim" false nil) '("cat_id" "label") dims)
             (rebuild)
             "ok")
     sql: |
@@ -272,7 +272,7 @@ test_cases:
       - *rank_seed_acl
       - scm: |
           (begin
-            (insert (table "memcp-tests" false "in_dv_doc" false)
+            (insert (table "memcp-tests" false "in_dv_doc" false nil)
               '("ID" "file_id" "tenant" "sort_key")
               (map (produceN (- {rows} 4)) (lambda (i) (list (+ i 5) 30 1 0))))
             (rebuild))
@@ -297,7 +297,7 @@ test_cases:
           )
       - scm: |
           (begin
-            (insert (table "{database}" false "trace_limit_parent" false)
+            (insert (table "{database}" false "trace_limit_parent" false nil)
               '("id" "label_id" "value_id")
               (map (produceN {rows}) (lambda (i) (list (+ i 1) nil (+ i 1)))))
             (rebuild)

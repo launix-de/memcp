@@ -85,7 +85,7 @@ func executeCompiledScanLookup(t *table, currentTx *TxContext, schemaValue, valu
 			return scanLookupMiss(meta.consumer != "exists")
 		}
 		projectionAt := scanAccessSchemaHeaderSize + scanAccessBoundaryStride
-		access := scanAccess{schema: schema, values: values, compiledCount: 1, exactAdjacent: true}
+		access := scanAccess{schema: schema, values: values, compiledCount: uint16(1), exactAdjacent: true}
 		switch meta.consumer {
 		case "exists":
 			if len(schema) == projectionAt && meta.projections == 0 {
@@ -183,7 +183,7 @@ func (t *table) executeScanLookup(currentTx *TxContext, plan scanLookupPlan) scm
 		mappedValues, matches := t.scanLookupMapOne(
 			currentTx, plan.access, mapCols)
 		if matches > 1 {
-			panic(scalarSubselectOverflow)
+			panic(scm.NewCardinalityFailure(scalarSubselectOverflow))
 		}
 		if matches == 0 {
 			return scm.NewNil()
@@ -208,6 +208,7 @@ func (t *table) executeScanLookup(currentTx *TxContext, plan scanLookupPlan) scm
 }
 
 type scanLookupMapReader struct {
+	input    *nativeColumnInitialInput
 	reader   ColumnReader
 	compiled scm.JITStorageGetValueFunc
 	computed bool
@@ -273,7 +274,7 @@ func (t *table) scanLookupMap(currentTx *TxContext, access scanAccess, mapCols [
 		values, matches = t.scanLookupMapMany(currentTx, access, mapCols)
 	}
 	if matches > 1 {
-		panic(scalarSubselectOverflow)
+		panic(scm.NewCardinalityFailure(scalarSubselectOverflow))
 	}
 	if matches == 0 {
 		return scm.NewNil()
@@ -283,6 +284,10 @@ func (t *table) scanLookupMap(currentTx *TxContext, access scanAccess, mapCols [
 }
 
 func (t *table) scanLookupMapOne(currentTx *TxContext, access scanAccess, mapCols []string) ([]scm.Scmer, int) {
+	currentTx, columnInput, finishData := t.readDataContext(currentTx, access)
+	defer finishData.release()
+	access.columnInput = columnInput
+
 	if t.hasTableLock() {
 		t.waitTableLock(SessionStateFromTx(currentTx), querySeqFromTx(currentTx), false)
 	}
@@ -338,11 +343,12 @@ func (t *table) scanLookupMapOne(currentTx *TxContext, access scanAccess, mapCol
 }
 
 func (t *storageShard) scanLookupMapOne(access scanAccess, mapCols []string, currentTx *TxContext) ([]scm.Scmer, int) {
+	initializedColumns := t.initializedColumnInput(access.columnInput)
 	t.ensureLoaded()
 	t.ensureMainCount(false, currentTx)
 	lookupCol := access.boundaryColumn(0)
 	lookupValue := access.boundValue(0, false)
-	lookupReader := newCachedColumnReaderTx(t.getColumnStorageOrPanic(lookupCol, false, currentTx), currentTx, false, ReadAuto)
+	lookupReader := newCachedColumnReaderTx(t.getColumnStorageInput(lookupCol, false, initializedColumns, currentTx), currentTx, false, ReadAuto, t.t, access.columnInput)
 	lookupGetValue := compiledColumnGetValue(lookupReader)
 	var fixedMapReaders [8]scanLookupMapReader
 	mapReaders := fixedMapReaders[:]
@@ -351,7 +357,7 @@ func (t *storageShard) scanLookupMapOne(access scanAccess, mapCols []string, cur
 	} else {
 		mapReaders = make([]scanLookupMapReader, len(mapCols))
 	}
-	t.prepareScanLookupMapReaders(mapCols, mapReaders, currentTx)
+	t.prepareScanLookupMapReaders(mapCols, mapReaders, currentTx, access.columnInput)
 
 	var values []scm.Scmer
 	matches := 0
@@ -371,7 +377,7 @@ func (t *storageShard) scanLookupMapOne(access scanAccess, mapCols []string, cur
 					actual = lookupReader.GetValue(recid)
 				}
 			} else {
-				actual = t.getDelta(int(recid-mainCount), lookupCol)
+				actual = t.getDeltaInput(int(recid-mainCount), lookupCol, initializedColumns)
 			}
 			if !scm.Equal(actual, lookupValue) {
 				continue
@@ -396,10 +402,12 @@ func (t *storageShard) scanLookupMapOne(access scanAccess, mapCols []string, cur
 	return values, matches
 }
 
-func (t *storageShard) prepareScanLookupMapReaders(mapCols []string, readers []scanLookupMapReader, currentTx *TxContext) {
+func (t *storageShard) prepareScanLookupMapReaders(mapCols []string, readers []scanLookupMapReader, currentTx *TxContext, columnInput nativeTableInput) {
+	input := t.initializedColumnInput(columnInput)
 	for i, col := range mapCols {
-		storage := t.getColumnStorageOrPanic(col, false, currentTx)
-		readers[i].reader = newCachedColumnReaderTx(storage, currentTx, false, ReadAuto)
+		readers[i].input = input
+		storage := t.getColumnStorageInput(col, false, input, currentTx)
+		readers[i].reader = newCachedColumnReaderTx(storage, currentTx, false, ReadAuto, t.t, columnInput)
 		readers[i].compiled = compiledColumnGetValue(readers[i].reader)
 		_, readers[i].computed = storage.(*StorageComputeProxy)
 	}
@@ -415,13 +423,17 @@ func (t *storageShard) scanLookupMapValues(recid, mainCount uint32, mapCols []st
 				values[i] = readers[i].reader.GetValue(recid)
 			}
 		} else {
-			values[i] = t.getDelta(int(recid-mainCount), col)
+			values[i] = t.getDeltaInput(int(recid-mainCount), col, readers[i].input)
 		}
 	}
 	return values
 }
 
 func (t *table) scanLookupOne(currentTx *TxContext, access scanAccess, resultCol string, returnValue bool) scm.Scmer {
+	currentTx, columnInput, finishData := t.readDataContext(currentTx, access)
+	defer finishData.release()
+	access.columnInput = columnInput
+
 	if t.hasTableLock() {
 		t.waitTableLock(SessionStateFromTx(currentTx), querySeqFromTx(currentTx), false)
 	}
@@ -490,25 +502,26 @@ func (t *table) scanLookupOne(currentTx *TxContext, access scanAccess, resultCol
 		return scm.NewBool(state.matches != 0)
 	}
 	if state.matches > 1 {
-		panic(scalarSubselectOverflow)
+		panic(scm.NewCardinalityFailure(scalarSubselectOverflow))
 	}
 	return state.result
 }
 
 func (t *storageShard) scanLookupOne(access scanAccess, resultCol string, returnValue bool, currentTx *TxContext) (scm.Scmer, int) {
+	initializedColumns := t.initializedColumnInput(access.columnInput)
 	t.ensureLoaded()
 	t.ensureMainCount(false, currentTx)
 	lookupCol := access.boundaryColumn(0)
 	lookupValue := access.boundValue(0, false)
-	lookupStorage := t.getColumnStorageOrPanic(lookupCol, false, currentTx)
-	lookupReader := newCachedColumnReaderTx(lookupStorage, currentTx, false, ReadAuto)
+	lookupStorage := t.getColumnStorageInput(lookupCol, false, initializedColumns, currentTx)
+	lookupReader := newCachedColumnReaderTx(lookupStorage, currentTx, false, ReadAuto, t.t, access.columnInput)
 	lookupGetValue := compiledColumnGetValue(lookupReader)
 	var resultReader ColumnReader
 	var resultGetValue scm.JITStorageGetValueFunc
 	resultComputed := false
 	if returnValue {
-		resultStorage := t.getColumnStorageOrPanic(resultCol, false, currentTx)
-		resultReader = newCachedColumnReaderTx(resultStorage, currentTx, false, ReadCompressed)
+		resultStorage := t.getColumnStorageInput(resultCol, false, initializedColumns, currentTx)
+		resultReader = newCachedColumnReaderTx(resultStorage, currentTx, false, ReadCompressed, nil, access.columnInput)
 		resultGetValue = compiledColumnGetValue(resultReader)
 		_, resultComputed = resultStorage.(*StorageComputeProxy)
 	}
@@ -532,7 +545,7 @@ func (t *storageShard) scanLookupOne(access scanAccess, resultCol string, return
 					actual = lookupReader.GetValue(recid)
 				}
 			} else {
-				actual = t.getDelta(int(recid-mainCount), lookupCol)
+				actual = t.getDeltaInput(int(recid-mainCount), lookupCol, initializedColumns)
 			}
 			if !scm.Equal(actual, lookupValue) {
 				continue
@@ -554,7 +567,7 @@ func (t *storageShard) scanLookupOne(access scanAccess, resultCol string, return
 						result = resultReader.GetValue(recid)
 					}
 				} else {
-					result = t.getDelta(int(recid-mainCount), resultCol)
+					result = t.getDeltaInput(int(recid-mainCount), resultCol, initializedColumns)
 				}
 			}
 			if !returnValue || matches == 2 {
@@ -580,6 +593,10 @@ func scanLookupColumns(access scanAccess, inline []string) []string {
 }
 
 func (t *table) scanLookupMany(currentTx *TxContext, access scanAccess, resultCol string, returnValue bool) scm.Scmer {
+	currentTx, columnInput, finishData := t.readDataContext(currentTx, access)
+	defer finishData.release()
+	access.columnInput = columnInput
+
 	if t.hasTableLock() {
 		t.waitTableLock(SessionStateFromTx(currentTx), querySeqFromTx(currentTx), false)
 	}
@@ -651,7 +668,7 @@ func (t *table) scanLookupMany(currentTx *TxContext, access scanAccess, resultCo
 		return scm.NewBool(state.matches != 0)
 	}
 	if state.matches > 1 {
-		panic(scalarSubselectOverflow)
+		panic(scm.NewCardinalityFailure(scalarSubselectOverflow))
 	}
 	if state.matches == 0 {
 		return scm.NewNil()
@@ -660,6 +677,7 @@ func (t *table) scanLookupMany(currentTx *TxContext, access scanAccess, resultCo
 }
 
 func (t *storageShard) scanLookupMany(access scanAccess, resultCol string, returnValue bool, currentTx *TxContext, stop *atomic.Bool) (scm.Scmer, int) {
+	initializedColumns := t.initializedColumnInput(access.columnInput)
 	t.ensureLoaded()
 	t.ensureMainCount(false, currentTx)
 	var fixedLookupReaders [8]scanLookupValueReader
@@ -670,13 +688,13 @@ func (t *storageShard) scanLookupMany(access scanAccess, resultCol string, retur
 		lookupReaders = make([]scanLookupValueReader, access.len())
 	}
 	for i := range lookupReaders {
-		lookupReaders[i] = newScanLookupValueReader(newCachedColumnReaderTx(t.getColumnStorageOrPanic(access.boundaryColumn(i), false, currentTx), currentTx, false, ReadAuto))
+		lookupReaders[i] = newScanLookupValueReader(newCachedColumnReaderTx(t.getColumnStorageInput(access.boundaryColumn(i), false, initializedColumns, currentTx), currentTx, false, ReadAuto, t.t, access.columnInput))
 	}
 	var resultReader scanLookupValueReader
 	resultComputed := false
 	if returnValue {
-		resultStorage := t.getColumnStorageOrPanic(resultCol, false, currentTx)
-		resultReader = newScanLookupValueReader(newCachedColumnReaderTx(resultStorage, currentTx, false, ReadCompressed))
+		resultStorage := t.getColumnStorageInput(resultCol, false, initializedColumns, currentTx)
+		resultReader = newScanLookupValueReader(newCachedColumnReaderTx(resultStorage, currentTx, false, ReadCompressed, nil, access.columnInput))
 		_, resultComputed = resultStorage.(*StorageComputeProxy)
 	}
 
@@ -703,7 +721,7 @@ func (t *storageShard) scanLookupMany(access scanAccess, resultCol string, retur
 						actual = lookupReaders[i].reader.GetValue(recid)
 					}
 				} else {
-					actual = t.getDelta(int(recid-mainCount), access.boundaryColumn(i))
+					actual = t.getDeltaInput(int(recid-mainCount), access.boundaryColumn(i), initializedColumns)
 				}
 				if !scm.Equal(actual, access.boundValue(i, false)) {
 					exact = false
@@ -729,7 +747,7 @@ func (t *storageShard) scanLookupMany(access scanAccess, resultCol string, retur
 						result = resultReader.reader.GetValue(recid)
 					}
 				} else {
-					result = t.getDelta(int(recid-mainCount), resultCol)
+					result = t.getDeltaInput(int(recid-mainCount), resultCol, initializedColumns)
 				}
 			}
 			if !returnValue || matches == 2 {
@@ -742,6 +760,10 @@ func (t *storageShard) scanLookupMany(access scanAccess, resultCol string, retur
 }
 
 func (t *table) scanLookupMapMany(currentTx *TxContext, access scanAccess, mapCols []string) ([]scm.Scmer, int) {
+	currentTx, columnInput, finishData := t.readDataContext(currentTx, access)
+	defer finishData.release()
+	access.columnInput = columnInput
+
 	if t.hasTableLock() {
 		t.waitTableLock(SessionStateFromTx(currentTx), querySeqFromTx(currentTx), false)
 	}
@@ -802,6 +824,7 @@ func (t *table) scanLookupMapMany(currentTx *TxContext, access scanAccess, mapCo
 }
 
 func (t *storageShard) scanLookupMapMany(access scanAccess, mapCols []string, currentTx *TxContext, stop *atomic.Bool) ([]scm.Scmer, int) {
+	initializedColumns := t.initializedColumnInput(access.columnInput)
 	t.ensureLoaded()
 	t.ensureMainCount(false, currentTx)
 	var fixedLookupReaders [8]scanLookupValueReader
@@ -812,7 +835,7 @@ func (t *storageShard) scanLookupMapMany(access scanAccess, mapCols []string, cu
 		lookupReaders = make([]scanLookupValueReader, access.len())
 	}
 	for i := range lookupReaders {
-		lookupReaders[i] = newScanLookupValueReader(newCachedColumnReaderTx(t.getColumnStorageOrPanic(access.boundaryColumn(i), false, currentTx), currentTx, false, ReadAuto))
+		lookupReaders[i] = newScanLookupValueReader(newCachedColumnReaderTx(t.getColumnStorageInput(access.boundaryColumn(i), false, initializedColumns, currentTx), currentTx, false, ReadAuto, t.t, access.columnInput))
 	}
 	var fixedMapReaders [8]scanLookupMapReader
 	mapReaders := fixedMapReaders[:]
@@ -821,7 +844,7 @@ func (t *storageShard) scanLookupMapMany(access scanAccess, mapCols []string, cu
 	} else {
 		mapReaders = make([]scanLookupMapReader, len(mapCols))
 	}
-	t.prepareScanLookupMapReaders(mapCols, mapReaders, currentTx)
+	t.prepareScanLookupMapReaders(mapCols, mapReaders, currentTx, access.columnInput)
 
 	var values []scm.Scmer
 	matches := 0
@@ -846,7 +869,7 @@ func (t *storageShard) scanLookupMapMany(access scanAccess, mapCols []string, cu
 						actual = lookupReaders[i].reader.GetValue(recid)
 					}
 				} else {
-					actual = t.getDelta(int(recid-mainCount), access.boundaryColumn(i))
+					actual = t.getDeltaInput(int(recid-mainCount), access.boundaryColumn(i), initializedColumns)
 				}
 				if !scm.Equal(actual, access.boundValue(i, false)) {
 					exact = false

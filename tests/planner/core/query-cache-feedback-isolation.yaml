@@ -8,25 +8,25 @@ setup:
   - sql: "DROP TABLE IF EXISTS qfi_access"
   - sql: "CREATE TABLE qfi_access (viewer INT, domain_id INT) ENGINE=sloppy"
   - sql: "INSERT INTO qfi_access VALUES (999,NULL),(998,998),(997,999)"
-  - scm: '(rebuild (table "memcp-tests" false "qfi_access" false) true false)'
+  - scm: '(rebuild (table "memcp-tests" false "qfi_access" false nil) true false)'
   - sql: "DROP TABLE IF EXISTS qfi_single"
   - sql: "CREATE TABLE qfi_single (id INT PRIMARY KEY) ENGINE=sloppy"
   - sql: "INSERT INTO qfi_single VALUES (999)"
-  - scm: '(rebuild (table "memcp-tests" false "qfi_single" false) true false)'
+  - scm: '(rebuild (table "memcp-tests" false "qfi_single" false nil) true false)'
   - sql: "DROP TABLE IF EXISTS qfi_document"
   - sql: "CREATE TABLE qfi_document (id INT PRIMARY KEY, label TEXT) ENGINE=sloppy"
   - scm: |
       (begin
-        (insert (table "memcp-tests" false "qfi_document" false) '("id" "label")
+        (insert (table "memcp-tests" false "qfi_document" false nil) '("id" "label")
           (map (produceN 1000) (lambda (i) (list i (if (< i 10) "needle" "ordinary")))))
-        (rebuild (table "memcp-tests" false "qfi_document" false) true false))
+        (rebuild (table "memcp-tests" false "qfi_document" false nil) true false))
   - sql: "DROP TABLE IF EXISTS qfi_frequency"
   - sql: "CREATE TABLE qfi_frequency (owner_id INT) ENGINE=sloppy"
   - scm: |
       (begin
-        (insert (table "memcp-tests" false "qfi_frequency" false) '("owner_id")
+        (insert (table "memcp-tests" false "qfi_frequency" false nil) '("owner_id")
           (map (produceN 6000) (lambda (i) (list (if (< i 4500) 1 2)))))
-        (rebuild (table "memcp-tests" false "qfi_frequency" false) true false))
+        (rebuild (table "memcp-tests" false "qfi_frequency" false nil) true false))
 test_cases:
   - name: "Rejected parameter-domain specialization leaves the ordinary plan reusable"
     scm: |
@@ -37,9 +37,9 @@ test_cases:
         (define plan (parse_sql "memcp-tests" "SELECT d.x FROM (SELECT ? AS x) d"
           (lambda (schema read write) true) planning nil))
         (define guard (sql_queryplan_compile_formula nil
-          (sql_queryplan_guard_from_session planning)))
+          (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define formula (sql_queryplan_compile_formula nil
-          (sql_queryplan_bind_execution_session plan)))
+          (sql_queryplan_bind_execution_session plan) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define result (newsession))
         (define run (lambda () (begin
           (formula sess nil (lambda (row) (result "x" (cadr row))) (lambda (_fields) nil))
@@ -62,8 +62,8 @@ test_cases:
         (define input (planner_literal_value (quote (session "viewer")) planning))
         (define value (planner_guard_runtime_binding (quote (session "viewer")) planning nil))
         (define cost (planner_guard_runtime_binding (list (quote *) value 2) planning nil))
-        (planner_guarded_choice (< (* input 2) 100) (list (quote <) cost 100) planning)
-        (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning)))
+        (planner_guarded_choice (< (* input 2) 100) (list (quote <) cost 100) planning "cost")
+        (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define original (guard sess nil nil nil))
         (sess "viewer" 20)
         (define same_region (guard sess nil nil nil))
@@ -88,8 +88,8 @@ test_cases:
           (sess "clock" clock)
           (rows "n" -1)
           (sql_execute_formula sess nil
-            (cached_parse cache (list parse_sql) "memcp-tests" q nil "root" sess true)
-            (lambda (row) (rows "n" (cadr row))) (lambda (_fields) nil))
+            (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+            (lambda (row) (rows "n" (cadr row))) (lambda (_fields) nil) '())
           (rows "n"))))
         (define first (run 999 0))
         (run 999 0)
@@ -118,8 +118,8 @@ test_cases:
         (define planning (sql_queryplan_compile_session sess nil))
         (define input (planner_literal_value (quote (session "viewer")) planning))
         (planner_record_guard_condition
-          (quote (equal? (quote (session "viewer")) (quote (session "viewer")))) planning)
-        (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning)))
+          (quote (equal? (quote (session "viewer")) (quote (session "viewer")))) planning "semantic")
+        (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define original (guard sess nil nil nil))
         (sess "viewer" (+ input 1))
         (if (and original (not (guard sess nil nil nil))
@@ -138,7 +138,7 @@ test_cases:
         (define input (planner_literal_value (quote (session "viewer")) planning))
         (define unused (planner_guard_runtime_binding (quote (session "viewer")) planning nil))
         (define raw (sql_queryplan_guard_from_session planning))
-        (define guard (sql_queryplan_compile_formula nil raw))
+        (define guard (sql_queryplan_compile_formula nil raw (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define original (guard sess nil nil nil))
         (sess "viewer" (+ input 1))
         (if (and original (not (guard sess nil nil nil))
@@ -160,7 +160,7 @@ test_cases:
           (planner_literal_value (quote (session "missing")) planning)))
         (if (not (equal? values (list 999 false nil))) (error "planner read incorrect bindings") nil)
         (define guard (sql_queryplan_compile_formula nil
-          (sql_queryplan_conjoin_guards (sql_queryplan_uncovered_binding_conditions planning))))
+          (sql_queryplan_conjoin_guards (sql_queryplan_uncovered_binding_conditions planning)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define original (guard sess nil nil nil))
         (sess "viewer" 998)
         (define changed (guard sess nil nil nil))
@@ -188,8 +188,8 @@ test_cases:
           (sess "viewer" viewer)
           (rows "n" 0)
           (sql_execute_formula sess nil
-            (cached_parse cache (list parse_sql) "memcp-tests" q nil "root" sess true)
-            (lambda (row) (rows "n" (+ (rows "n") 1))) (lambda (_fields) nil))
+            (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+            (lambda (row) (rows "n" (+ (rows "n") 1))) (lambda (_fields) nil) '())
           (rows "n"))))
         (define first (run 999))
         (run 999)
@@ -220,8 +220,8 @@ test_cases:
           (sess "viewer" viewer)
           (rows "n" -1)
           (sql_execute_formula sess nil
-            (cached_parse cache (list parse_sql) "memcp-tests" q nil "root" sess true)
-            (lambda (row) (rows "n" (cadr row))) (lambda (_fields) nil))
+            (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+            (lambda (row) (rows "n" (cadr row))) (lambda (_fields) nil) '())
           (rows "n"))))
         (define first (run 999))
         (run 999)
@@ -277,9 +277,9 @@ test_cases:
             (sess "cutoff" cutoff)
             (rows "n" 0)
             (sql_execute_formula sess nil
-              (cached_parse cache (list parse_sql) "memcp-tests" q nil "root" sess true)
+              (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
               (lambda (_row) (rows "n" (+ (rows "n") 1)))
-              (lambda (_fields) nil))
+              (lambda (_fields) nil) '())
             (rows "n"))))
         (define first (run 998))
         (define entry (car (cache (car (cache)))))
@@ -310,8 +310,8 @@ test_cases:
             (sess "bound" bound)
             (rows "n" 0)
             (sql_execute_formula sess nil
-              (cached_parse cache (list parse_sql) "memcp-tests" q nil "root" sess true)
-              (lambda (_row) (rows "n" (+ (rows "n") 1))) (lambda (_fields) nil))
+              (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+              (lambda (_row) (rows "n" (+ (rows "n") 1))) (lambda (_fields) nil) '())
             (rows "n"))))
         (if (equal? (list (run 998) (run 0) (run 999)) (list 1 0 0))
           true (error "cost-only guard hid a binding needed by LIMIT")))
@@ -325,20 +325,20 @@ test_cases:
         (sess "username" "root")
         (sess "schema" "memcp-tests")
         (define q "SELECT a.id FROM qfi_document a LEFT JOIN qfi_document b ON b.id=a.id ORDER BY a.id LIMIT 2")
-        (define first (cached_parse cache (list parse_sql) "memcp-tests" q nil "root" sess true))
+        (define first (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil))
         (define rows (newsession))
         (rows "n" 0)
         (define emit (lambda (_row) (rows "n" (+ (rows "n") 1))))
-        (sql_execute_formula sess nil first emit (lambda (_fields) nil))
+        (sql_execute_formula sess nil first emit (lambda (_fields) nil) '())
         (define entry (car (cache (car (cache)))))
         (define variants (count (entry "variants")))
         (define pred (list 'lambda (list 'x) (list 'strlike 'x "%needle%" "utf8mb4_general_ci")))
         (define access (eval (compile_scan_access '("label") pred)))
-        (scan_recset nil (table "memcp-tests" false "qfi_document" false) (car access)
+        (scan_recset nil (table "memcp-tests" false "qfi_document" false nil) (car access)
           (map (cadr access) (lambda (v) (eval v))) '("label") (eval pred))
         (sql_execute_formula sess nil
-          (cached_parse cache (list parse_sql) "memcp-tests" q nil "root" sess true)
-          emit (lambda (_fields) nil))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+          emit (lambda (_fields) nil) '())
         (if (and (equal? (rows "n") 4) (equal? (count (entry "variants")) variants))
           true
           (error (concat "unrelated feedback recompiled ordered plan: before=" variants
@@ -357,23 +357,23 @@ test_cases:
         (rows "n" 0)
         (define emit (lambda (_row) (rows "n" (+ (rows "n") 1))))
         (sql_execute_formula sess nil
-          (cached_parse cache (list parse_sql) "memcp-tests" q nil "root" sess true)
-          emit (lambda (_fields) nil))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+          emit (lambda (_fields) nil) '())
         (define entry (car (cache (car (cache)))))
         (define before (count (entry "variants")))
         /* Learn the SQL frontend's actual binding, independent of the SCM
            literal representation. Feedback identifies the bound predicate. */
         (define pred (list 'lambda (list 'x) (list '< 'x (sess "v1"))))
         (define access (eval (compile_scan_access '("id") pred)))
-        (scan_recset nil (table "memcp-tests" false "qfi_document" false) (car access)
+        (scan_recset nil (table "memcp-tests" false "qfi_document" false nil) (car access)
           (map (cadr access) (lambda (v) (eval v))) '("id") (eval pred))
         (sql_execute_formula sess nil
-          (cached_parse cache (list parse_sql) "memcp-tests" q nil "root" sess true)
-          emit (lambda (_fields) nil))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+          emit (lambda (_fields) nil) '())
         (define after (count (entry "variants")))
         (sql_execute_formula sess nil
-          (cached_parse cache (list parse_sql) "memcp-tests" q nil "root" sess true)
-          emit (lambda (_fields) nil))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+          emit (lambda (_fields) nil) '())
         (if (and (> after before) (equal? after (count (entry "variants")))
           (equal? (rows "n") 6)) true
           (error (concat "relevant feedback guard failed: " before " -> " after
@@ -395,9 +395,9 @@ test_cases:
           (begin
             (sess "cutoff" cutoff)
             (sql_execute_formula sess nil
-              (cached_parse cache (list parse_sql) "memcp-tests" q nil "root" sess true)
+              (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
               (lambda (row) (rows "n" (+ (rows "n") (cadr row))))
-              (lambda (_fields) nil)))) nil)
+              (lambda (_fields) nil) '()))) nil)
         (define entry (car (cache (car (cache)))))
         (if (and (equal? (rows "n") 1) (equal? (count (entry "variants")) 1))
           true (error "singleton ACL count recompiled or changed its result")))
@@ -417,15 +417,15 @@ test_cases:
           (begin
             (rows "n" 0)
             (sql_execute_formula sess nil
-              (cached_parse cache (list parse_sql) "memcp-tests" q nil "root" sess true)
-              (lambda (_row) (rows "n" (+ (rows "n") 1))) (lambda (_fields) nil))
+              (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
+              (lambda (_row) (rows "n" (+ (rows "n") 1))) (lambda (_fields) nil) '())
             (rows "n"))))
         (define first (run))
         (define entry (car (cache (car (cache)))))
         (define before (count (entry "variants")))
-        (insert (table "memcp-tests" false "qfi_single" false) '("id")
+        (insert (table "memcp-tests" false "qfi_single" false nil) '("id")
           (map (produceN 256) (lambda (i) (list i))))
-        (rebuild (table "memcp-tests" false "qfi_single" false) true false)
+        (rebuild (table "memcp-tests" false "qfi_single" false nil) true false)
         (define second (run))
         (if (and (equal? first 1) (equal? second 2)
           (> (count (entry "variants")) before)) true
@@ -438,18 +438,18 @@ test_cases:
         (define sess (newsession))
         (sess "owner" 1)
         (define planning (sql_queryplan_compile_session sess nil))
-        (define src (list "f" "memcp-tests" "qfi_frequency" false nil))
+        (define src (sql_capture_source_declarations (list "f" "memcp-tests" "qfi_frequency" false nil nil) nil nil false nil))
         (define pred (list 'lambda (list 'x) (list 'equal?? 'x (list 'session "owner"))))
         (planner_record_filter_feedback_guard src '("owner_id") pred planning)
-        (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning)))
+        (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define original (guard sess nil nil nil))
         (sess "owner" 2)
         (define other (guard sess nil nil nil))
         (sess "owner" 1)
         (define restored (guard sess nil nil nil))
-        (insert (table "memcp-tests" false "qfi_frequency" false) '("owner_id")
+        (insert (table "memcp-tests" false "qfi_frequency" false nil) '("owner_id")
           (map (produceN 6000) (lambda (i) (list 3))))
-        (rebuild (table "memcp-tests" false "qfi_frequency" false) true false)
+        (rebuild (table "memcp-tests" false "qfi_frequency" false nil) true false)
         (define changed (guard sess nil nil nil))
         (if (and original (not other) restored (not changed)) true
           (error (concat "frequency guard ignored binding or rebuild: "
@@ -465,15 +465,15 @@ test_cases:
       (begin
         (define sess (newsession))
         (define planning (sql_queryplan_compile_session sess nil))
-        (define src '("cache" "memcp-tests" "qfi_cardinality" false true))
+        (define src (sql_capture_source_declarations '("cache" "memcp-tests" "qfi_cardinality" false true nil) nil nil false nil))
         (planner_record_source_row_count_guard src (planner_source_row_count src) planning)
         (define guard (sql_queryplan_compile_formula nil
-          (sql_queryplan_guard_from_session planning)))
+          (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define original (guard sess nil nil nil))
-        (createcolumn (table "memcp-tests" false "qfi_cardinality" false)
+        (createcolumn (table "memcp-tests" false "qfi_cardinality" false nil)
           "extra_aggregate" "INT" '() '("temp" true) '("id") (lambda (id) (+ id 1)))
         (define published (guard sess nil nil nil))
-        (insert (table "memcp-tests" false "qfi_cardinality" false) '("id") (list (list 4)))
+        (insert (table "memcp-tests" false "qfi_cardinality" false nil) '("id") (list (list 4)))
         (define changed (guard sess nil nil nil))
         (if (and original published (not changed)) true
           (error (concat "cardinality guard followed unrelated schema or missed rows: "

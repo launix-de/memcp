@@ -1041,3 +1041,34 @@ func TestJITSelectedFrameRejectsMutableNativeAlias(t *testing.T) {
 		t.Fatal("rebound ancestor acquired native metadata")
 	}
 }
+
+// A copy of the compiler's binding map does not allocate an execution frame.
+// Only real scopes count when a named OUTER skips a local shadow.
+func TestNamedOuterAcrossDeclarationScopes(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		free bool
+	}{
+		{"(lambda (tx) (parser token (outer 1 tx)))", true},
+		{"(lambda (tx) (parser token (outer 0 tx)))", false},
+		{"(lambda (tx) (define recur (lambda () (outer 2 tx))))", true},
+		{"(lambda (tx) (define recur (lambda () (outer 1 tx))))", false},
+		{"(lambda (tx) (begin (outer 1 tx)))", false},
+		{"(lambda (tx) (!begin (outer 1 tx)))", true},
+		{"(lambda (tx) (begin_mut (outer 1 tx) tx))", true},
+		{"(lambda (tx) (begin_mut 1 (outer 1 tx)))", false},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			body := Read(t.Name(), tc.body, false)
+			found := false
+			for _, name := range jitLambdaFreeSymbols(NewSlice(nil), body) {
+				if name == Symbol("tx") {
+					found = true
+				}
+			}
+			if found != tc.free {
+				t.Fatalf("tx free = %v, want %v", found, tc.free)
+			}
+		})
+	}
+}

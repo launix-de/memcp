@@ -1,0 +1,99 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  isolated: true
+  description: Complete generated source declaration slot across subquery producers
+setup:
+- sql: DROP TABLE IF EXISTS pp_source6_outer
+- sql: DROP TABLE IF EXISTS pp_source6_inner
+- sql: CREATE TABLE pp_source6_outer(id INT PRIMARY KEY, ref INT)
+- sql: CREATE TABLE pp_source6_inner(keyid INT PRIMARY KEY, grp INT, val INT)
+- sql: INSERT INTO pp_source6_outer(id,ref) VALUES(1,10),(2,20),(3,NULL),(4,10)
+- sql: INSERT INTO pp_source6_inner(keyid,grp,val) VALUES(10,1,5),(20,1,7),(30,2,NULL)
+test_cases:
+- name: Plain correlated EXISTS retains exact membership and NULL exclusion
+  sql: SELECT o.id FROM pp_source6_outer o WHERE EXISTS(SELECT i.keyid FROM pp_source6_inner
+    i WHERE i.keyid=o.ref) ORDER BY o.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+    - id: 2
+    - id: 4
+- name: Grouped correlated EXISTS keeps the original HAVING row domain
+  sql: SELECT o.id FROM pp_source6_outer o WHERE EXISTS(SELECT i.grp FROM pp_source6_inner
+    i WHERE i.grp=o.id GROUP BY i.grp HAVING COUNT(*)>1) ORDER BY o.id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+- name: Combined UNION EXISTS retains both complete alternatives
+  sql: SELECT o.id FROM pp_source6_outer o WHERE EXISTS(SELECT i.keyid FROM pp_source6_inner
+    i WHERE i.keyid=o.ref UNION SELECT j.keyid FROM pp_source6_inner j WHERE j.grp=o.id)
+    ORDER BY o.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+    - id: 2
+    - id: 4
+- name: UNION IN preserves full candidate and NULL-valued RHS rows
+  sql: SELECT o.id FROM pp_source6_outer o WHERE o.ref IN(SELECT i.keyid FROM pp_source6_inner
+    i WHERE i.val>5 UNION SELECT j.keyid FROM pp_source6_inner j WHERE j.val IS NULL)
+    ORDER BY o.id
+  expect:
+    rows: 1
+    data:
+    - id: 2
+- name: Scalar aggregate stage keeps empty and all-NULL groups distinct from values
+  sql: SELECT o.id,(SELECT SUM(i.val) FROM pp_source6_inner i WHERE i.grp=o.id) AS
+    total FROM pp_source6_outer o ORDER BY o.id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      total: 12
+    - id: 2
+      total: null
+    - id: 3
+      total: null
+    - id: 4
+      total: null
+- name: Bounded scalar FIRST preserves each correlated payload and NULL absence
+  sql: SELECT o.id,(SELECT i.val FROM pp_source6_inner i WHERE i.keyid=o.ref LIMIT
+    1) AS payload FROM pp_source6_outer o ORDER BY o.id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      payload: 5
+    - id: 2
+      payload: 7
+    - id: 3
+      payload: null
+    - id: 4
+      payload: 5
+- name: Unique scalar singleton preserves each correlated payload and NULL absence
+  sql: SELECT o.id,(SELECT i.val FROM pp_source6_inner i WHERE i.keyid=o.ref) AS payload
+    FROM pp_source6_outer o ORDER BY o.id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      payload: 5
+    - id: 2
+      payload: 7
+    - id: 3
+      payload: null
+    - id: 4
+      payload: 5
+- name: NOT IN retains RHS NULL poisoning and complete empty result
+  sql: SELECT o.id FROM pp_source6_outer o WHERE o.ref NOT IN(SELECT i.val FROM pp_source6_inner
+    i) ORDER BY o.id
+  expect:
+    rows: 0
+    data: []
+cleanup:
+- sql: DROP TABLE IF EXISTS pp_source6_outer
+- sql: DROP TABLE IF EXISTS pp_source6_inner

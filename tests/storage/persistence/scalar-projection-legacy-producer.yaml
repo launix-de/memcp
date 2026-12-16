@@ -1,0 +1,53 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Actual source-less trigger definitions retain the permanent ordinary
+    producer call ABI
+setup:
+- sql: DROP TABLE IF EXISTS spv_legacy_trigger
+- sql: CREATE TABLE spv_legacy_trigger(id INT PRIMARY KEY,value INT)
+cleanup:
+- sql: DROP TABLE IF EXISTS spv_legacy_trigger
+test_cases:
+- name: Scalar projection persists genuine source-less trigger with unchanged ordinary
+    helper arities
+  scm: "(createtrigger (table \"memcp-tests\" false \"spv_legacy_trigger\" false nil)\
+    \ \"spv_legacy_producers\" \"before_insert\" \"\" \"\" (lambda (OLD NEW session\
+    \ tx)\n (set_assoc NEW \"value\" (+ (get_assoc NEW \"value\")\n  (group_cache_execute\
+    \ (make_group_cache \"memcp-tests\" \".grp:spv-old-execute\" (list (list 'point\
+    \ 'k)))\n   1000000000000 tx (lambda () 11) (lambda () (error \"old execute call\
+    \ selected cached\")) nil)\n  (group_cache_point (make_group_cache \"memcp-tests\"\
+    \ \".grp:spv-old-point\" (list (list 'point 'k)))\n   \"value\" 1000000000000\
+    \ (lambda () '(1)) tx (lambda () '()) (lambda () 13))))) true nil nil)"
+  expect:
+    result: true
+- name: Scalar projection ordinary producer trigger fires before restart
+  sql: INSERT INTO spv_legacy_trigger VALUES(1,1)
+  expect:
+    affected_rows: 1
+- name: Scalar projection ordinary producer trigger returns its exact pre-restart
+    value
+  sql: SELECT id,value FROM spv_legacy_trigger ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      value: 25
+- name: Scalar projection restarts genuine persisted source-less definition
+  sql: SHUTDOWN
+  expect:
+    rows: 0
+- name: Scalar projection ordinary producer trigger fires after actual reload
+  sql: INSERT INTO spv_legacy_trigger VALUES(2,2)
+  expect:
+    affected_rows: 1
+- name: Scalar projection ordinary producer calls retain exact post-reload values
+  sql: SELECT id,value FROM spv_legacy_trigger ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      value: 25
+    - id: 2
+      value: 26

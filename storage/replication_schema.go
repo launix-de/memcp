@@ -9,6 +9,7 @@ import "bytes"
 import "strings"
 import "encoding/json"
 import "encoding/binary"
+import "github.com/google/uuid"
 import "github.com/launix-de/memcp/scm"
 
 // validateReplicaCatalogRows applies the existing client declaration admission
@@ -30,38 +31,8 @@ func validateReplicaCatalogRows(schema string, relation catalogRelationID, rows 
 	groups := make(map[string]ordinalGroup)
 	identities := make(map[string]bool)
 	for _, row := range rows {
-		if len(row) != len(fields) || !row[0].IsString() || row[0].String() != schema {
-			return fmt.Errorf("invalid replicated catalog row identity in %s", r.name)
-		}
-		for i, field := range fields {
-			value := row[i]
-			if value.IsNil() {
-				if field.key == "" {
-					return fmt.Errorf("missing replicated catalog identity in %s", r.name)
-				}
-				continue
-			}
-			valid := false
-			switch field.kind {
-			case catalogText:
-				valid = value.IsString()
-			case catalogInt:
-				valid = value.IsInt()
-				if valid && field.key == "" {
-					valid = value.Int() >= 0 && value.Int() < int64(len(rows))
-				}
-			case catalogBool:
-				valid = value.IsBool()
-			case catalogFloat:
-				valid = value.IsFloat() || value.IsInt()
-			case catalogList:
-				valid = value.IsSlice()
-			case catalogJSON:
-				valid = value.IsString() && json.Valid([]byte(value.String()))
-			}
-			if !valid {
-				return fmt.Errorf("invalid replicated catalog cell %s.%s", r.name, field.column)
-			}
+		if err := validateCatalogRowCells(schema, relation, row, len(rows)); err != nil {
+			return err
 		}
 		if ordinalIndex >= 0 {
 			key := catalogRowKey(fields[:ordinalIndex+1], row[:ordinalIndex+1])
@@ -80,6 +51,13 @@ func validateReplicaCatalogRows(schema string, relation catalogRelationID, rows 
 			continue // identity/scalar cells only; no runtime declaration codec
 		}
 		record := encoder.record(relation, row)
+		if relation == catalogForeignKeys {
+			var err error
+			record, err = catalogForeignWireRecord(record)
+			if err != nil {
+				return err
+			}
+		}
 		document := catalogDocument{Name: schema, Tables: make(map[string]json.RawMessage)}
 		if relation == catalogProcedures {
 			document.Procedures = []json.RawMessage{encoder.appendRecord(nil, record)}
@@ -182,9 +160,33 @@ func validateReplicaSchema(data []byte) ([]byte, error) {
 	if err := json.Unmarshal(data, db); err != nil {
 		return nil, err
 	}
+	if db.catalogVersion != 0 && db.incarnationID() == "" {
+		return nil, fmt.Errorf("replicated catalog watermark requires a database incarnation")
+	}
 	for _, table := range db.tables.GetAll() {
 		if table == nil {
 			return nil, fmt.Errorf("invalid replicated table")
+		}
+		// Client schema bytes describe committed declarations. Native private
+		// generations/decision capabilities are never supplied by a replica.
+		if table.CreatorTxID == "" {
+			if table.CreatorIncarnation != "" || table.CreatorNamespace != "" || table.CatalogDecisionID != "" || table.CatalogVersion.Load() != 0 {
+				return nil, fmt.Errorf("replicated table has incomplete catalog authority")
+			}
+		} else {
+			if table.CatalogVersion.Load() == 0 || table.CatalogVersion.Load() > db.catalogVersion || table.CreatorIncarnation != db.incarnationID() || db.incarnationID() == "" {
+				return nil, fmt.Errorf("replicated table is not a committed declaration of this database incarnation")
+			}
+			for _, identity := range []string{table.CatalogDecisionID, table.RuntimeIdentity} {
+				if _, err := uuid.Parse(identity); err != nil {
+					return nil, fmt.Errorf("invalid replicated catalog identity")
+				}
+			}
+			if table.CreatorNamespace != "" {
+				if _, err := uuid.Parse(table.CreatorNamespace); err != nil {
+					return nil, fmt.Errorf("invalid replicated catalog namespace")
+				}
+			}
 		}
 		if initializer := table.OnInit.Load(); initializer != nil && !initializer.IsNil() {
 			return nil, fmt.Errorf("replication slave cannot supply oninit code")
@@ -196,8 +198,39 @@ func validateReplicaSchema(data []byte) ([]byte, error) {
 				return nil, fmt.Errorf("invalid replicated column name")
 			}
 		}
+		for _, definition := range table.Checks {
+			if _, err := uuid.Parse(table.RuntimeIdentity); err != nil {
+				return nil, fmt.Errorf("replicated check lacks a native table identity")
+			}
+			if definition == nil {
+				return nil, fmt.Errorf("invalid replicated check declaration")
+			}
+			language, exists := triggerLanguageDefinitionFor(definition.Language)
+			if !exists || !language.replicationSafe || !language.rowPredicate {
+				return nil, fmt.Errorf("replication slave check requires an approved scalar source language")
+			}
+			for _, name := range definition.Columns {
+				var input *column
+				for _, candidate := range table.Columns {
+					if candidate.Name == name {
+						input = candidate
+						break
+					}
+				}
+				if !foreignStoredComparisonColumn(input) {
+					return nil, fmt.Errorf("replicated check requires an ordinary stored dependency")
+				}
+			}
+		}
 		for i := range table.Triggers {
 			trigger := &table.Triggers[i]
+			derivedCheck := false
+			for _, definition := range table.Checks {
+				derivedCheck = derivedCheck || inertCheckTrigger(definition, *trigger)
+			}
+			if derivedCheck {
+				continue
+			}
 			// FK callbacks are rebuilt from native foreign-key declarations by
 			// ensureLoaded. A client may send the inert declaration, never a body.
 			if trigger.IsSystem && strings.HasPrefix(trigger.Name, "__fk_") && trigger.Func.IsNil() && trigger.Language == "" && trigger.Source == "" {
@@ -228,16 +261,18 @@ func validateReplicaSchema(data []byte) ([]byte, error) {
 // client-marked cache is safe: none of its supplied bytes are ever installed.
 func replicaSchemaDeclarations(data []byte, restricted bool) ([]byte, error) {
 	var db struct {
-		Name       string                     `json:"name"`
-		Tables     map[string]json.RawMessage `json:"tables"`
-		Procedures json.RawMessage            `json:"procedures,omitempty"`
+		Name           string                     `json:"name"`
+		Incarnation    string                     `json:"incarnation,omitempty"`
+		CatalogVersion uint64                     `json:"catalog_version,omitempty"`
+		Tables         map[string]json.RawMessage `json:"tables"`
+		Procedures     json.RawMessage            `json:"procedures,omitempty"`
 	}
 	if err := json.Unmarshal(data, &db); err != nil {
 		return nil, err
 	}
 	for name, raw := range db.Tables {
 		var metadata struct {
-			Name            string
+			Name            json.RawMessage
 			PersistencyMode PersistencyMode
 			Columns         []json.RawMessage
 			Triggers        []json.RawMessage
@@ -245,7 +280,12 @@ func replicaSchemaDeclarations(data []byte, restricted bool) ([]byte, error) {
 		if err := json.Unmarshal(raw, &metadata); err != nil {
 			return nil, err
 		}
-		if metadata.Name != name {
+		binding, err := decodeTableNameBinding(metadata.Name)
+		if err != nil {
+			return nil, err
+		}
+		if binding.Storage != name {
+			diagnosticCatalogNameDirectory("replica_schema_declarations", nil, map[string]json.RawMessage{"Name": metadata.Name}, binding.Storage, binding.Visible, name)
 			return nil, fmt.Errorf("replicated table identity mismatch")
 		}
 		if strings.HasPrefix(name, ".") && metadata.PersistencyMode == Cache {
@@ -259,6 +299,15 @@ func replicaSchemaDeclarations(data []byte, restricted bool) ([]byte, error) {
 				return nil, err
 			}
 			if !declaration.IsTemp {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(column, &fields); err != nil {
+					return nil, err
+				}
+				for key, value := range fields {
+					if strings.EqualFold(key, "computor_definition") && !bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+						return nil, fmt.Errorf("replication slave cannot supply computed-column code")
+					}
+				}
 				columns = append(columns, column)
 			}
 		}
@@ -415,6 +464,88 @@ func (check *replicaColumnAdmission) write(data []byte) error {
 		check.stage = 2
 		if check.blobs == 0 {
 			check.stage = 0
+		}
+	}
+	return nil
+}
+
+// The transport has already authenticated the schema owner, epoch and content.
+// These declaration scalars never grant MOSI rights. Within one database
+// incarnation its durable decision watermark cannot move backwards, and an
+// identified generation cannot be silently replaced with an anonymous legacy
+// document. Two legacy documents remain readable; a new nonempty incarnation
+// denotes an explicit new generation and follows the existing replacement path.
+func validateIncomingCatalogAuthority(current, incoming *database) error {
+	if current != nil {
+		// Constructor provenance is immutable for the native UUID, including a
+		// rename. Reject its removal/change before any received schema bytes
+		// replace persistence; dynamic high/issued facts still merge normally.
+		known := make(map[string]*tableAllocatorState)
+		for _, t := range current.tables.GetAll() {
+			if state := t.allocatorSnapshot(); state != nil && state.StartKnown {
+				known[t.RuntimeIdentity] = state
+			}
+		}
+		for _, t := range incoming.tables.GetAll() {
+			if previous := known[t.RuntimeIdentity]; previous != nil {
+				next := t.allocatorSnapshot()
+				if next == nil || !next.StartKnown || next.Start != previous.Start {
+					return fmt.Errorf("replicated schema changes immutable table allocator start provenance")
+				}
+			}
+		}
+	}
+	if incoming.catalogVersion != 0 && incoming.incarnationID() == "" {
+		return fmt.Errorf("replicated catalog watermark requires a database incarnation")
+	}
+	if current == nil || current.incarnationID() == "" {
+		return nil
+	}
+	if incoming.incarnationID() == "" {
+		return fmt.Errorf("replicated schema removes an established database incarnation")
+	}
+	if current.incarnationID() == incoming.incarnationID() && incoming.catalogVersion < current.catalogVersion {
+		return fmt.Errorf("replicated schema rewinds its native catalog decision watermark")
+	}
+	return nil
+}
+
+// Native typed cells are shared with trusted LIVE DATA. ordinalLimit=-1 does
+// not impose whole committed-relation ordinals on physical MVCC generations.
+// Client source restrictions and whole-relation checks remain in the old caller.
+func validateCatalogRowCells(schema string, relation catalogRelationID, row []scm.Scmer, ordinalLimit int) error {
+	fields := catalogRelations[relation].columns()
+	if len(row) != len(fields) || !row[0].IsString() || row[0].String() != schema {
+		return fmt.Errorf("invalid replicated catalog row identity in %s", catalogRelations[relation].name)
+	}
+	for i, field := range fields {
+		value := row[i]
+		if value.IsNil() {
+			if field.key == "" {
+				return fmt.Errorf("missing replicated catalog identity in %s", catalogRelations[relation].name)
+			}
+			continue
+		}
+		valid := false
+		switch field.kind {
+		case catalogText:
+			valid = value.IsString()
+		case catalogInt:
+			valid = value.IsInt()
+			if valid && field.key == "" {
+				valid = value.Int() >= 0 && (ordinalLimit < 0 || value.Int() < int64(ordinalLimit))
+			}
+		case catalogBool:
+			valid = value.IsBool()
+		case catalogFloat:
+			valid = value.IsFloat() || value.IsInt()
+		case catalogList:
+			valid = value.IsSlice()
+		case catalogJSON:
+			valid = value.IsString() && json.Valid([]byte(value.String()))
+		}
+		if !valid {
+			return fmt.Errorf("invalid replicated catalog cell %s.%s", catalogRelations[relation].name, field.column)
 		}
 	}
 	return nil

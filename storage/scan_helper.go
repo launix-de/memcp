@@ -246,7 +246,7 @@ func (t *storageShard) ensureScanAccessColumns(access scanAccess, alreadyLocked 
 	if access.len() == 0 {
 		return nil
 	}
-	if !alreadyLocked {
+	if !alreadyLocked && !scanAccessHasPrivateInitialInput(access) {
 		t.mu.RLock()
 		ready := t.scanAccessColumnsReady(access)
 		if ready {
@@ -264,11 +264,12 @@ func (t *storageShard) ensureScanAccessColumns(access scanAccess, alreadyLocked 
 		t.mu.RUnlock()
 	}
 
+	initializedColumns := t.initializedColumnInput(access.columnInput)
 	for i := 0; i < access.len(); i++ {
 		mapCols, _ := access.boundaryMap(i)
 		if len(mapCols) > 0 {
 			for _, col := range mapCols {
-				t.getColumnStorageOrPanic(col, alreadyLocked, currentTx)
+				t.getColumnStorageInput(col, alreadyLocked, initializedColumns, currentTx)
 			}
 			continue
 		}
@@ -276,7 +277,7 @@ func (t *storageShard) ensureScanAccessColumns(access scanAccess, alreadyLocked 
 		if column == "" || column[0] == '$' {
 			continue
 		}
-		t.getColumnStorageOrPanic(column, alreadyLocked, currentTx)
+		t.getColumnStorageInput(column, alreadyLocked, initializedColumns, currentTx)
 	}
 	return t.prepareIndexColumns(access, alreadyLocked, currentTx)
 }

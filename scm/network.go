@@ -30,6 +30,7 @@ import "net/http"
 import "net/http/httputil"
 import "sync/atomic"
 import "encoding/json"
+import "unicode/utf8"
 import "path/filepath"
 import "github.com/gorilla/websocket"
 
@@ -359,7 +360,7 @@ func (s *HttpServer) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 					if v.IsBSON() {
 						v.Write(res)
 					} else if v.IsBufferString() {
-						jsonText = appendBufferJSON(jsonText[:0], v)
+						jsonText = appendBufferJSON(jsonText[:0], v, true)
 						res.Write(jsonText)
 					} else {
 						bytes, err := json.Marshal(scmerToGo(v))
@@ -512,7 +513,15 @@ func scmerToGo(v Scmer) any {
 		return v.Int()
 	case tagFloat:
 		return v.Float()
-	case tagString, tagSymbol:
+	case tagString, tagCString, tagBString, tagConcat:
+		// encoding/json replaces invalid text with U+FFFD. Delegate raw
+		// bytes to the existing lossless Scmer JSON representation.
+		text := v.String()
+		if !utf8.ValidString(text) {
+			return NewString(text)
+		}
+		return text
+	case tagSymbol:
 		return v.String()
 	case tagBSON:
 		return json.RawMessage(bsonText(v))

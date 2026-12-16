@@ -1,0 +1,44 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Declared source encoding and binary destination width
+setup:
+  - sql: DROP TABLE IF EXISTS binary_cast_source
+  - sql: CREATE TABLE binary_cast_source (id INT PRIMARY KEY, label NVARCHAR(8), latin VARCHAR(8), u VARCHAR(8) COLLATE Latin1_General_100_CI_AS_SC_UTF8)
+  - sql: INSERT INTO binary_cast_source VALUES (1,N'ä😀','€','€'),(2,NULL,NULL,NULL)
+cleanup:
+  - sql: DROP TABLE binary_cast_source
+test_cases:
+  - name: The resolved source declaration selects encoding before binary conversion
+    sql: |
+      SELECT id, CONVERT(VARCHAR(16),CAST(label AS VARBINARY(8)),2) AS wide_bytes,
+        CONVERT(VARCHAR(16),CAST(latin AS VARBINARY(8)),2) AS ansi_bytes,
+        CONVERT(VARCHAR(16),CAST(u AS VARBINARY(8)),2) AS utf8_bytes
+      FROM binary_cast_source ORDER BY id
+    expect:
+      rows: 2
+      data:
+        - {id: 1, wide_bytes: E4003DD800DE, ansi_bytes: '80', utf8_bytes: E282AC}
+        - {id: 2, wide_bytes: null, ansi_bytes: null, utf8_bytes: null}
+  - name: Text input is cut or padded on the right at the binary byte boundary
+    sql: |
+      SELECT CONVERT(VARCHAR(16),CAST(label AS VARBINARY(3)),2) AS shortened,
+        CONVERT(VARCHAR(16),CAST(latin AS BINARY(3)),2) AS padded,
+        CONVERT(VARCHAR(16),CAST(u AS VARBINARY(2)),2) AS partial_bytes
+      FROM binary_cast_source WHERE id=1
+    expect:
+      rows: 1
+      data: [{shortened: E4003D, padded: '800000', partial_bytes: E282}]
+  - name: Hexadecimal styles continue to decode digits rather than source bytes
+    sql: SELECT CONVERT(VARCHAR(8),CONVERT(VARBINARY(4),N'0x00ff',1),2) AS decoded, CONVERT(VARCHAR(8),CONVERT(VARBINARY(4),N'00ff',2),2) AS bare
+    expect: {rows: 1, data: [{decoded: '00FF', bare: '00FF'}]}
+  - name: A derived binary expression retains its declared width without rows
+    tds:
+      statements:
+        - sql: SELECT q.raw_value FROM (SELECT CAST(label AS VARBINARY(3)) AS raw_value FROM binary_cast_source) q WHERE 1=0
+          expect:
+            rows: 0
+            column_types: [{name: raw_value, type: VARBINARY, length: 3}]

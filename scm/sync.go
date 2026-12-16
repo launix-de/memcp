@@ -161,7 +161,17 @@ func ApplyPromise(p Scmer, args []Scmer) Scmer {
 			old := promiseLock(cells)
 			if old != promisePendingAux {
 				promiseUnlock(cells, old)
-				panic(args[2].String())
+				// Preserve the historical string contract and retain structured
+				// diagnostics supplied by a producer instead of flattening them.
+				if args[2].IsString() {
+					panic(args[2].String())
+				}
+				if args[2].GetTag() == tagAny {
+					if failure, ok := args[2].Any().(error); ok {
+						panic(failure)
+					}
+				}
+				panic(args[2])
 			}
 			cells[0] = args[1]
 			promiseUnlock(cells, promiseResolvedAux)

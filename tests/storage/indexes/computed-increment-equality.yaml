@@ -33,12 +33,12 @@ test_cases:
             (define access (list (compiled_scan_access_header 1 "" 0 -1)
               (scan_boundary "equal" "k" 0 0 true true "" nullsafe -1 '() nil "" true)))
             (define recipe (eval (list 'lambda (list 'k)
-              (list 'scan nil (list 'table "memcp-tests" false "inc_equal_source" false)
+              (list 'scan nil (list 'table "memcp-tests" false "inc_equal_source" false nil)
                 (list 'quote access) (list 'list 'k)
                 (list 'quote (list)) (list 'lambda (list) true)
                 (list 'quote (list "amount"))
                 (list 'lambda (list 'acc 'amount) (list '+ 'acc 'amount)) 0 '+ false))))
-            (createcolumn (table "memcp-tests" false "inc_equal_target" false)
+            (createcolumn (table "memcp-tests" false "inc_equal_target" false nil)
               name "INT" '() '("temp" true) '("k") recipe))))
         (install ".sum:nullable" true)
         (install ".sum:strict" false)
@@ -108,7 +108,7 @@ test_cases:
         - {id: 2, k: 0, ns: 4, eq: 4}
         - {id: 3, k: 1, ns: 12, eq: 12}
   - name: Rebuild target before maintaining the same groups in main storage
-    scm: (begin (rebuild (table "memcp-tests" false "inc_equal_target" false) true false) true)
+    scm: (begin (rebuild (table "memcp-tests" false "inc_equal_target" false nil) true false) true)
     expect: {result: true}
   - name: Insert after rebuild
     sql: INSERT INTO inc_equal_source VALUES (6,NULL,7)

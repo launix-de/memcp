@@ -193,9 +193,9 @@ test_cases:
     scm: |
       (begin
         (define first_plan (serialize (parse_sql "memcp-tests"
-          "EXPLAIN IR SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT 2 OFFSET 1) page")))
+          "EXPLAIN IR SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT 2 OFFSET 1) page" nil nil nil)))
         (define later_plan (serialize (parse_sql "memcp-tests"
-          "EXPLAIN IR SELECT renamed.id FROM (SELECT base.id FROM trace_limit_parent base ORDER BY base.value_id LIMIT 5 OFFSET 1) renamed")))
+          "EXPLAIN IR SELECT renamed.id FROM (SELECT base.id FROM trace_limit_parent base ORDER BY base.value_id LIMIT 5 OFFSET 1) renamed" nil nil nil)))
         (define first_column (regexp_replace first_plan ".*(__orc_derived_row_number_[0-9a-f]+).*" "$1"))
         (define later_column (regexp_replace later_plan ".*(__orc_derived_row_number_[0-9a-f]+).*" "$1"))
         /* The stream can consume this logical rank without storing a column. */
@@ -247,13 +247,13 @@ test_cases:
     - sql: DELETE FROM trace_limit_value
     - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
     - sql: INSERT INTO trace_limit_value VALUES (100,10),(200,2)
-    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false)\
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false nil)\
         \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
-        \ false) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ false nil) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
-        \ false) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
-        \ false) true false)\n true)"
+        \ false nil) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false nil) true false)\n true)"
     sql: "SELECT parent.id, label.label\nFROM trace_limit_parent parent\nLEFT JOIN trace_limit_label\
       \ label ON label.id = parent.label_id\nORDER BY (\n  SELECT ranked.rank_value\n\
       \  FROM trace_limit_value ranked\n  WHERE ranked.id = parent.value_id\n  LIMIT\
@@ -285,13 +285,13 @@ test_cases:
     - sql: DELETE FROM trace_limit_value
     - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
     - sql: INSERT INTO trace_limit_value VALUES (100,1),(200,2)
-    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false)\
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false nil)\
         \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
-        \ false) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ false nil) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
-        \ false) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
-        \ false) true false)\n true)"
+        \ false nil) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false nil) true false)\n true)"
     sql: "SELECT parent.id, label.label\nFROM trace_limit_parent parent\nLEFT JOIN trace_limit_label\
       \ label ON label.id = parent.label_id\nORDER BY (\n  SELECT ranked.rank_value\n\
       \  FROM trace_limit_value ranked\n  WHERE ranked.id = parent.value_id\n  LIMIT\
@@ -323,13 +323,13 @@ test_cases:
     - sql: DELETE FROM trace_limit_value
     - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
     - sql: INSERT INTO trace_limit_value VALUES (100,10),(200,2)
-    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false)\
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false nil)\
         \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
-        \ false) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ false nil) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
-        \ false) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
-        \ false) true false)\n true)"
+        \ false nil) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false nil) true false)\n true)"
     sql: "SELECT parent.id, label.label\nFROM trace_limit_parent parent\nLEFT JOIN trace_limit_label\
       \ label ON label.id = parent.label_id\nORDER BY (\n  SELECT ranked.rank_value\n\
       \  FROM trace_limit_value ranked\n  WHERE ranked.id = parent.value_id\n  LIMIT\
@@ -361,13 +361,13 @@ test_cases:
     - sql: DELETE FROM trace_limit_value
     - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
     - sql: INSERT INTO trace_limit_value VALUES (100,1),(200,2)
-    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false)\
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false nil)\
         \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
-        \ false) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ false nil) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
-        \ false) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
-        \ false) true false)\n true)"
+        \ false nil) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false nil) true false)\n true)"
     sql: "SELECT parent.id, label.label\nFROM trace_limit_parent parent\nLEFT JOIN trace_limit_label\
       \ label ON label.id = parent.label_id\nORDER BY (\n  SELECT ranked.rank_value\n\
       \  FROM trace_limit_value ranked\n  WHERE ranked.id = parent.value_id\n  LIMIT\
@@ -399,13 +399,13 @@ test_cases:
     - sql: DELETE FROM trace_limit_value
     - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
     - sql: INSERT INTO trace_limit_value VALUES (100,10),(200,2)
-    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false)\
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false nil)\
         \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
-        \ false) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ false nil) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
-        \ false) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
-        \ false) true false)\n true)"
+        \ false nil) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false nil) true false)\n true)"
     sql: "SELECT TOP 1 parent.id, label.label\nFROM trace_limit_parent parent\nLEFT\
       \ JOIN trace_limit_label label ON label.id = parent.label_id\nORDER BY (\n  SELECT\
       \ TOP 1 ranked.rank_value\n  FROM trace_limit_value ranked\n  WHERE ranked.id\
@@ -437,13 +437,13 @@ test_cases:
     - sql: DELETE FROM trace_limit_value
     - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
     - sql: INSERT INTO trace_limit_value VALUES (100,1),(200,2)
-    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false)\
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false nil)\
         \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
-        \ false) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
+        \ false nil) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
-        \ false) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
-        \ false) true false)\n true)"
+        \ false nil) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
+        \ false nil) true false)\n true)"
     sql: "SELECT TOP 1 parent.id, label.label\nFROM trace_limit_parent parent\nLEFT\
       \ JOIN trace_limit_label label ON label.id = parent.label_id\nORDER BY (\n  SELECT\
       \ TOP 1 ranked.rank_value\n  FROM trace_limit_value ranked\n  WHERE ranked.id\

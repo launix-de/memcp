@@ -44,7 +44,7 @@ func (m *likeMatcher) Analyze(ctx IndexAnalyzeContext, node scm.Scmer) (IndexBou
 		return bound, true
 	}
 	v, ok := scmerSlice(node)
-	if !ok || len(v) < 3 || !ctx.FunctionIs(v[0], "strlike") {
+	if !ok || len(v) < 3 || len(v) > 6 || !ctx.FunctionIs(v[0], "strlike") {
 		return IndexBoundary{}, false
 	}
 	col, ok := ctx.ResolveColumn(v[1])
@@ -71,6 +71,14 @@ func (m *likeMatcher) Analyze(ctx IndexAnalyzeContext, node scm.Scmer) (IndexBou
 		}
 		escape = value.String()
 	}
+	spaceSuffix := false
+	if len(v) == 6 {
+		mode, constant := ctx.ExtractConstant(v[5])
+		if !constant || !mode.IsBool() {
+			return IndexBoundary{}, false
+		}
+		spaceSuffix = mode.Bool()
+	}
 	pattern := patternValue.String()
 	tokens := scm.DecodeLikePattern(pattern, escape)
 	var prefix strings.Builder
@@ -82,7 +90,7 @@ func (m *likeMatcher) Analyze(ctx IndexAnalyzeContext, node scm.Scmer) (IndexBou
 		}
 		prefix.WriteRune(token.Rune)
 	}
-	if wildcard && prefix.Len() > 0 && (strings.HasSuffix(collation, "_bin") || collation == "bin" || collation == "binary") {
+	if (wildcard || spaceSuffix) && prefix.Len() > 0 && (strings.HasSuffix(collation, "_bin") || collation == "bin" || collation == "binary") {
 		upper := []byte(prefix.String())
 		for i := len(upper) - 1; i >= 0; i-- {
 			if upper[i] != 255 {
@@ -91,6 +99,11 @@ func (m *likeMatcher) Analyze(ctx IndexAnalyzeContext, node scm.Scmer) (IndexBou
 				return analyzedBoundary{col: col, matcher: RangeMatcher, lower: scm.NewString(prefix.String()), upper: scm.NewString(string(upper)), lowerInclusive: true, collation: collation}, true
 			}
 		}
+	}
+	// The prefix range above is only an over-approximation. Extended suffix
+	// mode retains its complete residual and never uses the old exact matcher.
+	if spaceSuffix {
+		return IndexBoundary{}, false
 	}
 	binding := patternValue
 	if escape != "\\" {

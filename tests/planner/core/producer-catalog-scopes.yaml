@@ -14,7 +14,7 @@ test_cases:
 - name: Local replacement keeps its immutable parent unchanged
   scm: |-
     (begin
-     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
     (define original (stage "producer" "old_source" (list)))
      (define parent (make_indexed_lowering_catalog (list original) nil))
@@ -29,7 +29,7 @@ test_cases:
 - name: A nested local replacement follows its own declaring scope
   scm: |-
     (begin
-     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
     (define parent (make_indexed_lowering_catalog (list (stage "producer" "old_source" (list))) nil))
      (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "new_source" (list)))))
@@ -44,7 +44,7 @@ test_cases:
 - name: A changed local predicate supersedes the older same-ID definition
   scm: |-
     (begin
-     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
     (define parent (make_indexed_lowering_catalog (list (stage "producer" "same_source" (list (list 'condition true)))) nil))
      (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "same_source" (list (list 'condition false))))))
@@ -57,7 +57,7 @@ test_cases:
 - name: Local replacement preserves independent inherited producers
   scm: |-
     (begin
-     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
     (define parent (make_indexed_lowering_catalog (list (stage "producer" "old_source" (list)) (stage "independent" "kept_source" (list))) nil))
      (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "new_source" (list)))))
@@ -70,7 +70,7 @@ test_cases:
 - name: An unindexed directory has the same local replacement semantics
   scm: |-
     (begin
-     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
     (define parent (list (stage "producer" "old_source" (list))))
      (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "new_source" (list)))))
@@ -82,7 +82,7 @@ test_cases:
 - name: Adding an independent local producer retains its parent lookup
   scm: |-
     (begin
-     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
     (define original (stage "producer" "old_source" (list)))
      (define parent (make_indexed_lowering_catalog (list original) nil))
@@ -97,7 +97,7 @@ test_cases:
   scm: |-
     (begin
       (define stage (lambda (id relation)
-        (make_group_stage id (list "s" "memcp-tests" relation false nil)
+        (make_group_stage id (list "s" "memcp-tests" relation false nil nil)
           (list) (list 1) (list) nil (list) (list) nil nil (list))))
       (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
       (map (list 24 25) (lambda (size)

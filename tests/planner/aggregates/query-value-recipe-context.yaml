@@ -16,7 +16,7 @@ test_cases:
         (define child (make_query_block "memcp-tests" (list) (list "value" 7)
           true (list) nil (list) 1 nil (list) (list) (list)))
         (define parent (lambda (input) (make_query_block "memcp-tests"
-          (list (list "child" "memcp-tests" input false nil))
+          (list (list "child" "memcp-tests" input false nil nil))
           (list "value" (list 'get_column "child" false "value" false))
           true (list) nil (list) nil nil (list) (list) (list))))
         (define physical_child (physical_node_with_planning_context child session (session "__memcp_tx")))
@@ -189,7 +189,7 @@ test_cases:
         (define foreign (physical_node_with_planning_context leaf b tb))
         (define mixed (make_union_block 'union_all (list local foreign) (list) 2 0 (list)))
         (define parent (make_query_block "memcp-tests"
-          (list (list "x" "memcp-tests" mixed false nil)) (list "v" 42)
+          (list (list "x" "memcp-tests" mixed false nil nil)) (list "v" 42)
           true (list) nil (list) nil nil (list) (list) (qb_facts local)))
         (define updated (physical_node_with_planning_context parent a ta))
         (define branches (union_branches (source_relation (car (qb_sources updated)))))
@@ -207,4 +207,30 @@ test_cases:
   expect:
     result: [true, true, true, true, true, 7, 3]
   critical: true
+
+- name: Retained UNION inputs keep their own identity only in the same execution context
+  scm: "(begin\n  (define a (newsession)) (define b (newsession))\n  (tx_begin a) (tx_begin b)\n  (try (lambda\
+    \ () (begin\n    (define ta (a \"__memcp_tx\")) (define tb (b \"__memcp_tx\"))\n    (define leaf (make_query_block\
+    \ \"memcp-tests\" (list) (list \"v\" 7)\n      true (list) nil (list) nil nil (list) (list) (list)))\n   \
+    \ (define first (physical_node_with_planning_context leaf a ta))\n    (define other (physical_node_with_planning_context\
+    \ leaf b tb))\n    (define mixed (make_union_block 'union_distinct (list first other) (list) nil nil (list)))\n\
+    \    (define parent (make_query_block \"memcp-tests\"\n      (list (list \"u\" \"memcp-tests\" mixed false\
+    \ nil nil)) (list \"v\" 7)\n      true (list) nil (list) nil nil (list) (list) (qb_facts first)))\n    (define\
+    \ bound (physical_node_with_planning_context parent a ta))\n    (define parts (union_branches (source_relation\
+    \ (car (qb_sources bound)))))\n    (define facts (qb_facts (cadr parts)))\n    (define result (list\n    \
+    \  (identical? (car parts) first)\n      (identical? (planner_context_session facts) a)\n      (identical?\
+    \ (planner_context_tx facts) ta)\n      (identical? (planner_context_tx (qb_facts other)) tb)\n      (count\
+    \ (filter facts (lambda (f) (equal? (car f) 'physical_planning_tx))))\n      (identical? bound (physical_node_with_planning_context\
+    \ bound a ta))))\n    (tx_rollback b) (tx_rollback a) result))\n    (lambda (failure) (begin (tx_rollback\
+    \ b) (tx_rollback a) (error failure)))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - 1
+    - true
+  critical: true
+
 cleanup: []

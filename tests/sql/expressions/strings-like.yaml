@@ -206,6 +206,28 @@ test_cases:
     sql: SELECT 'abc' LIKE 'abc' ESCAPE 'ab'
     expect: {error: true}
 
+  - name: Explicit LIKE suffix mode consumes the pattern before accepting ASCII spaces
+    scm: |
+      (list (strlike "é  " "é" "binary" "!" true)
+            (strlike "é  " "é" "binary" "!" false)
+            (strlike "é  " "é" "binary" "!")
+            (strlike "é" "é " "binary" "!" true)
+            (strlike "é " "é_" "binary" "!" true)
+            (strlike "é_  " "é!_" "binary" "!" true)
+            (strlike "é " "é" "binary" "!" true)
+            (strlike "é " "é" "binary" "!" nil))
+    expect:
+      result: [true, false, false, false, true, true, false, null]
+  - name: MySQL LIKE consumes all input spaces by default
+    sql: SELECT 'ab ' LIKE 'ab' AS surplus, 'ab' LIKE 'ab ' AS required_space, 'ab ' LIKE 'ab_' AS wildcard
+    expect:
+      data: [{surplus: false, required_space: false, wildcard: true}]
+  - name: PostgreSQL LIKE consumes all input spaces by default
+    syntax: psql
+    sql: SELECT 'ab ' LIKE 'ab' AS surplus, 'ab' LIKE 'ab ' AS required_space, 'ab ' LIKE 'ab_' AS wildcard
+    expect:
+      data: [{surplus: false, required_space: false, wildcard: true}]
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS like_qualified"
   - sql: "DROP TABLE IF EXISTS notlike_test"

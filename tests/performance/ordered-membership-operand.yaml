@@ -14,9 +14,9 @@ setup:
 - sql: CREATE TABLE omw_items(id INT PRIMARY KEY)
 - sql: CREATE TABLE omw_keys(id INT PRIMARY KEY)
 - sql: INSERT INTO omw_keys VALUES(42000),(90000),(175000),(245000)
-- scm: "(begin\n (insert (table \"memcp-tests\" false \"omw_items\" false)\
+- scm: "(begin\n (insert (table \"memcp-tests\" false \"omw_items\" false nil)\
     \ (list \"id\")\n  (map (produceN 320000) (lambda (i) (list (+ i 1)))))\n (rebuild\
-    \ (table \"memcp-tests\" false \"omw_items\" false) true false)\n true)"
+    \ (table \"memcp-tests\" false \"omw_items\" false nil) true false)\n true)"
 test_cases:
 - name: Typed positive membership completes the ordered operand before null extension
   syntax: tsql

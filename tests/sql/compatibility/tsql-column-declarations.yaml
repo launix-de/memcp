@@ -14,7 +14,7 @@ test_cases:
   - name: Scalar column getter borrows declared native metadata
     scm: |
       (begin
-        (define declaration (show (table "memcp-tests" false "tsql_decl_columns" false) "column" "LABEL" true))
+        (define declaration (show (table "memcp-tests" false "tsql_decl_columns" false nil) "column" "LABEL" true))
         (and (equal? (declaration "RawType") "VARCHAR")
           (equal? (declaration "Dimensions") '(3)) (not (declaration "Null"))))
     expect: {result: true}
@@ -39,7 +39,7 @@ test_cases:
   - name: Widening publishes the complete declaration
     scm: |
       (begin
-        (define declaration (show (table "memcp-tests" false "tsql_decl_columns" false) "column" "label"))
+        (define declaration (show (table "memcp-tests" false "tsql_decl_columns" false nil) "column" "label"))
         (and (equal? (declaration "Dimensions") '(20)) (not (declaration "Null"))
           (equal? (declaration "Default") "old")))
     expect: {result: true}
@@ -144,7 +144,7 @@ test_cases:
     - sql: CREATE TABLE tsql_builtin_names(id INT PRIMARY KEY,name SYSNAME)
     scm: |-
       (begin
-        (define c (show (table "memcp-tests" false "tsql_builtin_names" false) "column" "name" false))
+        (define c (show (table "memcp-tests" false "tsql_builtin_names" false nil) "column" "name" false))
         (and (equal? (c "RawType") "SYSNAME") (equal? (c "Dimensions") '(128)) (not (c "Null"))))
     expect:
       result: true
@@ -303,7 +303,7 @@ test_cases:
     - sql: CREATE TABLE tsql_builtin_names(id INT PRIMARY KEY,name [sys].[SySnAmE])
     scm: |-
       (begin
-        (define c (show (table "memcp-tests" false "tsql_builtin_names" false) "column" "name" false))
+        (define c (show (table "memcp-tests" false "tsql_builtin_names" false nil) "column" "name" false))
         (and (equal? (c "RawType") "[sys].[SYSNAME]") (equal? (c "Dimensions") '(128)) (not (c "Null"))))
     expect:
       result: true
@@ -578,6 +578,58 @@ test_cases:
     sql: SELECT CAST(NULL AS [sys].[sysname]) AS value
     expect: {data: [{value: null}], rows: 1}
     noncritical: true
+
+  - name: Built-in name conversions use their declared width on resolved columns
+    setup:
+    - sql: DROP TABLE IF EXISTS tsql_name_input
+    - sql: CREATE TABLE tsql_name_input (id INT PRIMARY KEY, label NVARCHAR(150))
+    - sql: INSERT INTO tsql_name_input VALUES (1,N'ä漢'), (2,NULL), (3,N'abcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdXYZ')
+    sql: |
+      SELECT id, CAST(label AS SYSNAME) AS cast_name,
+             CONVERT([sys].[sysname],label) AS converted_name
+      FROM tsql_name_input ORDER BY id
+    expect:
+      rows: 3
+      data:
+        - {id: 1, cast_name: 'ä漢', converted_name: 'ä漢'}
+        - {id: 2, cast_name: null, converted_name: null}
+        - {id: 3, cast_name: 'abcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd', converted_name: 'abcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd'}
+    cleanup:
+    - sql: DROP TABLE IF EXISTS tsql_name_input
+  - name: CAST cannot override the built-in name width
+    sql: SELECT CAST(N'box' AS SYSNAME(5)) AS value
+    expect: {error: true, contains: "dimensions cannot be overridden"}
+  - name: CONVERT cannot override the built-in name width
+    sql: SELECT CONVERT(SYSNAME(5),NULL) AS value
+    expect: {error: true, contains: "dimensions cannot be overridden"}
+
+  - name: A validated NOT NULL declaration rejects later null inserts
+    setup:
+    - sql: DROP TABLE IF EXISTS tsql_null_input
+    - sql: CREATE TABLE tsql_null_input (id INT PRIMARY KEY, score INT NULL)
+    - sql: INSERT INTO tsql_null_input VALUES (1,7)
+    - sql: ALTER TABLE tsql_null_input ALTER COLUMN score INT NOT NULL
+    sql: INSERT INTO tsql_null_input VALUES (2,NULL)
+    expect: {error: true, contains: "cannot be NULL"}
+  - name: Failed insert after tightening preserves the original rows
+    sql: SELECT id,score FROM tsql_null_input ORDER BY id
+    expect: {rows: 1, data: [{id: 1, score: 7}]}
+    cleanup:
+    - sql: DROP TABLE IF EXISTS tsql_null_input
+  - name: A rejected NOT NULL alteration identifies the nullable input
+    setup:
+    - sql: DROP TABLE IF EXISTS tsql_null_input
+    - sql: CREATE TABLE tsql_null_input (id INT PRIMARY KEY, score INT NULL)
+    - sql: INSERT INTO tsql_null_input VALUES (1,7),(2,NULL)
+    sql: ALTER TABLE tsql_null_input ALTER COLUMN score INT NOT NULL
+    expect: {error: true, contains: "cannot be NULL"}
+  - name: A failed proof leaves the column nullable and preserves every row
+    setup:
+    - sql: INSERT INTO tsql_null_input VALUES (3,NULL)
+    sql: SELECT id,score FROM tsql_null_input ORDER BY id
+    expect: {rows: 3, data: [{id: 1, score: 7}, {id: 2, score: null}, {id: 3, score: null}]}
+    cleanup:
+    - sql: DROP TABLE IF EXISTS tsql_null_input
 
 cleanup:
   - sql: DROP TABLE IF EXISTS tsql_decl_rebound

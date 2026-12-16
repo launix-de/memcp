@@ -25,7 +25,7 @@ setup:
         (list (quote nil?) (if (equal? mode "wrong-null-column") (quote id) key))
         (list (quote equal??) key (if (equal? mode "different-value") other value))))
        (define plan (compile_scan_plan (quote scan_order) nil
-        (list (quote table) "memcp-tests" false relation false)
+        (list (quote table) "memcp-tests" false relation false nil)
         (list (quote quote) (list "bucket" "id"))
         (list (quote lambda) (list (quote bucket) (quote id)) condition)
         (list (quote quote) (list "id")) (list (quote quote) (list >)) 0 0 3

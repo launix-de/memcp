@@ -26,7 +26,7 @@ import "github.com/launix-de/memcp/scm"
 const mosiPacketBytes = 64 * 1024
 
 const mosiHTTPPath = "/cluster"
-const mosiSubprotocol = "memcp.channels.v9"
+const mosiSubprotocol = "memcp.channels.v10"
 const mosiMaxMessageBytes = 256 * 1024
 const maxNodeRecordBytes = 32 * 1024 * 1024
 
@@ -55,7 +55,7 @@ func decodeMosiMessage(frame []byte) (mosiMessage, error) {
 
 // MOSI's action selects its exact parameter layout. No map keys, generic
 // metadata record or fields belonging to other actions cross the wire.
-var mosiActions = [...]string{"", "read", "write", "recall", "invalidate", "ack", "failure", "grant", "begin", "object", "chunk", "object_end", "end", "reference"}
+var mosiActions = [...]string{"", "read", "write", "recall", "invalidate", "ack", "failure", "grant", "begin", "object", "chunk", "object_end", "end", "reference", "catalog_begin_v1"}
 
 type mosiWriter struct{ data []byte }
 
@@ -157,9 +157,22 @@ func encodeMosiPacket(p mosiPacket) (data []byte, err error) {
 	if len(p.Payload) > 0 && (p.Kind != "chunk" || len(p.Payload) > mosiPacketBytes+1024) {
 		return nil, fmt.Errorf("invalid MOSI binary payload")
 	}
+	if p.Kind == "catalog_begin_v1" {
+		return nil, fmt.Errorf("catalog begin requires its typed semantic descriptor")
+	}
+	wireKind := p.Kind
+	if p.CatalogInput != nil {
+		if p.Kind != "begin" {
+			return nil, fmt.Errorf("catalog descriptor outside begin")
+		}
+		if err := p.CatalogInput.validate(p); err != nil {
+			return nil, err
+		}
+		wireKind = "catalog_begin_v1"
+	}
 	action := 0
 	for i, name := range mosiActions {
-		if name == p.Kind {
+		if name == wireKind {
 			action = i
 			break
 		}
@@ -226,6 +239,16 @@ func encodeMosiPacket(p mosiPacket) (data []byte, err error) {
 		w.text(p.User)
 		w.text(p.Hash)
 		w.routes(p.Forwards)
+		w.text(p.State)
+		w.text(p.Owner)
+		w.readers(p.Readers)
+		if p.CatalogInput != nil {
+			w.number(uint64(p.CatalogInput.Version))
+			w.text(p.CatalogInput.Database)
+			w.number(uint64(p.CatalogInput.Relation))
+			w.text(p.CatalogInput.Content)
+			w.number(uint64(p.CatalogInput.Codec))
+		}
 	case "object":
 		w.number(p.Epoch)
 		w.text(p.Content)
@@ -321,12 +344,30 @@ func decodeMosiPacket(data []byte) (packet *mosiPacket, err error) {
 		p.Content = string(r.blob())
 		p.Owner = string(r.blob())
 		p.Readers = r.readers()
-	case "begin":
+	case "begin", "catalog_begin_v1":
 		p.Epoch = r.uint()
 		p.Content = string(r.blob())
 		p.User = string(r.blob())
 		p.Hash = string(r.blob())
 		p.Forwards = r.routes()
+		p.State = string(r.blob())
+		p.Owner = string(r.blob())
+		p.Readers = r.readers()
+		if p.Kind == "catalog_begin_v1" {
+			version := r.uint()
+			database := string(r.blob())
+			relation := r.uint()
+			content := string(r.blob())
+			codec := r.uint()
+			if version != 1 || relation >= uint64(catalogRelationCount) || codec < 1 || codec > uint64(catalogFormatVersion) {
+				panic("invalid catalog begin descriptor")
+			}
+			p.CatalogInput = &replicaCatalogDescriptor{int(version), database, catalogRelationID(relation), content, int(codec)}
+			if err := p.CatalogInput.validate(*p); err != nil {
+				panic(err)
+			}
+			p.Kind = "begin"
+		}
 	case "object":
 		p.Epoch = r.uint()
 		p.Content = string(r.blob())
@@ -554,13 +595,31 @@ func marshalNode(value any) (data []byte, err error) {
 		return w.data, nil
 	case clusterIDRequest:
 		w := mosiWriter{data: make([]byte, 0, 128)}
+		w.number(2) // UUID provenance or explicit legacy highwater-only reservation
 		w.text(v.Database)
 		w.text(v.Table)
 		w.number(v.Explicit)
 		w.number(v.Count)
+		w.text(v.Identity)
+		var flags uint64
+		if v.Read {
+			flags |= 1
+		}
+		if v.ObservedExplicit {
+			flags |= 2
+		}
+		w.number(flags)
 		return w.data, nil
 	case clusterIDReply:
-		return binary.AppendUvarint(nil, v.Base), nil
+		w := mosiWriter{}
+		w.number(2)
+		w.number(v.Base)
+		if v.State == (tableAllocatorState{}) {
+			w.text("") // UUID-less legacy reservation has no provenance payload
+		} else {
+			w.text(encodeTableAllocatorRecord(LogEntryTableAllocator{v.State}))
+		}
+		return w.data, nil
 	case objectViewDeclaration:
 		w := mosiWriter{data: make([]byte, 0, 128)}
 		w.text(v.URI)
@@ -815,9 +874,23 @@ func unmarshalNode(data []byte, target any) (err error) {
 	case *clusterHello:
 		*p = raw.hello()
 	case *clusterIDRequest:
-		*p = clusterIDRequest{Database: string(raw.blob()), Table: string(raw.blob()), Explicit: raw.uint(), Count: raw.uint()}
+		if raw.uint() != 2 {
+			panic("unsupported table allocator request version")
+		}
+		*p = clusterIDRequest{Database: string(raw.blob()), Table: string(raw.blob()), Explicit: raw.uint(), Count: raw.uint(), Identity: string(raw.blob())}
+		flags := raw.uint()
+		if flags&^3 != 0 {
+			panic("invalid table allocator request flags")
+		}
+		p.Read, p.ObservedExplicit = flags&1 != 0, flags&2 != 0
 	case *clusterIDReply:
+		if raw.uint() != 2 {
+			panic("unsupported table allocator reply version")
+		}
 		*p = clusterIDReply{Base: raw.uint()}
+		if state := raw.blob(); len(state) != 0 {
+			p.State = decodeTableAllocatorRecord(string(state)).state
+		}
 	case *objectViewDeclaration:
 		*p = objectViewDeclaration{URI: string(raw.blob()), View: raw.data}
 		raw.data = nil
@@ -1138,27 +1211,28 @@ func (resource mosiResource) valid() bool {
 // grant/failure/ack complete a state transition. A chunk is independently gzip
 // compressed and bounded, so queues never retain a whole shard or column.
 type mosiPacket struct {
-	Capture    *scm.ClusterReference `json:"capture,omitempty"`
-	From       string                `json:"from,omitempty"` // logical source URI, preserved across neighbour hops
-	To         string                `json:"to,omitempty"`   // logical destination URI, independent of a connection
-	Forwards   []shardForward        `json:"forwards,omitempty"`
-	Kind       string                `json:"kind"`
-	ID         string                `json:"id"`
-	Resource   mosiResource          `json:"resource"`
-	Epoch      uint64                `json:"epoch,omitempty"`
-	State      string                `json:"state,omitempty"`
-	Content    string                `json:"content,omitempty"`
-	Object     string                `json:"object,omitempty"`
-	ObjectKind string                `json:"object_kind,omitempty"`
-	User       string                `json:"user,omitempty"`
-	Hash       string                `json:"hash,omitempty"`
-	Payload    []byte                `json:"payload,omitempty"`
-	Error      string                `json:"error,omitempty"`
-	Owner      string                `json:"owner,omitempty"`
-	Readers    map[string]bool       `json:"readers,omitempty"`
-	Sequence   uint64                `json:"sequence,omitempty"`
-	Boot       string                `json:"boot,omitempty"`     // immutable originating cluster incarnation
-	TryRead    bool                  `json:"try_read,omitempty"` // decline read acquisition instead of draining an active writer
+	CatalogInput *replicaCatalogDescriptor `json:"catalog_input,omitempty"` // action14 only; never native rights
+	Capture      *scm.ClusterReference     `json:"capture,omitempty"`
+	From         string                    `json:"from,omitempty"` // logical source URI, preserved across neighbour hops
+	To           string                    `json:"to,omitempty"`   // logical destination URI, independent of a connection
+	Forwards     []shardForward            `json:"forwards,omitempty"`
+	Kind         string                    `json:"kind"`
+	ID           string                    `json:"id"`
+	Resource     mosiResource              `json:"resource"`
+	Epoch        uint64                    `json:"epoch,omitempty"`
+	State        string                    `json:"state,omitempty"`
+	Content      string                    `json:"content,omitempty"`
+	Object       string                    `json:"object,omitempty"`
+	ObjectKind   string                    `json:"object_kind,omitempty"`
+	User         string                    `json:"user,omitempty"`
+	Hash         string                    `json:"hash,omitempty"`
+	Payload      []byte                    `json:"payload,omitempty"`
+	Error        string                    `json:"error,omitempty"`
+	Owner        string                    `json:"owner,omitempty"`
+	Readers      map[string]bool           `json:"readers,omitempty"`
+	Sequence     uint64                    `json:"sequence,omitempty"`
+	Boot         string                    `json:"boot,omitempty"`     // immutable originating cluster incarnation
+	TryRead      bool                      `json:"try_read,omitempty"` // decline read acquisition instead of draining an active writer
 }
 
 func (peer *mosiPeer) post(packet mosiPacket) error {

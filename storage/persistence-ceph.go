@@ -699,24 +699,24 @@ func encodeLogEntry(e interface{}) []byte {
 		tmp, _ := json.Marshal(encDelete{T: "undelete", Idx: l.idx, TxID: l.txID})
 		payload = tmp
 	case LogEntryInsert:
-		rows, precise := marshalLogRows(l.values)
-		kind := "insert"
-		if precise {
-			kind += "-v2"
-		}
-		tmp, _ := json.Marshal(encInsert{T: kind, Cols: l.cols, Values: rows, TxID: l.txID})
+		tmp, _ := json.Marshal(encInsert{T: "insert-v2", Cols: l.cols, Values: marshalPersistedRows(l.values), TxID: l.txID})
 		payload = tmp
 	case LogEntryInsertHidden:
-		rows, precise := marshalLogRows(l.values)
-		kind := "insert_hidden"
-		if precise {
-			kind += "-v2"
-		}
-		tmp, _ := json.Marshal(encInsert{T: kind, Cols: l.cols, Values: rows, TxID: l.txID})
+		tmp, _ := json.Marshal(encInsert{T: "insert_hidden-v2", Cols: l.cols, Values: marshalPersistedRows(l.values), TxID: l.txID})
 		payload = tmp
 	case LogEntryCommit:
 		tmp, _ := json.Marshal(encCommit{T: "commit", TxID: l.txID})
 		payload = tmp
+	case LogEntryTableAllocator:
+		payload, _ = json.Marshal(struct {
+			T     string `json:"t"`
+			Value string `json:"value"`
+		}{T: "allocator-v1", Value: encodeTableAllocatorRecord(l)})
+	case LogEntrySequence:
+		payload, _ = json.Marshal(struct {
+			T     string `json:"t"`
+			Value string `json:"value"`
+		}{T: "sequence-v1", Value: encodeSequenceRecord(l)})
 	default:
 		// ignore unknown
 		return nil
@@ -750,6 +750,22 @@ func decodeLogStream(data []byte, out chan interface{}) {
 			continue
 		}
 		switch head.T {
+		case "allocator-v1":
+			var record struct {
+				Value string `json:"value"`
+			}
+			if err := json.Unmarshal(payload, &record); err != nil {
+				panic("invalid native table allocator frame")
+			}
+			out <- decodeTableAllocatorRecord(record.Value)
+		case "sequence-v1":
+			var record struct {
+				Value string `json:"value"`
+			}
+			if err := json.Unmarshal(payload, &record); err != nil {
+				panic("invalid native sequence frame")
+			}
+			out <- decodeSequenceRecord(record.Value)
 		case "commit":
 			var commit encCommit
 			if json.Unmarshal(payload, &commit) == nil && commit.TxID != "" {

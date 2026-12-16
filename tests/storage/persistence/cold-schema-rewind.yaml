@@ -1,0 +1,46 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Rejected cold schema validation preserves the physical positions of replayed rows
+setup:
+- sql: CREATE TABLE cold_reference(id INT PRIMARY KEY,parent_id INT) ENGINE=SAFE
+- sql: INSERT INTO cold_reference VALUES(8,999)
+cleanup:
+- sql: DROP TABLE IF EXISTS cold_reference
+test_cases:
+- name: The committed seed contains a missing parent
+  sql: SELECT id,parent_id FROM cold_reference
+  expect: &seed
+    rows: 1
+    data: [{id: 8, parent_id: 999}]
+- name: Reopen with validation as the first access to the persisted row
+  action: restart
+- name: Reject the orphan and roll back the declaration
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin owner)
+      (define target (table "memcp-tests" false "cold_reference" false nil))
+      (define rejected (try (lambda () (begin
+        (createforeignkey target "FK_cold_reference" '("parent_id") target '("id")
+          "restrict" "restrict" (owner "__memcp_tx")) false))
+        (lambda (failure) (strlike (concat failure) "%existing child row has no parent%"))))
+      (tx_rollback owner)
+      (and rejected (equal? (count ((show target "constraints") "ForeignKeys")) 0)))
+  expect: {result: true}
+- name: Both replayed fields remain readable before any new write
+  sql: SELECT id,parent_id FROM cold_reference
+  expect: *seed
+- name: Append with the opposite input order
+  sql: INSERT INTO cold_reference(parent_id,id) VALUES(8,10)
+  expect: {affected_rows: 1}
+- name: Old and new rows retain independent values
+  sql: SELECT id,parent_id FROM cold_reference ORDER BY id
+  expect: &both
+    rows: 2
+    data: [{id: 8, parent_id: 999}, {id: 10, parent_id: 8}]
+- name: Reopen both generations of inserts
+  action: restart
+- name: Recovered values agree with the live projection
+  sql: SELECT id,parent_id FROM cold_reference ORDER BY id
+  expect: *both

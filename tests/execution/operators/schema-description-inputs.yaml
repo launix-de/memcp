@@ -1,0 +1,118 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Native descriptive columns keys and names retain the original accepted catalog cut without execution rights
+setup:
+- sql: DROP TABLE IF EXISTS description_input_private
+- sql: DROP TABLE IF EXISTS description_input_rows
+- sql: CREATE TABLE description_input_rows(id INT PRIMARY KEY,label VARCHAR(27))
+- sql: INSERT INTO description_input_rows VALUES(1,'alpha'),(2,'beta')
+- scm: (registerprocedurelanguage "description-input-source" (lambda (source context) (lambda () source)))
+- scm: (dropprocedure "memcp-tests" "description_input_private_source" true)
+- scm: (dropprocedure "memcp-tests" "description_input_source" true)
+- scm: (createprocedure "memcp-tests" "description_input_source" "description-input-source" "original" nil false)
+cleanup:
+- scm: (dropprocedure "memcp-tests" "description_input_private_source" true)
+- scm: (dropprocedure "memcp-tests" "description_input_source" true)
+- sql: DROP TABLE IF EXISTS description_input_private
+- sql: DROP TABLE IF EXISTS description_input_rows
+test_cases:
+- name: Pure projections retain complete declared columns and key order after original completion
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define actor (newsession)) (actor "username" "root") (tx_begin_acid actor)
+      (define tx (actor "__memcp_tx"))
+      (define captured (describe_table tx "{database}" "description_input_rows" false))
+      (tx_rollback actor)
+      (list (map (describe_columns captured) (lambda (column) (column "Field")))
+        ((cadr (describe_columns captured)) "Dimensions")
+        (map ((describe_constraints captured) "Unique") (lambda (key) (key "Cols")))))
+  expect:
+    result: [[id, label], [27], [[id]]]
+- name: Original private native creation remains absent to an independent description and rollback
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define observer (newsession)) (observer "username" "root") (tx_begin_acid observer)
+      (try (lambda () (begin
+        (define tx (owner "__memcp_tx")) (define other (observer "__memcp_tx"))
+        (createtable "{database}" "description_input_private"
+          (list (list "column" "id" "INT" (list) (list))
+            (list "unique" "PRIMARY" (list "id"))) (list) false tx)
+        (define captured (describe_table tx "{database}" "description_input_private" false))
+        (define own (and (has? (describe_tables tx "{database}") "description_input_private")
+          (expression_equal? (map (describe_columns captured) (lambda (column) (column "Field"))) (list "id"))
+          (expression_equal? (map ((describe_constraints captured) "Unique") (lambda (key) (key "Cols"))) (list (list "id")))))
+        (define absent (and (not (has? (describe_tables other "{database}") "description_input_private"))
+          (nil? (describe_table other "{database}" "description_input_private" false))))
+        (tx_rollback owner)
+        (define restored (nil? (describe_table other "{database}" "description_input_private" false)))
+        (tx_rollback observer)
+        (and own absent restored
+          (expression_equal? (map (describe_columns captured) (lambda (column) (column "Field"))) (list "id")))))
+        (lambda (failure) (begin (tx_rollback owner) (tx_rollback observer) (error failure)))))
+  expect: {result: true}
+- name: Pure projections reject executable native handles and forged metadata
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define handle (table "{database}" false "description_input_rows" false nil))
+      (define rejected (lambda (getter input)
+        (try (lambda () (begin (getter input) false))
+          (lambda (failure) (regexp_test (concat failure) "actual descriptive data input")))))
+      (and (rejected describe_columns handle) (rejected describe_constraints handle)
+        (rejected describe_columns (list "description_input_rows"))
+        (rejected describe_constraints (list "Unique" (list)))
+        (empty_list? (describe_columns nil))
+        (expression_equal? (describe_constraints nil) (list "Unique" (list) "ForeignKeys" (list)))))
+  expect: {result: true}
+- name: Invisible private source lookup reports absence without consuming the writer
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define observer (newsession)) (observer "username" "root") (tx_begin_acid observer)
+      (try (lambda () (begin
+        (define tx (owner "__memcp_tx")) (define other (observer "__memcp_tx"))
+        (createprocedure "{database}" "description_input_private_source" "description-input-source" "private" nil false tx)
+        (define own (equal? (apply (procedure "{database}" "description_input_private_source" false tx) (list)) "private"))
+        (define absent (try (lambda () (begin (procedure "{database}" "description_input_private_source" false other) false))
+          (lambda (failure) (regexp_test (concat failure) "procedure does not exist"))))
+        (tx_rollback owner)
+        (define restored (try (lambda () (begin (procedure "{database}" "description_input_private_source" false other) false))
+          (lambda (failure) (regexp_test (concat failure) "procedure does not exist"))))
+        (tx_rollback observer)
+        (and own absent restored)))
+        (lambda (failure) (begin (tx_rollback owner) (tx_rollback observer) (error failure)))))
+  expect: {result: true}
+- name: A pending source removal retains committed presence but never grants a callable
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define observer (newsession)) (observer "username" "root") (tx_begin_acid observer)
+      (try (lambda () (begin
+        (define tx (owner "__memcp_tx")) (define other (observer "__memcp_tx"))
+        (dropprocedure "{database}" "description_input_source" false tx)
+        (define blocked (try (lambda () (begin (procedure "{database}" "description_input_source" false other) false))
+          (lambda (failure) (regexp_test (concat failure) "schema access conflicts"))))
+        (tx_rollback owner)
+        (define restored (equal? (apply (procedure "{database}" "description_input_source" false other) (list)) "original"))
+        (tx_rollback observer)
+        (and blocked restored)))
+        (lambda (failure) (begin (tx_rollback owner) (tx_rollback observer) (error failure)))))
+  expect: {result: true}
+- name: Descriptive reads preserve every public stored value
+  critical: true
+  sql: SELECT id,label FROM description_input_rows ORDER BY id
+  expect:
+    rows: 2
+    data: [{id: 1, label: alpha}, {id: 2, label: beta}]

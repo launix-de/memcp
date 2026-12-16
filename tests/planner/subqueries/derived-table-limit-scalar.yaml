@@ -64,11 +64,11 @@ setup:
   - scm: |
       (begin
         (insert
-          (table "memcp-tests" false "dtl_group_parent" false)
+          (table "memcp-tests" false "dtl_group_parent" false nil)
           '("ID" "label")
           (map (produceN 1201) (lambda (i) (list (+ i 1) (concat "parent-" (+ i 1))))))
         (insert
-          (table "memcp-tests" false "dtl_group_child" false)
+          (table "memcp-tests" false "dtl_group_child" false nil)
           '("ID" "parent_id" "amount")
           (map (produceN 200) (lambda (i) (list (+ i 1) (+ i 1) (+ i 1)))))
         true)
@@ -86,18 +86,17 @@ setup:
           (list "engine" "memory")
           true)
         (insert
-          (table "memcp-tests" false ".grp:dtl_global_access:c686880da9e520fc" false)
+          (table "memcp-tests" false ".grp:dtl_global_access:c686880da9e520fc" false nil)
           (list "k0")
           (list (list 1) (list 2) (list 3) (list 4)))
         (createcolumn
-          (table "memcp-tests" false ".grp:dtl_global_access:c686880da9e520fc" false)
+          (table "memcp-tests" false ".grp:dtl_global_access:c686880da9e520fc" false nil)
           "agg_f0d39398d80eb9d2"
           "any"
           (list)
           (list "temp" true)
           (list "k0")
           (lambda (k0) 1)))
-
   - sql: DROP TABLE IF EXISTS dtl_window_ref
   - sql: DROP TABLE IF EXISTS dtl_window_member
   - sql: DROP TABLE IF EXISTS dtl_window_input
@@ -548,7 +547,7 @@ test_cases:
         (define y66_child_ag (list 1 (quote +) 0))
         (define y66_child_stage (make_group_stage
           "y66-child"
-          (list "child" "memcp-tests" "child_source" false nil)
+          (sql_capture_source_declarations (list "child" "memcp-tests" "child_source" false nil nil) nil nil false nil)
           '() '(1) (list y66_child_ag) nil '() '() nil nil '()))
         (define y66_parent_ag (list
           (list (quote scalar_first_probe)
@@ -559,7 +558,7 @@ test_cases:
           0))
         (define y66_parent_stage (make_group_stage
           "y66-parent"
-          (list "parent" "memcp-tests" (make_stage_output_relation "y66-child") false nil)
+          (sql_capture_source_declarations (list "parent" "memcp-tests" (make_stage_output_relation "y66-child") false nil nil) nil nil false nil)
           '() '(1) (list y66_parent_ag) nil '() '() nil nil '()))
         (define y66_fixture (rebind_derived_stages
           "lookup"
@@ -582,13 +581,12 @@ test_cases:
           (equal? (nth y66_rebound_ref 3) y66_rebound_col))
           "ok"
           (error "derived aggregate rebinding kept a stale column handle")))
-
   - name: "stage graph rewrite separates root identity from internal references"
     scm: |
       (begin
         (define y66_graph_stage (make_group_stage
           "root-old"
-          (list "probe" "memcp-tests" (make_stage_output_relation "dep-old") false nil)
+          (sql_capture_source_declarations (list "probe" "memcp-tests" (make_stage_output_relation "dep-old") false nil nil) nil nil false nil)
           '() '(1) '() nil '() '() nil nil '()))
         (define y66_graph_id_map (list
           (list "root-old" "root-new")
@@ -606,14 +604,13 @@ test_cases:
             (source_relation (gs_input y66_graph_rebound))) "dep-new"))
           "ok"
           (error "stage graph rewrite mixed root identity with reference rebinding")))
-
   - name: "Single aggregate stage output uses its canonical column"
     scm: |
       (begin
         (define y66_interface_ag (list (list (quote and) true false) (quote max) false))
         (define y66_interface_target (make_group_stage
           "interface-target"
-          (list "target-row" "memcp-tests" "dtl_join_ref" false nil)
+          (sql_capture_source_declarations (list "target-row" "memcp-tests" "dtl_join_ref" false nil nil) nil nil false nil)
           '() '(1) (list y66_interface_ag) nil '() '() nil nil '()))
         (define y66_interface_consumer_ag (list
           (list (quote get_column) "target-output" false
@@ -624,8 +621,8 @@ test_cases:
           "interface-consumer"
           (make_query_block
             "memcp-tests"
-            (list (list "target-output" "memcp-tests"
-              (make_stage_output_relation "interface-target") true true))
+            (list (sql_capture_source_declarations (list "target-output" "memcp-tests"
+              (make_stage_output_relation "interface-target") true true nil) nil nil false nil))
             '() true nil nil nil nil nil '() '() '())
           '() '(1) (list y66_interface_consumer_ag) nil '() '() nil nil '()))
         (define y66_interface_root (make_query_block "memcp-tests" '() '()
@@ -640,7 +637,6 @@ test_cases:
           (aggregate_col_name_using (gs_input y66_interface_target) (list false (quote max) false)))
           "ok"
           (error "single aggregate stage output kept a stale column")))
-
   - name: "Multi aggregate stage output is not guessed"
     scm: |
       (begin
@@ -648,15 +644,15 @@ test_cases:
         (define y66_ambiguous_second (list false (quote min) true))
         (define y66_ambiguous_target (make_group_stage
           "ambiguous-target"
-          (list "target-row" "memcp-tests" "dtl_join_ref" false nil)
+          (sql_capture_source_declarations (list "target-row" "memcp-tests" "dtl_join_ref" false nil nil) nil nil false nil)
           '() '(1) (list y66_ambiguous_first y66_ambiguous_second)
           nil '() '() nil nil '()))
         (define y66_ambiguous_consumer (make_group_stage
           "ambiguous-consumer"
           (make_query_block
             "memcp-tests"
-            (list (list "target-output" "memcp-tests"
-              (make_stage_output_relation "ambiguous-target") true true))
+            (list (sql_capture_source_declarations (list "target-output" "memcp-tests"
+              (make_stage_output_relation "ambiguous-target") true true nil) nil nil false nil))
             '() true nil nil nil nil nil '() '() '())
           '() '(1) (list (list
             (list (quote get_column) "target-output" false "agg_unknown" false)
@@ -669,7 +665,6 @@ test_cases:
         (if (equal? (nth y66_ambiguous_ref 3) "agg_unknown")
           "ok"
           (error "multi aggregate stage output guessed a column")))
-
   - name: "Boolean aggregate renames propagate through nested stage outputs"
     scm: |
       (begin
@@ -677,7 +672,7 @@ test_cases:
           (list (quote and) true false) (quote max) false))
         (define y66_fold_child (make_group_stage
           "fold-child"
-          (list "child-row" "memcp-tests" "dtl_join_ref" false nil)
+          (sql_capture_source_declarations (list "child-row" "memcp-tests" "dtl_join_ref" false nil nil) nil nil false nil)
           '() '(1) (list y66_fold_child_ag) nil '() '() nil nil '()))
         (define y66_fold_child_col (aggregate_col_name_using
           (gs_input y66_fold_child) y66_fold_child_ag))
@@ -687,8 +682,8 @@ test_cases:
         (define y66_fold_middle (make_group_stage
           "fold-middle"
           (make_query_block "memcp-tests"
-            (list (list "fold-child-output" "memcp-tests"
-              (make_stage_output_relation "fold-child") true true))
+            (list (sql_capture_source_declarations (list "fold-child-output" "memcp-tests"
+              (make_stage_output_relation "fold-child") true true nil) nil nil false nil))
             '() true nil nil nil nil nil '() '() '())
           '() '(1) (list y66_fold_middle_ag) nil '() '() nil nil '()))
         (define y66_fold_middle_col (aggregate_col_name_using
@@ -699,15 +694,15 @@ test_cases:
         (define y66_fold_top (make_group_stage
           "fold-top"
           (make_query_block "memcp-tests"
-            (list (list "fold-middle-output" "memcp-tests"
-              (make_stage_output_relation "fold-middle") true true))
+            (list (sql_capture_source_declarations (list "fold-middle-output" "memcp-tests"
+              (make_stage_output_relation "fold-middle") true true nil) nil nil false nil))
             '() true nil nil nil nil nil '() '() '())
           '() '(1) (list y66_fold_top_ag) nil '() '() nil nil '()))
         (define y66_fold_top_col (aggregate_col_name_using
           (gs_input y66_fold_top) y66_fold_top_ag))
         (define y66_fold_root (make_query_block "memcp-tests"
-          (list (list "fold-top-output" "memcp-tests"
-            (make_stage_output_relation "fold-top") true true))
+          (list (sql_capture_source_declarations (list "fold-top-output" "memcp-tests"
+            (make_stage_output_relation "fold-top") true true nil) nil nil false nil))
           (list "value" (list (quote get_column)
             "fold-top-output" false y66_fold_top_col false))
           true nil nil nil nil nil '()
@@ -730,7 +725,6 @@ test_cases:
           (equal? y66_root_output_col y66_final_top_col))
           "ok"
           (error "nested boolean folding kept a stale stage-output column")))
-
   - name: "Repeated global EXISTS in derived wrapper stays scalar"
     sql: |
       SELECT t.* FROM (
@@ -1167,7 +1161,7 @@ test_cases:
       (begin
         (define ag (list 1 (quote +) 0))
         (define facts (list (list (quote null_semantics) (quote scalar))))
-        (define input (list "r" "memcp-tests" "dtl_join_ref" false nil))
+        (define input (sql_capture_source_declarations (list "r" "memcp-tests" "dtl_join_ref" false nil nil) nil nil false nil))
         (define first (make_group_stage "catalog-first" input '() '(1)
           (list ag) nil '() '() nil nil facts))
         (define second (make_group_stage "catalog-second" input '() '(1)
@@ -1175,8 +1169,8 @@ test_cases:
         (define stages (list first second))
         (define branch (make_query_block "memcp-tests"
           (list
-            (list "a" "memcp-tests" (make_stage_output_relation "catalog-first") true true)
-            (list "b" "memcp-tests" (make_stage_output_relation "catalog-second") true true))
+            (sql_capture_source_declarations (list "a" "memcp-tests" (make_stage_output_relation "catalog-first") true true nil) nil nil false nil)
+            (sql_capture_source_declarations (list "b" "memcp-tests" (make_stage_output_relation "catalog-second") true true nil) nil nil false nil))
           (list "value" (list (quote get_column) "b" false (aggregate_col_name ag) false))
           true nil nil nil nil nil '() stages '()))
         (define merged (merge_compatible_stage_output_left_joins_ir
@@ -1187,7 +1181,6 @@ test_cases:
           (equal? (map (ir_stages merged) gs_id) (map branch_stages gs_id)))
           "ok"
           (error "UNION retained a stale pre-merge stage catalog")))
-
   - name: MYSQL limited membership completes before outer join multiplication
     syntax: mysql
     sql: "SELECT x.id,r.label FROM (\n  SELECT d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.member_id\
@@ -1723,12 +1716,13 @@ test_cases:
         member_hit: true
         member_miss: false
 
+
+  # Retained membership reductions keep their window and fresh source inputs.
   - name: MYSQL reduction preserves the limited membership producer
     syntax: mysql
-    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT
-      m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE
-      m.id IN(2,4,7) UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT
-      2) x
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
     expect:
       rows: 1
       data:
@@ -1736,9 +1730,9 @@ test_cases:
         total: 11
   - name: MYSQL unbounded membership aggregation consumes every match
     syntax: mysql
-    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM
-      dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
-      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5)
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
+      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5)
     expect:
       rows: 1
       data:
@@ -1746,10 +1740,9 @@ test_cases:
         total: 13
   - name: PSQL reduction preserves the limited membership producer
     syntax: psql
-    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT
-      m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE
-      m.id IN(2,4,7) UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT
-      2) x
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
     expect:
       rows: 1
       data:
@@ -1757,9 +1750,9 @@ test_cases:
         total: 11
   - name: PSQL unbounded membership aggregation consumes every match
     syntax: psql
-    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM
-      dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
-      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5)
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
+      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5)
     expect:
       rows: 1
       data:
@@ -1767,10 +1760,9 @@ test_cases:
         total: 13
   - name: TSQL reduction preserves the limited membership producer
     syntax: tsql
-    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT TOP 2 d.id FROM dtl_window_input d WHERE d.id
-      IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input
-      m WHERE m.id IN(2,4,7) UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id
-      DESC) x
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT TOP 2 d.id FROM dtl_window_input d WHERE d.id IN(SELECT
+      m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
+      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC) x
     expect:
       rows: 1
       data:
@@ -1778,16 +1770,14 @@ test_cases:
         total: 11
   - name: TSQL unbounded membership aggregation consumes every match
     syntax: tsql
-    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM
-      dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
-      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5)
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
+      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5)
     expect:
       rows: 1
       data:
       - n: 3
         total: 13
-
-  # Warm identical queries, then mutate both membership and driver inputs.
   - name: MYSQL bounded aggregate reads fresh warm
     syntax: mysql
     sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT m.id

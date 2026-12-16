@@ -100,7 +100,8 @@ func (*inMatcher) Deploy(ctx IndexDeployContext, persistent bool) IndexHook {
 	for i, id := range ids {
 		h.positions.build(uint32(i), scm.NewInt(int64(id)))
 	}
-	h.positions.finish()
+	// This private row-ID permutation only uses native integer decoding;
+	// preparing boxed JIT readers here would produce unused code.
 	return h
 }
 

@@ -82,14 +82,13 @@ test_cases:
         (define inner_query (rdf_query
           "SELECT ?inner WHERE { <urn:test:nested-inner> <urn:test:value> ?inner }"))
         (define resultrow (lambda (_row) true))
-        (eval (rdf_queryplan "memcp-tests" outer_query definitions '()
+        ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (rdf_queryplan "memcp-tests" outer_query definitions '()
           (lambda (_outer_cols outer_ctx)
             (rdf_queryplan "memcp-tests" inner_query definitions outer_ctx
               (lambda (_inner_cols _inner_ctx)
-                (list (quote captured) "label" (get_assoc outer_ctx "?label")))))))
+                (list (quote captured) "label" (get_assoc outer_ctx "?label"))))))))) nil)
         (if (equal? (captured "label") "Outer label") true
           (error "nested RDF query plan shadowed its outer row binding")))
-
   - name: "Algebra markers are not mistaken for triple patterns"
     scm: |
       (begin

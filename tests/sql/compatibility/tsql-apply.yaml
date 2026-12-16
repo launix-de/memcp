@@ -365,6 +365,71 @@ test_cases:
       (SELECT CAST(p.id+1 AS NVARCHAR(4)) AS label) q" "" (newsession))
     expect:
       error: true
+  - name: OUTER APPLY wildcard preserves matching NULL and missing input
+    sql: SELECT p.id AS parent_id,q.id AS child_id,q.amount FROM tsql_apply_outer p OUTER APPLY (SELECT c.* FROM tsql_apply_inner
+      c WHERE c.lookup_key=p.lookup_key) q ORDER BY p.id,q.id
+    expect:
+      rows: 7
+      data:
+      - parent_id: 1
+        child_id: 10
+        amount: 4
+      - parent_id: 1
+        child_id: 11
+        amount: null
+      - parent_id: 2
+        child_id: 10
+        amount: 4
+      - parent_id: 2
+        child_id: 11
+        amount: null
+      - parent_id: 3
+        child_id: null
+        amount: null
+      - parent_id: 4
+        child_id: 12
+        amount: 6
+      - parent_id: 5
+        child_id: null
+        amount: null
+  - name: Chained APPLY wildcard retains the preceding typed export
+    sql: SELECT p.id AS parent_id,r.id AS child_id,r.amount FROM tsql_apply_outer p CROSS APPLY (SELECT c.* FROM tsql_apply_inner
+      c WHERE c.id=p.id+9) q CROSS APPLY (SELECT q.*) r ORDER BY p.id
+    expect:
+      rows: 4
+      data:
+      - parent_id: 1
+        child_id: 10
+        amount: 4
+      - parent_id: 2
+        child_id: 11
+        amount: null
+      - parent_id: 3
+        child_id: 12
+        amount: 6
+      - parent_id: 4
+        child_id: 13
+        amount: 8
+
+  - name: Chained wildcard descriptors retain declared integer and text width
+    scm: "(begin\n (define fields (tds_describe \"memcp-tests\"\n  \"SELECT r.id,r.amount,r.label FROM tsql_apply_outer\
+      \ p CROSS APPLY (SELECT c.*,CAST(c.amount AS NVARCHAR(9)) AS label FROM tsql_apply_inner c WHERE c.id=p.id+9)\
+      \ q CROSS APPLY (SELECT q.*) r\"\n  \"\" (newsession)))\n (list (map fields (lambda (field) (field \"sql_type\"\
+      )))\n       (map fields (lambda (field) (field \"size\")))))"
+    expect:
+      result:
+      - - INT
+        - INT
+        - NVARCHAR
+      - - 4
+        - 4
+        - 18
+  - name: Unqualified APPLY wildcard excludes preceding source columns
+    sql: SELECT r.amount FROM tsql_apply_outer p CROSS APPLY (SELECT c.* FROM tsql_apply_inner c WHERE c.id=p.id+9)
+      q CROSS APPLY (SELECT * FROM tsql_apply_keywords k) r
+    expect:
+      error: true
+
 cleanup:
   - sql: DROP TABLE IF EXISTS tsql_apply_keywords
   - sql: DROP TABLE IF EXISTS tsql_apply_inner

@@ -115,7 +115,6 @@ test_cases:
 
   - name: "INSERT with non-existent column (MemCP ignores extra columns)"
     sql: "INSERT INTO test_table (id, name, fake_column) VALUES (2, 'test2', 'fake')"
-    noncritical: true
     expect:
       error: true
       contains: fake_column

@@ -1,0 +1,141 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Explicit text coordinates and search positions
+test_cases:
+- name: UTF16 search counts supplementary code units
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (s) (string_find s \"x\" 0 false \"utf16\"))"))
+      (define direct (eval (scheme "(lambda (s) (string_find s \"x\" 0 false \"utf16\"))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct "雪😀x") 3) (int? (direct "雪😀x")))
+          (and (equal? (optimized "雪😀x") 3) (int? (optimized "雪😀x")))
+          (and (equal? (compiled "雪😀x") 3) (int? (compiled "雪😀x")))))
+  expect:
+    result: true
+- name: Rune search counts supplementary code points
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (s) (string_find s \"x\" 0 false \"rune\"))"))
+      (define direct (eval (scheme "(lambda (s) (string_find s \"x\" 0 false \"rune\"))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct "雪😀x") 2) (int? (direct "雪😀x")))
+          (and (equal? (optimized "雪😀x") 2) (int? (optimized "雪😀x")))
+          (and (equal? (compiled "雪😀x") 2) (int? (compiled "雪😀x")))))
+  expect:
+    result: true
+- name: Folded search preserves rune positions
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (s) (string_find s \"x\" 0 true \"rune\"))"))
+      (define direct (eval (scheme "(lambda (s) (string_find s \"x\" 0 true \"rune\"))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct "KX") 1) (int? (direct "KX")))
+          (and (equal? (optimized "KX") 1) (int? (optimized "KX")))
+          (and (equal? (compiled "KX") 1) (int? (compiled "KX")))))
+  expect:
+    result: true
+- name: Missing search stays negative
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (s) (string_find s \"x\" 0 false \"rune\"))"))
+      (define direct (eval (scheme "(lambda (s) (string_find s \"x\" 0 false \"rune\"))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct "no") -1) (int? (direct "no")))
+          (and (equal? (optimized "no") -1) (int? (optimized "no")))
+          (and (equal? (compiled "no") -1) (int? (compiled "no")))))
+  expect:
+    result: true
+- name: UTF16 search honors a nonzero start
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (s) (string_find s \"x\" 1 false \"utf16\"))"))
+      (define direct (eval (scheme "(lambda (s) (string_find s \"x\" 1 false \"utf16\"))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct "😀x") 2) (int? (direct "😀x")))
+          (and (equal? (optimized "😀x") 2) (int? (optimized "😀x")))
+          (and (equal? (compiled "😀x") 2) (int? (compiled "😀x")))))
+  expect:
+    result: true
+- name: UTF16 regex position preserves code units
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (s) (regexp_find s \".x$\" false \"utf16\"))"))
+      (define direct (eval (scheme "(lambda (s) (regexp_find s \".x$\" false \"utf16\"))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct "😀x") 1) (int? (direct "😀x")))
+          (and (equal? (optimized "😀x") 1) (int? (optimized "😀x")))
+          (and (equal? (compiled "😀x") 1) (int? (compiled "😀x")))))
+  expect:
+    result: true
+- name: Rune regex position preserves code points
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (s) (regexp_find s \".x$\" false \"rune\"))"))
+      (define direct (eval (scheme "(lambda (s) (regexp_find s \".x$\" false \"rune\"))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct "😀x") 0) (int? (direct "😀x")))
+          (and (equal? (optimized "😀x") 0) (int? (optimized "😀x")))
+          (and (equal? (compiled "😀x") 0) (int? (compiled "😀x")))))
+  expect:
+    result: true
+- name: Regex search reports the first numeric position
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (s) (regexp_find s \"[0-9].*$\" false \"rune\"))"))
+      (define direct (eval (scheme "(lambda (s) (regexp_find s \"[0-9].*$\" false \"rune\"))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct "abc42") 3) (int? (direct "abc42")))
+          (and (equal? (optimized "abc42") 3) (int? (optimized "abc42")))
+          (and (equal? (compiled "abc42") 3) (int? (compiled "abc42")))))
+  expect:
+    result: true
+- name: Folded regex escapes retain their meaning
+  scm: |-
+    (begin
+      (define expression (scheme "(lambda (s) (regexp_find s \"A\\\\D\" true \"rune\"))"))
+      (define direct (eval (scheme "(lambda (s) (regexp_find s \"A\\\\D\" true \"rune\"))")))
+      (define optimized (eval (optimize expression)))
+      (define compiled (jit optimized))
+      (and
+          (and (equal? (direct "aa") 0) (int? (direct "aa")))
+          (and (equal? (optimized "aa") 0) (int? (optimized "aa")))
+          (and (equal? (compiled "aa") 0) (int? (compiled "aa")))))
+  expect:
+    result: true
+- name: Positions respect empty input and UTF16 boundaries
+  scm: |
+    (list (string_find "" "" 0 false "rune")
+          (string_find "" "" 1 false "byte")
+          (string_find "😀x" "" 1 false "utf16")
+          (string_find "😀x" "x" 1 false "utf16")
+          (string_find "😀x" "😀" 1 false "utf16")
+          (string_find "KKx" "X" 0 true "byte"))
+  expect: {result: [0, -1, 1, 2, -1, 6]}
+- name: Prefixes and sizes use original coordinates and preserve complete supplementary scalars
+  scm: |
+    (list (text_length "雪😀x" "byte")
+          (text_length "雪😀x" "rune")
+          (text_length "雪😀x" "utf16")
+          (text_prefix "雪😀x" 3 "byte")
+          (text_prefix "雪😀x" 2 "rune")
+          (text_prefix "雪😀x" 2 "utf16")
+          (text_prefix "雪😀x" 3 "utf16"))
+  expect: {result: [8, 3, 4, "雪", "雪😀", "雪", "雪😀"]}

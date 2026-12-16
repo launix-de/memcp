@@ -7,13 +7,15 @@ package storage
 
 import (
 	"sort"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/launix-de/memcp/scm"
 )
 
+// catalogShardRecords is a raw catalog/stored-row owner: its delta branch
+// intentionally reads stored row slots, not StorageComputeProxy values. Use
+// the ordinary native projection consumer for computed main AND delta rows.
 func assertStoredComputationProjectedRows(t *testing.T, target *table, want [][]scm.Scmer) {
 	t.Helper()
 	collect := scm.NewFunc(func(a ...scm.Scmer) scm.Scmer {
@@ -55,7 +57,7 @@ func TestStoredComputationReopenDoesNotRecompute(t *testing.T) {
 		Type: &scm.TypeDescriptor{Kind: "func", Params: []*scm.TypeDescriptor{{Kind: "any"}}, Return: &scm.TypeDescriptor{Kind: "any"}},
 	})
 	compute := scm.Eval(scm.Read("reopen counter", "(lambda (id) (* (test_record_reopen_input id) 2))", true), &scm.Globalenv)
-	if !scm.ToBool(scm.Apply(scm.Globalenv.Vars[scm.Symbol("createcolumn")], NewTableScmer(target), scm.NewString("doubled"), scm.NewString("INT"), scm.NewSlice(nil), scm.NewSlice(nil), scm.NewSlice([]scm.Scmer{scm.NewString("id")}), compute)) {
+	if !scm.ToBool(nativeCreateColumn(NewTableScmer(target), scm.NewString("doubled"), scm.NewString("INT"), scm.NewSlice(nil), scm.NewSlice(nil), scm.NewSlice([]scm.Scmer{scm.NewString("id")}), compute)) {
 		t.Fatal("declaring stored computation failed")
 	}
 	want := [][]scm.Scmer{
@@ -67,8 +69,8 @@ func TestStoredComputationReopenDoesNotRecompute(t *testing.T) {
 	if calls.Load() < int64(len(want)) {
 		t.Fatal("counter did not observe initial computation")
 	}
-	if result := RebuildTable(target, true, false); strings.Contains(result, "errors:") {
-		t.Fatalf("checkpoint failed: %s", result)
+	if result := RebuildTable(target, true, false, nil); result.err != nil || !result.complete {
+		t.Fatalf("checkpoint failed: %v", result.err)
 	}
 	target.schema.save(nil, nil)
 	calls.Store(0)

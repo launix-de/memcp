@@ -268,12 +268,12 @@ test_cases:
       (begin
         (define cache (newcachemap))
         (define sess (newsession))
-        (cached_parse cache (lambda (_schema _query _policy) 7)
+        (cached_parse cache "sql" (lambda (_schema _query _policy) 7)
           "memcp-tests" "SELECT id FROM ps_test WHERE id = 1 LIMIT 1 OFFSET 0"
-          nil "root" sess true)
-        (cached_parse cache (lambda (_schema _query _policy) 7)
+          nil "root" sess true nil)
+        (cached_parse cache "sql" (lambda (_schema _query _policy) 7)
           "memcp-tests" "SELECT id FROM ps_test WHERE id = 2 LIMIT 2 OFFSET 1"
-          nil "root" sess true)
+          nil "root" sess true nil)
         (if (and
           (equal? (count (cache)) 1)
           (equal? (sess "v1") 2)
@@ -377,12 +377,12 @@ test_cases:
       (begin
         (define cache (newcachemap))
         (define sess (newsession))
-        (cached_parse cache (lambda (_schema _query _policy) 7)
+        (cached_parse cache "sql" (lambda (_schema _query _policy) 7)
           "memcp-tests" "SELECT wrapped.id FROM (SELECT inner_row.id FROM ps_test inner_row WHERE inner_row.score >= 6) wrapped WHERE wrapped.id >= 1 LIMIT 2"
-          nil "root" sess true)
-        (cached_parse cache (lambda (_schema _query _policy) 7)
+          nil "root" sess true nil)
+        (cached_parse cache "sql" (lambda (_schema _query _policy) 7)
           "memcp-tests" "SELECT wrapped.id FROM (SELECT inner_row.id FROM ps_test inner_row WHERE inner_row.score >= 7) wrapped WHERE wrapped.id >= 2 LIMIT 4"
-          nil "root" sess true)
+          nil "root" sess true nil)
         (if (and
           (equal? (count (cache)) 1)
           (equal? (sess "v1") 7)
@@ -407,20 +407,20 @@ test_cases:
           (compiles (string (count (compiles))) value)
           (list (quote quote) (if broad "broad" "selective")))))
         (sess "v1" "%C%")
-        (define first_formula (cached_parse cache (list parser) "memcp-tests"
-          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true))
+        (define first_formula (cached_parse cache "sql" (list parser) "memcp-tests"
+          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true nil))
         (define first_result (sql_execute_formula sess nil first_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
+          (lambda (_row) nil) (lambda (_fields) nil) '()))
         (sess "v1" "%Needle389%")
-        (define second_formula (cached_parse cache (list parser) "memcp-tests"
-          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true))
+        (define second_formula (cached_parse cache "sql" (list parser) "memcp-tests"
+          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true nil))
         (define second_result (sql_execute_formula sess nil second_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
+          (lambda (_row) nil) (lambda (_fields) nil) '()))
         (sess "v1" "%AnotherSelectiveValue%")
-        (define third_formula (cached_parse cache (list parser) "memcp-tests"
-          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true))
+        (define third_formula (cached_parse cache "sql" (list parser) "memcp-tests"
+          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true nil))
         (define third_result (sql_execute_formula sess nil third_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
+          (lambda (_row) nil) (lambda (_fields) nil) '()))
         (define entry (car (cache (car (cache)))))
         (define latest_formula (entry "formula"))
         (if (and
@@ -429,8 +429,8 @@ test_cases:
           (equal? third_result "selective")
           (equal? (count (compiles)) 2)
           (equal? (count (entry "variants")) 2)
-          (strlike (pretty_print latest_formula 120) "%(lambda (session tx resultrow resultfields)%")
-          ((sql_queryplan_compile_formula nil (car (car (entry "variants"))))
+          (strlike (pretty_print latest_formula 120) "%(lambda (session tx resultrow resultfields \\_\\_sql\\_runtime\\_policy \\_\\_sql\\_runtime\\_inputs)%")
+          ((sql_queryplan_compile_formula nil (car (car (entry "variants"))) (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
             sess nil (lambda (_row) nil) (lambda (_fields) nil)))
           "ok"
           (error (concat "unexpected guarded cache state: " first_result "/" second_result "/" third_result
@@ -455,9 +455,9 @@ test_cases:
             (define request (newsession))
             (request "v1" (car input)) (request "payload" (cadr input))
             (sql_execute_formula request nil
-              (cached_parse cache (list parser) "memcp-tests"
-                "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" request true)
-              (lambda (_row) nil) (lambda (_fields) nil))))))
+              (cached_parse cache "sql" (list parser) "memcp-tests"
+                "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" request true nil)
+              (lambda (_row) nil) (lambda (_fields) nil) '())))))
         (if (equal? (count (compiles)) 2) results
           (error "fresh request sessions caused unnecessary variant compilation")))
     expect:
@@ -478,21 +478,21 @@ test_cases:
         (define parser (lambda (_schema _query _policy planning_session _tx) (begin
           (define value (planner_literal_value (list (quote session) "v1") planning_session))
           (planner_record_guard_condition
-            (list (quote equal?) (list (quote session) "v1") value) planning_session)
+            (list (quote equal?) (list (quote session) "v1") value) planning_session "semantic")
           (compiles "count" (+ (compiles "count") 1))
           (list (quote quote) value))))
         (define query "SELECT id FROM ps_test WHERE EXISTS (SELECT id FROM ps_test) LIMIT ?")
         (define results (map (produceN 12) (lambda (value) (begin
           (sess "v1" value)
           (sql_execute_formula sess nil
-            (cached_parse cache (list parser) "memcp-tests" query nil "root" sess true)
-            (lambda (_row) nil) (lambda (_fields) nil))))))
+            (cached_parse cache "sql" (list parser) "memcp-tests" query nil "root" sess true nil)
+            (lambda (_row) nil) (lambda (_fields) nil) '())))))
         (define entry (car (cache (car (cache)))))
         (define bounded_count (count (entry "variants")))
         (sess "v1" 0)
         (define revisited (sql_execute_formula sess nil
-          (cached_parse cache (list parser) "memcp-tests" query nil "root" sess true)
-          (lambda (_row) nil) (lambda (_fields) nil)))
+          (cached_parse cache "sql" (list parser) "memcp-tests" query nil "root" sess true nil)
+          (lambda (_row) nil) (lambda (_fields) nil) '()))
         (if (and
           (equal? results (produceN 12))
           (equal? revisited 0)
@@ -543,7 +543,7 @@ test_cases:
             (define parser (globalvars "guarded_plan_cancel_parser"))
             (sleep 0.2)
             (sql_queryplan_variant_miss cache "cancel-test" entry parser
-              "memcp-tests" "SELECT 1" nil))
+              "memcp-tests" "SELECT 1" nil nil nil nil nil '()))
         background: true
         timeout: 1
         expect:
@@ -579,7 +579,7 @@ test_cases:
         (define pattern (list (quote concat) "%" (list (quote session) "v1") "%"))
         (define compile_broad (planner_broad_like_expr? pattern planning))
         (define guard (sql_queryplan_compile_formula nil
-          (sql_queryplan_bind_execution_session (sql_queryplan_guard_from_session planning))))
+          (sql_queryplan_bind_execution_session (sql_queryplan_guard_from_session planning)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (if (and compile_broad (guard planning nil (lambda (_row) nil) (lambda (_fields) nil)))
           "ok"
           (error (concat "variadic concat broad guard disagreed: " (string guard)))))
@@ -597,15 +597,15 @@ test_cases:
           (compiles (string value) true)
           (list (quote quote) value))))
         (sess "v1" "first")
-        (define first_formula (cached_parse cache (list parser) "memcp-tests"
-          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true))
+        (define first_formula (cached_parse cache "sql" (list parser) "memcp-tests"
+          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true nil))
         (define first_result (sql_execute_formula sess nil first_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
+          (lambda (_row) nil) (lambda (_fields) nil) '()))
         (sess "v1" "second")
-        (define second_formula (cached_parse cache (list parser) "memcp-tests"
-          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true))
+        (define second_formula (cached_parse cache "sql" (list parser) "memcp-tests"
+          "SELECT id FROM ps_test WHERE name LIKE ?" nil "root" sess true nil))
         (define second_result (sql_execute_formula sess nil second_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
+          (lambda (_row) nil) (lambda (_fields) nil) '()))
         (define entry (car (cache (car (cache)))))
         (if (and
           (equal? first_result "first")
@@ -636,7 +636,7 @@ test_cases:
             (list (list '("left" "right") 0.01 nil nil true nil 0.01))
             '() planning))))
         (define guard (sql_queryplan_compile_formula nil
-          (sql_queryplan_bind_execution_session (sql_queryplan_guard_from_session planning))))
+          (sql_queryplan_bind_execution_session (sql_queryplan_guard_from_session planning)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define initially_valid (guard planning nil (lambda (_row) nil) (lambda (_fields) nil)))
         (planning "left" 10)
         (planning "right" 1000)
@@ -657,7 +657,7 @@ test_cases:
           (begin
             (planner_guard_runtime_binding (list (quote +) 1 2) planning nil)
             (define used (planner_guard_runtime_binding (list (quote -) 5 3) planning nil))
-            (planner_record_guard_condition (list (quote equal?) used 2) planning)
+            (planner_record_guard_condition (list (quote equal?) used 2) planning "semantic")
             (sql_queryplan_guard_from_session planning)))))
         (match guard
           (cons (cons (symbol lambda) (cons '() (cons (cons (symbol !begin) body) '()))) '())
@@ -712,7 +712,7 @@ test_cases:
       (begin
         (define calls (list
           (list (quote droptable) "memcp-tests" "items" false)
-          (list (quote renametable) "memcp-tests" "items" "renamed")
+          (list (quote renametable) (quote handle) "renamed" false "expected-identity")
           (list (quote altercolumn) (quote handle) "value" "type" "INT")
           (list (quote altertable) "memcp-tests" "items" "memory")
           (list (quote createkey) (quote handle) "key" (list (quote quote) (list "value")) true)
@@ -720,7 +720,7 @@ test_cases:
           (list (quote createforeignkey) "fk" "memcp-tests" "child" (list (quote quote) (list "id")) "parent" (list (quote quote) (list "id")) (list (quote quote) (list)))
           (list (quote dropforeignkey) (quote handle) "fk")
           (list (quote dropcolumn) (quote handle) "value")
-          (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)))
+          (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)) nil)
           (list (quote droptrigger) "memcp-tests" "trigger" false)
           (list (quote table) "memcp-tests" false "items" false)
           (list (quote table) "memcp-tests" false "items" false (quote original_tx))
@@ -728,7 +728,7 @@ test_cases:
           (list (quote quote) (list (quote droptable) "memcp-tests" "items" false))))
         (define expected (list
           (list (quote droptable) "memcp-tests" "items" false (quote tx))
-          (list (quote renametable) "memcp-tests" "items" "renamed" (quote tx))
+          (list (quote renametable) (quote handle) "renamed" false "expected-identity" (quote tx))
           (list (quote altercolumn) (quote handle) "value" "type" "INT" (quote tx))
           (list (quote altertable) "memcp-tests" "items" "memory" (quote tx))
           (list (quote createkey) (quote handle) "key" (list (quote quote) (list "value")) true (quote tx))
@@ -736,7 +736,7 @@ test_cases:
           (list (quote createforeignkey) "fk" "memcp-tests" "child" (list (quote quote) (list "id")) "parent" (list (quote quote) (list "id")) (list (quote quote) (list)) (quote tx))
           (list (quote dropforeignkey) (quote handle) "fk" (quote tx))
           (list (quote dropcolumn) (quote handle) "value" (quote tx))
-          (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)) (quote tx))
+          (list (quote createtrigger) "memcp-tests" "trigger" "items" "after_insert" "scheme" "body" (list (quote quote) (list)) nil (quote tx))
           (list (quote droptrigger) "memcp-tests" "trigger" false (quote tx))
           (list (quote table) "memcp-tests" false "items" false (quote tx))
           (list (quote table) "memcp-tests" false "items" false (quote original_tx))
@@ -752,8 +752,8 @@ test_cases:
   - name: "Truthy data cannot impersonate an executable operator"
     scm: |
       (sql_execute_formula (newsession) nil
-        (sql_queryplan_compile_formula nil (sql_queryplan_bind_tx_calls (list true)))
-        (lambda (_row) nil) (lambda (_fields) nil))
+        (sql_queryplan_compile_formula nil (sql_queryplan_bind_tx_calls (list true)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
+        (lambda (_row) nil) (lambda (_fields) nil) '())
     expect:
       error: true
 
@@ -763,15 +763,15 @@ test_cases:
         (define execution_session (newsession))
         (execution_session "v1" 7)
         (define formula
-          (cached_parse (newcachemap) (list parse_sql) "memcp-tests" "SELECT ?"
+          (cached_parse (newcachemap) "sql" (list parse_sql) "memcp-tests" "SELECT ?"
             (lambda (_schema _table _write) true)
-            "root" execution_session false))
+            "root" execution_session false nil))
         (define resultrow (lambda (row) (cadr row)))
-        (define first (sql_execute_formula execution_session nil formula resultrow (lambda (_fields) nil)))
+        (define first (sql_execute_formula execution_session nil formula resultrow (lambda (_fields) nil) '()))
         (execution_session "v1" 9)
-        (define second (sql_execute_formula execution_session nil formula resultrow (lambda (_fields) nil)))
+        (define second (sql_execute_formula execution_session nil formula resultrow (lambda (_fields) nil) '()))
         (and
-          (strlike (pretty_print formula 120) "%(lambda (session tx resultrow resultfields)%")
+          (strlike (pretty_print formula 120) "%(lambda (session tx resultrow resultfields runtime\\_inputs)%")
           (equal? first 7)
           (equal? second 9)))
     expect:
@@ -786,15 +786,15 @@ test_cases:
         (sess "schema" "memcp-tests")
         (define resultrow (lambda (_row) nil))
         (define query "SELECT l.id FROM ps_guard_left l JOIN ps_guard_right r ON r.id = l.rhs ORDER BY l.id")
-        (define first_formula (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true))
-        (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil))
+        (define first_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+        (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil) '())
         (define entry (car (cache (car (cache)))))
         (define variants_after_first (count (entry "variants")))
-        (insert (table "memcp-tests" false "ps_guard_right" false) '("id")
+        (insert (table "memcp-tests" false "ps_guard_right" false nil) '("id")
           (map (produceN 500) (lambda (i) (list (+ i 2)))))
-        (rebuild (table "memcp-tests" false "ps_guard_right" false) true false)
-        (define second_formula (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true))
-        (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil))
+        (rebuild (table "memcp-tests" false "ps_guard_right" false nil) true false)
+        (define second_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+        (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil) '())
         (if (and (equal? variants_after_first 1) (equal? (count (entry "variants")) 2))
           "ok"
           (error (concat "unexpected statistics variants: first=" variants_after_first
@@ -813,24 +813,24 @@ test_cases:
         /* ORDER BY fixes the left driver here. Rebuilding the right table changes
         its physical generation, but cannot change the winning plan. */
         (define query "SELECT l.id FROM ps_guard_left l JOIN ps_guard_right r ON r.id = l.rhs ORDER BY l.id")
-        (define right_table (table "memcp-tests" false "ps_guard_right" false))
+        (define right_table (table "memcp-tests" false "ps_guard_right" false nil))
         (rebuild right_table true false)
         (define first_statistics (table_planner_statistics right_table))
         (sql_execute_formula sess nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true)
-          resultrow (lambda (_fields) nil))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil)
+          resultrow (lambda (_fields) nil) '())
         (define entry (car (cache (car (cache)))))
         (rebuild right_table true false)
         (define second_statistics (table_planner_statistics right_table))
         (sql_execute_formula sess nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true)
-          resultrow (lambda (_fields) nil))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil)
+          resultrow (lambda (_fields) nil) '())
         /* Rebuilding unchanged rows must preserve concrete statistics and must
         not accumulate plan variants. No generation or hash is consulted. */
         (rebuild right_table true false)
         (sql_execute_formula sess nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true)
-          resultrow (lambda (_fields) nil))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil)
+          resultrow (lambda (_fields) nil) '())
         (if (and
           (equal? first_statistics second_statistics)
           (equal? (count (entry "variants")) 1))
@@ -849,15 +849,15 @@ test_cases:
         (sess "schema" "memcp-tests")
         (define resultrow (lambda (_row) nil))
         (define query "SELECT l.id FROM ps_guard_left l JOIN ps_guard_many r ON r.id = l.rhs")
-        (define first_formula (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true))
-        (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil))
+        (define first_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+        (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil) '())
         (define entry (car (cache (car (cache)))))
         (define variants_after_first (count (entry "variants")))
-        (insert (table "memcp-tests" false "ps_guard_many" false) '("id")
+        (insert (table "memcp-tests" false "ps_guard_many" false nil) '("id")
           (map (produceN 500) (lambda (i) (list (+ i 2)))))
-        (rebuild (table "memcp-tests" false "ps_guard_many" false) true false)
-        (define second_formula (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" sess true))
-        (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil))
+        (rebuild (table "memcp-tests" false "ps_guard_many" false nil) true false)
+        (define second_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+        (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil) '())
         (if (and (equal? variants_after_first 1) (equal? (count (entry "variants")) 2))
           "ok"
           (error (concat "unexpected statistics variants: first=" variants_after_first
@@ -893,21 +893,21 @@ test_cases:
               (list (quote planner_cost_better?)
                 (list (quote planner_direct_presence_probe_cost) limit_expr)
                 (list (quote planner_recset_carrier_cost) domain_rows limit_expr))
-              direct) planning_session)
+              direct) planning_session "cost")
           (compiles (string (count (compiles))) direct)
           (list (quote quote) (if direct "probe" "carrier")))))
         (sess "v1" 5)
-        (define first_formula (cached_parse cache (list parser) "memcp-tests"
+        (define first_formula (cached_parse cache "sql" (list parser) "memcp-tests"
           "SELECT EXISTS (SELECT id FROM ps_test LIMIT 1) FROM ps_test LIMIT ?"
-          nil "root" sess true))
+          nil "root" sess true nil))
         (define first_result (sql_execute_formula sess nil first_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
+          (lambda (_row) nil) (lambda (_fields) nil) '()))
         (sess "v1" 10000)
-        (define second_formula (cached_parse cache (list parser) "memcp-tests"
+        (define second_formula (cached_parse cache "sql" (list parser) "memcp-tests"
           "SELECT EXISTS (SELECT id FROM ps_test LIMIT 1) FROM ps_test LIMIT ?"
-          nil "root" sess true))
+          nil "root" sess true nil))
         (define second_result (sql_execute_formula sess nil second_formula
-          (lambda (_row) nil) (lambda (_fields) nil)))
+          (lambda (_row) nil) (lambda (_fields) nil) '()))
         (define entry (car (cache (car (cache)))))
         (if (and
           (equal? first_result "probe")
@@ -1067,7 +1067,7 @@ test_cases:
             (list (list context "session") "probe")))
           (list (quote quote) (list (quote session) "probe"))
           (list connection_id)))
-        (define compiled (sql_queryplan_compile_formula nil source))
+        (define compiled (sql_queryplan_compile_formula nil source (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define first (newsession)) (first "probe" 7)
         (define second (newsession)) (second "probe" 9)
         (list (compiled first nil nil nil) (compiled second nil nil nil)))
@@ -1081,38 +1081,87 @@ test_cases:
     expect:
       rows: 0
 
-  - name: Search preparation in a callable lambda head retains its lexical parameter
-    scm: "(begin\n  (define s (newsession))\n  (define body (list\n    (list (quote lambda) (list (quote term)) (list\
-      \ sql_text_search_prepare (quote term)))\n    (list (quote session) \"term\")))\n  (define compiled (sql_queryplan_compile_formula\
-      \ nil body))\n  (s \"term\" \"alpha\")\n  (define first (compiled s nil (lambda (_row) nil) (lambda (_fields)\
-      \ nil)))\n  (s \"term\" \"beta\")\n  (define second (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))\n\
-      \  (and (expression_equal? first (sql_text_search_prepare \"alpha\"))\n    (expression_equal? second (sql_text_search_prepare\
-      \ \"beta\"))))\n"
-    expect:
-      result: true
-    critical: true
-    max_time: 5
-  - name: Nested callable heads retain shadowed search parameters and quoted data
-    scm: "(begin\n (define s (newsession))\n (define literal (list (quote sql_text_search_prepare) (quote term)))\n\
-      \ (define body (list (list (quote lambda) (list (quote term))\n  (list (quote list)\n   (list (list (quote lambda)\
-      \ (list (quote term))\n    (list sql_text_search_prepare (quote term))) \"inner\")\n   (list sql_text_search_prepare\
-      \ (quote term))\n   (list (quote quote) literal))) (list (quote session) \"term\")))\n (define compiled (sql_queryplan_compile_formula\
-      \ nil body))\n (s \"term\" \"alpha\")\n (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))\n\
-      \ (s \"term\" \"beta\")\n (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))\n (and (expression_equal?\
-      \ (car a) (sql_text_search_prepare \"inner\"))\n  (expression_equal? (car b) (sql_text_search_prepare \"inner\"\
-      ))\n  (expression_equal? (cadr a) (sql_text_search_prepare \"alpha\"))\n  (expression_equal? (cadr b) (sql_text_search_prepare\
-      \ \"beta\"))\n  (expression_equal? (nth a 2) literal) (expression_equal? (nth b 2) literal)))"
+  - name: Canonical compiler binds nested native metadata callbacks to their request
+    scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (tx_begin s)\n  (define tx (s \"__memcp_tx\"))\n  (createtable \"memcp-tests\" \"ps_private_callback\"\n    (list (list \"column\" \"id\" \"INT\" '() '())) '() false tx)\n  (define literal (list (quote show) \"memcp-tests\" \"ps_private_callback\"))\n  (define body (list (quote lambda) '()\n    (list (quote list) literal\n      (list (quote show) \"memcp-tests\" \"ps_private_callback\" \"constraints\")\n      (list (quote connection_id)) (list (quote quote) literal))))\n  (define compiled (sql_queryplan_compile_formula tx body (list 'session 'tx 'resultrow 'resultfields)))\n  (define callback (compiled s tx (lambda (_row) nil) (lambda (_fields) nil)))\n  (define values (callback))\n  (define result (and\n    (nil? (table \"memcp-tests\" false \"ps_private_callback\" false nil))\n    (equal? ((car (nth values 0)) \"Field\") \"id\")\n    (has_assoc? (nth values 1) \"Unique\")\n    (equal? (nth values 2) (tx_connection_id tx))\n    (expression_equal? (nth values 3) literal)))\n  (tx_rollback s) result)\n"
     expect:
       result: true
     critical: true
     max_time: 5
   - name: Canonical compiler preserves nil contexts and quoted search program values
-    scm: "(begin\n  (define literal (list (quote connection_id)))\n  (define program (list sql_text_search_prepare\n\
-      \    (list (quote concat) \"term\" (list (quote connection_id)))))\n  (define body (list (quote list) (list\
-      \ (quote connection_id))\n    program program (list (quote quote) literal)))\n  (define compiled (sql_queryplan_compile_formula\
-      \ nil body))\n  (define values (compiled (newsession) nil (lambda (_row) nil) (lambda (_fields) nil)))\n  (and\
-      \ (equal? (nth values 0) 0)\n    (expression_equal? (nth values 1) (sql_text_search_prepare \"term0\"))\n  \
-      \  (expression_equal? (nth values 1) (nth values 2))\n    (expression_equal? (nth values 3) literal)))\n"
+    scm: "(begin\n  (define literal (list (quote connection_id)))\n  (define program (list sql_text_search_prepare\n    (list (quote concat) \"term\" (list (quote connection_id)))))\n  (define body (list (quote list) (list (quote connection_id))\n    program program (list (quote quote) literal)))\n  (define compiled (sql_queryplan_compile_formula nil body (list 'session 'tx 'resultrow 'resultfields)))\n  (define values (compiled (newsession) nil (lambda (_row) nil) (lambda (_fields) nil)))\n  (and (equal? (nth values 0) 0)\n    (expression_equal? (nth values 1) (sql_text_search_prepare \"term0\"))\n    (expression_equal? (nth values 1) (nth values 2))\n    (expression_equal? (nth values 3) literal)))\n"
+    expect:
+      result: true
+    critical: true
+    max_time: 5
+  - name: Search preparation in a callable lambda head retains its lexical parameter
+    scm: "(begin\n  (define s (newsession))\n  (define body (list\n    (list (quote lambda) (list (quote term)) (list sql_text_search_prepare (quote term)))\n    (list (quote session) \"term\")))\n  (define compiled (sql_queryplan_compile_formula nil body (list 'session 'tx 'resultrow 'resultfields)))\n  (s \"term\" \"alpha\")\n  (define first (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))\n  (s \"term\" \"beta\")\n  (define second (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))\n  (and (expression_equal? first (sql_text_search_prepare \"alpha\"))\n    (expression_equal? second (sql_text_search_prepare \"beta\"))))\n"
+    expect:
+      result: true
+    critical: true
+    max_time: 5
+
+  - name: Annotated callable heads retain request primitives and quoted data
+    scm: |
+      (begin
+        (define s (newsession)) (s "username" "root") (tx_begin s)
+        (define tx (s "__memcp_tx"))
+        (define literal (source "literal" 1 1 (list (quote connection_id))))
+        (define callable (source "callback" 2 1
+          (list (quote lambda) '()
+            (list (quote list)
+              (source "request" 3 1 (list (quote connection_id)))
+              (source "quoted" 4 1 (list (quote quote) literal))))))
+        (define compiled (sql_queryplan_compile_formula tx (list callable) (list 'session 'tx 'resultrow 'resultfields)))
+        (define values (compiled s tx (lambda (_row) nil) (lambda (_fields) nil)))
+        (define result (and (equal? (car values) (tx_connection_id tx))
+          (expression_equal? (cadr values) literal)))
+        (tx_rollback s) result)
+    expect:
+      result: true
+    critical: true
+    max_time: 5
+  - name: Invalid boolean call heads remain errors in compiled request formulas
+    scm: |
+      (try (lambda () (begin
+        (define compiled (sql_queryplan_compile_formula nil (list true) (list 'session 'tx 'resultrow 'resultfields)))
+        (compiled (newsession) nil (lambda (_row) nil) (lambda (_fields) nil)) false))
+        (lambda (_error) true))
+    expect:
+      result: true
+    critical: true
+    max_time: 5
+  - name: String call heads cannot become session capabilities during binding
+    scm: |
+      (try (lambda () (begin
+        (define bound (sql_queryplan_bind_execution_session (list "context" "session")))
+        (define compiled (sql_queryplan_compile_formula nil bound (list 'session 'tx 'resultrow 'resultfields)))
+        (compiled (newsession) nil (lambda (_row) nil) (lambda (_fields) nil)) false))
+        (lambda (_error) true))
+    expect:
+      result: true
+    critical: true
+    max_time: 5
+  - name: Nested callable heads retain shadowed search parameters and quoted data
+    scm: |-
+      (begin
+       (define s (newsession))
+       (define literal (list (quote sql_text_search_prepare) (quote term)))
+       (define body (list (list (quote lambda) (list (quote term))
+        (list (quote list)
+         (list (list (quote lambda) (list (quote term))
+          (list sql_text_search_prepare (quote term))) "inner")
+         (list sql_text_search_prepare (quote term))
+         (list (quote quote) literal))) (list (quote session) "term")))
+       (define compiled (sql_queryplan_compile_formula nil body (list 'session 'tx 'resultrow 'resultfields)))
+       (s "term" "alpha")
+       (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+       (s "term" "beta")
+       (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
+       (and (expression_equal? (car a) (sql_text_search_prepare "inner"))
+        (expression_equal? (car b) (sql_text_search_prepare "inner"))
+        (expression_equal? (cadr a) (sql_text_search_prepare "alpha"))
+        (expression_equal? (cadr b) (sql_text_search_prepare "beta"))
+        (expression_equal? (nth a 2) literal) (expression_equal? (nth b 2) literal)))
     expect:
       result: true
     critical: true
@@ -1124,7 +1173,7 @@ test_cases:
        (define s (newsession))
        (define body (list 'map (list 'list "alpha" "beta")
           (list 'lambda (list 'term) (list sql_text_search_prepare 'term))))
-       (define compiled (sql_queryplan_compile_formula nil body))
+       (define compiled (sql_queryplan_compile_formula nil body (list 'session 'tx 'resultrow 'resultfields)))
        (s "term" "alpha")
        (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
        (s "term" "beta")
@@ -1136,76 +1185,49 @@ test_cases:
       result: true
     critical: true
     max_time: 5
+
   - name: Search inputs declared in a begin remain after their definition
-    scm: |-
-      (begin
-       (define s (newsession))
-       (define body (list 'begin
-          (list 'define 'term (list 'session "term"))
-          (list sql_text_search_prepare 'term)))
-       (define compiled (sql_queryplan_compile_formula nil body))
-       (s "term" "alpha")
-       (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (s "term" "beta")
-       (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (and (expression_equal? a (sql_text_search_prepare "alpha"))
-        (expression_equal? b (sql_text_search_prepare "beta"))))
+    scm: "(begin\n (define s (newsession))\n (define body (list 'begin\n    (list 'define 'term (list 'session \"\
+      term\"))\n    (list sql_text_search_prepare 'term)))\n (define compiled (sql_queryplan_compile_formula nil\
+      \ body (list 'session 'tx 'resultrow 'resultfields)))\n (s \"term\" \"alpha\")\n (define a (compiled s nil\
+      \ (lambda (_row) nil) (lambda (_fields) nil)))\n (s \"term\" \"beta\")\n (define b (compiled s nil (lambda\
+      \ (_row) nil) (lambda (_fields) nil)))\n (and (expression_equal? a (sql_text_search_prepare \"alpha\"))\n\
+      \  (expression_equal? b (sql_text_search_prepare \"beta\"))))"
     expect:
       result: true
     critical: true
     max_time: 5
   - name: Search inputs bound by match keep their pattern scope
-    scm: |-
-      (begin
-       (define s (newsession))
-       (define body (list 'match (list 'session "term") 'term
-          (list sql_text_search_prepare 'term)))
-       (define compiled (sql_queryplan_compile_formula nil body))
-       (s "term" "alpha")
-       (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (s "term" "beta")
-       (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (and (expression_equal? a (sql_text_search_prepare "alpha"))
-        (expression_equal? b (sql_text_search_prepare "beta"))))
+    scm: "(begin\n (define s (newsession))\n (define body (list 'match (list 'session \"term\") 'term\n    (list\
+      \ sql_text_search_prepare 'term)))\n (define compiled (sql_queryplan_compile_formula nil body (list 'session\
+      \ 'tx 'resultrow 'resultfields)))\n (s \"term\" \"alpha\")\n (define a (compiled s nil (lambda (_row) nil)\
+      \ (lambda (_fields) nil)))\n (s \"term\" \"beta\")\n (define b (compiled s nil (lambda (_row) nil) (lambda\
+      \ (_fields) nil)))\n (and (expression_equal? a (sql_text_search_prepare \"alpha\"))\n  (expression_equal?\
+      \ b (sql_text_search_prepare \"beta\"))))"
     expect:
       result: true
     critical: true
     max_time: 5
   - name: Statement search sharing coexists with callable local search inputs
-    scm: |-
-      (begin
-       (define s (newsession))
-       (define body (begin
-          (define shared (list sql_text_search_prepare (list 'session "term")))
-          (list 'list shared shared
-            (list (list 'lambda (list 'term) (list sql_text_search_prepare 'term)) "inner"))))
-       (define compiled (sql_queryplan_compile_formula nil body))
-       (s "term" "alpha")
-       (define a (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (s "term" "beta")
-       (define b (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (and (expression_equal? (car a) (sql_text_search_prepare "alpha"))
-        (expression_equal? (cadr a) (car a))
-        (expression_equal? (car b) (sql_text_search_prepare "beta"))
-        (expression_equal? (cadr b) (car b))
-        (expression_equal? (nth a 2) (sql_text_search_prepare "inner"))
-        (expression_equal? (nth b 2) (sql_text_search_prepare "inner"))))
+    scm: "(begin\n (define s (newsession))\n (define body (begin\n    (define shared (list sql_text_search_prepare\
+      \ (list 'session \"term\")))\n    (list 'list shared shared\n      (list (list 'lambda (list 'term) (list\
+      \ sql_text_search_prepare 'term)) \"inner\"))))\n (define compiled (sql_queryplan_compile_formula nil body\
+      \ (list 'session 'tx 'resultrow 'resultfields)))\n (s \"term\" \"alpha\")\n (define a (compiled s nil (lambda\
+      \ (_row) nil) (lambda (_fields) nil)))\n (s \"term\" \"beta\")\n (define b (compiled s nil (lambda (_row)\
+      \ nil) (lambda (_fields) nil)))\n (and (expression_equal? (car a) (sql_text_search_prepare \"alpha\"))\n \
+      \ (expression_equal? (cadr a) (car a))\n  (expression_equal? (car b) (sql_text_search_prepare \"beta\"))\n\
+      \  (expression_equal? (cadr b) (car b))\n  (expression_equal? (nth a 2) (sql_text_search_prepare \"inner\"\
+      ))\n  (expression_equal? (nth b 2) (sql_text_search_prepare \"inner\"))))"
     expect:
       result: true
     critical: true
     max_time: 5
-
   - name: Search program temporaries cannot capture a caller parameter
-    scm: |-
-      (begin
-       (define s (newsession))
-       (define name (symbol (concat "search_program_" (sha256 (json_encode (list "alpha"))))))
-       (define body (list (list 'lambda (list name)
-        (list 'list (list sql_text_search_prepare "alpha") name)) 17))
-       (define compiled (sql_queryplan_compile_formula nil body))
-       (define result (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))
-       (and (expression_equal? (car result) (sql_text_search_prepare "alpha"))
-        (equal? (cadr result) 17)))
+    scm: "(begin\n (define s (newsession))\n (define name (symbol (concat \"search_program_\" (sha256 (json_encode\
+      \ (list \"alpha\"))))))\n (define body (list (list 'lambda (list name)\n  (list 'list (list sql_text_search_prepare\
+      \ \"alpha\") name)) 17))\n (define compiled (sql_queryplan_compile_formula nil body (list 'session 'tx 'resultrow\
+      \ 'resultfields)))\n (define result (compiled s nil (lambda (_row) nil) (lambda (_fields) nil)))\n (and (expression_equal?\
+      \ (car result) (sql_text_search_prepare \"alpha\"))\n  (equal? (cadr result) 17)))"
     expect:
       result: true
     critical: true

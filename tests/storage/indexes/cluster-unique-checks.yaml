@@ -41,7 +41,7 @@ test_cases:
     timeout: 10
     scm: |
       (begin
-        (define target (table "{database}" false "big_items" false))
+        (define target (table "{database}" false "big_items" false nil))
         (list (reduce (produceN 32) (lambda (count i)
           (+ count (insert target '("id" "v0" "v1" "v2") (list (list 400000 -1 -1 0)) '("v2" "$update")
             (lambda (old update) (begin
@@ -102,7 +102,7 @@ test_cases:
     timeout: 10
     scm: |
       (begin
-        (define target (table "{database}" false "big_items" false))
+        (define target (table "{database}" false "big_items" false nil))
         (list (reduce (produceN 32) (lambda (count i)
           (+ count (insert target '("id" "v0" "v1" "v2") (list (list 400004 -4 -4 0)) '("v2" "$update")
             (lambda (old update) (begin

@@ -9,16 +9,16 @@ setup:
 - sql: DROP TABLE IF EXISTS npa_empty
 - sql: CREATE TABLE npa_rows(id INT PRIMARY KEY,bucket INT) ENGINE=memory
 - sql: CREATE TABLE npa_empty(id INT PRIMARY KEY,bucket INT) ENGINE=memory
-- scm: "(begin (insert (table \"memcp-tests\" false \"npa_rows\" false) (list \"id\" \"bucket\")\n (map (produceN\
+- scm: "(begin (insert (table \"memcp-tests\" false \"npa_rows\" false nil) (list \"id\" \"bucket\")\n (map (produceN\
     \ 100000) (lambda (i) (begin (define id (+ i 1)) (list id (if (equal? (mod id 100) 0) nil id))))))\n (rebuild\
-    \ (table \"memcp-tests\" false \"npa_rows\" false)) true)"
+    \ (table \"memcp-tests\" false \"npa_rows\" false nil)) true)"
 - scm: "(begin\n (define make_reader (lambda (relation mode)\n  (begin\n   (define key (quote bucket))\n  \
     \ (define value (list (quote outer) 1 (quote needle)))\n   (define other (list (quote outer) 1 (quote other)))\n\
     \   (define value (if (equal? mode \"deferred\") (list (quote error) \"point-binding-must-remain-deferred\"\
     ) value))\n   (define condition (list (quote if) (list (quote nil?) value)\n    (list (quote nil?) (if\
     \ (equal? mode \"wrong-null-column\") (quote id) key))\n    (list (quote equal??) key (if (equal? mode\
     \ \"different-value\") other value))))\n   (define plan (compile_scan_plan (quote scan_order) nil\n   \
-    \ (list (quote table) \"memcp-tests\" false relation false)\n    (list (quote quote) (list \"bucket\" \"\
+    \ (list (quote table) \"memcp-tests\" false relation false nil)\n    (list (quote quote) (list \"bucket\" \"\
     id\"))\n    (list (quote lambda) (list (quote bucket) (quote id)) condition)\n    (list (quote quote) (list\
     \ \"id\")) (list (quote quote) (list >)) 0 0 3\n    (list (quote quote) (list \"id\" \"bucket\"))\n   \
     \ (list (quote lambda) (list (quote rows) (quote id) (quote bucket))\n     (list (quote append) (quote\

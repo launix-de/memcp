@@ -1,0 +1,240 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://learn.microsoft.com/sql/t-sql/statements/set-xact-abort-transact-sql
+# https://learn.microsoft.com/sql/t-sql/functions/xact-state-transact-sql
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Runtime transaction error options preserve native undo and uncommittable reads
+setup:
+  - sql: DROP TABLE IF EXISTS xact_option_rows
+  - sql: CREATE TABLE xact_option_rows(id INT PRIMARY KEY,value INT)
+  - sql: DROP PROCEDURE IF EXISTS xact_nested_raise
+  - sql: |
+      CREATE PROCEDURE xact_nested_raise @strict INT AS BEGIN
+        IF @strict=1 SET XACT_ABORT ON ELSE SET XACT_ABORT OFF;
+        THROW 50127,N'procedure diagnostic',7;
+      END;
+cleanup:
+  - sql: DROP PROCEDURE IF EXISTS xact_nested_raise
+  - sql: DROP TABLE IF EXISTS xact_option_rows
+test_cases:
+  - name: XACT_ABORT OFF preserves earlier work after a caught THROW
+    sql: |
+      SET XACT_ABORT OFF;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(101,11);
+      BEGIN TRY THROW 50101,N'caught runtime failure',1; END TRY
+      BEGIN CATCH
+        SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth;
+        SELECT id,value FROM xact_option_rows WHERE id=101;
+      END CATCH;
+      ROLLBACK TRANSACTION;
+    expect: {rows: 2, data: [{number: 50101, state: 1, depth: 1}, {id: 101, value: 11}]}
+  - name: XACT_ABORT ON keeps private reads while a caught THROW forbids commit
+    sql: |
+      SET XACT_ABORT ON;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(102,12);
+      BEGIN TRY THROW 50102,N'caught runtime failure',1; END TRY
+      BEGIN CATCH
+        SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth;
+        SELECT id,value FROM xact_option_rows WHERE id=102;
+        BEGIN TRY COMMIT TRANSACTION; END TRY
+        BEGIN CATCH SELECT ERROR_NUMBER() AS commit_number; END CATCH;
+        SELECT id,value FROM xact_option_rows WHERE id=102;
+        ROLLBACK TRANSACTION;
+      END CATCH;
+      SELECT COUNT(*) AS remaining FROM xact_option_rows WHERE id=102;
+    expect: {rows: 5, data: [{number: 50102, state: -1, depth: 1}, {id: 102, value: 12}, {commit_number: 3930}, {id: 102, value: 12}, {remaining: 0}]}
+  - name: Unhandled runtime errors roll back earlier work and skip the batch suffix
+    tds:
+      statements:
+        - sql: SET XACT_ABORT ON; BEGIN TRANSACTION; INSERT xact_option_rows VALUES(103,13); THROW 50103,N'uncaught runtime failure',1; INSERT xact_option_rows VALUES(104,14)
+          expect: {error: true, contains: [uncaught runtime failure]}
+        - sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+          expect: {rows: 1, data: [{state: 0, depth: 0}]}
+        - sql: SELECT COUNT(*) AS remaining FROM xact_option_rows WHERE id IN(103,104)
+          expect: {rows: 1, data: [{remaining: 0}]}
+  - name: A failed arithmetic UPDATE undoes the statement but retains earlier private rows
+    sql: |
+      SET XACT_ABORT ON;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(105,15),(106,16);
+      BEGIN TRY UPDATE xact_option_rows SET value=CASE WHEN id=106 THEN 2147483647+1 ELSE 25 END WHERE id IN(105,106); END TRY
+      BEGIN CATCH
+        SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth;
+        SELECT id,value FROM xact_option_rows WHERE id IN(105,106) ORDER BY id;
+        ROLLBACK TRANSACTION;
+      END CATCH;
+    expect: {rows: 3, data: [{number: 8115, state: -1, depth: 1}, {id: 105, value: 15}, {id: 106, value: 16}]}
+  - name: RAISERROR does not honor XACT_ABORT and permits an actual commit
+    sql: |
+      SET XACT_ABORT ON;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(107,17);
+      BEGIN TRY RAISERROR(N'user diagnostic',16,1); END TRY
+      BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth; END CATCH;
+      COMMIT TRANSACTION;
+      SELECT id,value FROM xact_option_rows WHERE id=107;
+      DELETE xact_option_rows WHERE id=107;
+    expect: {rows: 2, data: [{number: 50000, state: 1, depth: 1}, {id: 107, value: 17}]}
+  - name: THROW rethrow applies its own transaction policy to a caught RAISERROR
+    sql: |
+      SET XACT_ABORT ON;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(108,18);
+      BEGIN TRY
+        BEGIN TRY RAISERROR(N'rethrown diagnostic',16,1); END TRY
+        BEGIN CATCH THROW; END CATCH;
+      END TRY
+      BEGIN CATCH
+        SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth;
+        SELECT id,value FROM xact_option_rows WHERE id=108;
+        ROLLBACK TRANSACTION;
+      END CATCH;
+    expect: {rows: 2, data: [{number: 50000, state: -1, depth: 1}, {id: 108, value: 18}]}
+  - name: Savepoint rollback cannot rehabilitate an uncommittable transaction
+    sql: |
+      SET XACT_ABORT ON;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(110,20);
+      SAVE TRANSACTION before_failure;
+      BEGIN TRY THROW 50110,N'doomed transaction',1; END TRY
+      BEGIN CATCH
+        BEGIN TRY ROLLBACK TRANSACTION before_failure; END TRY
+        BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth; END CATCH;
+        SELECT id,value FROM xact_option_rows WHERE id=110;
+        ROLLBACK TRANSACTION;
+      END CATCH;
+    expect: {rows: 2, data: [{number: 3931, state: -1, depth: 1}, {id: 110, value: 20}]}
+  - name: Ending an uncommittable batch performs a real rollback
+    tds:
+      statements:
+        - sql: SET XACT_ABORT ON; BEGIN TRANSACTION; INSERT xact_option_rows VALUES(111,21); BEGIN TRY THROW 50111,N'caught without rollback',1; END TRY BEGIN CATCH PRINT N'caught'; END CATCH
+          expect: {error: true, contains: [Uncommittable]}
+        - sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+          expect: {rows: 1, data: [{state: 0, depth: 0}]}
+        - sql: SELECT COUNT(*) AS remaining FROM xact_option_rows WHERE id=111
+          expect: {rows: 1, data: [{remaining: 0}]}
+  - name: An uncommittable transaction rejects later writes without losing its earlier private row
+    sql: |
+      SET XACT_ABORT ON;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(112,22);
+      BEGIN TRY THROW 50112,N'doomed before another insert',1; END TRY
+      BEGIN CATCH
+        BEGIN TRY INSERT xact_option_rows VALUES(113,23); END TRY
+        BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth; END CATCH;
+        SELECT id,value FROM xact_option_rows WHERE id IN(112,113) ORDER BY id;
+        ROLLBACK TRANSACTION;
+      END CATCH;
+      SELECT COUNT(*) AS remaining FROM xact_option_rows WHERE id IN(112,113);
+    expect: {rows: 3, data: [{number: 3930, state: -1, depth: 1}, {id: 112, value: 22}, {remaining: 0}]}
+  - name: Failed assignment leaves its target unchanged and preserves a committable transaction
+    sql: |
+      SET XACT_ABORT OFF;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(121,31);
+      DECLARE @value INT=7; DECLARE @source NVARCHAR(10)=N'bad';
+      BEGIN TRY SET @value=CONVERT(INT,@source); END TRY
+      BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@value AS value; END CATCH;
+      COMMIT TRANSACTION;
+      SELECT id,value FROM xact_option_rows WHERE id=121;
+      DELETE xact_option_rows WHERE id=121;
+    expect: {rows: 2, data: [{number: 245, state: 1, value: 7}, {id: 121, value: 31}]}
+  - name: A runtime conversion failure in an initializer requires full rollback under XACT_ABORT
+    sql: |
+      SET XACT_ABORT ON;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(122,32);
+      DECLARE @source NVARCHAR(10)=N'bad';
+      BEGIN TRY DECLARE @value INT=CONVERT(INT,@source); END TRY
+      BEGIN CATCH
+        SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth;
+        SELECT id,value FROM xact_option_rows WHERE id=122;
+        ROLLBACK TRANSACTION;
+      END CATCH;
+      SELECT COUNT(*) AS remaining FROM xact_option_rows WHERE id=122;
+    expect: {rows: 3, data: [{number: 245, state: -1, depth: 1}, {id: 122, value: 32}, {remaining: 0}]}
+  - name: Strict dynamic batch marks the calling transaction and restores the outer option
+    sql: |
+      SET XACT_ABORT OFF;
+      BEGIN TRANSACTION;
+      BEGIN TRY EXEC(N'SET XACT_ABORT ON; THROW 50123,N''strict'',1;'); END TRY
+      BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state; ROLLBACK TRANSACTION; END CATCH;
+      BEGIN TRANSACTION;
+      BEGIN TRY THROW 50124,N'outer',1; END TRY
+      BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state; END CATCH;
+      COMMIT TRANSACTION;
+    expect: {rows: 2, data: [{number: 50123, state: -1}, {number: 50124, state: 1}]}
+  - name: A dynamic batch can turn off XACT_ABORT without changing its strict caller
+    sql: |
+      SET XACT_ABORT ON;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(125,35);
+      BEGIN TRY EXEC(N'SET XACT_ABORT OFF; THROW 50125,N''local'',1;'); END TRY
+      BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state; END CATCH;
+      COMMIT TRANSACTION;
+      SELECT id,value FROM xact_option_rows WHERE id=125;
+      BEGIN TRANSACTION;
+      BEGIN TRY THROW 50126,N'outer',1; END TRY
+      BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state; ROLLBACK TRANSACTION; END CATCH;
+      DELETE xact_option_rows WHERE id=125;
+    expect: {rows: 3, data: [{number: 50125, state: 1}, {id: 125, value: 35}, {number: 50126, state: -1}]}
+  - name: A strict procedure restores its caller and preserves the original message and state
+    sql: |
+      SET XACT_ABORT OFF;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(127,37);
+      BEGIN TRY EXEC xact_nested_raise 1; END TRY
+      BEGIN CATCH
+        SELECT ERROR_NUMBER() AS number,ERROR_MESSAGE() AS message,ERROR_STATE() AS code,XACT_STATE() AS state;
+        SELECT id,value FROM xact_option_rows WHERE id=127;
+        ROLLBACK TRANSACTION;
+      END CATCH;
+      BEGIN TRANSACTION;
+      BEGIN TRY THROW 50128,N'caller',8; END TRY
+      BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state; END CATCH;
+      COMMIT TRANSACTION;
+    expect:
+      rows: 3
+      data:
+        - {number: 50127, message: procedure diagnostic, code: 7, state: -1}
+        - {id: 127, value: 37}
+        - {number: 50128, state: 1}
+  - name: A permissive procedure preserves caller work and the caller restores strict mode
+    sql: |
+      SET XACT_ABORT ON;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(129,39);
+      BEGIN TRY EXEC xact_nested_raise 0; END TRY
+      BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state; END CATCH;
+      COMMIT TRANSACTION;
+      SELECT id,value FROM xact_option_rows WHERE id=129;
+      BEGIN TRANSACTION;
+      BEGIN TRY THROW 50129,N'caller',9; END TRY
+      BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state; ROLLBACK TRANSACTION; END CATCH;
+      DELETE xact_option_rows WHERE id=129;
+    expect: {rows: 3, data: [{number: 50127, state: 1}, {id: 129, value: 39}, {number: 50129, state: -1}]}
+  - name: Bare THROW uses the current transaction option while retaining the original diagnostic
+    sql: |
+      SET XACT_ABORT ON;
+      BEGIN TRANSACTION;
+      BEGIN TRY
+        BEGIN TRY EXEC xact_nested_raise 0; END TRY
+        BEGIN CATCH
+          SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state;
+          THROW;
+        END CATCH;
+      END TRY
+      BEGIN CATCH
+        SELECT ERROR_NUMBER() AS number,ERROR_MESSAGE() AS message,ERROR_STATE() AS code,XACT_STATE() AS state;
+        ROLLBACK TRANSACTION;
+      END CATCH;
+    expect:
+      rows: 2
+      data:
+        - {number: 50127, state: 1}
+        - {number: 50127, message: procedure diagnostic, code: 7, state: -1}

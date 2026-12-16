@@ -12,10 +12,10 @@ time so cached statements observe grants and revocations. */
 	(if (nil? name) nil (begin
 		(define database (database_name name true))
 		(if (nil? database) nil (begin
-			(define is_admin (scan_lookup nil (table "system" false "user" false)
+			(define is_admin (scan_lookup nil (table "system" false "user" false nil)
 				(list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "admin") (list username)))
 			(if is_admin 1
-				(scan_lookup nil (table "system" false "access" false)
+				(scan_lookup nil (table "system" false "access" false nil)
 					(list 371635467059200
 						(scan_boundary "equal" "username" 0 0 true true "" false)
 						(scan_boundary "equal" "database" 1 1 true true "" false)) (list username database)) 1
@@ -25,8 +25,8 @@ time so cached statements observe grants and revocations. */
 The native column keeps the qualified alias spelling in its existing RawType.
 Only this frontend interprets the declaration; storage has no alias registry. */
 (if (has? (show "system") "tsql_types") true
-	(eval (parse_sql "system" "CREATE TABLE tsql_types (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, `database` VARCHAR(255) NOT NULL, name VARCHAR(255) NOT NULL, base_type VARCHAR(255) NOT NULL, dimensions TEXT NOT NULL, nullable BOOLEAN NOT NULL, UNIQUE KEY alias_name (`database`,name)) ENGINE=SAFE"
-		(lambda (_schema _table _write) true))))
+	((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_sql "system" "CREATE TABLE tsql_types (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, `database` VARCHAR(255) NOT NULL, name VARCHAR(255) NOT NULL, base_type VARCHAR(255) NOT NULL, dimensions TEXT NOT NULL, nullable BOOLEAN NOT NULL, UNIQUE KEY alias_name (`database`,name)) ENGINE=SAFE"
+		(lambda (_schema _table _write) true))))) nil))
 
 /* Alias DDL and database lifecycle share the common SQL DDL gate. Reads and
 DML never acquire it; the database must still exist once ownership is held. */
@@ -44,8 +44,8 @@ DML never acquire it; the database must still exist once ownership is held. */
 (define tsql_alias_name_parts (parser '(
 	(define database tsql_identifier) "." (define owner tsql_identifier) "." (define name tsql_identifier)
 ) (if (equal?? owner "dbo") (list database name) (error "unsupported alias owner: " owner))))
-(define tsql_read_type_alias (lambda (database name)
-	(scan nil (table "system" false "tsql_types" false)
+(define tsql_read_type_alias (lambda (database name tx)
+	(scan tx (table "system" false "tsql_types" false tx)
 		(list 369436175368192 (scan_boundary "equal" "database" 0 0 true true "" false))
 		(list database) '("name") (lambda (candidate) (equal?? candidate name))
 		'("id" "name" "base_type" "dimensions" "nullable")
@@ -60,20 +60,21 @@ relation as the case-insensitive declaration lookup. */
 (define tsql_type_alias_cache (lambda (planning_session)
 	(planning_session "get_or_compute_scoped" planning_session "__tsql_type_alias_cache"
 		(lambda () (newcachemap (lambda (key)
-			(match (json_decode key) '(database name) (tsql_read_type_alias database name))))))))
+			(match (json_decode key) '(database name) (tsql_read_type_alias database name nil))))))))
 (define tsql_find_type_alias (lambda (database name planning_session)
-	(if (nil? planning_session) (tsql_read_type_alias database name)
+	(if (nil? planning_session) (tsql_read_type_alias database name nil)
 		((tsql_type_alias_cache planning_session) (json_encode (list database name))))))
-(define tsql_alias_declaration (lambda (type planning_session) (begin
+(define tsql_alias_declaration (lambda (type planning_session tx) (begin
 	(define builtin (tsql_builtin_type_declaration type))
 	(if builtin builtin
 		(equal? (substr type 0 1) "[") (begin
 			(define parts (tsql_alias_name_parts type))
-			(coalesceNil (tsql_find_type_alias (car parts) (cadr parts) planning_session)
+			(coalesceNil (if (nil? tx) (tsql_find_type_alias (car parts) (cadr parts) planning_session)
+				(tsql_read_type_alias (car parts) (cadr parts) tx))
 				(error "alias type no longer exists: " type))) nil))))
-(define tsql_effective_column (lambda (column planning_session)
+(define tsql_effective_column (lambda (column planning_session tx)
 	(if (nil? column) nil (begin
-		(define alias (tsql_alias_declaration (column "RawType") planning_session))
+		(define alias (tsql_alias_declaration (column "RawType") planning_session tx))
 		(if (nil? alias) column
 			(set_assoc (set_assoc (set_assoc (set_assoc column "DeclaredType" (column "RawType"))
 				"RawType" (alias "base_type")) "Type" (alias "base_type")) "AliasId" (alias "id")))))))
@@ -82,13 +83,13 @@ relation as the case-insensitive declaration lookup. */
 	(define alias (tsql_find_type_alias (car parts) (cadr parts) nil))
 	(if (nil? alias) false (equal? (alias "id") identity)))))
 (define tsql_guard_type_alias (lambda (type identity planning_session)
-	(planner_record_guard_condition (list (quote tsql_type_alias_matches?) type identity) planning_session)))
+	(planner_record_guard_condition (list (quote tsql_type_alias_matches?) type identity) planning_session "semantic")))
 /* Context is attached only to a consuming compilation, after stored views
 have expanded. Persisted parser definitions retain the context-free compiler;
 the common binder consumes the temporary callback before planning. */
 (define tsql_column_compiler (lambda (planning_session) (lambda (info declaration)
 	(if (nil? declaration) info (begin
-		(define alias (tsql_alias_declaration (declaration "RawType") planning_session))
+		(define alias (tsql_alias_declaration (declaration "RawType") planning_session nil))
 		(if (nil? alias) info (begin
 			(if (alias "id") (tsql_guard_type_alias (declaration "RawType") (alias "id") planning_session) true)
 			(sql_info (sql_info_formula info)
@@ -115,7 +116,7 @@ the common binder consumes the temporary callback before planning. */
 		(define native_dimensions (tsql_decl_dimensions native_type dimensions))
 		(if (has? '("TIMESTAMP" "ROWVERSION") native_type) (error "generated versions cannot be alias base types") true)
 		(if (tsql_find_type_alias database name nil) (error "alias type already exists: " name) true)
-		(insert (table "system" false "tsql_types" false) '("database" "name" "base_type" "dimensions" "nullable")
+		(insert (table "system" false "tsql_types" false tx) '("database" "name" "base_type" "dimensions" "nullable")
 			(list (list database name native_type (json_encode native_dimensions) nullable)))
 		true)))))
 (define drop_sql_type_alias (lambda (database name ifexists tx)
@@ -128,7 +129,7 @@ the common binder consumes the temporary callback before planning. */
 			(define dependent (find (show database) (lambda (relation)
 				(find (show database relation) (lambda (column) (equal?? (column "RawType") qualified)))) nil))
 			(if dependent (error "alias type is used by table: " dependent) true)
-			(scan nil (table "system" false "tsql_types" false)
+			(scan nil (table "system" false "tsql_types" false tx)
 				(list 369436175368192 (scan_boundary "equal" "id" 0 0 true true "" false))
 				(list (alias "id")) '() (lambda () true) '("$update")
 				(lambda (count remove) (begin (remove) (+ count 1))) 0 +)
@@ -191,7 +192,7 @@ the common binder consumes the temporary callback before planning. */
 	_ definition)))
 (define tsql_publish_alias_attributes (lambda (type attributes) (begin
 	(if (has_assoc? attributes "__tsql_alias_id")
-		(if (equal? ((tsql_alias_declaration type nil) "id") (attributes "__tsql_alias_id")) true
+		(if (equal? ((tsql_alias_declaration type nil nil) "id") (attributes "__tsql_alias_id")) true
 			(error "alias declaration changed before DDL execution")) true)
 	(merge (extract_assoc attributes (lambda (key value)
 		(if (equal? key "__tsql_alias_id") '() (list key value))))))))
@@ -202,7 +203,7 @@ the common binder consumes the temporary callback before planning. */
 			'("column" column_name type dimensions attributes)
 			(list column_name type dimensions (tsql_publish_alias_attributes type attributes))))))
 		(reduce published_columns (lambda (_ column) (match column '(column_name type dimensions attributes)
-			(if (sql_create_column (table database false name false) column_name type dimensions
+			(if (sql_create_column (table database false name false tx) column_name type dimensions
 				(merge (sql_add_column_attributes attributes) '("name_ignorecase" true)) tx) true
 				(error "column already exists: " column_name)))) true))))
 	(if (find columns (lambda (column) (has_assoc? (nth column 4) "__tsql_alias_id")))
@@ -210,10 +211,8 @@ the common binder consumes the temporary callback before planning. */
 
 /* Transport tuples describe bytes and unscaled coefficients only. Their SQL
 meaning is chosen here from the request's declaration, not in the Go bridge. */
-/* The transport exposes integer day/clock fields, never a SQL runtime type.
-Validate their declaration-specific units once per parameter. The current native
-calendar carrier keeps whole seconds; refuse fractional loss and offset loss
-until those contracts can be represented by the existing date primitives. */
+/* Validate day and clock units at the request boundary. Offset input
+remains unsupported until its full declared offset can be preserved. */
 (define tds_temporal_parameter_value (lambda (wire value) (begin
 	(define kind (wire "kind"))
 	(define days (value "days"))
@@ -244,14 +243,14 @@ until those contracts can be represented by the existing date primitives. */
 	(if (equal? kind 43)
 		(error "offset temporal parameter preservation is not implemented")
 		(not (equal? offset 0)) (error "unexpected temporal parameter offset") true)
-	(if (equal? (mod ticks factor) 0) true
-		(error "fractional temporal parameter precision is not implemented"))
 	(define seconds (if short (* ticks 60) (intdiv ticks factor)))
+	(define nanos (if short 0 (intdiv (+ (* (mod ticks factor) 1000000000) (intdiv factor 2)) factor)))
 	(define date (tsql_calendar_shift_seconds
 		(date_add (parse_date (if (or legacy (equal? kind 41)) "1900-01-01" "0001-01-01")) days "DAY") seconds))
-	/* TIME uses the frontend's existing clock-text carrier at the boundary;
-	other temporal contracts retain the normal native Unix calendar value. */
-	(if (equal? kind 41) (format_date date "%H:%i:%s") date))))
+	(define date (date_from_parts (unix_timestamp date) nanos 0))
+	/* TIME retains its existing clock-text carrier, now including the declared
+	fraction; other contracts use the normal native calendar scalar. */
+	(if (equal? kind 41) (tsql_temporal_clock_text date (wire "scale")) date))))
 (define tds_money_small? (lambda (wire) (match (wire "size")
 	4 true 8 false _ (error "invalid currency parameter byte width"))))
 (define tds_parameter_value (lambda (parameter) (begin
@@ -287,15 +286,11 @@ Floor is required before 1970: truncating a negative partial day changes both
 its date and clock. SQL declarations select the descriptor before any rows. */
 (define tds_temporal_result_value (lambda (descriptor value) (begin
 	(define kind (descriptor "kind"))
-	/* A string is an existing text representation of this declared SQL type,
-	not a source for choosing its type. Check before the generic Unix adapter
-	can discard a fraction; native Unix/date values need no text round trip.
-	DATE intentionally discards its clock under the declared DATE contract. */
-	(define textual (string? value))
-	(define checked (if (and textual (not (equal? kind 40)))
-		(tsql_calendar_cast_text value) value))
-	(define seconds (unix_timestamp (if (and textual (equal? kind 41))
-		(tsql_calendar_text checked) checked)))
+	(define date (if (and (string? value) (equal? kind 41))
+		(tsql_calendar_text value) (parse_date value)))
+	(if date true (error "invalid temporal wire result"))
+	(define parts (date_parts date))
+	(define seconds (car parts))
 	(define day (intdiv (floor (/ seconds 86400)) 1))
 	(define clock (- seconds (* day 86400)))
 	(define legacy (equal? kind 111))
@@ -304,17 +299,23 @@ its date and clock. SQL declarations select the descriptor before any rows. */
 		(and (>= seconds (if legacy (if short -2208988800 -6847804800) -62135596800))
 			(<= seconds (if short 3453321540 253402300799))) true
 		(error "calendar wire result overflow"))
-	(if (and short (not (equal? (mod clock 60) 0)))
+	(if (and short (or (not (equal? (mod clock 60) 0)) (not (equal? (cadr parts) 0))))
 		(error "small datetime wire result requires whole minutes") true)
-	(list "days" (if (equal? kind 41) 0 (+ day (if legacy 25567 719162)))
-		"ticks" (if (equal? kind 40) 0 short (intdiv clock 60)
-			(* clock (if legacy 300 (nth '(1 10 100 1000 10000 100000 1000000 10000000) (descriptor "scale")))))
+	(define factor (if (equal? kind 40) 1 legacy 300 (nth '(1 10 100 1000 10000 100000 1000000 10000000) (descriptor "scale"))))
+	(define ticks (if (equal? kind 40) 0 short (intdiv clock 60)
+		(+ (* clock factor) (intdiv (+ (* (cadr parts) factor) 500000000) 1000000000))))
+	(define carry (if (or short (equal? kind 40)) 0 (intdiv ticks (* 86400 factor))))
+	(if (and (not (equal? kind 41)) (> (+ day carry) 2932896))
+		(error "calendar wire rounding overflow") true)
+	(list "days" (if (equal? kind 41) 0 (+ day carry (if legacy 25567 719162)))
+		"ticks" (if (or short (equal? kind 40)) ticks (mod ticks (* 86400 factor)))
 		"offset" 0))))
 (define tds_result_value (lambda (descriptor value) (if (nil? value) nil
 	(match (descriptor "kind")
 		40 (tds_temporal_result_value descriptor value)
 		41 (tds_temporal_result_value descriptor value)
 		42 (tds_temporal_result_value descriptor value)
+		104 (tsql_cast_bit value)
 		111 (tds_temporal_result_value descriptor value)
 		165 (list "bytes" value)
 		110 (tsql_money_coefficient value (equal? (descriptor "size") 4))
@@ -371,7 +372,7 @@ value; the wire descriptor and SQL declaration own the type independently. */
 			(not (or (tsql_temporal_type? (car contract)) (sql_text_type? (car contract)))))
 			(error "temporal parameter conversion is not implemented") true)
 		(define converted (if (nil? (parameter "value")) nil
-			(eval (sql_type_lower_annotations
+			(eval (sql_type_lower_annotations '()
 				(tsql_cast_expr (list (quote sql_type_expr) (list (quote quote) (tds_parameter_value parameter)) source_type nil)
 					(car contract) (cdr contract))))))
 		(list (concat "__tsql_parameter:" name) converted)))))
@@ -394,7 +395,74 @@ its ordinary grammar still validates declarations and input expressions. */
 
 /* A separate frontend entrypoint keeps dialect decisions out of existing SQL
 execution paths. The cache, transaction owner and compiled evaluator are shared. */
-(define tsql_execute_statement (lambda (tx schema text session resultrow resultfields) (begin
+(define tsql_bind_transaction_state (lambda (session tx) (begin
+	(define state (tx_state tx))
+	(if (equal? state "deciding") (error "transaction commit outcome is unknown; retry COMMIT")
+		(session "__tsql_native_transaction_state" state)))))
+/* The native recovery flag is a capability, not a read-only SQL guess. Only
+these parsed diagnostic values and their Boolean composition can cross an
+aborted transaction's statement boundary. Unknown functions, variables,
+relations and assignment targets retain ordinary native admission.
+https://learn.microsoft.com/sql/t-sql/language-elements/try-catch-transact-sql */
+/* Constants can accompany a diagnostic but cannot grant recovery on their
+own. Every operand must be safe and at least one must read diagnostic state. */
+(define tsql_recovery_role (lambda (expression) (match expression
+	((symbol sql_type_expr) value _type _collation) (tsql_recovery_role value)
+	((symbol session) key) (if (has? '("transaction" "__tsql_transaction_count"
+		"__tsql_native_transaction_state" "__tsql_error_number" "__tsql_error_message"
+		"__tsql_error_state" "__tsql_error_severity") key) "diagnostic" "invalid")
+	((symbol sql_compile_expr) ((symbol tsql_comparison_compiler) operation) left right)
+	(if (has? '("eq" "ne" "lt" "gt" "le" "ge") operation)
+		(tsql_recovery_roles (list left right)) "invalid")
+	(cons head arguments)
+	(if (and (symbol? head) (has? '(if coalesceNil equal? not and or sql_and sql_or sql_not nil?) head))
+		(tsql_recovery_roles arguments) "invalid")
+	_ (if (or (number? expression) (string? expression) (nil? expression)
+		(expression_equal? expression true) (expression_equal? expression false)) "constant" "invalid"))))
+(define tsql_recovery_roles (lambda (expressions)
+	(reduce expressions (lambda (prior expression)
+		(if (equal? prior "invalid") prior
+			(match (tsql_recovery_role expression) "constant" prior role role))) "constant")))
+(define tsql_recovery_required? (lambda (session)
+	(and (or (session "__tsql_error_context") (session "transaction")) (begin
+		(define state (tx_state ((tsql_connection_session session) "__memcp_tx")))
+		(and (not (equal? state "deciding"))
+			(or (session "__tsql_error_context") (equal? state "aborted")))))))
+(define tsql_recovery_syntax (lambda (schema text session expression) (begin
+	(define planning (newsession))
+	(planning "__tsql_parameter_declarations" (session "__tsql_parameter_declarations"))
+	(if expression (begin (planning "__tsql_expression_only" true)
+		(planning "__tsql_expression_syntax" true)) (planning "__tsql_logical_query" true))
+	(parse_tsql schema text (lambda args (error "recovery diagnostics require a relation-free expression")) planning nil))))
+(define tsql_recovery_expression? (lambda (schema text session)
+	(and (tsql_recovery_required? session) (try
+		(lambda () (equal? (tsql_recovery_role (tsql_recovery_syntax schema text session true)) "diagnostic"))
+		(lambda (_failure) false)))))
+(define tsql_recovery_select? (lambda (schema text session)
+	(and (tsql_recovery_required? session) (try
+		(lambda () (match (tsql_recovery_syntax schema text session false)
+			((symbol query-block) _database sources fields condition grouping having ordering limit offset hidden stages facts)
+			(and (empty_list? sources) (empty_list? (coalesceNil grouping '())) (nil? having)
+				(empty_list? (coalesceNil ordering '())) (nil? limit) (nil? offset)
+				(empty_list? hidden) (empty_list? stages)
+				(not (qassoc_get facts 'tsql_select_assignments nil))
+				(equal? (tsql_recovery_roles (cons condition
+					(map (produceN (/ (count fields) 2)) (lambda (index)
+						(nth fields (+ (* index 2) 1)))))) "diagnostic"))
+			_ false)) (lambda (_failure) false)))))
+(define tsql_statement_parser (lambda (declarations import_target import_source target)
+	(lambda (database text policy planning tx) (begin
+		(planning "__tsql_parameter_declarations" declarations)
+		(planning "tsql_import_target" import_target)
+		(planning "tsql_import_source" import_source)
+		(planning "__tsql_assignment_target" target)
+		(parse_tsql database text policy planning tx)))))
+
+(define tsql_actor_policy_spec (lambda (username)
+	(list (quote sql-policy-for) username)))
+
+(define tsql_execute_compiled (lambda (tx schema text session resultrow resultfields target) (begin
+	(tsql_bind_transaction_state session tx)
 	/* Expose the active scope's scalar value through the ordinary session binding.
 	The common planner can then discover and bind this dependency like parameters;
 	an opaque scope-reader call would hide it from shared cache/domain analysis. */
@@ -406,15 +474,24 @@ execution paths. The cache, transaction owner and compiled evaluator are shared.
 	remain invocation inputs; differently typed calls cannot reuse wrong metadata. */
 	(define import_target (session "tsql_import_target"))
 	(define import_source (session "tsql_import_source"))
-	(define cache_scope (json_encode (list username declarations import_target import_source)))
-	(define parser (lambda (database text policy planning tx) (begin
-		(planning "__tsql_parameter_declarations" declarations)
-		(planning "tsql_import_target" import_target)
-		(planning "tsql_import_source" import_source)
-		(parse_tsql database text policy planning tx))))
-	(define formula (cached_parse tsql_queryplan_cache (list parser (list "exact_guards" true)) schema input
-		(list (quote sql-policy-for) username) cache_scope session false tx))
-	(sql_execute_formula session tx formula resultrow resultfields))))
+	(define cache_scope (json_encode (list username declarations import_target import_source target)))
+	(define parser (tsql_statement_parser declarations import_target import_source target))
+	(define formula (cached_parse tsql_queryplan_cache "tsql" (list parser (list "exact_guards" true)) schema input
+		(tsql_actor_policy_spec username) cache_scope session false tx))
+	(sql_execute_formula session tx formula resultrow resultfields '()))))
+
+(define tsql_execute_statement (lambda (tx schema text session resultrow resultfields)
+	(tsql_execute_compiled tx schema text session resultrow resultfields nil)))
+/* DECLARE/SET consume the native scalar of a single projection. No client
+formatting or variable mutation takes place before the query has completed. */
+(define tsql_assignment_input (lambda (tx schema text session target) (begin
+	(define answer (newsession))
+	(tsql_execute_compiled tx schema text session (lambda (row) (begin
+		(if (answer "seen") (error "assignment produced multiple rows") true)
+		(answer "seen" true)
+		(answer "value" (row "__tsql_value")))) (lambda args true)
+		(tsql_effective_parameter_contract target))
+	(if (answer "seen") (answer "value") (error "assignment produced no row")))))
 
 /* Syntax recipes retain only source and declaration data. Query compilation
 and all row execution stay in the existing shared SQL compiler and planner. */
@@ -443,7 +520,7 @@ and all row execution stay in the existing shared SQL compiler and planner. */
 	without a shared-session save/restore race. Ordinary batches delegate these
 	options, retaining their connection state across GO and subsequent requests. */
 	(define module_keys (if module_settings
-		'("__tsql_identity_insert" "__tsql_datefirst" "__tsql_nocount") '()))
+		'("__tsql_identity_insert" "__tsql_datefirst" "__tsql_nocount" "__tsql_xact_abort") '()))
 	(map module_keys (lambda (key) (local key (parent key))))
 	/* Error-reporting procedures inherit the enclosing immutable CATCH context.
 	A nested CATCH still installs and restores only this invocation's fields. */
@@ -487,12 +564,12 @@ and all row execution stay in the existing shared SQL compiler and planner. */
 		(define planning (newsession))
 		(planning "__tsql_parameter_declarations" contracts)
 		(planning "__tsql_expression_only" true)
+		(planning "__memcp_queryplan_runtime_policy" (quote __sql_runtime_policy))
+		(planning "__memcp_queryplan_runtime_import_target" (quote __sql_runtime_import_target))
 		(define info (parse_tsql schema text nil planning tx))
 		(define expr (sql_info_formula info))
 		(if (tsql_scalar_expression_allowed? expr) true
 			(error "batch scalar expression requires a relational plan"))
-		(if (and (equal? mode "predicate") (not (equal? (toUpper (sql_info_type info)) "BOOLEAN")))
-			(error "IF requires a Boolean predicate") true)
 		(if (and (equal? mode "dynamic")
 			(not (has? tsql_addition_text_types (toUpper (sql_info_type info)))))
 			(error "dynamic SQL requires a declared text expression") true)
@@ -502,18 +579,41 @@ and all row execution stay in the existing shared SQL compiler and planner. */
 		(if (and (equal? mode "message-integer")
 			(not (has? '("TINYINT" "SMALLINT" "INT" "INTEGER" "BIGINT" "NULL") (toUpper (sql_info_type info)))))
 			(error "message substitution requires a declared integer argument") true)
+		/* PRINT's output width follows the declared SQL string family, never
+		the Scheme carrier. The ordinary cast compiler owns conversion/truncation. */
+		(define expr (if (equal? mode "print")
+			(sql_type_formula '() (tsql_cast_expr
+				(list (quote sql_type_expr) expr (sql_info_datatype info) (sql_info_collation info))
+				(if (has? '("NVARCHAR" "NCHAR" "NTEXT") (toUpper (sql_info_type info))) "NVARCHAR" "VARCHAR")
+				(list (if (has? '("NVARCHAR" "NCHAR" "NTEXT") (toUpper (sql_info_type info))) 4000 8000)))) expr))
 		(define conversion_target (if (nil? target) nil (tsql_effective_parameter_contract target)))
 		(define expr (if (has? '("assignment" "message-text" "message-integer") mode)
 			(sql_type_formula '() (tsql_cast_expr (list (quote sql_type_expr) expr (sql_info_datatype info) (sql_info_collation info))
 				(car conversion_target) (cdr conversion_target))) expr))
 		(sql_queryplan_compile_formula tx
-			(sql_type_lower_annotations expr))))))))
+			(sql_type_lower_annotations '() expr) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_import_target)))))))))
+(define tsql_control_predicate (lambda (schema text session tx) (begin
+	/* A control predicate is a one-column SQL query. EXISTS, IN and scalar
+	subqueries pass through the common logical binder and decorrelator once,
+	before execution; there is no recursive row-time subquery evaluator. */
+	(define answer (newsession))
+	(tsql_execute_statement tx schema
+		(concat "SELECT CASE WHEN (" text "\n) THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS __tsql_predicate")
+		session (lambda (row) (begin
+			(if (answer "seen") (error "control predicate produced multiple rows") true)
+			(answer "seen" true)
+			(answer "value" (row "__tsql_predicate")))) (lambda args true))
+	(if (answer "seen") (answer "value") (error "control predicate produced no row")))))
 (define tsql_scalar_value (lambda (schema text session tx mode target) (begin
+	(tsql_bind_transaction_state session tx)
 	/* Scalar control expressions use the same scope dependency as SELECT leaves.
 	Restore the caller owner before shared compilation after a child procedure. */
 	(session "__tsql_scope_identity" ((tsql_identity_scope session) "__tsql_scope_identity"))
-	((tsql_scalar_formula schema text (session "__tsql_parameter_declarations") mode target tx)
-		session tx (lambda (_row) (error "scalar expression emitted rows")) (lambda args true)))))
+	(if (equal? mode "predicate") (tsql_control_predicate schema text session tx)
+		((tsql_scalar_formula schema text (session "__tsql_parameter_declarations") mode target tx)
+			session tx (lambda (_row) (error "scalar expression emitted rows")) (lambda args true)
+			(sql_runtime_policy (tsql_actor_policy_spec (coalesce (session "username") "root")))
+			(session "tsql_import_target"))))))
 (define tsql_run_commands (lambda (commands statement session resultrow resultfields)
 	(reduce commands (lambda (_result command)
 		(if ((tsql_identity_scope session) "__tsql_transfer") _result
@@ -525,7 +625,7 @@ control state. Every predicate/leaf gets the normal cancellable statement scope.
 	(define scope (tsql_identity_scope session))
 	(cadr (for (list false 0)
 		(lambda (stopped _result) (if stopped false
-			(statement condition false (lambda (tx)
+			(tsql_statement_call statement session condition (tsql_recovery_expression? (session "schema") condition session) (lambda (tx)
 				(tsql_scalar_value (session "schema") condition session tx "predicate" nil)))))
 		(lambda (_stopped _result) (begin
 			(define result (tsql_run_command body statement session resultrow resultfields))
@@ -545,14 +645,101 @@ control state. Every predicate/leaf gets the normal cancellable statement scope.
 	(session "__tsql_error_message" (tsql_error_value context "message"))
 	(session "__tsql_error_state" (tsql_error_value context "state"))
 	(session "__tsql_error_severity" (tsql_error_value context "severity")))))
+/* SQL error disposition is frontend policy over the completed native
+statement's original failure. The native owner alone attests restoration and
+changes transaction state; language records never grant write/commit rights.
+https://learn.microsoft.com/sql/t-sql/statements/set-xact-abort-transact-sql */
+(define tsql_xact_abort (lambda (session)
+	(coalesceNil (session "__tsql_xact_abort") false)))
+(define tsql_failure_origin (lambda (failure) (if (failure_annotation failure "tsql-compile-scope") "compile"
+	(match (failure_value failure)
+		'("tsql-compile-error" _scope _cause) "compile"
+		'("tsql-user-error" _cause) "user"
+		(cons "tsql-error" _details) "runtime"
+		'("sql-permission-error" _message) "runtime"
+		'("cardinality-error" _message) "runtime"
+		'("constraint-violation" "check" _name _message) "runtime"
+		'("constraint-violation" "foreign" _name _message) "runtime"
+		'("constraint-violation" "unique-declaration" _name _message) "runtime"
+		'("constraint-violation" "not-null-declaration" _name _message) "runtime"
+		'("column-declaration-conflict" "name" _table _column) "runtime"
+		'("catalog-declaration-conflict" "owned-namespace" _message) "runtime"
+		'("catalog-declaration-conflict" "unpublished-table-drop" _message) "runtime"
+		'("catalog-declaration-conflict" "table-drop-statement-trigger" _message) "runtime"
+		'("catalog-declaration-conflict" "comparison-default-order" _message) "runtime"
+		'("catalog-declaration-conflict" "column-input-dependency" _message) "runtime"
+		'("catalog-declaration-conflict" "standalone-index-ownership" _message) "runtime"
+		'("catalog-declaration-conflict" "standalone-index-missing" _message) "runtime"
+		'("column-property-conflict" _table _column "tsql.rowguidcol" true _owner) "runtime"
+		_ "native"))))
+/* A propagated failure retains its originating policy. Bare THROW starts
+a new runtime statement under its caller's current options, preserving the
+original diagnostic and native completion through the annotation chain. */
+(define tsql_profile_failure (lambda (session failure rethrow)
+	(if (and (not rethrow) (failure_annotation failure "tsql-execution-profile")) failure
+		(failure_annotate failure "tsql-execution-profile"
+			(list (if rethrow "runtime" (tsql_failure_origin failure))
+				(tsql_xact_abort session)
+				(coalesceNil (session "__tsql_handler_active") false))))))
+(define tsql_statement_call (lambda (owner session text recovery body)
+	/* The native request only invokes disposition for a transaction already
+	explicit on entry. Implicit calls keep their ordinary diagnostic value. */
+	(if (nil? ((tsql_connection_session session) "transaction")) (owner text recovery body) (begin
+		(define record (lambda (failure) (error (tsql_profile_failure session failure false))))
+		(define policy (lambda (_failure completion) (begin
+			(define profile (failure_annotation _failure "tsql-execution-profile"))
+			(if (equal? completion "unrestored") "abort"
+				(transaction_rollback_only_failure? _failure) "preserve"
+				(nil? profile) "abort"
+				(has? '("compile" "user") (car profile)) "preserve"
+				(not (equal? (car profile) "runtime")) "abort"
+				(not (cadr profile)) "preserve"
+				(nth profile 2) "rollback-only" "rollback"))))
+		(owner text recovery (lambda (tx)
+			(try (lambda () (body tx)) record)) policy)))))
+
+/* A lexical handler flag follows procedure/dynamic/trigger calls but is not
+connection state. CATCH itself runs under the enclosing handler, if any. */
+(define tsql_execution_fact_session (lambda (parent name value)
+	(lambda args (match args
+		'() (filter (parent) (lambda (key) (not (equal? key name))))
+		'(key) (if (equal? key name) value (parent key))
+		'(key _value) (if (equal? key name) (error "execution fact is immutable") (apply parent args))
+		_ (apply parent args)))))
+(define tsql_try_session (lambda (parent)
+	(tsql_execution_fact_session parent "__tsql_handler_active" true)))
+
+/* An outer request must not retain an uncommittable transaction after its
+batch completes. Modules and dynamic batches borrow that request owner. */
+(define tsql_finish_request (lambda (session body) (begin
+	(define outcome (try (lambda () (list true (body)))
+		(lambda (failure) (list false failure))))
+	(define connection (tsql_connection_session session))
+	(define doomed (and (connection "transaction")
+		(equal? (tx_state (connection "__memcp_tx")) "rollback-only")))
+	(if doomed (begin
+		(tx_rollback connection)
+		(tsql_transaction_clear connection)
+		(connection "__tsql_transaction_end" 3)) true)
+	(if (and (not (connection "transaction"))
+		(equal? (tx_state (connection "__memcp_tx")) "aborted")) (begin
+			(tsql_transaction_clear connection)
+			(connection "__tsql_transaction_end" 3)) true)
+	(if (not (car outcome)) (error (cadr outcome))
+		doomed (tsql_raise_error 3998 "Uncommittable transaction detected at batch end; rolled back." 1)
+		(cadr outcome)))))
+
 (define tsql_run_try (lambda (body recovery statement session resultrow resultfields)
-	(try (lambda () (tsql_run_commands body statement session resultrow resultfields))
+	(try (lambda () (tsql_run_commands body statement (tsql_try_session session) resultrow resultfields))
 		(lambda (err) (begin
 			/* The request owner checks cancellation before entering CATCH. Its
 			recovery capability admits this boundary, never an aborted-tx write. */
-			(statement "catch boundary" true (lambda (_tx) true))
+			(tsql_statement_call statement session "catch boundary" true (lambda (_tx) true))
 			(define previous (session "__tsql_error_context"))
-			(define context (match err
+			(define diagnostic (if (transaction_rollback_only_failure? err)
+				(list "tsql-error" 3930 "The transaction is uncommittable; only reads and full rollback are allowed." 1)
+				(failure_value err)))
+			(define context (match diagnostic
 				'("tsql-error" number message state severity)
 				(list "error" err "number" number "message" message "state" state "severity" severity)
 				'("tsql-error" number message state)
@@ -625,18 +812,35 @@ ordinary expression compiler owns each substitution's declared SQL contract. */
 	(if left (concat sign body (string_repeat " " padding))
 		zero (concat sign (string_repeat "0" padding) body)
 		(concat (string_repeat " " padding) sign body)))))
+/* The output callback belongs to one request. It is never enumerated into a
+planner session or stored in a reusable plan. Nested SQL scopes inherit it. */
+(define tsql_message_session (close_procedure ((lambda (tsql_connection_session)
+	(lambda (parent message)
+		(lambda args (match args
+			'() (filter (parent) (lambda (key) (not (equal? key "__tsql_message"))))
+			'(key) (if (equal? key "__tsql_message") message
+				(equal? key "__tsql_connection_session") (tsql_connection_session parent) (parent key))
+			'(key value) (if (equal? key "__tsql_message")
+				(error "request message callback is immutable") (parent key value))
+			_ (apply parent args))))) tsql_connection_session)))
+(define tsql_emit_message (lambda (session number severity state text) (begin
+	(define message (list "number" number "state" state "severity" severity
+		"text" text "server" "MemCP" "procedure" "" "line" 1))
+	(define deliver (session "__tsql_message"))
+	(if deliver (deliver message) (print text))
+	0)))
 (define tsql_run_raiserror (lambda (arguments statement session) (begin
 	(if (and (>= (count arguments) 3) (<= (count arguments) 23)) true
 		(error "RAISERROR requires message, severity, state and at most twenty substitutions"))
-	(define raised (statement "error message arguments" false (lambda (tx) (begin
+	(define raised (tsql_statement_call statement session "error message arguments" false (lambda (tx) (begin
 		(define schema (session "schema"))
 		(define text (tsql_scalar_value schema (car arguments) session tx "dynamic" nil))
 		(define severity (tsql_scalar_value schema (cadr arguments) session tx "assignment" '("INT")))
 		(define state (tsql_scalar_value schema (nth arguments 2) session tx "assignment" '("INT")))
 		/* Informational and fatal delivery need a transport message callback;
 		do not silently turn them into catchable statement errors. */
-		(if (and (not (nil? severity)) (>= severity 11) (<= severity 18)) true
-			(error "RAISERROR currently supports catchable severity eleven through eighteen"))
+		(if (and (not (nil? severity)) (>= severity 0) (<= severity 18)) true
+			(error "RAISERROR currently supports severity zero through eighteen"))
 		(if (or (nil? state) (> state 255)) (error "invalid RAISERROR state") true)
 		(if (nil? text) (error "RAISERROR message cannot be NULL") true)
 		(define formatted (reduce (tsql_message_parts text) (lambda (result part)
@@ -654,14 +858,47 @@ ordinary expression compiler owns each substitution's declared SQL contract. */
 		(list "tsql-error" 50000 (car formatted) (if (< state 0) 1 state) severity)))))
 	/* Raising after scalar binding keeps a frontend message from marking a
 	successful native transaction statement as failed. RAISERROR is not DML. */
-	(error raised))))
+	(if (<= (nth raised 4) 10)
+		(tsql_emit_message session (nth raised 1) (if (equal? (nth raised 4) 10) 0 (nth raised 4))
+			(nth raised 3) (nth raised 2))
+		(error raised)))))
+/* A SQL leaf owns one bounded error cell outside the native statement call.
+Its hidden immutable callback is inherited by synchronous trigger/module leaves,
+never enumerated into a planner session or retained by a reusable plan. Native
+completion must drain normally before this owner raises the SQL error; CATCH
+can then retain the actual transaction without rolling back prior statements. */
+(define tsql_statement_diagnostic_session (close_procedure ((lambda (tsql_connection_session)
+	(lambda (parent capture)
+		(lambda args (match args
+			'() (filter (parent) (lambda (key) (not (equal? key "__tsql_statement_error"))))
+			'(key) (if (equal? key "__tsql_statement_error") capture
+				(equal? key "__tsql_connection_session") (tsql_connection_session parent) (parent key))
+			'(key value) (if (equal? key "__tsql_statement_error")
+				(error "statement error callback is immutable") (parent key value))
+			_ (apply parent args))))) tsql_connection_session)))
+(define tsql_with_statement_diagnostic (lambda (session callback)
+	(if (session "__tsql_statement_error") (callback session) (begin
+		(define pending (newsession))
+		(define capture (lambda args (match args
+			'() (pending "error")
+			'(failure) (pending "get_or_compute_scoped" "tsql-diagnostic" "error"
+				(lambda () (begin (pending "error" failure) failure))))))
+		/* Consume the statement result before reading its diagnostic. Native
+		mutation completion and the statement's decision have both returned. */
+		((lambda (result) (begin
+			(define failure (capture))
+			(if failure (error failure) result)))
+			(callback (tsql_statement_diagnostic_session session capture)))))))
+
+(define tsql_statement_leaf (lambda (statement schema text recovery session resultrow resultfields)
+	(tsql_with_statement_diagnostic session (lambda (scoped)
+		(tsql_statement_call statement scoped text (or recovery (tsql_recovery_select? schema text session)) (lambda (tx)
+			(tsql_execute_statement tx schema text scoped resultrow resultfields)))))))
 (define tsql_run_command (lambda (command statement session resultrow resultfields) (begin
 	(define schema (session "schema"))
 	(match command
-		'("statement" text) (statement text false (lambda (tx)
-			(tsql_execute_statement tx schema text session resultrow resultfields)))
-		'("recovery" text) (statement text true (lambda (tx)
-			(tsql_execute_statement tx schema text session resultrow resultfields)))
+		'("statement" text) (tsql_statement_leaf statement schema text false session resultrow resultfields)
+		'("recovery" text) (tsql_statement_leaf statement schema text true session resultrow resultfields)
 		'("block" commands) (tsql_run_commands commands statement session resultrow resultfields)
 		'("while" condition body) (tsql_run_loop condition body statement session resultrow resultfields)
 		'("try" body recovery) (tsql_run_try body recovery statement session resultrow resultfields)
@@ -669,25 +906,31 @@ ordinary expression compiler owns each substitution's declared SQL contract. */
 		'("continue") (begin ((tsql_identity_scope session) "__tsql_transfer" "continue") 0)
 		'("return" text) (begin
 			(define status (if (nil? text) 0
-				(statement "return status" false (lambda (tx)
+				(tsql_statement_call statement session "return status" false (lambda (tx)
 					(coalesceNil (tsql_scalar_value schema text session tx "assignment" '("INT") ) 0)))))
 			(define scope (tsql_identity_scope session))
 			(scope "__tsql_return_status" status)
 			(scope "__tsql_transfer" "return")
 			status)
+		'("print" text) (begin
+			(define message (tsql_statement_call statement session "PRINT expression" false (lambda (tx)
+				(tsql_scalar_value schema text session tx "print" nil))))
+			(if (nil? message) 0 (tsql_emit_message session 0 0 1 message)))
 		'("raiserror" arguments) (tsql_run_raiserror arguments statement session)
-		'("throw" arguments) (statement "throw" false (lambda (tx)
-			(if (nil? arguments)
-				(begin (define context (session "__tsql_error_context"))
-					(if (nil? context) (error "THROW requires an active CATCH") (error (context "error"))))
-				(begin
-					(define number (tsql_scalar_value schema (car arguments) session tx "assignment" '("INT")))
-					(define message (tsql_scalar_value schema (cadr arguments) session tx "assignment" '("NVARCHAR" -1)))
-					(define state (tsql_scalar_value schema (nth arguments 2) session tx "assignment" '("INT")))
-					(if (or (nil? number) (< number 50000) (nil? state) (< state 0) (> state 255) (nil? message))
-						(error "invalid THROW arguments") (tsql_raise_error number message state))))))
+		'("throw" arguments) (if (nil? arguments)
+			(tsql_statement_call statement session "THROW" true (lambda (_tx) (begin
+				(define context (session "__tsql_error_context"))
+				(if (nil? context) (error "THROW requires an active CATCH")
+					(session "transaction") (error (tsql_profile_failure session (context "error") true))
+					(error (context "error"))))))
+			(tsql_statement_call statement session "throw" false (lambda (tx) (begin
+				(define number (tsql_scalar_value schema (car arguments) session tx "assignment" '("INT")))
+				(define message (tsql_scalar_value schema (cadr arguments) session tx "assignment" '("NVARCHAR" -1)))
+				(define state (tsql_scalar_value schema (nth arguments 2) session tx "assignment" '("INT")))
+				(if (or (nil? number) (< number 50000) (nil? state) (< state 0) (> state 255) (nil? message))
+					(error "invalid THROW arguments") (tsql_raise_error number message state))))))
 		'("if" condition yes no) (begin
-			(define selected (statement condition false (lambda (tx)
+			(define selected (tsql_statement_call statement session condition (tsql_recovery_expression? (session "schema") condition session) (lambda (tx)
 				(tsql_scalar_value schema condition session tx "predicate" nil))))
 			(if selected (tsql_run_command yes statement session resultrow resultfields)
 				no (tsql_run_command no statement session resultrow resultfields) 0))
@@ -695,22 +938,21 @@ ordinary expression compiler owns each substitution's declared SQL contract. */
 			(reduce declarations (lambda (_result declaration) (begin
 				(define name (car declaration))
 				(define value (if (not (nil? (nth declaration 2)))
-					(statement "variable initializer" false (lambda (tx)
-						(tsql_scalar_value schema (nth declaration 2) session tx "assignment" (cadr declaration)))) nil))
+					(tsql_statement_call statement session "variable initializer" false (lambda (tx)
+						(tsql_assignment_input tx schema (nth declaration 2) session (cadr declaration)))) nil))
 				(session (concat "__tsql_parameter:" name) value))) nil)
 			0)
 		'("assign" name operation text) (begin
 			(define declaration (find (session "__tsql_parameter_declarations") (lambda (item) (equal? (car item) name)) nil))
 			(if declaration true (error "undeclared variable: @" name))
-			(if operation (tsql_bit_assignment_type (car (cadr declaration))) true)
 			/* Compound syntax uses the existing scalar compiler and assignment cast.
 			The parsed variable identifier is syntax, never caller-provided SQL text. */
 			(define text (if operation (concat "@" name " " operation " (" text ")") text))
-			(define value (statement text false (lambda (tx)
-				(tsql_scalar_value schema text session tx "assignment" (cadr declaration)))))
+			(define value (tsql_statement_call statement session text false (lambda (tx)
+				(tsql_assignment_input tx schema text session (cadr declaration)))))
 			(session (concat "__tsql_parameter:" name) value)
 			0)
-		'("create-procedure" owner name parameters source replace) (statement "procedure definition" false (lambda (tx) (begin
+		'("create-procedure" owner name parameters source replace) (tsql_statement_call statement session "procedure definition" false (lambda (tx) (begin
 			/* Stored procedure source is not yet normalized for import aliases or
 			checked dependencies. Reject before catalog publication; ordinary
 			procedure creation still uses its existing source compiler. */
@@ -720,7 +962,7 @@ ordinary expression compiler owns each substitution's declared SQL contract. */
 			((sql_policy (session "username")) owner name true)
 			(createprocedure owner (toLower name) "tsql-procedure" source parameters replace tx)
 			0)))
-		'("drop-procedure" owner name ignore) (statement "procedure deletion" false (lambda (tx) (begin
+		'("drop-procedure" owner name ignore) (tsql_statement_call statement session "procedure deletion" false (lambda (tx) (begin
 			(define owner (tsql_qualifier_database owner schema session))
 			((sql_policy (session "username")) owner name true)
 			(define definition (find (showprocedures owner (toLower name) tx) (lambda (_definition) true) nil))
@@ -734,12 +976,12 @@ ordinary expression compiler owns each substitution's declared SQL contract. */
 			(define contract (tsql_effective_parameter_contract (cadr declaration)))
 			/* The procedure frontend declares its return status INT. Conversion
 			uses that contract, never the dynamic carrier of the returned value. */
-			(define value (eval (sql_type_lower_annotations (tsql_cast_expr
+			(define value (eval (sql_type_lower_annotations '() (tsql_cast_expr
 				(list (quote sql_type_expr) (list (quote quote) status) "INT" nil) (car contract) (cdr contract)))))
 			(session (concat "__tsql_parameter:" target) value)
 			0)
 		'("execute-dynamic" expression) (begin
-			(define text (statement "dynamic SQL text" false (lambda (tx)
+			(define text (tsql_statement_call statement session "dynamic SQL text" false (lambda (tx)
 				(tsql_scalar_value schema expression session tx "dynamic" nil))))
 			(tsql_execute_dynamic schema text '() '() statement session resultrow resultfields
 				(lambda (result _status _scoped) result)))
@@ -767,8 +1009,8 @@ ordinary expression compiler owns each substitution's declared SQL contract. */
 /* Frontend scopes borrow names; the native request still owns the original
 connection session and its reusable transaction record. */
 (define tsql_execute_request (lambda (schema text session state sequence resultrow resultfields)
-	(with_query_request (tsql_connection_session session) state sequence text (lambda (statement)
-		(tsql_execute_batches schema text session statement resultrow resultfields)))))
+	(tsql_finish_request session (lambda () (with_query_request (tsql_connection_session session) state sequence text "cursor-stability" (lambda (statement)
+		(tsql_execute_batches schema text session statement resultrow resultfields)))))))
 /* Console imports accept the same textual script as REST and the connector.
 The caller supplies its ordinary authenticated session; file I/O stays in load. */
 /* The two import names belong to one invocation. Other state, notably the
@@ -868,7 +1110,7 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 				(if contract (list (car declaration) target (cadr contract))
 					(error "undeclared output variable: @" target)))
 			_ nil)))) (lambda (item) (not (nil? item)))))
-	(define values (statement "procedure parameter binding" false (lambda (tx) (map declarations (lambda (declaration) (begin
+	(define values (tsql_statement_call statement caller "procedure parameter binding" false (lambda (tx) (map declarations (lambda (declaration) (begin
 		(define name (car declaration))
 		(define supplied (find named (lambda (item) (equal? (car item) name)) nil))
 		(define expression (match (if supplied (cadr supplied) '("default"))
@@ -881,7 +1123,7 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 	/* Convert all outgoing scalars using the callee's declared source contract
 	and the caller's declared target, then publish the caller bindings. */
 	(if (empty_list? outputs) true (begin
-		(define values (statement "procedure output binding" false (lambda (tx) (map outputs (lambda (output)
+		(define values (tsql_statement_call statement caller "procedure output binding" false (lambda (tx) (map outputs (lambda (output)
 			(list (cadr output) (tsql_scalar_value (scoped "schema") (concat "@" (car output))
 				scoped tx "assignment" (nth output 2))))))))
 		(reduce values (lambda (_result item)
@@ -900,7 +1142,7 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 	(define supplied (filter named (lambda (arg) (not (has? '("stmt" "params") (car arg))))))
 	(map (filter named (lambda (arg) (has? '("stmt" "params") (car arg)))) (lambda (arg)
 		(match (cadr arg) (cons _head _tail) (error "dynamic text and declarations are input-only") _ true)))
-	(define binding (statement "dynamic declarations" false (lambda (tx) (begin
+	(define binding (tsql_statement_call statement caller "dynamic declarations" false (lambda (tx) (begin
 		(define text (tsql_scalar_value (caller "schema") (cadr stmt) caller tx "dynamic" nil))
 		(define contracts (if params (tds_bind_declarations schema
 			(tsql_scalar_value (caller "schema") (cadr params) caller tx "dynamic" nil)) '()))
@@ -921,7 +1163,7 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 		(tsql_execute_parameterized (if (equal?? schema "sys") (caller "schema") schema)
 			arguments statement caller resultrow resultfields)
 		metadata_call
-		(statement "metadata procedure" false (lambda (tx) (begin
+		(tsql_statement_call statement caller "metadata procedure" false (lambda (tx) (begin
 			(define values (map arguments (lambda (argument) (begin
 				(match (cadr argument) (cons _head _tail) (error "metadata parameters are input-only") _ true)
 				(list (car argument) (tsql_scalar_value (caller "schema") (cadr argument) caller tx "value" nil))))))
@@ -930,7 +1172,7 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 		(begin
 			((sql_policy (caller "username")) schema name false)
 			/* Retain one immutable definition and callable across argument binding. */
-			(define snapshot (statement "procedure lookup" false (lambda (tx)
+			(define snapshot (tsql_statement_call statement caller "procedure lookup" false (lambda (tx)
 				(procedure schema (toLower name) true tx))))
 			(define definition (snapshot "declaration"))
 			(if (equal? (definition "language") "tsql-procedure") true
@@ -1014,7 +1256,7 @@ joins object names only; native key procedures keep enumerating native tables. *
 (define tsql_metadata_relations (lambda (schema pattern patterns policy tx) (begin
 	(define native (map (tsql_metadata_table_names schema pattern patterns policy)
 		(lambda (name) (list name "TABLE"))))
-	(define views (scan tx (table "system" false "views" false)
+	(define views (scan tx (table "system" false "views" false tx)
 		(list 369436175368192 (scan_boundary "equal" "database" 0 0 true true "" false))
 		(list schema) '("name") (lambda (name) (tsql_metadata_match name pattern patterns))
 		'("name") (lambda (acc name) (cons (list name "VIEW") acc))
@@ -1026,7 +1268,7 @@ supply direct projection nullability and dimensions, but not a view default,
 identity, key or comment. Unknown expression widths must not become width one. */
 (define tsql_metadata_view_columns (lambda (schema name policy planning_session tx) (begin
 	(define query (tsql_describe_query
-		(make_query_block schema (list (list name schema name false nil))
+		(make_query_block schema (list (list name schema name false nil nil))
 			(list "*" (list (quote get_column) nil false "*" false))
 			nil nil nil nil nil nil '() '() '()) policy planning_session tx))
 	(define sources (qb_sources query))
@@ -1034,7 +1276,7 @@ identity, key or comment. Unknown expression widths must not become width one. *
 		(define expression (nth entry 1))
 		(define info (nth entry 2))
 		(define origin (nth entry 3))
-		(define declaration (if origin (tsql_effective_column (cadr origin) planning_session) nil))
+		(define declaration (if origin (tsql_effective_column (cadr origin) planning_session tx) nil))
 		(define type (sql_info_type info))
 		(define dimensions (coalesceNil (tsql_result_dimensions sources expression '())
 			(tsql_result_dimensions sources (sql_info_formula info) '()) '()))
@@ -1060,7 +1302,7 @@ identity, key or comment. Unknown expression widths must not become width one. *
 		'() (if (empty_list? right) '() (error "foreign key declaration column count differs"))
 		_ (error "invalid foreign key column declaration"))))
 	(walk local remote 1))))
-(define tsql_metadata_constraints (lambda (schema name) (show (table schema false name false) "constraints")))
+(define tsql_metadata_constraints (lambda (schema name) (show (table schema false name false nil) "constraints")))
 (define tsql_metadata_key_name (lambda (key)
 	(if (equal? (key "constraint_name") "") (key "Id") (key "constraint_name"))))
 (define tsql_metadata_fk_rule (lambda (mode) (match mode "cascade" 0 "set null" 2 "set default" 3 _ 1)))
@@ -1197,8 +1439,9 @@ no supplied value, physical plan, cache binding or marker is executed. */
 				(cons head (cons operand _arguments)) (begin
 					(define parameter (tsql_parameter_probe operand))
 					(if (and parameter (tsql_parameter_cast_head? head))
-						(list (list (car parameter) (cadr parameter) type
-							(coalesceNil (tsql_result_dimensions scope formula declarations) '()))) '()))
+						(list (list (car parameter) (cadr parameter) (sql_datatype_name type)
+							(match type '(_name dimensions) dimensions
+								_ (coalesceNil (tsql_result_dimensions scope formula declarations) '())))) '()))
 				_ '())
 			'(head left right) (if (has? (list (quote equal?) (quote equal??)) head) (begin
 				(define parameter (coalesceNil (tsql_parameter_probe left) (tsql_parameter_probe right)))
@@ -1350,8 +1593,8 @@ parameter contracts also need their binder before they can be advertised. */
 					(define name (car relation))
 					(define columns (map (if (equal? (cadr relation) "VIEW")
 						(tsql_metadata_view_columns schema name policy planning_session tx)
-						(filter (show (table schema false name false)) (lambda (column) (not (internal_column_name? (column "Field"))))))
-						(lambda (column) (tsql_effective_column column planning_session))))
+						(filter (show (table schema false name false tx)) (lambda (column) (not (internal_column_name? (column "Field"))))))
+						(lambda (column) (tsql_effective_column column planning_session tx))))
 					(map (filter (produceN (count columns)) (lambda (i)
 						(tsql_metadata_match ((nth columns i) "Field") (options "column_name") true)))
 						(lambda (i) (tsql_metadata_column_row schema name (nth columns i) (+ i 1) version))))))) '()))
@@ -1365,8 +1608,8 @@ parameter contracts also need their binder before they can be advertised. */
 			(if (and (has? '("R" "V") kind) (has? '("C" "T" "S") scope) (has? '("O" "U") nullable)) true
 				(error "unsupported special-column option"))
 			(define rows (if (equal?? owner "dbo") (merge (map (tsql_metadata_table_names schema (options "table_name") false policy) (lambda (name) (begin
-				(define columns (map (show (table schema false name false))
-					(lambda (column) (tsql_effective_column column planning_session))))
+				(define columns (map (show (table schema false name false tx))
+					(lambda (column) (tsql_effective_column column planning_session tx))))
 				(define keys ((tsql_metadata_constraints schema name) "Unique"))
 				(define primary (find keys (lambda (key) (equal? (key "Id") "PRIMARY"))))
 				(define candidate (coalesceNil primary (find keys (lambda (key)
@@ -1418,7 +1661,7 @@ parameter contracts also need their binder before they can be advertised. */
 					(define keys ((tsql_metadata_constraints schema name) "ForeignKeys"))
 					(merge (map (filter keys (lambda (key) (and (equal? (key "Role") "referencing")
 						(tsql_metadata_match (key "OtherTable") parent false)))) (lambda (key) (begin
-							(define referenced (table schema false (key "OtherTable") false))
+							(define referenced (table schema false (key "OtherTable") false tx))
 							(define candidate (if referenced (find ((show referenced "constraints") "Unique")
 								(lambda (unique) (equal? (unique "Cols") (key "OtherColumns")))) nil))
 							(tsql_metadata_foreign_columns (key "LocalColumns") (key "OtherColumns") (lambda (column other ordinal)
@@ -1437,7 +1680,7 @@ parameter contracts also need their binder before they can be advertised. */
 
 /* Network callbacks use the same accounts, transaction owner and SQL execution
 path as the other frontends. Wire actions are interpreted here, never in scm/. */
-(define tds_frontend (lambda (event session payload row fields state sequence) (match event
+(define tds_frontend (lambda (event session payload row fields state sequence info) (match event
 	"login" (begin
 		(define user (payload "username"))
 		(define database (payload "database"))
@@ -1468,16 +1711,17 @@ path as the other frontends. Wire actions are interpreted here, never in scm/. *
 		(list "rows" 0 "transaction" (payload "action")))
 	"execute" (begin
 		(define output (newsession))
-		(define result (with_query_request session state sequence (payload "text") (lambda (statement) (begin
+		(define result (tsql_finish_request session (lambda () (with_query_request session state sequence (payload "text") "cursor-stability" (lambda (statement) (begin
 			(tds_bind_parameters session (tds_bind_declarations (payload "database") (payload "declarations"))
 				(payload "parameters"))
-			(tsql_execute_batches (payload "database") (payload "text") session statement
+			(tsql_execute_batches (payload "database") (payload "text")
+				(if info (tsql_message_session session info) session) statement
 				(lambda (values) (row (map (output "descriptors") (lambda (descriptor) (begin
 					(define value (values (descriptor "name")))
 					(tds_result_value descriptor value))))))
 				(lambda (_names descriptors) (begin
 					(output "descriptors" descriptors)
-					(fields descriptors))))))))
+					(fields descriptors))))))))))
 		/* NOCOUNT changes protocol completion only; native DML still computes
 		its affected-row count and result rows follow the shared planner. */
 		(if (session "__tsql_nocount")

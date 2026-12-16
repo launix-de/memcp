@@ -1,0 +1,224 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  isolated: true
+  description: All SQL write sinks resolve visible columns to current storage declarations
+setup:
+- sql: DROP TABLE IF EXISTS reused_write_sql
+- sql: CREATE TABLE reused_write_sql(id INT PRIMARY KEY,payload INT DEFAULT 5)
+- sql: INSERT INTO reused_write_sql(id,payload) VALUES(1,7),(2,NULL)
+- sql: DROP TABLE IF EXISTS reused_write_psql
+- sql: CREATE TABLE reused_write_psql(id INT PRIMARY KEY,payload INT DEFAULT 5)
+- sql: INSERT INTO reused_write_psql(id,payload) VALUES(1,7),(2,NULL)
+- sql: DROP TABLE IF EXISTS reused_write_tsql
+- sql: CREATE TABLE reused_write_tsql(id INT PRIMARY KEY,payload INT DEFAULT 5)
+- sql: INSERT INTO reused_write_tsql(id,payload) VALUES(1,7),(2,NULL)
+test_cases:
+- name: sql retire previous column
+  syntax: sql
+  sql: ALTER TABLE reused_write_sql DROP COLUMN payload
+- name: sql append current defaulted declaration
+  syntax: sql
+  sql: ALTER TABLE reused_write_sql ADD COLUMN payload INT DEFAULT 12
+- name: sql retain explicit NULL input
+  syntax: sql
+  sql: INSERT INTO reused_write_sql(id,payload) VALUES(3,NULL)
+- name: sql apply only omitted default
+  syntax: sql
+  sql: INSERT INTO reused_write_sql(id) VALUES(4)
+- name: sql bind INSERT SELECT current target
+  syntax: sql
+  sql: INSERT INTO reused_write_sql(id,payload) SELECT 5,NULL
+- name: sql bind current UPDATE target
+  syntax: sql
+  sql: UPDATE reused_write_sql SET payload=7 WHERE id=2
+- name: sql full current write results
+  syntax: sql
+  sql: SELECT id,payload FROM reused_write_sql ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 12
+    - id: 2
+      payload: 7
+    - id: 3
+      payload: null
+    - id: 4
+      payload: 12
+    - id: 5
+      payload: null
+- name: sql SET supplies current physical column
+  syntax: sql
+  sql: INSERT INTO reused_write_sql SET id=6,payload=NULL
+- name: sql REPLACE supplies current physical column
+  syntax: sql
+  sql: REPLACE INTO reused_write_sql(id,payload) VALUES(7,NULL)
+- name: sql collision callback updates current physical column
+  syntax: sql
+  sql: INSERT INTO reused_write_sql(id,payload) VALUES(3,8) ON DUPLICATE KEY UPDATE
+    payload=VALUES(payload)
+- name: sql complete SET REPLACE and collision values
+  sql: SELECT id,payload FROM reused_write_sql ORDER BY id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      payload: 12
+    - id: 2
+      payload: 7
+    - id: 3
+      payload: 8
+    - id: 4
+      payload: 12
+    - id: 5
+      payload: null
+    - id: 6
+      payload: null
+    - id: 7
+      payload: null
+- name: sql unqualified collision expression binds only the target
+  sql: INSERT INTO reused_write_sql(id,payload) VALUES(3,99) ON DUPLICATE KEY UPDATE
+    payload=payload+1
+- name: sql complete current values after target collision expression
+  sql: SELECT id,payload FROM reused_write_sql ORDER BY id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      payload: 12
+    - id: 2
+      payload: 7
+    - id: 3
+      payload: 9
+    - id: 4
+      payload: 12
+    - id: 5
+      payload: null
+    - id: 6
+      payload: null
+    - id: 7
+      payload: null
+- name: sql collision binding rejects unknown target column
+  sql: INSERT INTO reused_write_sql(id,payload) VALUES(3,99) ON DUPLICATE KEY UPDATE
+    payload=missing_payload+1
+  expect:
+    error: true
+    contains: Column does not exist
+- name: sql rejected unknown target column leaves every current row intact
+  sql: SELECT id,payload FROM reused_write_sql ORDER BY id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      payload: 12
+    - id: 2
+      payload: 7
+    - id: 3
+      payload: 9
+    - id: 4
+      payload: 12
+    - id: 5
+      payload: null
+    - id: 6
+      payload: null
+    - id: 7
+      payload: null
+- name: sql collision binding rejects unknown incoming column
+  sql: INSERT INTO reused_write_sql(id,payload) VALUES(3,99) ON DUPLICATE KEY UPDATE
+    payload=VALUES(missing_payload)
+  expect:
+    error: true
+    contains: Column does not exist
+- name: sql rejected unknown incoming column leaves every current row intact
+  sql: SELECT id,payload FROM reused_write_sql ORDER BY id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      payload: 12
+    - id: 2
+      payload: 7
+    - id: 3
+      payload: 9
+    - id: 4
+      payload: 12
+    - id: 5
+      payload: null
+    - id: 6
+      payload: null
+    - id: 7
+      payload: null
+- name: psql retire previous column
+  syntax: psql
+  sql: ALTER TABLE reused_write_psql DROP COLUMN payload
+- name: psql append current defaulted declaration
+  syntax: psql
+  sql: ALTER TABLE reused_write_psql ADD COLUMN payload INT DEFAULT 12
+- name: psql retain explicit NULL input
+  syntax: psql
+  sql: INSERT INTO reused_write_psql(id,payload) VALUES(3,NULL)
+- name: psql apply only omitted default
+  syntax: psql
+  sql: INSERT INTO reused_write_psql(id) VALUES(4)
+- name: psql bind INSERT SELECT current target
+  syntax: psql
+  sql: INSERT INTO reused_write_psql(id,payload) SELECT 5,NULL
+- name: psql bind current UPDATE target
+  syntax: psql
+  sql: UPDATE reused_write_psql SET payload=7 WHERE id=2
+- name: psql full current write results
+  syntax: psql
+  sql: SELECT id,payload FROM reused_write_psql ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 12
+    - id: 2
+      payload: 7
+    - id: 3
+      payload: null
+    - id: 4
+      payload: 12
+    - id: 5
+      payload: null
+- name: tsql retire previous column
+  syntax: tsql
+  sql: ALTER TABLE reused_write_tsql DROP COLUMN payload
+- name: tsql append current defaulted declaration
+  syntax: tsql
+  sql: ALTER TABLE reused_write_tsql ADD payload INT DEFAULT 12
+- name: tsql retain explicit NULL input
+  syntax: tsql
+  sql: INSERT INTO reused_write_tsql(id,payload) VALUES(3,NULL)
+- name: tsql apply only omitted default
+  syntax: tsql
+  sql: INSERT INTO reused_write_tsql(id) VALUES(4)
+- name: tsql bind INSERT SELECT current target
+  syntax: tsql
+  sql: INSERT INTO reused_write_tsql(id,payload) SELECT 5,NULL
+- name: tsql bind current UPDATE target
+  syntax: tsql
+  sql: UPDATE reused_write_tsql SET payload=7 WHERE id=2
+- name: tsql full current write results
+  syntax: tsql
+  sql: SELECT id,payload FROM reused_write_tsql ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 12
+    - id: 2
+      payload: 7
+    - id: 3
+      payload: null
+    - id: 4
+      payload: 12
+    - id: 5
+      payload: null
+cleanup:
+- sql: DROP TABLE IF EXISTS reused_write_sql
+- sql: DROP TABLE IF EXISTS reused_write_psql
+- sql: DROP TABLE IF EXISTS reused_write_tsql

@@ -17,11 +17,11 @@ test_cases:
     (begin
       (define value (list (quote get_column) "temporal_order_value" false "stamp" false))
       (define query (make_query_block "memcp-tests"
-        (list (list "temporal_order_value" "memcp-tests" "temporal_order_value" false nil))
+        (list (sql_capture_source_declarations (list "temporal_order_value" "memcp-tests" "temporal_order_value" false nil nil) nil nil false nil))
         (list "displayed" value) true nil nil
         (list (list (list (quote get_column) nil false "displayed" false) >))
         3 nil '() '() '()))
-      (define block (ir_root (decorrelate_logical_query query)))
+      (define block (ir_root (decorrelate_logical_query (sql_bind_catalog_declarations query nil nil) nil)))
       (if (and (expression_equal? (car (car (qb_order block))) value)
         (match (cadr (qb_fields block))
           ((symbol sql_temporal_output) emitted "DATETIME" _timezone)

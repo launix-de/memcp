@@ -20,7 +20,7 @@ test_cases:
     (begin
      (define actor (newsession)) (actor "username" "root")
      (with_autocommit actor nil nil "declared dimensions" (lambda (tx) (begin
-     (define source (list "d" "memcp-tests" "mcp_declared_dimensions" false nil))
+     (define source (sql_capture_source_declarations (list "d" "memcp-tests" "mcp_declared_dimensions" false nil nil) tx nil true nil))
      (map '("fixed_char" "short_text" "national_char" "national_text" "fixed_bytes" "bytes_value" "scaled" "whole" "float_value" "clock_value" "datetime_value" "offset_value" "rank_value" "free_text" "display_integer") (lambda (column)
       (sql_info_datatype (sql_source_column_info (list source) source
        (list (quote get_column) "d" false column false) "d" column false))))))))
