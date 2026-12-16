@@ -926,11 +926,15 @@ func encodeFileInsert(b *bytes.Buffer, prefix string, txID string, cols []string
 	} else {
 		b.WriteString("insert-v2 ")
 	}
+	rows, err := persistedRows(values).jsonValues()
+	if err != nil {
+		panic(err)
+	}
 	frame := struct {
-		Cols   []string      `json:"cols"`
-		Values persistedRows `json:"values"`
-		Tx     string        `json:"tx,omitempty"`
-	}{cols, persistedRows(values), txID}
+		Cols   []string `json:"cols"`
+		Values [][]any  `json:"values"`
+		Tx     string   `json:"tx,omitempty"`
+	}{cols, rows, txID}
 	payload, err := json.Marshal(frame)
 	if err != nil {
 		panic(err)

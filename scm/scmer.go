@@ -1233,12 +1233,21 @@ func (s Scmer) MarshalJSON() ([]byte, error) {
 func MarshalPersistentJSON(s Scmer) ([]byte, error) { return s.marshalJSON(true) }
 
 func (s Scmer) marshalJSON(persistent bool) ([]byte, error) {
-	if s.IsBSON() {
-		if persistent {
-			return json.Marshal(persistentBSONValue(s))
-		}
+	if !persistent && s.IsBSON() {
 		return appendBSONText(nil, s, false, "")
 	}
+	value, err := s.jsonValue(persistent)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(value)
+}
+
+// PersistentJSONValue prepares a scalar for immediate inclusion in a storage
+// frame. The enclosing encoder can then marshal the entire frame in one pass.
+func PersistentJSONValue(s Scmer) (any, error) { return s.jsonValue(true) }
+
+func (s Scmer) jsonValue(persistent bool) (any, error) {
 	// Custom, stable encoding for persistence of SCM values.
 	// Reuse the existing JSON walk for procedure syntax as well as data.
 	// Only an actual procedure body introduces executable code; ordinary lists
@@ -1509,7 +1518,7 @@ func (s Scmer) marshalJSON(persistent bool) ([]byte, error) {
 	if encodeErr != nil {
 		return nil, encodeErr
 	}
-	return json.Marshal(encoded)
+	return encoded, nil
 }
 
 func (s *Scmer) Write(w io.Writer) {
