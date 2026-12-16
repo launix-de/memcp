@@ -3736,7 +3736,11 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query tsql_root_select)) (lambda () (explain_queryplan_compile (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) parse_started_ns (strlen s) planning_session)))
 		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query tsql_root_select)) (lambda () (explain_queryplan_physical (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) planning_session)))
 		(parser '((atom "EXPLAIN" true) (define query tsql_root_select))
-			'(lambda () ('resultrow '('list "code" (pretty_print (optimize (build_queryplan_term (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) planning_session tx)) (settings "ExplainWidth"))))))
+			(lambda ()
+				(list (quote resultrow) (list (quote list) "code"
+					(pretty_print (optimize (build_queryplan_term
+						(sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx)
+						planning_session tx)) (settings "ExplainWidth"))))))
 		tsql_insert_into tsql_insert_default tsql_insert_select tsql_update tsql_delete tsql_truncate
 		tsql_create_view tsql_create_table tsql_alter_table tsql_create_index tsql_alter_index tsql_drop_index
 		(parser '((atom "CREATE" true) (atom "TYPE" true)
