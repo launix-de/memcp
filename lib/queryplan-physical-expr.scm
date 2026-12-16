@@ -1288,6 +1288,9 @@ Keep all eligible occurrences until the actual DEFINE emission below. */
 					(cons (list stage requested_col) (nth state 0))
 					(set_assoc (nth state 1) key true)))))))
 
+/* Aggregate and cardinality markers own their stage declarations. As in
+rewrite_scalar_first_probe_expr_using_index, neither collect nor substitute
+a nested producer's scalar recipes in the enclosing block. */
 (define collect_scalar_query_probe_recipe_entries_acc (lambda (expr state)
 	(match expr
 		((symbol scalar_first_probe) stage requested_col)
@@ -1298,6 +1301,10 @@ Keep all eligible occurrences until the actual DEFINE emission below. */
 		(scalar_query_probe_recipe_entry_add state stage requested_col)
 		((quote scalar_first_probe) stage requested_col _stages)
 		(scalar_query_probe_recipe_entry_add state stage requested_col)
+		((symbol scalar_aggregate_probe) _stage _requested_col) state
+		((quote scalar_aggregate_probe) _stage _requested_col) state
+		((symbol scalar_cardinality_probe) _stage _requested_col) state
+		((quote scalar_cardinality_probe) _stage _requested_col) state
 		(cons _head tail) (reduce tail (lambda (acc item)
 			(collect_scalar_query_probe_recipe_entries_acc item acc)) state)
 		_ state)))
@@ -1348,6 +1355,10 @@ Keep all eligible occurrences until the actual DEFINE emission below. */
 		((quote scalar_first_probe) stage requested_col _stages)
 		(rewrite_scalar_query_probe_recipe_expr
 			(list (symbol "scalar_first_probe") stage requested_col) recipe_keys)
+		((symbol scalar_aggregate_probe) _stage _requested_col) expr
+		((quote scalar_aggregate_probe) _stage _requested_col) expr
+		((symbol scalar_cardinality_probe) _stage _requested_col) expr
+		((quote scalar_cardinality_probe) _stage _requested_col) expr
 		(cons head tail) (cons head (map tail (lambda (item)
 			(rewrite_scalar_query_probe_recipe_expr item recipe_keys))))
 		_ expr)))
