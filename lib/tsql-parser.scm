@@ -1774,9 +1774,24 @@ parallel SELECT sinks borrow it without session-setting probes per row. */
 			(list (quote tsql_check_identity_insert) (quote session) (quote __tsql_insert_target)
 				explicit_columns (has? columns (identity "Field"))) true)
 		body))))
-/* Emit the existing native INSERT. VALUES and DEFAULT supply their bounded
-syntax batch; the existing SELECT result sink supplies one emitted row. Never
-scan/count/materialize SELECT input to reserve IDs, or rewind consumed blocks.
+/* The stream reducer owns a bounded batch of converted rows. Its emit
+callback serializes concurrent producers and preserves ordered delivery.
+Only reserve IDs for rows actually received, including the final short
+batch. A failed producer never drains its pending tail. */
+(define tsql_insert_identity_stream (lambda (producer write_batch)
+	(match (stream_window_reduce 0 -1
+		(lambda (state row)
+			(match (append (cadr state) row) rows
+				(if (equal? (count rows) 128)
+					(list (+ (car state) (write_batch rows (count rows))) (list))
+					(list (car state) rows))))
+		(lambda () (list 0 (list))) producer)
+		final_state
+		(if (empty_list? (cadr final_state)) (car final_state)
+			(+ (car final_state) (write_batch (cadr final_state) (count (cadr final_state))))))))
+
+/* VALUES and DEFAULT supply their syntax batch. INSERT SELECT supplies
+the exact runtime batch size without scanning or counting the source.
 The frontend checks the complete reserved block before any row publication.
 Explicit NULL must fail here: native auto_increment would otherwise allocate
 an unchecked replacement. Completion uses only this invocation's reserved range. */
@@ -1794,7 +1809,7 @@ an unchecked replacement. Completion uses only this invocation's reserved range.
 					(quote __tsql_insert_result))) formula)))
 	(define callback '('lambda '('id) '('session "last_insert_id" 'id)))
 	(if (nil? identity) (without_generated_identity (native_insert columns values callback))
-		(equal? row_count 0) (without_generated_identity (native_insert columns values nil))
+		(if (number? row_count) (equal? row_count 0) false) (without_generated_identity (native_insert columns values nil))
 		(begin
 			(define explicit (find (produceN (count columns))
 				(lambda (index) (equal?? (nth columns index) (identity "Field"))) nil))
@@ -1811,9 +1826,7 @@ an unchecked replacement. Completion uses only this invocation's reserved range.
 									'__tsql_explicit_result)) explicit_insert)))
 				(begin
 					(define maximum (tsql_identity_maximum (identity "RawType") (identity "Dimensions")))
-					/* Batch extent comes from VALUES syntax or the existing sink's
-					single-row contract, never a scan/count of SELECT input. */
-					(define own_rows (if (equal? row_count 1)
+					(define own_rows (if (if (number? row_count) (equal? row_count 1) false)
 						'('list '('cons '('car '__tsql_ids) '('car '__tsql_rows)))
 						'('map '('produceN row_count)
 							'('lambda '('index) '('cons '('+ '('car '__tsql_ids) 'index) '('nth '__tsql_rows 'index))))))
@@ -3693,15 +3706,18 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(define columns (map declarations (lambda (column) (column "Field"))))
 		(define expanded (tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views query policy tx) tx planning_session) (tsql_column_compiler planning_session)))
 		(define identity (tsql_insert_identity database tbl planning_session tx))
-		(define insert_expr (tsql_native_insert_expr (quote __tsql_insert_target) identity columns
-			(cons list '((cons list (map (produceN (count columns))
+		(define row_expr (cons list (map (produceN (count columns))
 				(lambda (i) (begin
 					/* SQL source contracts come from the logical projection compiler. */
 					(define info (sql_projection_info_at expanded i '()))
 					(sql_type_formula '() (tsql_assignment_expr
 						(list (quote sql_type_expr) '('nth 'item (+ (* i 2) 1))
 							(sql_info_datatype info) (sql_info_collation info))
-						(nth declarations i))))))))) 1 false (sql_write_column_declarations database tbl planning_session tx)))
+						(nth declarations i))))))))
+		(define generated (if (nil? identity) false (not (has? columns (identity "Field")))))
+		(define insert_expr (tsql_native_insert_expr (quote __tsql_insert_target) identity columns
+			(if generated (quote __tsql_batch) (list list row_expr))
+			(if generated (quote __tsql_batch_size) 1) false (sql_write_column_declarations database tbl planning_session tx)))
 		(if (equal? (count (queryplan_result_titles expanded)) (count columns)) true
 			(error "INSERT column count does not match SELECT column count"))
 		(if describe (begin
@@ -3710,10 +3726,15 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(define checked_fields (tsql_result_columns checked parameters))
 			(if (equal? (count checked_fields) (count declarations)) (list (quote quote) '())
 				(error "invalid prepared INSERT source"))) (begin
-				(define native_plan (build_mutation_source_plan expanded planning_session tx))
-				/* AND propagates SQL NULL and evaluates later terms. Missing declaration
-				metadata needs an explicit presence branch before reading its fields. */
-				(define generated (if (nil? identity) false (not (has? columns (identity "Field")))))
+				(define source_plan (build_mutation_source_plan expanded planning_session tx))
+				(define native_plan (if generated
+					(list (quote tsql_insert_identity_stream)
+						(list (quote lambda) (list (quote __tsql_emit))
+							(list (list (quote lambda) (list (quote resultrow)) source_plan)
+								(list (quote lambda) (list (quote item))
+									(list (quote begin) (list (quote __tsql_emit) row_expr) 1))))
+						(list (quote lambda) (list (quote __tsql_batch) (quote __tsql_batch_size)) insert_expr))
+					source_plan))
 				/* Completion is once per statement, outside the parallel row sink. */
 				(define plan (list (quote match) native_plan (quote __tsql_stream_result)
 					(list (quote begin)
@@ -3728,7 +3749,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(define ordered (or
 					(and (query_block? query) (not (empty_list? (coalesceNil (qb_order query) '()))))
 					(and (union_block? query) (not (empty_list? (coalesceNil (union_order query) '()))))))
-				(tsql_identity_insert_statement database tbl identity explicit_columns columns (if ordered
+				(tsql_identity_insert_statement database tbl identity explicit_columns columns (if generated plan ordered
 					(list (quote begin)
 						(list (quote set) (quote __insert_count) (list (quote newsession)))
 						(list (quote __insert_count) "count" 0)
