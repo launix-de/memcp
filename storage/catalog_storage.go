@@ -1070,10 +1070,44 @@ func (db *database) editCatalogLocked(tx *TxContext, rows *catalogRows, relation
 			wanted[catalogRowKey(fields, row)]++
 		}
 		recids, existing := catalogShardRecords(tx, shard, columns, tableOwners)
+		// Commit preparation only refreshes physical fields of existing
+		// table declarations. Emit one UPDATE per changed row. A DELETE
+		// followed by INSERT would transiently remove an unchanged group
+		// key and run nested cache DML after producer admission closed.
+		var checkpoint map[string][]scm.Scmer
+		if tx.decisionExecutor != nil && relation == catalogTables {
+			checkpoint = make(map[string][]scm.Scmer, len(rows[i]))
+			for _, row := range rows[i] {
+				name := catalogTableName(row)
+				if checkpoint[name] != nil {
+					panic("duplicate table in catalog checkpoint")
+				}
+				checkpoint[name] = row
+			}
+			if len(checkpoint) != len(existing) {
+				panic("catalog checkpoint lost its table declarations")
+			}
+		}
 		for j, row := range existing {
 			key := catalogRowKey(fields, row)
 			if wanted[key] > 0 {
 				wanted[key]--
+				continue
+			}
+			if checkpoint != nil {
+				next := checkpoint[catalogTableName(row)]
+				if next == nil || wanted[catalogRowKey(fields, next)] != 1 {
+					panic("catalog checkpoint changed table identity")
+				}
+				changes := make([]scm.Scmer, 0, len(columns)*2)
+				for k, column := range columns {
+					if !sameUpdateValue(row[k], next[k]) {
+						changes = append(changes, scm.NewString(column), next[k])
+					}
+				}
+				shard.updateFunctionBatch(recids[j], true, false, nil, nil, tx, nil, nil, shard.t.columnDeclarations(), nil, nil, false, nil, false, 0, true, scm.NewNil())(scm.NewSlice(changes))
+				wanted[catalogRowKey(fields, next)]--
+				relationChanged = true
 				continue
 			}
 			shard.updateFunctionBatch(recids[j], true, false, nil, nil, tx, nil, nil, shard.t.columnDeclarations(), nil, nil, false, nil, false, 0, true, scm.NewNil())()
