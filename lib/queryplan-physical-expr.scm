@@ -9371,6 +9371,16 @@ nested aggregate facts: those can participate in structural identities. */
 			(lowering_catalog_planning_session (lowering_catalog_parent catalog))
 			(nth catalog 5)))))
 
+/* Only a reference outside the inline lexical tree consults this
+directory. Keep the resolver present so missing producers still fail closed,
+and construct its complete dependency index at the first external read. */
+(define reusable_in_stage_scope? (lambda (catalog node nested)
+	(begin
+		(define index (once (lambda ()
+			(stage_dependency_id_index (if nested (invocation_group_catalog catalog node) catalog)))))
+		(not (query_requires_fresh_invocation? node
+			(lambda (id) (get_assoc (index) id)) true)))))
+
 /* The catalog owns compile-only semantic answers for its exact immutable
 stage declarations. A rebound or extended catalog receives a new index;
 changing only diagnostics or physical caller ownership keeps those answers.
@@ -9392,10 +9402,7 @@ No row values, transaction state or executable plans enter this index. */
 				(define known (answers key))
 				(if (not (nil? known)) (car known)
 					(begin
-						(define inputs (if nested (invocation_group_catalog available node) available))
-						(define index (stage_dependency_id_index inputs))
-						(define reusable (not (query_requires_fresh_invocation? node
-							(lambda (id) (get_assoc index id)) true)))
+						(define reusable (reusable_in_stage_scope? available node nested))
 						(answers key (list reusable))
 						reusable))))))))))
 
@@ -9410,11 +9417,7 @@ No row values, transaction state or executable plans enter this index. */
 
 (define lowering_catalog_result_reusable? (lambda (catalog node nested)
 	(if (lowering_catalog? catalog) (((nth catalog 7)) node nested)
-		(begin
-			(define inputs (if nested (invocation_group_catalog catalog node) catalog))
-			(define index (stage_dependency_id_index inputs))
-			(not (query_requires_fresh_invocation? node
-				(lambda (id) (get_assoc index id)) true))))))
+		(reusable_in_stage_scope? catalog node nested))))
 
 (define lowering_catalog_with_local_stages (lambda (catalog stages)
 	(begin
