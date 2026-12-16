@@ -51,7 +51,16 @@ func declareScanOrderKeys(en *scm.Env, ordinary *scm.Declaration) {
 				fmt.Printf("[SCAN_ORDER_KEYS] projected keys=%d width=%d\n", keys.count(), keys.width)
 			}
 			args := append([]scm.Scmer(nil), a...)
-			args[1] = NewRecSetScmer(target.projectJoinKeysToRecSet(tx, targetKeys, keys, SessionStateFromTx(tx)))
+			if sharedClusterSource(target) {
+				// A target RecSet embeds shard-local row addresses. Use the
+				// ordinary distributed order scan with membership as a residual.
+				args[1] = source[0]
+				cols, condition := orderedKeyCondition(targetKeys, keys, scmerSliceToStrings(mustScmerSlice(a[4], "filter columns")), a[5])
+				args[2] = scanAccessWithCoverage(a[2], false)
+				args[4], args[5] = showStringSlice(cols), condition
+			} else {
+				args[1] = NewRecSetScmer(target.projectJoinKeysToRecSet(tx, targetKeys, keys, SessionStateFromTx(tx)))
+			}
 			return ordinary.Fn(args...)
 		}
 		if keys.count() == 0 {
@@ -144,15 +153,17 @@ func declareScanOrderKeys(en *scm.Env, ordinary *scm.Declaration) {
 		orderedWork := math.Min(rows, window/math.Max(fraction, 1/math.Max(1, rows))) * prices[1]
 		projectedRows := rows * fraction
 		projectionWork := rows*prices[2] + projectedRows*(prices[3]+math.Log2(math.Max(2, window))*prices[4])
-		if projectionWork < math.Min(seekWork, orderedWork) {
+		if projectionWork < math.Min(seekWork, orderedWork) && !sharedClusterSource(target) {
 			return fallback()
 		}
 		if orderedWork <= seekWork {
 			prefix = nil
 		}
+		accessSchema := a[2]
 		conditionCols, condition := filterCols, filter
 		if prefix == nil {
-			conditionCols, condition = orderedKeyCondition(targetKeys[0], keys, filterCols, filter)
+			conditionCols, condition = orderedKeyCondition(targetKeys, keys, filterCols, filter)
+			accessSchema = scanAccessWithCoverage(accessSchema, false)
 		}
 		if Settings.ScanDebugging {
 			fmt.Printf("[SCAN_ORDER_KEYS] keys=%d rows=%.0f distinct=%.0f merge=%v seek_ns=%.0f ordered_ns=%.0f projection_ns=%.0f\n", keys.count(), rows, distinct, prefix != nil, seekWork, orderedWork, projectionWork)
@@ -172,7 +183,7 @@ func declareScanOrderKeys(en *scm.Env, ordinary *scm.Declaration) {
 			postCols = scmerSliceToStrings(mustScmerSlice(a[16], "post-order columns"))
 			postFilter = a[17]
 		}
-		spec := scanOrderTableSpec{table: target, prefixMerge: prefix, conditionCols: conditionCols, condition: condition, sortcols: sortValues, callbackCols: scmerSliceToStrings(mustScmerSlice(a[11], "map columns")), callback: a[12], postOrderCols: postCols, postOrderFilter: postFilter, accessSchema: a[2], accessValues: mustScmerSlice(a[3], "access values"), perTableLimit: -1}
+		spec := scanOrderTableSpec{table: target, prefixMerge: prefix, conditionCols: conditionCols, condition: condition, sortcols: sortValues, callbackCols: scmerSliceToStrings(mustScmerSlice(a[11], "map columns")), callback: a[12], postOrderCols: postCols, postOrderFilter: postFilter, accessSchema: accessSchema, accessValues: mustScmerSlice(a[3], "access values"), perTableLimit: -1}
 		scanStart := time.Now()
 		result := scanOrderMulti(tx, []scanOrderTableSpec{spec}, scanSortDirections(mustScmerSlice(a[7], "sort directions")), 0, scm.ToInt(a[9]), scm.ToInt(a[10]), neutral, outer, notFound)
 		if Settings.ScanDebugging {
@@ -185,13 +196,17 @@ func declareScanOrderKeys(en *scm.Env, ordinary *scm.Declaration) {
 
 // The portable ordered scan checks membership before applying the residual.
 // A local prefix iterator already emits only members and uses the residual alone.
-func orderedKeyCondition(column string, keys recSetProjectKeys, filterCols []string, filter scm.Scmer) ([]string, scm.Scmer) {
+func orderedKeyCondition(columns []string, keys recSetProjectKeys, filterCols []string, filter scm.Scmer) ([]string, scm.Scmer) {
 	members := make([][]scm.Scmer, keys.count())
 	for i := range members {
 		members[i] = keys.tuple(i)
 	}
-	membership := newScanKeyPredicate([]scanJoinOrderDriverConstraint{{positions: []int{0}, keys: members}}, filter, 1)
-	return append([]string{column}, filterCols...), membership
+	positions := make([]int, len(columns))
+	for i := range positions {
+		positions[i] = i
+	}
+	membership := newScanKeyPredicate([]scanJoinOrderDriverConstraint{{positions: positions, keys: members}}, filter, len(columns))
+	return append(append([]string(nil), columns...), filterCols...), membership
 }
 
 // Bind once per table before fanout. Never send local prefix cursors or change
@@ -203,7 +218,7 @@ func (spec *scanOrderTableSpec) portableOrderInput(bounds scanAccess) (scanAcces
 	}
 	remote := *spec
 	remote.prefixMerge = nil
-	remote.conditionCols, remote.condition = orderedKeyCondition(prefix.column, prefix.keys, spec.conditionCols, spec.condition)
+	remote.conditionCols, remote.condition = orderedKeyCondition([]string{prefix.column}, prefix.keys, spec.conditionCols, spec.condition)
 	// Coverage of the original residual cannot prove the added key predicate.
 	bounds.plannerFilterCovered = false
 	if bounds.runtime != nil && bounds.runtime.filterCovered {

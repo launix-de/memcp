@@ -164,3 +164,40 @@ func TestOrderedPrefixDelegationPreservesMembershipAndResidual(t *testing.T) {
 		}
 	}
 }
+
+func TestOrderedKeyResidualPreservesTupleAndCoverage(t *testing.T) {
+	Init(scm.Globalenv)
+	schema := newScanAccessSchema(scanAccessConsumerCoveredScan, nil, -1)
+	visible := scanAccessWithCoverage(schema, false)
+	original, ok := scanAccessFromScheme(schema, nil, nil)
+	if !ok || !scanAccessCoversResidual(original) {
+		t.Fatal("lost original filter coverage")
+	}
+	access, ok := scanAccessFromScheme(visible, nil, nil)
+	if !ok || scanAccessCoversResidual(access) {
+		t.Fatal("old residual coverage includes a new membership predicate")
+	}
+	filter := scm.Eval(scm.Read(t.Name(), "(lambda (score) (> score 10))", true), &scm.Globalenv)
+	keys := recSetProjectKeys{width: 2, values: []scm.Scmer{scm.NewInt(2), scm.NewInt(4)}}
+	cols, predicate := orderedKeyCondition([]string{"tenant", "id"}, keys, []string{"score"}, filter)
+	if len(cols) != 3 || cols[0] != "tenant" || cols[1] != "id" || cols[2] != "score" {
+		t.Fatal("incorrect key and residual order")
+	}
+	wire, err := scm.MarshalProcedure(predicate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := scm.UnmarshalProcedure(wire, scm.ProcedureDecode{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fn := range []scm.Scmer{predicate, remote} {
+		matches := func(tenant, id scm.Scmer, score int64) bool {
+			return scm.ToBool(scm.Apply(fn, tenant, id, scm.NewInt(score)))
+		}
+		two, four := scm.NewInt(2), scm.NewInt(4)
+		if !matches(two, four, 11) || matches(two, four, 10) || matches(four, two, 11) || matches(two, scm.NewNil(), 11) {
+			t.Fatal("ordered membership lost a tuple or residual constraint")
+		}
+	}
+}
