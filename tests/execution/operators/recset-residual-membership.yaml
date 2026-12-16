@@ -10,7 +10,7 @@ test_cases:
   - name: Ordered union candidates still require membership in the requested branch
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "residual_members" false))
+        (define tbl (table "memcp-tests" false "residual_members" false nil))
         (define left_rows (scan_recset nil tbl '() '() '("bucket") (lambda (k) (equal? k 10))))
         (define right_rows (scan_recset nil tbl '() '() '("bucket") (lambda (k) (equal? k 20))))
         (define candidates (recset_union nil (list left_rows right_rows)))
@@ -23,7 +23,7 @@ test_cases:
   - name: Unordered scan checks a disjoint set on the same table
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "residual_members" false))
+        (define tbl (table "memcp-tests" false "residual_members" false nil))
         (define candidates (scan_recset nil tbl '() '() '("bucket") (lambda (k) (equal? k 10))))
         (define wanted (scan_recset nil tbl '() '() '("bucket") (lambda (k) (equal? k 20))))
         (scan nil candidates '() '() '("$recset_contains")
@@ -33,7 +33,7 @@ test_cases:
   - name: A matching set retains all selected IDs
     scm: |
       (begin
-        (define tbl (table "memcp-tests" false "residual_members" false))
+        (define tbl (table "memcp-tests" false "residual_members" false nil))
         (define candidates (scan_recset nil tbl '() '() '("bucket") (lambda (k) (equal? k 10))))
         (scan_order nil candidates '() '() '("$recset_contains")
           (eval (list (quote lambda) (list (quote member)) (list (quote member) (quote candidates))))
