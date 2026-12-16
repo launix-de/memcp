@@ -5051,10 +5051,12 @@ project independently before their target row identities can be combined. */
 						(cons (quote list) (map carriers (lambda (item) (nth item 2)))))))
 			nil))))
 
-(define union_candidate_carriers (lambda (input keys_only)
+(define union_candidate_carriers (lambda (input)
 	(begin
-		(define project_keys (and keys_only (reduce (union_branches input) (lambda (simple branch)
-			(and simple (single_source? (qb_sources branch)))) true)))
+		/* Both lookup and join consume only the source key. Keep row
+		identities throughout a mixed union with a joined branch. */
+		(define project_keys (reduce (union_branches input) (lambda (simple branch)
+			(and simple (single_source? (qb_sources branch)))) true))
 		(define carriers (map (union_branches input) (lambda (branch)
 			(candidate_recset_branch_carrier branch project_keys))))
 		(if (or (empty_list? carriers) (reduce carriers
@@ -5066,7 +5068,7 @@ project independently before their target row identities can be combined. */
 
 (define project_union_candidate_carriers (lambda (src input target_col)
 	(begin
-		(define carriers (union_candidate_carriers input false))
+		(define carriers (union_candidate_carriers input))
 		(if (nil? carriers) nil
 			(begin
 				(define project (lambda (item)

@@ -2275,7 +2275,23 @@ func TestProjectedUnionPreservesInputs(t *testing.T) {
 	}
 	left := project("(lambda (id) (< id 3))", "id")
 	right := project("(lambda (id) (> id 1))", "id")
-	union := projectedKeysFromScmer(unionProjectedKeys([]scm.Scmer{right, left, right}))
+	input := unionProjectedKeys([]scm.Scmer{right, left, right})
+	union := projectedKeysFromScmer(input)
+	keys := sourceProjectKeys(nil, input, []string{"id"})
+	if !keys.buildNumericLookup() || keys.numericSpan != 5 || union.keys.numericSpan != 0 {
+		t.Fatal("numeric lookup must be private to the ordered consumer")
+	}
+	if got := projectJoin(nil, input, []string{"id"}, tbl, []string{"id"}).count; got != 6 {
+		t.Fatalf("expected all six target rows including the duplicate, got %d", got)
+	}
+	t.Run("mismatched columns", func(t *testing.T) {
+		defer func() {
+			if recover() != "incompatible projected key columns" {
+				t.Fatal("expected column mismatch")
+			}
+		}()
+		sourceProjectKeys(nil, input, []string{"payload"})
+	})
 	if union.keys.count() != 5 || projectedKeysFromScmer(left).keys.count() != 2 || projectedKeysFromScmer(right).keys.count() != 4 {
 		t.Fatal("incorrect distinct counts after union")
 	}

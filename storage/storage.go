@@ -1549,7 +1549,7 @@ func Init(en scm.Env) {
 			}
 			return NewRecSetScmer(t.scanRecSet(currentTx, accessSchema, accessValues, filtercols, a[5]))
 		},
-		Type: &scm.TypeDescriptor{Kind: "func", Description: "builds a query-local record-set handle from one table scan, or -- when given an existing recset instead of a table -- narrows that recset to the members which also satisfy filter, re-evaluating filter only over its existing membership. The latter is the cheap way to AND a further (possibly subscan-heavy) condition onto an already-narrowed recset without re-touching rows outside it (e.g. evaluating an expensive correlated check only over the rows a cheap selective filter already narrowed a table down to). A row set can be scanned like a table. With projection, only union and key lookup are valid consumers",
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "builds a query-local record-set handle from one table scan, or -- when given an existing recset instead of a table -- narrows that recset to the members which also satisfy filter, re-evaluating filter only over its existing membership. The latter is the cheap way to AND a further (possibly subscan-heavy) condition onto an already-narrowed recset without re-touching rows outside it (e.g. evaluating an expensive correlated check only over the rows a cheap selective filter already narrowed a table down to). A row set can be scanned like a table. With projection, only union, key lookup and key projection are valid consumers",
 			HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{
 				{Kind: "any", Label: "tx", Description: "transaction context to use for visibility; usually ((context \"session\") \"__memcp_tx\")"},
@@ -1558,7 +1558,7 @@ func Init(en scm.Env) {
 				{Kind: "list", Label: "accessValues", Description: "flat runtime values referenced by accessSchema", NoEscape: true, CrossGoroutine: true},
 				columnList("filterColumns", scanFilterColumnsDesc),
 				scanCallback("filter", "lambda function that decides whether a row enters the recset", "bool", "true when the row belongs in the recset"),
-				{Kind: "list", Label: "projection", Optional: true, Description: "key columns for a consumer restricted to union and key lookup. Permits projection before row identities leave the shard"},
+				{Kind: "list", Label: "projection", Optional: true, Description: "key columns for a consumer restricted to union, key lookup and key projection. Permits projection before row identities leave the shard"},
 			},
 			Return: &scm.TypeDescriptor{Kind: "recset|projected_keys"},
 		},
@@ -1582,17 +1582,16 @@ func Init(en scm.Env) {
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			currentTx := scmerToTxContext(a[0])
-			source := RecSetFromScmer(a[1])
 			sourceKeyCols := scmerSliceToStrings(mustScmerSlice(a[2], "sourceKeyColumns"))
 			target := TableFromScmer(a[3])
 			targetKeyCols := scmerSliceToStrings(mustScmerSlice(a[4], "targetKeyColumns"))
-			return NewRecSetScmer(source.projectJoin(currentTx, sourceKeyCols, target, targetKeyCols))
+			return NewRecSetScmer(projectJoin(currentTx, a[1], sourceKeyCols, target, targetKeyCols))
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "projects a source recset through key columns into a query-local target-table recset",
 			HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{
 				{Kind: "any", Label: "tx", Description: "transaction context to use for visibility; usually ((context \"session\") \"__memcp_tx\")"},
-				{Kind: "recset", Label: "source_recset"},
+				{Kind: "recset|projected_keys", Label: "source_recset"},
 				{Kind: "list", Label: "source_key_columns"},
 				{Kind: "table", Label: "target_table"},
 				{Kind: "list", Label: "target_key_columns"},
@@ -1610,15 +1609,7 @@ func Init(en scm.Env) {
 			if len(sourceKeyCols) == 0 {
 				panic("recset_key_index requires at least one key column")
 			}
-			if a[1].IsCustom(tagProjectedKeys) {
-				projection := projectedKeysFromScmer(a[1])
-				if !slices.Equal(projection.columns, sourceKeyCols) {
-					panic("incompatible projected key columns")
-				}
-				return projection.keys.lookupPredicate()
-			}
-			source := RecSetFromScmer(a[1])
-			keys := source.collectProjectJoinKeys(currentTx, sourceKeyCols, SessionStateFromTx(currentTx))
+			keys := sourceProjectKeys(currentTx, a[1], sourceKeyCols)
 			return keys.lookupPredicate()
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "builds an immutable lookup function for key columns of the rows contained in a query-local recset",

@@ -752,16 +752,30 @@ func (t *storageShard) collectRecSet(access scanAccess, conditionCols []string, 
 	return part
 }
 
-func (r *recSet) projectJoin(currentTx *TxContext, sourceKeyCols []string, target *table, targetKeyCols []string) *recSet {
-	if r == nil || r.table == nil {
-		return &recSet{table: target}
+// Key consumers may share the same source. Return the descriptor by value
+// so each consumer builds its own numeric lookup over the immutable tuples.
+func sourceProjectKeys(tx *TxContext, source scm.Scmer, columns []string) recSetProjectKeys {
+	if source.IsCustom(tagProjectedKeys) {
+		projection := projectedKeysFromScmer(source)
+		if !slices.Equal(projection.columns, columns) {
+			panic("incompatible projected key columns")
+		}
+		return projection.keys
+	}
+	return RecSetFromScmer(source).collectProjectJoinKeys(tx, columns, SessionStateFromTx(tx))
+}
+
+func projectJoin(currentTx *TxContext, source scm.Scmer, sourceKeyCols []string, target *table, targetKeyCols []string) *recSet {
+	if source.IsCustom(TagRecSet) {
+		if r := RecSetFromScmer(source); r == nil || r.table == nil {
+			return &recSet{table: target}
+		}
 	}
 	if len(sourceKeyCols) == 0 || len(sourceKeyCols) != len(targetKeyCols) {
 		panic("recset_project_join: source and target key columns must have the same non-zero length")
 	}
-	ss := SessionStateFromTx(currentTx)
-	keys := r.collectProjectJoinKeys(currentTx, sourceKeyCols, ss)
-	return target.projectJoinKeysToRecSet(currentTx, targetKeyCols, keys, ss)
+	keys := sourceProjectKeys(currentTx, source, sourceKeyCols)
+	return target.projectJoinKeysToRecSet(currentTx, targetKeyCols, keys, SessionStateFromTx(currentTx))
 }
 
 // A projected set cannot be mistaken for a row-addressable RecSet. Its

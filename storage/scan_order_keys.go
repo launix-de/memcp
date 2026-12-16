@@ -27,7 +27,7 @@ func declareScanOrderKeys(en *scm.Env, ordinary *scm.Declaration) {
 	descriptor := *ordinary.Type
 	descriptor.Description = "ordered scan over a dynamic projected keyset; chooses prefix merge, ordered membership, or RecSet projection from invocation cardinalities"
 	descriptor.Params = append([]*scm.TypeDescriptor(nil), ordinary.Type.Params...)
-	descriptor.Params[1] = &scm.TypeDescriptor{Kind: "list", Label: "source", Description: "(target table, source RecSet, source key columns, target key columns, optional cost prices)"}
+	descriptor.Params[1] = &scm.TypeDescriptor{Kind: "list", Label: "source", Description: "(target table, source RecSet or projected keys, source key columns, target key columns, optional cost prices)"}
 	declaration.Type = &descriptor
 	declaration.Fn = func(a ...scm.Scmer) scm.Scmer {
 		source := mustScmerSlice(a[1], "scan_order_keys source")
@@ -42,7 +42,7 @@ func declareScanOrderKeys(en *scm.Env, ordinary *scm.Declaration) {
 		}
 		tx := scmerToTxContext(a[0])
 		keyStart := time.Now()
-		keys := RecSetFromScmer(source[1]).collectProjectJoinKeys(tx, sourceKeys, SessionStateFromTx(tx))
+		keys := sourceProjectKeys(tx, source[1], sourceKeys)
 		if Settings.ScanDebugging {
 			fmt.Printf("[SCAN_ORDER_KEYS] key_build_ns=%d\n", time.Since(keyStart).Nanoseconds())
 		}

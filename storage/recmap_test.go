@@ -666,7 +666,7 @@ func BenchmarkWindowRecMapAgainstRepeatedProbe(b *testing.B) {
 	b.Run("window_recset_image_only", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			image := domain.projectJoin(nil, []string{"target_id"}, target, []string{"id"})
+			image := projectJoin(nil, NewRecSetScmer(domain), []string{"target_id"}, target, []string{"id"})
 			if image.count != windowKeys {
 				b.Fatalf("projected rows = %d, want %d", image.count, windowKeys)
 			}

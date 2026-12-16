@@ -6245,7 +6245,7 @@ lookup for each ordered driver candidate. */
 								(quote group_cache_probe)))
 						nil)
 					(begin
-						(define carriers (union_candidate_carriers input true))
+						(define carriers (union_candidate_carriers input))
 						(if (nil? carriers) nil (candidate_recset_union_parts carriers)))))
 			(begin
 				(define input_src (nth descriptor 0))
