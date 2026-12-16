@@ -11,29 +11,29 @@ setup:
 - sql: CREATE TABLE cold_driver (id INT PRIMARY KEY, source_id INT)
 - scm: |
     (begin
-      (define source (table "memcp-tests" false "cold_base" false))
-      (define target (table "memcp-tests" false "cold_driver" false))
+      (define source (table "memcp-tests" false "cold_base" false nil))
+      (define target (table "memcp-tests" false "cold_driver" false nil))
       (insert source (list "id" "val") (map (produceN 256) (lambda (n) (list (+ n 1) (+ n 1)))))
       (insert target (list "id" "source_id") (map (produceN 256) (lambda (n) (list (+ n 1) (+ n 1)))))
       (rebuild source true false)
       (rebuild target true false)
       (createcolumn target "score" "INT" (list) (list) (list "source_id")
         (lambda (source_id)
-          (scan nil (table "memcp-tests" false "cold_base" false)
+          (scan nil (table "memcp-tests" false "cold_base" false nil)
             (list 369436175368192 (scan_boundary "equal" "id" 0 0 true true "" false)) (list source_id)
             (list "id") (lambda (id) (equal? id (outer 1 source_id)))
             (list "val") (lambda (acc val) val)
             0 (lambda (old value) value) false)))
       (createcolumn target "range_score" "INT" (list) (list) (list "source_id")
         (lambda (source_id)
-          (scan nil (table "memcp-tests" false "cold_base" false)
+          (scan nil (table "memcp-tests" false "cold_base" false nil)
             (list) (list)
             (list "id") (lambda (id) (and (<= id (outer 1 source_id)) (>= id (outer 1 source_id))))
             (list "val") (lambda (acc val) val)
             0 (lambda (old value) value) false))))
 - sql: SELECT SUM(score) AS total,SUM(range_score) AS range_total FROM cold_driver
   expect: {data: [{total: 32896, range_total: 32896}]}
-- scm: (rebuild (table "memcp-tests" false "cold_driver" false) true false)
+- scm: (rebuild (table "memcp-tests" false "cold_driver" false nil) true false)
 # Only the referenced table changes after the driver's checkpoint.
 - sql: UPDATE cold_base SET val=1128 WHERE id=128
   expect: {affected_rows: 1}
@@ -41,7 +41,7 @@ setup:
   expect: {data: [{total: 33896, range_total: 33896}]}
 - scm: |
     (begin
-      (define s (scan nil (table "memcp-tests" false "cold_driver" false) (list) (list) (list) (lambda () true)
+      (define s (scan nil (table "memcp-tests" false "cold_driver" false nil) (list) (list) (list) (lambda () true)
         (list "score") (lambda (acc v) (+ acc v)) 0 + false))
       (if (equal? s 33896) true (error "pre-restart driver sum " s)))
 test_cases:
