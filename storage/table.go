@@ -166,12 +166,19 @@ type column struct {
 // Only the generations admitted during recovery may contain stale values.
 // A later rebuild creates new UUIDs and must retain the repaired values.
 func (c *column) markLookupRecovery(shards []*storageShard) {
-	c.lookupRecovery = make(map[uuid.UUID]bool, len(shards))
 	for _, shard := range shards {
 		if shard != nil {
-			c.lookupRecovery[shard.uuid] = true
+			c.markLookupGeneration(shard)
 		}
 	}
+}
+
+func (c *column) markLookupGeneration(shard *storageShard) {
+	if c.lookupRecovery == nil {
+		c.lookupRecovery = make(map[uuid.UUID]bool)
+	}
+	c.lookupRecovery[shard.uuid] = true
+	shard.home().catalog.markLookup(shard.uuid, c.Name)
 }
 
 func (c *column) hasDefault() bool {

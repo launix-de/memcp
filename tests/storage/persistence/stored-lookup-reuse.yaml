@@ -61,6 +61,54 @@ test_cases:
   expect:
     rows: 3
     data: [{id: 1, rate: 15, price: 2087592618}, {id: 2, rate: 20, price: 2087621778}, {id: 3, rate: 15, price: 2087592618}]
+- name: Save repaired rows and their source
+  scm: |
+    (begin
+      (rebuild (table "memcp-tests" false "reuse_rates" false nil) true false)
+      (rebuild (table "memcp-tests" false "reuse_rows" false nil) true false)
+      true)
+  expect: {result: true}
+- name: Change only the second rate
+  sql: UPDATE reuse_rates SET rate=27 WHERE id=2
+  expect: {affected_rows: 1}
+- name: Save just the changed source
+  scm: &save_source (begin (rebuild (table "memcp-tests" false "reuse_rates" false nil) true false) true)
+  expect: {result: true}
+- name: Crash after the source checkpoint
+  scm: (crash)
+  expect: {interrupted_ok: true}
+- name: Open the checkpoint without the source log
+  action: restart
+- name: The new source checkpoint retains the dependent repair
+  sql: *read
+  max_time: 0.3
+  expect:
+    rows: 3
+    data: [{id: 1, rate: 15, price: 2087592618}, {id: 2, rate: 27, price: 2087621778}, {id: 3, rate: 15, price: 2087592618}]
+- name: Checkpoint these rows before testing a second recovery
+  scm: (begin (rebuild (table "memcp-tests" false "reuse_rows" false nil) true false) true)
+  expect: {result: true}
+- name: Change the shared rate again
+  sql: UPDATE reuse_rates SET rate=19 WHERE id=1
+  expect: {affected_rows: 1}
+- name: Crash before either checkpoint
+  scm: (crash)
+  expect: {interrupted_ok: true}
+- name: Recover the new source log
+  action: restart
+- name: Save the recovered source before reading the dependent shard
+  scm: *save_source
+  expect: {result: true}
+- name: Restart again without reading either dependent column
+  sql: SHUTDOWN
+  restart_timeout: 300
+  expect: {rows: 0}
+- name: The repair survives two restarts while the unrelated price stays warm
+  sql: *read
+  max_time: 0.3
+  expect:
+    rows: 3
+    data: [{id: 1, rate: 19, price: 2087592618}, {id: 2, rate: 27, price: 2087621778}, {id: 3, rate: 19, price: 2087592618}]
 cleanup:
 - sql: DROP TABLE IF EXISTS reuse_rows
 - sql: DROP TABLE IF EXISTS reuse_rates

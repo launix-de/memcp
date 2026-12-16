@@ -843,10 +843,20 @@ func (p *StorageComputeProxy) Invalidate(idx uint32) {
 	p.InvalidateTx(nil, idx)
 }
 
+// Publish the first change of this stored generation before a source
+// checkpoint can retire its WAL. Ordinary reads never advance the revision.
+func (p *StorageComputeProxy) advanceRevision() {
+	if p.revision.Add(1) == 1 && p.shard != nil && p.shard.t != nil {
+		if c := p.shard.schemaColumn(p.colName); c != nil && c.storedLookup.Load() {
+			p.shard.home().catalog.markLookup(p.shard.uuid, p.colName)
+		}
+	}
+}
+
 // InvalidateTx preserves the mutation API while computed-column repair remains
 // independent from the request transaction.
 func (p *StorageComputeProxy) InvalidateTx(tx *TxContext, idx uint32) {
-	p.revision.Add(1)
+	p.advanceRevision()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// Try in-place update if main supports SetValue (StorageSCMER)
@@ -945,7 +955,7 @@ func (p *StorageComputeProxy) IncrementalUpdate(idx uint32, delta scm.Scmer) {
 
 // IncrementalUpdateTx preserves the mutation API; lazy repair is transactionless.
 func (p *StorageComputeProxy) IncrementalUpdateTx(tx *TxContext, idx uint32, delta scm.Scmer) {
-	p.revision.Add(1)
+	p.advanceRevision()
 	p.mu.Lock()
 	if !p.compressed && !p.validMask.AtomicGet(uint(idx)) {
 		p.mu.Unlock()
@@ -994,7 +1004,7 @@ func (p *StorageComputeProxy) IncrementalUpdateTx(tx *TxContext, idx uint32, del
 // If the shard is compressed and main is a StorageSCMER, the value is written in-place.
 // Otherwise the value is written to the delta map.
 func (p *StorageComputeProxy) SetValue(idx uint32, val scm.Scmer) {
-	p.revision.Add(1)
+	p.advanceRevision()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.compressed && p.main != nil {
@@ -1015,7 +1025,7 @@ func (p *StorageComputeProxy) SetValue(idx uint32, val scm.Scmer) {
 
 // InvalidateAll marks all rows as needing recomputation (resets validMask).
 func (p *StorageComputeProxy) InvalidateAll() {
-	p.revision.Add(1)
+	p.advanceRevision()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.compressed = false
@@ -1037,7 +1047,7 @@ func (p *StorageComputeProxy) synchronizeVisibilityCache() {
 	if p.visibilityCacheEpoch.Load() == epoch {
 		return
 	}
-	p.revision.Add(1)
+	p.advanceRevision()
 	p.compressed = false
 	p.validMask.Reset()
 	p.delta = make(map[uint32]scm.Scmer)
@@ -1197,7 +1207,7 @@ func (p *StorageComputeProxy) Serialize(f io.Writer) {
 // The reverse edges hold process-local targets and are excluded from storage.
 // Read only the recipe prefix of one proxy per dependent column. Never scan
 // rows, populate the column map, or evaluate the stored procedure here.
-func (db *database) restoreStoredLookupTriggers() {
+func (db *database) restoreStoredLookupTriggers(root *catalogRoot) {
 	sources := computeSources{loading: db, dependents: make(map[*table][]storedLookupTarget)}
 	for _, t := range db.tables.GetAll() {
 		if t.RuntimeOnly || t.PersistencyMode == Memory || t.PersistencyMode == Cache {
@@ -1237,6 +1247,20 @@ func (db *database) restoreStoredLookupTriggers() {
 		}
 	}
 	sources.markReplayedLookups()
+	if root != nil && len(root.LookupRepairs) != 0 {
+		for _, t := range db.tables.GetAll() {
+			for _, shard := range t.ActiveShards() {
+				if shard == nil {
+					continue
+				}
+				for _, name := range root.LookupRepairs[shard.uuid] {
+					if c := shard.schemaColumn(name); c != nil && c.storedLookup.Load() {
+						c.markLookupGeneration(shard)
+					}
+				}
+			}
+		}
+	}
 }
 
 func (s *storageShard) storedLookupRecipe(name string) *StorageComputeProxy {

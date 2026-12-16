@@ -4363,6 +4363,7 @@ func (t *storageShard) RemoveFromDisk() {
 		}
 		t.home().persistence.RemoveColumn(t.uuid.String(), blobManifestColumn)
 		t.home().persistence.RemoveLog(t.uuid.String())
+		t.home().catalog.forgetLookups(t.uuid)
 	})
 }
 

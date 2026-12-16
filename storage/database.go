@@ -915,10 +915,11 @@ func (db *database) ensureLoaded() {
 // A non-nil document is an accepted peer handover; nil opens the local anchor.
 func (db *database) initializeSchemaSnapshot(document []byte, catalogSnapshot bool) []byte {
 	restoreLookups := false
+	var lookupRoot *catalogRoot
 	defer func() {
 		db.publishTableNamesLocked()
 		if restoreLookups {
-			db.restoreStoredLookupTriggers()
+			db.restoreStoredLookupTriggers(lookupRoot)
 		}
 	}()
 	db.initializeTransactionLog()
@@ -964,6 +965,7 @@ func (db *database) initializeSchemaSnapshot(document []byte, catalogSnapshot bo
 		// The system_schema catalog takes precedence over the legacy document
 		// stored next to its root. A recognized root must be readable.
 		if root := readCatalogRoot(jsonbytes); root != nil {
+			lookupRoot = root
 			if document, err := db.loadCatalogDocument(root, catalogSnapshot); err == nil {
 				jsonbytes = document
 			} else {
