@@ -81,5 +81,32 @@ test_cases:
       rows: 1
       data:
         - {n: 4}
+  - name: A singleton NULL contributes no distinct value in sql
+    syntax: sql
+    sql: SELECT g, COUNT(DISTINCT v) AS n FROM counted_inputs GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
+  - name: A singleton NULL contributes no distinct value in psql
+    syntax: psql
+    sql: SELECT g, COUNT(DISTINCT v) AS n FROM counted_inputs GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
+  - name: A singleton NULL contributes no distinct value in tsql
+    syntax: tsql
+    sql: SELECT g, COUNT(DISTINCT v) AS n FROM counted_inputs GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
 cleanup:
   - sql: DROP TABLE IF EXISTS counted_inputs
