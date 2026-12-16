@@ -1666,14 +1666,43 @@ func (t *table) scanWithBatchFrom(currentTx *TxContext, source *recSet, accessSc
 	return t.scanWithBatchInput(currentTx, source, accessSchema, accessValues, requiredAccess, conditionCols, condition, callbackCols, mapReduce, neutral, combine, isOuter, stride, batchdata, columnInput)
 }
 
+// These coordinates are valid only on the physical generation which
+// supplied them. No rows, visibility information or write rights cross here.
+type partitionMutationExtent struct {
+	Shard       uuid.UUID
+	Main, Delta uint32
+}
+
+func (s *storageShard) captureMutationExtent(tx *TxContext) partitionMutationExtent {
+	locked := s.hasWriteOwnerForTx(tx)
+	s.ensureMainCount(locked, tx)
+	if !locked {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+	}
+	return partitionMutationExtent{s.uuid, s.main_count, uint32(len(s.deltaRows()))}
+}
+
+// Called under the same lock as the scan's fixed row boundary.
+func (s *storageShard) mutationUpper(access scanAccess, delta int) uint32 {
+	if access.runtime == nil || access.runtime.mutationExtent == nil {
+		return s.main_count + uint32(delta)
+	}
+	bound := access.runtime.mutationExtent
+	if bound.Shard != s.uuid || bound.Main != s.main_count || uint32(delta) < bound.Delta {
+		panic("partition generation changed during mutation; retry transaction")
+	}
+	return bound.Main + bound.Delta
+}
+
 // A partition-key UPDATE can append to a shard whose worker has not run
 // yet. Capture only the immutable delta extents before any mapper runs.
 // The admitted topology fixes main rows. The normal scan still applies
 // visibility, index selection and predicates exactly once on each owner.
-func (t *table) partitionMutationLimits(tx *TxContext, access scanAccess) map[uuid.UUID]uint32 {
+func (t *table) partitionMutationLimits(tx *TxContext, access scanAccess) map[uuid.UUID]partitionMutationExtent {
 	var mu sync.Mutex
 	var failure any
-	limits := make(map[uuid.UUID]uint32)
+	limits := make(map[uuid.UUID]partitionMutationExtent)
 	done := t.iterateShardsParallel(tx, access, nil, func(s *storageShard, _ bool, acquisitionFailure any) {
 		defer func() {
 			if r := recover(); r != nil {
@@ -1684,26 +1713,28 @@ func (t *table) partitionMutationLimits(tx *TxContext, access scanAccess) map[uu
 				mu.Unlock()
 			}
 		}()
-		var n int64
+		var extent partitionMutationExtent
 		if delegation, ok := acquisitionFailure.(shardReadDelegation); ok {
 			result := (shardScanInvocation{operator: shardMutationExtent, tx: tx, access: scanAccess{runtime: &scanAccessRuntime{mutation: true}}}).delegate(s, delegation)
 			if result.err.r != nil {
 				panic(result.err)
 			}
-			if !result.res.IsInt() {
+			if !result.res.IsSlice() || len(result.res.Slice()) != 3 {
 				panic("missing partition mutation extent")
 			}
-			n = result.res.Int()
+			fields := result.res.Slice()
+			key, err := uuid.Parse(scm.String(fields[0]))
+			if err != nil || !fields[1].IsInt() || !fields[2].IsInt() || fields[1].Int() < 0 || fields[2].Int() < 0 || fields[1].Int() > int64(^uint32(0)) || fields[2].Int() > int64(^uint32(0))-fields[1].Int() {
+				panic("invalid partition mutation extent")
+			}
+			extent = partitionMutationExtent{key, uint32(fields[1].Int()), uint32(fields[2].Int())}
 		} else if acquisitionFailure != nil {
 			panic(acquisitionFailure)
 		} else {
-			n = int64(len(s.deltaRows()))
-		}
-		if n < 0 || n > int64(^uint32(0)) {
-			panic("invalid partition mutation extent")
+			extent = s.captureMutationExtent(tx)
 		}
 		mu.Lock()
-		limits[s.uuid] = uint32(n)
+		limits[s.uuid] = extent
 		mu.Unlock()
 	})
 	if done != nil {
@@ -1837,7 +1868,7 @@ func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessS
 			}
 		}
 	} else {
-		var limits map[uuid.UUID]uint32
+		var limits map[uuid.UUID]partitionMutationExtent
 		if hasMutationCallback && columnInput.topology.mode == ShardModePartition && slices.Contains(callbackCols, "$update") {
 			limits = t.partitionMutationLimits(currentTx, executionAccess)
 		}
@@ -1858,7 +1889,7 @@ func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessS
 				if executionAccess.runtime != nil {
 					runtime = *executionAccess.runtime
 				}
-				runtime.mutationDeltaLimit = &limit
+				runtime.mutationExtent = &limit
 				executionAccess.runtime = &runtime
 			}
 			if delegation, ok := acquisitionFailure.(shardReadDelegation); ok {
@@ -2591,8 +2622,8 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 	feedbackPopulation := int64(t.main_count) + int64(maxInsertIndex) - int64(t.deletions.Count())
 	var feedbackCandidates int64
 	visibleUpper := t.main_count + uint32(maxInsertIndex)
-	if hasMutationCallback && access.runtime != nil && access.runtime.mutationDeltaLimit != nil {
-		visibleUpper = t.main_count + min(uint32(maxInsertIndex), *access.runtime.mutationDeltaLimit)
+	if hasMutationCallback {
+		visibleUpper = t.mutationUpper(access, maxInsertIndex)
 	}
 	var pendingRecids []uint32
 	var mutationSeen map[uint32]struct{}
@@ -2915,8 +2946,8 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 	}()
 	maxInsertIndex := len(t.deltaRows())
 	visibleUpper := t.main_count + uint32(maxInsertIndex)
-	if hasMutationCallback && access.runtime != nil && access.runtime.mutationDeltaLimit != nil {
-		visibleUpper = t.main_count + min(uint32(maxInsertIndex), *access.runtime.mutationDeltaLimit)
+	if hasMutationCallback {
+		visibleUpper = t.mutationUpper(access, maxInsertIndex)
 	}
 	var pendingRecids []uint32
 	var pendingBatchids []uint32

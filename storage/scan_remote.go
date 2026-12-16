@@ -19,7 +19,7 @@ import "github.com/launix-de/memcp/scm"
 import "github.com/launix-de/memcp/storage/mosi"
 
 // Version 22 combines native redirect progress with shared lambda code and binary parameters.
-const scanWireVersion = 22
+const scanWireVersion = 23
 
 type remoteScanShard struct {
 	Schema   uint64       `json:"schema"`
@@ -161,7 +161,7 @@ func (database *database) executeScanTask(ctx context.Context, s *scanRPCSession
 	if request.Operator > shardMutationExtent || request.Stride < 0 || (request.Operator != shardReduce && request.Stride != 0) || (request.Stride == 0 && len(request.Batch) != 0) || (request.Stride > 0 && len(request.Batch)%request.Stride != 0) {
 		return nil, fmt.Errorf("invalid remote scan invocation")
 	}
-	if request.Access.MutationDeltaLimit != nil && (request.Operator != shardReduce || !request.Access.Mutation || !scanMutates(request.MapColumns)) {
+	if request.Access.MutationExtent != nil && (request.Operator != shardReduce || !request.Access.Mutation || !scanMutates(request.MapColumns)) {
 		return nil, fmt.Errorf("partition extent requires a mutation scan")
 	}
 	if (request.Operator == shardOrdered) != (request.Order != nil) {
@@ -885,12 +885,14 @@ func (w *mosiWriter) access(a remoteScanAccess) {
 	if a.Covered {
 		flags |= 2
 	}
-	if a.MutationDeltaLimit != nil {
+	if a.MutationExtent != nil {
 		flags |= 4
 	}
 	w.data = append(w.data, flags)
-	if a.MutationDeltaLimit != nil {
-		w.number(uint64(*a.MutationDeltaLimit))
+	if a.MutationExtent != nil {
+		w.blob(a.MutationExtent.Shard[:])
+		w.number(uint64(a.MutationExtent.Main))
+		w.number(uint64(a.MutationExtent.Delta))
 	}
 	w.blobs(a.Orders)
 	w.values(a.Values)
@@ -910,12 +912,15 @@ func (r *nodeReader) access() remoteScanAccess {
 	}
 	a := remoteScanAccess{Mutation: flags&1 != 0, Covered: flags&2 != 0}
 	if flags&4 != 0 {
-		n := r.uint()
-		if n > uint64(^uint32(0)) {
-			panic("invalid mutation delta extent")
+		key := r.blob()
+		main, delta := r.uint(), r.uint()
+		extent := new(partitionMutationExtent)
+		if len(key) != len(extent.Shard) || main > uint64(^uint32(0)) || delta > uint64(^uint32(0))-main {
+			panic("invalid mutation extent")
 		}
-		limit := uint32(n)
-		a.MutationDeltaLimit = &limit
+		copy(extent.Shard[:], key)
+		extent.Main, extent.Delta = uint32(main), uint32(delta)
+		a.MutationExtent = extent
 	}
 	a.Orders, a.Values = r.blobs(), r.values()
 	n := r.uint()

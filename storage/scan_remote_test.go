@@ -2311,3 +2311,43 @@ func TestProjectedUnionPreservesInputs(t *testing.T) {
 	}()
 	unionProjectedKeys([]scm.Scmer{left, payload})
 }
+
+func TestPartitionMutationExtentRoundTrip(t *testing.T) {
+	for _, n := range []uint32{0, 7} {
+		id := uuid.New()
+		extent := partitionMutationExtent{Shard: id, Main: 13, Delta: n}
+		access := scanAccess{runtime: &scanAccessRuntime{mutation: true, mutationExtent: &extent}}
+		encoded, err := freezeScanAccess(access)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var writer mosiWriter
+		writer.access(encoded)
+		reader := nodeReader{data: writer.data}
+		received, err := reader.access().bind()
+		if err != nil || len(reader.data) != 0 || !received.runtime.mutation || received.runtime.mutationExtent == nil || *received.runtime.mutationExtent != extent {
+			t.Fatalf("mutation extent %v lost on transfer: %v", extent, err)
+		}
+		shard := &storageShard{uuid: id, main_count: 13}
+		if got := shard.mutationUpper(received, int(n)+1); got != 13+n {
+			t.Fatalf("newly appended row in mutation input: %d", got)
+		}
+		mustReject := func(delta int) {
+			t.Helper()
+			defer func() {
+				if recover() == nil {
+					t.Fatal("accepted a changed partition generation")
+				}
+			}()
+			shard.mutationUpper(received, delta)
+		}
+		if n > 0 {
+			mustReject(int(n) - 1)
+		}
+		shard.main_count++
+		mustReject(int(n))
+		shard.main_count--
+		shard.uuid = uuid.New()
+		mustReject(int(n))
+	}
+}

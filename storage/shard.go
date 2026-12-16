@@ -2301,19 +2301,19 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 				// of logical INSERT and DELETE operations.
 				var destination *storageShard
 				if topology := t.generation.Load(); topology != nil && topology.mode == ShardModePartition {
-					bucket := 0
-					for _, dim := range topology.dimensions {
-						position, ok := t.deltaColumns[dim.Column]
-						if !ok || position >= len(d2) {
-							panic("partition column missing from native UPDATE image")
-						}
-						bucket = bucket*dim.NumPartitions + computeShardDimensionIndex(dim, d2[position])
-					}
-					if target := topology.shards[bucket]; target != t && target.uuid != t.uuid {
+					if target := topology.updateDestination(t.deltaColumns, d2); target != t && target.uuid != t.uuid {
 						destination = target
 					}
 				}
 				acidMode := currentTx != nil && currentTx.Mode == TxACID
+				if destination != nil && !acidMode && sharedClusterSource(t.t) {
+					write := t.localPartitionWriter(destination, currentTx)
+					defer write.Release()
+					t.checkPartitionUpdate()
+					if currentTx != nil && !currentTx.IsVisible(t, targetIdx) || currentTx == nil && t.deletions.Get(uint(targetIdx)) {
+						panic(sqldb.NewSQLError1(1213, "40001", "Concurrent row replacement; retry transaction"))
+					}
+				}
 				uniqueCheckNeeded := keys != nil && uniqueColsChanged || destination != nil && t.t.uniqueUsesMOSI()
 				acquireUpdateKeys := func(needed uniqueWriteGuard) {
 					if !exactUpdate || uniqueGuard != nil && (uniqueGuard.mutation == nil || uniqueGuard.held) {
@@ -2416,7 +2416,6 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 						dualWriteCols = payloadCols
 						dualWriteRow = [][]scm.Scmer{payloadRow}
 					}
-
 				}
 				if eventWriter != nil {
 					eventChunk = eventWriter.capture(nativeMutationUpdate, eventOldRow, schemaRowFromDelta(d2))
@@ -5999,6 +5998,41 @@ func (s *storageShard) ensureMutationLog() {
 	}
 }
 
+func (topology *tableShardTopology) updateDestination(positions map[string]int, row []scm.Scmer) *storageShard {
+	bucket := 0
+	for _, dim := range topology.dimensions {
+		position, ok := positions[dim.Column]
+		if !ok || position >= len(row) {
+			panic("partition column missing from native UPDATE image")
+		}
+		bucket = bucket*dim.NumPartitions + computeShardDimensionIndex(dim, row[position])
+	}
+	return topology.shards[bucket]
+}
+
+// Cursor stability publishes rows immediately. Bring both physical writers
+// together before key reservation so readers cannot observe half a move.
+// An ACID participant can instead stage its invisible image remotely.
+func (s *storageShard) localPartitionWriter(target *storageShard, tx *TxContext) WriteAccess {
+	var write WriteAccess
+	s.runWithWriteLockReleased(tx, func() {
+		cluster := activeNodeCluster()
+		resource := cluster.manager.shardResource(target)
+		if target.state() == COLD && !GlobalCache.canLoadClusterShard(nil) {
+			panic(sqldb.NewSQLError1(1114, "HY000", "Insufficient local shard capacity for partition UPDATE"))
+		}
+		if !cluster.tryAcquire(scanQueryContext(tx, cluster.ctx), resource, mosi.M) {
+			panic(sqldb.NewSQLError1(1213, "40001", "Concurrent partition ownership change; retry transaction"))
+		}
+		var ok bool
+		write, ok = target.getWrite(tx, false, nil)
+		if !ok {
+			panic(sqldb.NewSQLError1(1213, "40001", "Partition UPDATE destination is busy; retry transaction"))
+		}
+	})
+	return write
+}
+
 // Revalidate the two physical endpoints under their own writers. A concurrent
 // topology replacement must retry before using a stale row coordinate.
 func (s *storageShard) checkPartitionUpdate() {
@@ -6013,20 +6047,25 @@ func (s *storageShard) checkPartitionUpdate() {
 // The source alone owns logical effects. The normal append records the hidden
 // insert, transaction participant and recovery entry before returning.
 func (s *storageShard) appendPartitionUpdate(columns []string, row []scm.Scmer, tx *TxContext, guard *uniqueWriteGuard) {
+	positions := make(map[string]int, len(columns))
+	for _, column := range mutationColumns(s.t, tx, tx.mutationInputFor(s.t), nil) {
+		if isRuntimeComputedColumn(column) {
+			continue
+		}
+		i := len(positions)
+		if i >= len(columns) || columns[i] != column.Name {
+			panic("partition UPDATE declaration mismatch")
+		}
+		positions[column.Name] = i
+	}
+	if len(positions) != len(columns) || len(row) != len(columns) {
+		panic("incomplete partition UPDATE image")
+	}
 	s.lockForMutation(tx, guard)
 	defer s.mu.Unlock()
 	s.checkPartitionUpdate()
 	s.ensureMainCount(true, tx)
-	topology := s.generation.Load()
-	bucket := 0
-	for _, dim := range topology.dimensions {
-		i := slices.Index(columns, dim.Column)
-		if i < 0 {
-			panic("missing partition UPDATE column")
-		}
-		bucket = bucket*dim.NumPartitions + computeShardDimensionIndex(dim, row[i])
-	}
-	if topology.shards[bucket] != s {
+	if s.generation.Load().updateDestination(positions, row).uuid != s.uuid {
 		panic("partition UPDATE reached a different destination")
 	}
 	s.insertPreparedLocked(columns, [][]scm.Scmer{row}, nil, false, true, nil, tx, guard, nil)
