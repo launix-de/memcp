@@ -1,0 +1,69 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Ordered scalar lookups remain readable during later mutations
+  isolated: true
+setup:
+  - sql: DROP TABLE IF EXISTS ranked_rows
+  - sql: DROP TABLE IF EXISTS rank_values
+  - sql: CREATE TABLE rank_values (id INT PRIMARY KEY, weight INT NOT NULL) ENGINE=memory
+  - sql: CREATE TABLE ranked_rows (id INT PRIMARY KEY, ref_id INT) ENGINE=memory
+  - scm: |
+      (begin
+        (define rows (map (produceN 4000) (lambda (i) (list (+ i 1) (+ i 1)))))
+        (define source (table "memcp-tests" false "rank_values" false nil))
+        (define target (table "memcp-tests" false "ranked_rows" false nil))
+        (insert source '("id" "weight") rows)
+        (insert target '("id" "ref_id") rows)
+        (rebuild source true false)
+        (rebuild target true false))
+test_cases:
+  - name: Order the initial rows by the scalar lookup
+    sql: &rank |
+      SELECT r.id FROM ranked_rows r ORDER BY
+        (SELECT v.weight FROM rank_values v WHERE v.id=r.ref_id LIMIT 1) DESC, r.id ASC LIMIT 1
+    expect: {rows: 1, data: [{id: 4000}]}
+  - name: Begin a private reordering
+    session_id: owner
+    sql: START ACID TRANSACTION
+  - name: Raise a different row in the private lookup
+    session_id: owner
+    sql: UPDATE rank_values SET weight=5000 WHERE id=2
+    expect: {affected_rows: 1}
+  - name: The caller orders by its uncommitted lookup
+    session_id: owner
+    sql: *rank
+    expect: {rows: 1, data: [{id: 2}]}
+  - name: Undo the private reordering
+    session_id: owner
+    sql: ROLLBACK
+  - name: The committed order is unchanged
+    sql: *rank
+    expect: {rows: 1, data: [{id: 4000}]}
+  - name: Change the leading lookup value
+    sql: UPDATE rank_values SET weight=0 WHERE id=4000
+    expect: {affected_rows: 1}
+  - name: Delete a row with an invalidated lookup in another statement
+    sql: DELETE FROM ranked_rows WHERE id=4000
+    expect: {affected_rows: 1}
+  - name: Next row leads
+    sql: *rank
+    expect: {rows: 1, data: [{id: 3999}]}
+  - name: Insert a row with no lookup
+    sql: INSERT INTO ranked_rows VALUES (4001,999999)
+    expect: {affected_rows: 1}
+  - name: Missing lookup sorts first in ascending order
+    sql: |
+      SELECT r.id FROM ranked_rows r ORDER BY
+        (SELECT v.weight FROM rank_values v WHERE v.id=r.ref_id LIMIT 1) ASC, r.id ASC LIMIT 1
+    expect: {rows: 1, data: [{id: 4001}]}
+  - name: Delete the row with the missing lookup
+    sql: DELETE FROM ranked_rows WHERE id=4001
+    expect: {affected_rows: 1}
+  - name: Both deletions persist
+    sql: SELECT COUNT(*) AS n, MAX(id) AS last_id FROM ranked_rows
+    expect: {rows: 1, data: [{n: 3999, last_id: 3999}]}
+cleanup:
+  - sql: DROP TABLE IF EXISTS ranked_rows
+  - sql: DROP TABLE IF EXISTS rank_values
