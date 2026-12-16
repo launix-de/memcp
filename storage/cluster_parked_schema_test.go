@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/launix-de/memcp/scm"
+	"github.com/launix-de/memcp/storage/mosi"
 )
 
 func TestParkedClusterReaderAcceptsOnlyPhysicalSchemaHandover(t *testing.T) {
@@ -112,4 +114,76 @@ func TestParkedClusterReaderAcceptsOnlyPhysicalSchemaHandover(t *testing.T) {
 	if err := r.installSchema("peer", db.Name, engine, packet, false); err == nil {
 		t.Fatal("live schema writer admitted a competing handover")
 	}
+}
+
+// A schema refresh is independent of the later authenticated data flight.
+// Even a matching wire edge must never grant the receiver an alias or payload.
+func TestParkedClusterRebuildDefersDataAuthority(t *testing.T) {
+	tbl, engine := createDurabilityTestTable(t, "cluster_parked_rebuild", 3)
+	db := tbl.schema
+	r := replicaRecoveryFixture()
+	r.cluster = &nodeCluster{manager: r, self: clusterMember{ID: r.id}}
+	r.schemaShards(db, r.id, true)
+	old := tbl.ActiveShards()[0]
+	from := r.shardResource(old)
+	to := from
+	to.Shard = uuid.NewString()
+	cell := r.lookupCell(from)
+	if cell == nil || cell.current.Load() != old {
+		t.Fatal("missing local shard")
+	}
+	packet := r.schemaTransferData(db)
+	var doc struct {
+		catalogDocument
+		Partitions json.RawMessage `json:"live_catalog_shards"`
+	}
+	if err := json.Unmarshal(packet, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]json.RawMessage
+	if err := json.Unmarshal(doc.Tables[tbl.Name], &record); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	if json.Unmarshal(record["Shards"], &ids) != nil || len(ids) != 1 || ids[0] != from.Shard {
+		t.Fatal("expected one free shard")
+	}
+	record["Shards"] = marshalCatalogValue([]string{to.Shard})
+	reader := NewTxContext(TxACID)
+	defer reader.Rollback()
+	reader.readSchema(db, schemaReadDefinitions, nil, nil)
+	reader.endStatement()
+	check := func(edges map[string]string, expected mosi.Phase, wantErr string) {
+		t.Helper()
+		record["shard_forwards"] = marshalCatalogValue(edges)
+		doc.Tables[tbl.Name] = marshalCatalogValue(record)
+		err := r.installSchema("peer", db.Name, engine, marshalCatalogValue(doc), false)
+		if (wantErr == "" && err != nil) || (wantErr != "" && (err == nil || !strings.Contains(err.Error(), wantErr))) {
+			t.Fatalf("edges %v expected %q, got %v", edges, wantErr, err)
+		}
+		if db.tables.Get(tbl.Name) != tbl || tbl.ActiveShards()[0] != old || r.lookupCell(from) != cell ||
+			cell.current.Load() != old || cell.ownstate.Phase() != expected || cell.clusterstate.Phase() != expected ||
+			r.canonicalResource(from) != from || r.lookupCell(to) != nil {
+			t.Fatal("schema description redirected a data route or changed rights")
+		}
+		if db.definitionMu.TryLock() {
+			db.definitionMu.Unlock()
+			t.Fatal("lost retained definition")
+		}
+	}
+	direct := map[string]string{from.Shard: to.Shard}
+	check(direct, mosi.M, "loaded definitions")
+	cell.ownstate.Publish(mosi.IO)
+	cell.clusterstate.Publish(mosi.IO)
+	check(nil, mosi.IO, "loaded definitions")
+	check(map[string]string{to.Shard: from.Shard}, mosi.IO, "loaded definitions")
+	check(map[string]string{from.Shard: to.Shard, to.Shard: from.Shard}, mosi.IO, "loaded definitions")
+	check(direct, mosi.IO, "")
+	record["catalog_version"] = marshalCatalogValue(tbl.CatalogVersion.Load() + 1)
+	check(direct, mosi.IO, "loaded definitions")
+	record["catalog_version"] = marshalCatalogValue(tbl.CatalogVersion.Load())
+	columns := decodeCatalogRecords(record["Columns"])
+	columns[0]["Comment"] = marshalCatalogValue("changed")
+	record["Columns"] = marshalCatalogValue(columns)
+	check(direct, mosi.IO, "declaration digest")
 }

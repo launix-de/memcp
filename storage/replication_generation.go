@@ -1157,6 +1157,61 @@ func schemaImportMaintenance(db *database) (release func(), err error) {
 	return db.admitNativeMaintenance(db.admitLocalCatalog(true)), nil
 }
 
+// A parked schema reader can receive a post-rebuild description before
+// acquiring the corresponding data. Only an invalidated predecessor can
+// defer this check to the normal data flight. A hint in shard_forwards
+// explains a positional UUID change but never publishes a route or payload.
+func (r *replicationManager) parkedRebuildLayout(current, next *table) bool {
+	before, after := current.schemaTopology.Load(), next.schemaTopology.Load()
+	if before == nil || after == nil || before.mode != after.mode || len(before.shards) != len(after.shards) ||
+		!bytes.Equal(r.replicaDeclaration(current, false), r.replicaDeclaration(next, false)) {
+		return false
+	}
+	seen := make(map[string]int)
+	changed := false
+	for i, old := range before.shards {
+		successor := after.shards[i]
+		if old == nil || successor == nil {
+			if old != successor {
+				return false
+			}
+			continue
+		}
+		if old.uuid == uuid.Nil || successor.uuid == uuid.Nil {
+			return false
+		}
+		from := r.canonicalResource(r.shardResource(old))
+		to := r.canonicalResource(r.shardResource(successor))
+		for _, resource := range []mosiResource{from, to} {
+			if resource.Database != current.schema.Name || resource.Table != current.Name || !resource.valid() {
+				return false
+			}
+			if slot, exists := seen[resource.Shard]; exists && slot != i {
+				return false
+			}
+			seen[resource.Shard] = i
+		}
+		if from == to {
+			continue
+		}
+		if to.Shard != successor.uuid.String() || after.forwards[from.Shard] != to.Shard {
+			return false
+		}
+		if _, continues := after.forwards[to.Shard]; continues {
+			return false
+		}
+		prior := r.lookupCell(from)
+		if prior == nil || prior.ownstate.Phase() != mosi.IO {
+			return false
+		}
+		if target := r.lookupCell(to); target != nil && target.ownstate.Phase() != mosi.IO {
+			return false
+		}
+		changed = true
+	}
+	return changed
+}
+
 // A rootless cluster transfer may renew a parked reader's physical rights
 // only if the private loader (including recovery) produced exactly the live
 // declarations. The transfer digest alone does not bind shard identities,
@@ -1180,7 +1235,8 @@ func (r *replicationManager) retainsClusterDefinitions(db, incoming *database) b
 			return false
 		}
 		left, right := current.localTableAllocator(), next.localTableAllocator()
-		if left.Version != right.Version || left.Epoch != right.Epoch || !r.sameReplicaDeclaration(current, next) {
+		if left.Version != right.Version || left.Epoch != right.Epoch ||
+			(!r.sameReplicaDeclaration(current, next) && !r.parkedRebuildLayout(current, next)) {
 			return false
 		}
 	}
@@ -1457,8 +1513,17 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 		adopted = db.tables.GetAll()
 	} else {
 		defer replacement.closeTransactionLog()
-		if sharedClusterRead && !r.retainsClusterDefinitions(db, replacement) {
-			return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction (loaded definitions)")
+		if sharedClusterRead {
+			if !r.retainsClusterDefinitions(db, replacement) {
+				return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction (loaded definitions)")
+			}
+			// A schema grant cannot redirect a data cell. Retain every original
+			// table, route and payload. The subsequent read of the old UUID uses
+			// the normal owner, epoch and flight validation in installReferenceSchema.
+			for _, next := range replacement.tables.GetAll() {
+				db.tables.Get(next.Name).mergeImportedAllocator(next.localTableAllocator(), atomic.LoadUint64(&next.Auto_increment))
+			}
+			return nil
 		}
 		if native {
 			db.catalogMu.Lock()
@@ -1580,9 +1645,6 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 				continue
 			}
 
-			if sharedClusterRead {
-				return fmt.Errorf("shared schema lost its verified physical handover")
-			}
 			// TODO: a changed declaration (including CREATE/DROP TRIGGER)
 			// must retain the currently owned shard payload and its live deltas
 			// when publishing the new metadata. Replacing that payload from a
@@ -1608,26 +1670,24 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 				db.blobRefState().table.Store(table)
 			}
 		}
-		if !sharedClusterRead {
-			for _, definition := range db.procedures.GetAll() {
-				if replacement.procedures.Get(definition.Name) == nil {
-					db.procedures.Remove(definition.Name)
-					definition.releaseSourceMemory(db)
-				}
+		for _, definition := range db.procedures.GetAll() {
+			if replacement.procedures.Get(definition.Name) == nil {
+				db.procedures.Remove(definition.Name)
+				definition.releaseSourceMemory(db)
 			}
-			for _, definition := range replacement.procedures.GetAll() {
-				definition.moveSourceMemoryOwner(db)
-				if previous := db.procedures.Set(definition.Name, definition); previous != nil && previous != definition {
-					previous.releaseSourceMemory(db)
-				}
-			}
-			if db.incarnationID() != replacement.incarnationID() {
-				db.catalogProofVersion.Store(0)
-			}
-			db.catalogVersion = replacement.catalogVersion
-			db.incarnation.Store(replacement.incarnation.Load())
-			db.publishTableNamesLocked(db.catalogView().pendingNames)
 		}
+		for _, definition := range replacement.procedures.GetAll() {
+			definition.moveSourceMemoryOwner(db)
+			if previous := db.procedures.Set(definition.Name, definition); previous != nil && previous != definition {
+				previous.releaseSourceMemory(db)
+			}
+		}
+		if db.incarnationID() != replacement.incarnationID() {
+			db.catalogProofVersion.Store(0)
+		}
+		db.catalogVersion = replacement.catalogVersion
+		db.incarnation.Store(replacement.incarnation.Load())
+		db.publishTableNamesLocked(db.catalogView().pendingNames)
 	}
 	// A live schema grant describes declarations. The independent catalog
 	// cells retain their payload, permission and publication owner. Replaying
