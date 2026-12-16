@@ -201,18 +201,7 @@ func (t *table) computeColumnDDLLocked(tx *TxContext, name string, inputCols []s
 				ddlLocked = true
 				t.schema.schemalock.Lock()
 				metadataLocked = true
-				mode := t.schemaSaveMode()
-				if c.IsTemp {
-					mode = schemaSaveBuffered
-				}
-				// A stored user declaration belongs to the same original schema
-				// decision that created its column. Reconstructible query/cache
-				// programs retain their independent existing publication lifetime.
-				var declarationTx *TxContext
-				if !c.IsTemp && !c.RuntimeOnly && !t.RuntimeOnly && !t.isEphemeralQueryTable() {
-					declarationTx = tx
-				}
-				t.finishSchemaMutationLocked(declarationTx, mode, !c.RuntimeOnly)
+				t.finishComputedColumnLocked(tx, c.IsTemp, c.RuntimeOnly)
 				metadataLocked = false
 			}
 			if !ddlLocked {
@@ -332,6 +321,20 @@ func (s *storageShard) ComputeColumn(tx *TxContext, name string, inputCols []str
 	}
 }
 
+// Stored computation metadata and the column it describes must edit the
+// catalog in the same schema decision. Reconstructible programs retain
+// their independent publication lifetime.
+func (t *table) finishComputedColumnLocked(tx *TxContext, temporary, runtimeOnly bool) {
+	mode := t.schemaSaveMode()
+	if temporary {
+		mode = schemaSaveBuffered
+	}
+	if temporary || runtimeOnly || t.RuntimeOnly || t.isEphemeralQueryTable() {
+		tx = nil
+	}
+	t.finishSchemaMutationLocked(tx, mode, !runtimeOnly)
+}
+
 // ComputeOrderedColumn materializes an ordered-reduce computed (ORC) column.
 // The column value for each row is produced by a scan_order pass over the table:
 // mapReduceFn receives the accumulator, a $set closure, and any mapCols values.
@@ -342,8 +345,8 @@ func (s *storageShard) ComputeColumn(tx *TxContext, name string, inputCols []str
 // mapCols:   additional input columns passed to mapReduceFn (beyond accumulator and $set)
 // mapReduceFn: (lambda (acc $set mapCols...) ...) — calls ($set newVal), returns new acc
 // reduceInit: initial accumulator value
-func (t *table) computeOrderedColumnDDLLocked(name string, sortCols []string, sortDirs []bool, partCount int, filterCols []string, filterFn scm.Scmer, mapCols []string, mapReduceFn scm.Scmer, reduceInit scm.Scmer) {
-	t.requireCatalogDataVisibility(nil)
+func (t *table) computeOrderedColumnDDLLocked(tx *TxContext, name string, sortCols []string, sortDirs []bool, partCount int, filterCols []string, filterFn scm.Scmer, mapCols []string, mapReduceFn scm.Scmer, reduceInit scm.Scmer) {
+	t.requireCatalogDataVisibility(tx)
 	requireStatelessComputedCallback("ordered computed-column filter", filterFn)
 	requireStatelessComputedCallback("ordered computed-column reducer", mapReduceFn)
 	found := false
@@ -387,11 +390,7 @@ func (t *table) computeOrderedColumnDDLLocked(name string, sortCols []string, so
 	// columns publish synchronously; reconstructible temp metadata joins the next
 	// complete schema snapshot.
 	t.registerORCTriggers(name)
-	mode := t.schemaSaveMode()
-	if isTemp {
-		mode = schemaSaveBuffered
-	}
-	t.finishSchemaMutationLocked(nil, mode, !runtimeOnly)
+	t.finishComputedColumnLocked(tx, isTemp, runtimeOnly)
 
 	// Ensure every shard has an ORC proxy (lazy: no eager recompute).
 	//
@@ -416,7 +415,7 @@ func (t *table) computeOrderedColumnDDLLocked(name string, sortCols []string, so
 func (t *table) ComputeOrderedColumn(name string, sortCols []string, sortDirs []bool, partCount int, filterCols []string, filterFn scm.Scmer, mapCols []string, mapReduceFn scm.Scmer, reduceInit scm.Scmer) {
 	t.ddlMu.Lock()
 	defer t.ddlMu.Unlock()
-	t.computeOrderedColumnDDLLocked(name, sortCols, sortDirs, partCount, filterCols, filterFn, mapCols, mapReduceFn, reduceInit)
+	t.computeOrderedColumnDDLLocked(nil, name, sortCols, sortDirs, partCount, filterCols, filterFn, mapCols, mapReduceFn, reduceInit)
 }
 
 // initORCShard ensures a StorageComputeProxy with isOrdered=true exists on shard s.

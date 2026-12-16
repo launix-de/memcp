@@ -6770,7 +6770,7 @@ func nativeCreateColumn(a ...scm.Scmer) scm.Scmer {
 	//    planner therefore includes the predicate recipe in its canonical
 	//    temp-column name; this entrypoint must preserve that identity.
 	if len(orcSortCols) > 0 {
-		t.computeOrderedColumnDDLLocked(colname, orcSortCols, orcSortDirs, orcPartCount, orcFilterCols, orcFilterFn, orcMapCols, orcMapReduceFn, orcReduceInit)
+		t.computeOrderedColumnDDLLocked(queryTx, colname, orcSortCols, orcSortDirs, orcPartCount, orcFilterCols, orcFilterFn, orcMapCols, orcMapReduceFn, orcReduceInit)
 		return scm.NewBool(true)
 	}
 

@@ -1678,6 +1678,7 @@ func TestEnsureColumnLoadedRehydratesOrderedProxyFromSchemaPlaceholder(t *testin
 
 	tbl.ddlMu.Lock()
 	tbl.computeOrderedColumnDDLLocked(
+		nil,
 		"running",
 		[]string{"day"},
 		[]bool{false},
