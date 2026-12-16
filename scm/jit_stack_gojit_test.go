@@ -1513,3 +1513,50 @@ func TestJITBarrierCheckPreservesBorrowedInputs(t *testing.T) {
 		t.Fatalf("numeric store = %s", String(values[0]))
 	}
 }
+
+func TestJITEntrySeparatesParameterBindingsFromLocalSlots(t *testing.T) {
+	value := NewString("pointer-bearing value across stack growth")
+	located := func(v Scmer) Scmer {
+		return NewSourceInfo(SourceInfo{source: t.Name(), line: 1, value: v})
+	}
+	collect := NewFunc(func(args ...Scmer) Scmer {
+		runtime.GC()
+		return NewSlice(append([]Scmer(nil), args...))
+	})
+	for _, tc := range []struct {
+		name   string
+		params Scmer
+		args   []Scmer
+		first  Scmer
+	}{
+		{"located fixed", located(NewSlice([]Scmer{NewSymbol("arg")})), []Scmer{value}, value},
+		{"variadic", NewSymbol("args"), []Scmer{value, NewInt(7)}, NewSlice([]Scmer{value, NewInt(7)})},
+		{"located variadic", located(NewSymbol("args")), nil, NewSlice(nil)},
+		{"absent", NewNil(), nil, NewNil()},
+		{"located empty", located(NewSlice(nil)), nil, NewNil()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proc := NewProcStruct(Proc{
+				Params:  tc.params,
+				Body:    NewSlice([]Scmer{collect, NewNthLocalVar(0), NewNthLocalVar(1), NewNthLocalVar(4095)}),
+				En:      &Globalenv,
+				NumVars: 4096,
+			})
+			compiled := jitCompile(proc)
+			if !compiled.IsProc() || compiled.Proc() == nil || compiled.Proc().Compiled == nil {
+				t.Fatal("large-frame procedure was not JIT compiled")
+			}
+			done := make(chan Scmer, 1)
+			go func() { done <- Apply(compiled, tc.args...) }()
+			select {
+			case got := <-done:
+				want := NewSlice([]Scmer{tc.first, NewNil(), NewNil()})
+				if !Equal(got, want) {
+					t.Fatalf("entry bindings after stack growth = %s, want %s", String(got), String(want))
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("JIT stack growth did not resume the generated procedure")
+			}
+		})
+	}
+}
