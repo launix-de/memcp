@@ -563,8 +563,8 @@ complete nested probe inside every candidate-row callback. */
 			(begin
 				(define default_alias (qassoc_get (qb_facts keyed_input) (quote default_alias)
 					(if (empty_list? (qb_sources keyed_input)) nil (source_alias (car (qb_sources keyed_input))))))
-				(rewrite_scalar_first_probe_expr
-					nested_stages inline_probe_sources default_alias value_expr))))
+				(rewrite_scalar_first_probe_expr_using_index nested_stages
+					(probe_stage_alias_index nested_stages inline_probe_sources nil) default_alias value_expr))))
 		/* Re-enter the ordinary probe-selection pass for dependencies that remain
 		after the explicit bounded dominance choices above. Accept that alternative
 		only when it consumes every relational stage source and every stage-output
@@ -1560,11 +1560,12 @@ both names therefore bind to the same parameter. */
 				(query_invariant_probe_sources annotated_nested_lookup input_sources))
 			(define invariant_symbol_index
 				(query_invariant_probe_symbol_index annotated_nested_lookup input_sources))
+			(define invariant_probe_index (probe_stage_alias_index annotated_nested_lookup invariant_sources nil))
 			(define rewrite_invariants (lambda (expr)
 				(rewrite_query_invariant_probe_symbols invariant_symbol_index
 					(rewrite_query_invariant_probe_expr
-						(rewrite_scalar_first_probe_expr
-							annotated_nested_lookup invariant_sources input_default_alias expr)))))
+						(rewrite_scalar_first_probe_expr_using_index
+							annotated_nested_lookup invariant_probe_index input_default_alias expr)))))
 			(define rewrite_bound (lambda (expr)
 				(rewrite_invariants
 					(rewrite_scalar_query_probe_params param_index expr))))
