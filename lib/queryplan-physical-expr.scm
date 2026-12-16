@@ -1810,7 +1810,7 @@ through to reach the base table -- src already is it. */
 		(and (not (nil? (scalar_first_probe_keytable_key_index stage src keys)))
 			(scalar_first_probe_keytable_cost_preferred? stage probe_work_rows)))))
 
-(define lower_keytable_scalar_first_probe_expr (lambda (all_stages stage requested_col resolved_lookup_key partition_limit prepared)
+(define lower_keytable_scalar_first_probe_expr (lambda (all_stages stage requested_col resolved_lookup_key partition_limit maintained)
 	(begin
 		(define probe_catalog (qassoc_get (gs_facts stage) (quote probe_catalog) '()))
 		(define stage_catalog (lowering_catalog_rebind all_stages
@@ -1819,14 +1819,18 @@ through to reach the base table -- src already is it. */
 		(define physical_stage (if (empty_list? probe_catalog)
 			stage
 			(group_stage_with_stage_catalog stage stage_catalog)))
-		(define cache (group_stage_cache physical_stage))
-		(define cache_schema (group_cache_schema cache))
-		(define cache_relation (group_cache_relation cache))
+		/* The ORDER column outlives its creating statement. Its callback
+		reads the prepared shared table independently, including on an OLD
+		row miss during a later mutation. Ordinary probes keep their caller. */
+		(define read_tx (if maintained nil (physical_query_tx_symbol)))
+		(define source (if maintained
+			(list 'table (group_stage_cache_schema physical_stage) false
+				(group_stage_cache_relation physical_stage) false read_tx)
+			(group_stage_table_expr stage_catalog physical_stage)))
 		(list (quote begin)
-			(if prepared nil (lower_group_stage_prepare_using stage_catalog stage_catalog physical_stage true nil))
+			(if maintained nil (lower_group_stage_prepare_using stage_catalog stage_catalog physical_stage true nil))
 			(compile_scan_plan (quote scan_order)
-				(physical_query_tx_symbol)
-				(group_stage_table_expr stage_catalog physical_stage)
+				read_tx source
 				(cons (quote list) (list "k0"))
 				(list (quote lambda) (list (quote __kt_k0))
 					(list (quote equal??) (quote __kt_k0) resolved_lookup_key))

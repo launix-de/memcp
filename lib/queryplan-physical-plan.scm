@@ -3482,7 +3482,8 @@ cached plan is recompiled when data growth crosses the carrier boundary. */
 (define scalar_order_lookup_cache_candidate (lambda (stages block)
 	(begin
 		(define planning_session (planner_context_session (qb_facts block)))
-		(if (not (query_limit_active? (qb_offset block) (qb_limit block)))
+		(if (or (not (query_limit_active? (qb_offset block) (qb_limit block)))
+			(expression_equal? (lowering_catalog_input_profile stages) 'caller))
 			nil
 			(begin
 				(define sources (qb_sources block))
