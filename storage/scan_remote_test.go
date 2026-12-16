@@ -1812,7 +1812,7 @@ func TestRemoteUniqueOperationsUseCurrentTransactionParticipant(t *testing.T) {
 	}
 	peer := &mosiPeer{ctx: ctx, done: make(chan struct{}), outgoing: newMosiMailbox(), scanService: service, objectPeer: clusterObjectPeer{ID: "peer", Boot: "boot"}}
 	expected := remoteScanShard{Schema: tbl.filterSchemaFingerprint(), Resource: cluster.manager.shardResource(shard)}
-	for _, operator := range []shardScanOperator{shardUniqueProbe, shardUniqueReserve, shardUniqueAdmit} {
+	for _, operator := range []shardScanOperator{shardUniqueProbe, shardUniqueReserve, shardUniqueAdmit, shardUniqueTryAdmit} {
 		done := make(chan any, 1)
 		go func() {
 			defer func() { done <- recover() }()

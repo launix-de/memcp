@@ -67,6 +67,51 @@ func (t *table) admitUnique(busy uniqueReservationBusy, tx *TxContext) {
 		}
 		busy.capacity = true
 	}
+	t.admitUniquePeer(busy, tx, shardUniqueAdmit)
+}
+
+// The ACID source writer is already pinned. Upgrade the destination at its
+// owner before acquiring key stripes, without joining a competing writer.
+// The subsequent reservation must still obtain and retain the actual writer.
+func (t *table) admitPartitionDestination(target *storageShard, tx *TxContext) {
+	cluster := activeNodeCluster()
+	ctx := scanQueryContext(tx, cluster.ctx)
+	resource := cluster.manager.shardResource(target)
+	owner, err := cluster.locate(ctx, resource)
+	if err != nil {
+		panic(err)
+	}
+	capacity := false
+	if owner == cluster.self.ID {
+		func() {
+			defer func() {
+				if failure := recover(); failure != nil {
+					if _, ok := failure.(shardReadDelegation); !ok {
+						panic(failure)
+					}
+					capacity = true
+				}
+			}()
+			if target.state() == COLD && !GlobalCache.canLoadClusterShard(nil) {
+				capacity = true
+				return
+			}
+			write := target.localPartitionWriter(tx)
+			write.Release()
+		}()
+		if !capacity {
+			return
+		}
+	}
+	t.admitUniquePeer(uniqueReservationBusy{
+		shard: remoteScanShard{Schema: t.filterSchemaFingerprint(), Resource: resource},
+		owner: owner, capacity: capacity,
+	}, tx, shardUniqueTryAdmit)
+}
+
+func (t *table) admitUniquePeer(busy uniqueReservationBusy, tx *TxContext, operator shardScanOperator) {
+	cluster := activeNodeCluster()
+	owner := busy.owner
 	var preferred *clusterLink
 	for _, link := range cluster.view.Load().links {
 		if link.member.ID == owner {
@@ -79,9 +124,12 @@ func (t *table) admitUnique(busy uniqueReservationBusy, tx *TxContext) {
 		executor.preferred = nil
 		executor.exclude = owner
 	}
-	result := executor.ExecuteShardScan(busy.shard.Resource, shardScanInvocation{operator: shardUniqueAdmit, tx: tx})
+	result := executor.ExecuteShardScan(busy.shard.Resource, shardScanInvocation{operator: operator, tx: tx})
 	if result.err.r != nil {
 		panic(result.err)
+	}
+	if operator == shardUniqueTryAdmit && (!result.res.IsBool() || !result.res.Bool()) {
+		panic(sqldb.NewSQLError1(1213, "40001", "Partition UPDATE destination is busy; retry transaction"))
 	}
 	// Admission can move only this shard from a stale owner group to a peer
 	// with capacity. Refresh its existing location hint before regrouping;

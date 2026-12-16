@@ -2306,9 +2306,24 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 					}
 				}
 				acidMode := currentTx != nil && currentTx.Mode == TxACID
-				if destination != nil && !acidMode && sharedClusterSource(t.t) {
-					write := t.localPartitionWriter(destination, currentTx)
-					defer write.Release()
+				if destination != nil && sharedClusterSource(t.t) {
+					if !acidMode {
+						var write WriteAccess
+						t.runWithWriteLockReleased(currentTx, func() {
+							if destination.state() == COLD && !GlobalCache.canLoadClusterShard(nil) {
+								panic(sqldb.NewSQLError1(1114, "HY000", "Insufficient local shard capacity for partition UPDATE"))
+							}
+							write = destination.localPartitionWriter(currentTx)
+						})
+						defer write.Release()
+					} else if uniqueGuard == nil {
+						t.runWithWriteLockReleased(currentTx, func() {
+							t.t.admitPartitionDestination(destination, currentTx)
+						})
+						if currentTx.State != TxActive || exactUpdate && currentTx.transactionState != originalState {
+							panic("partition UPDATE lost its original transaction")
+						}
+					}
 					t.checkPartitionUpdate()
 					if currentTx != nil && !currentTx.IsVisible(t, targetIdx) || currentTx == nil && t.deletions.Get(uint(targetIdx)) {
 						panic(sqldb.NewSQLError1(1213, "40001", "Concurrent row replacement; retry transaction"))
@@ -6013,23 +6028,16 @@ func (topology *tableShardTopology) updateDestination(positions map[string]int, 
 // Cursor stability publishes rows immediately. Bring both physical writers
 // together before key reservation so readers cannot observe half a move.
 // An ACID participant can instead stage its invisible image remotely.
-func (s *storageShard) localPartitionWriter(target *storageShard, tx *TxContext) WriteAccess {
-	var write WriteAccess
-	s.runWithWriteLockReleased(tx, func() {
-		cluster := activeNodeCluster()
-		resource := cluster.manager.shardResource(target)
-		if target.state() == COLD && !GlobalCache.canLoadClusterShard(nil) {
-			panic(sqldb.NewSQLError1(1114, "HY000", "Insufficient local shard capacity for partition UPDATE"))
-		}
-		if !cluster.tryAcquire(scanQueryContext(tx, cluster.ctx), resource, mosi.M) {
-			panic(sqldb.NewSQLError1(1213, "40001", "Concurrent partition ownership change; retry transaction"))
-		}
-		var ok bool
-		write, ok = target.getWrite(tx, false, nil)
-		if !ok {
-			panic(sqldb.NewSQLError1(1213, "40001", "Partition UPDATE destination is busy; retry transaction"))
-		}
-	})
+func (target *storageShard) localPartitionWriter(tx *TxContext) WriteAccess {
+	cluster := activeNodeCluster()
+	resource := cluster.manager.shardResource(target)
+	if !cluster.tryAcquire(scanQueryContext(tx, cluster.ctx), resource, mosi.M) {
+		panic(sqldb.NewSQLError1(1213, "40001", "Concurrent partition ownership change; retry transaction"))
+	}
+	write, ok := target.getWrite(tx, false, nil)
+	if !ok {
+		panic(sqldb.NewSQLError1(1213, "40001", "Partition UPDATE destination is busy; retry transaction"))
+	}
 	return write
 }
 

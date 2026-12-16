@@ -158,8 +158,11 @@ func (database *database) executeScanTask(ctx context.Context, s *scanRPCSession
 	if request.Version != scanWireVersion || !request.Shard.Resource.valid() || request.Shard.Resource.Shard == "" {
 		return nil, fmt.Errorf("invalid remote scan contract")
 	}
-	if request.Operator > shardMutationExtent || request.Stride < 0 || (request.Operator != shardReduce && request.Stride != 0) || (request.Stride == 0 && len(request.Batch) != 0) || (request.Stride > 0 && len(request.Batch)%request.Stride != 0) {
+	if request.Operator > shardUniqueTryAdmit || request.Stride < 0 || (request.Operator != shardReduce && request.Stride != 0) || (request.Stride == 0 && len(request.Batch) != 0) || (request.Stride > 0 && len(request.Batch)%request.Stride != 0) {
 		return nil, fmt.Errorf("invalid remote scan invocation")
+	}
+	if request.Operator == shardUniqueTryAdmit && (input != nil || !request.Access.Mutation) {
+		return nil, fmt.Errorf("partition admission requires the current write generation")
 	}
 	if request.Access.MutationExtent != nil && (request.Operator != shardReduce || !request.Access.Mutation || !scanMutates(request.MapColumns)) {
 		return nil, fmt.Errorf("partition extent requires a mutation scan")
@@ -212,7 +215,7 @@ func (database *database) executeScanTask(ctx context.Context, s *scanRPCSession
 	}
 	var output remoteScanResult
 	withInput := func(execute func(*storageShard) error) error {
-		return withRemoteScanShard(&request.Shard, tx, request.Access.Mutation, request.Operator == shardUniqueReserve, s.peer.objectPeer.ID, request.AcquireFrom, execute)
+		return withRemoteScanShard(&request.Shard, tx, request.Access.Mutation, request.Operator, s.peer.objectPeer.ID, request.AcquireFrom, execute)
 	}
 	if input != nil {
 		withInput = func(execute func(*storageShard) error) error {
@@ -344,10 +347,15 @@ func remoteScanRedirectForReport(record replicaRecord, observed mosi.Phase, self
 // Acquire through the same schema/shard MOSI and generation lifetime boundaries
 // as a local scan. Routing hints follow its current generation; physical input
 // IDs are retained only by the explicit native object path.
-func withRemoteScanShard(expected *remoteScanShard, tx *TxContext, mutation, ownerBound bool, sender, acquireFrom string, execute func(*storageShard) error) (err error) {
+func withRemoteScanShard(expected *remoteScanShard, tx *TxContext, mutation bool, operator shardScanOperator, sender, acquireFrom string, execute func(*storageShard) error) (err error) {
 	// A shared-backend worker either admits this generation once or refuses
 	// before scan callbacks. Capacity refusal alone permits choosing another peer.
+	ownerBound := operator == shardUniqueReserve
+	tryWrite := operator == shardUniqueTryAdmit
 	shared := sharedClusterDatabase(expected.Resource.Database)
+	if tryWrite && (!shared || !mutation) {
+		return fmt.Errorf("partition admission requires shared write access")
+	}
 	ctx := scanQueryContext(tx, context.Background())
 	if shared {
 		acquireClusterRead(ctx, mosiResource{Database: expected.Resource.Database})
@@ -397,6 +405,13 @@ func withRemoteScanShard(expected *remoteScanShard, tx *TxContext, mutation, own
 			// Its native handler owns nonblocking GetWrite for the whole group.
 			// Reacquiring S here could wait after the M check raced a handover.
 			sourceCell = r.resourceCell(expected.Resource)
+		} else if tryWrite {
+			// A partition UPDATE already owns the source. Neither direction of
+			// a concurrent swap may wait for the other transaction to finish.
+			if !r.cluster.tryAcquire(ctx, expected.Resource, mosi.M) {
+				return uniqueReservationBusy{shard: *expected}
+			}
+			sourceCell = r.resourceCell(expected.Resource).resolved()
 		} else {
 			sourceCell = r.obtain(expected.Resource, wanted, replicationUser(tx), tx)
 		}
@@ -440,7 +455,7 @@ func withRemoteScanShard(expected *remoteScanShard, tx *TxContext, mutation, own
 			// snapshot read of selected would then consume its revoked payload.
 			// Only an explicit input object above retains historical physical IDs.
 			var lease ReadAccess
-			var capacity bool
+			var capacity, busy bool
 			shard := selected
 			if !ownerBound {
 				func() {
@@ -454,12 +469,19 @@ func withRemoteScanShard(expected *remoteScanShard, tx *TxContext, mutation, own
 						}
 					}()
 					if mutation {
-						write := selected.GetWrite(tx)
+						write, admitted := selected.getWrite(tx, !tryWrite, nil)
+						if !admitted {
+							busy = true
+							return
+						}
 						lease = ReadAccess{shard: write.shard, mutation: &write}
 					} else {
 						lease = selected.GetRead(tx, false)
 					}
 				}()
+				if busy {
+					return uniqueReservationBusy{shard: *expected}
+				}
 				if capacity {
 					return clusterCapacityRejection{}
 				}
@@ -562,7 +584,7 @@ func (origin *peerScanExecutor) ExecuteShardScan(resource mosiResource, invocati
 	if err != nil {
 		panic(err)
 	}
-	task.Access.Mutation = task.Access.Mutation || scanMutates(invocation.callbackCols) || invocation.operator == shardUniqueAdmit
+	task.Access.Mutation = task.Access.Mutation || scanMutates(invocation.callbackCols) || invocation.operator == shardUniqueAdmit || invocation.operator == shardUniqueTryAdmit
 	if invocation.tx != nil {
 		// Physical scans must retain a modified generation's row visibility.
 		// UNIQUE key-domain operations address the current native participant
