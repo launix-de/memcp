@@ -1198,7 +1198,7 @@ func (p *StorageComputeProxy) Serialize(f io.Writer) {
 // Read only the recipe prefix of one proxy per dependent column. Never scan
 // rows, populate the column map, or evaluate the stored procedure here.
 func (db *database) restoreStoredLookupTriggers() {
-	sources := computeSources{loading: db, changed: make(map[*table]bool)}
+	sources := computeSources{loading: db, dependents: make(map[*table][]storedLookupTarget)}
 	for _, t := range db.tables.GetAll() {
 		if t.RuntimeOnly || t.PersistencyMode == Memory || t.PersistencyMode == Cache {
 			continue
@@ -1236,6 +1236,7 @@ func (db *database) restoreStoredLookupTriggers() {
 			}
 		}
 	}
+	sources.markReplayedLookups()
 }
 
 func (s *storageShard) storedLookupRecipe(name string) *StorageComputeProxy {

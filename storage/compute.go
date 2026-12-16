@@ -947,25 +947,47 @@ type tableRef struct{ schema, table string }
 // During recovery use only the unpublished local schema. Calling GetTable
 // on it would recursively enter the same loadOnce.
 type computeSources struct {
-	loading *database
-	changed map[*table]bool // recovery only, at most one WAL inspection per source
+	loading    *database
+	dependents map[*table][]storedLookupTarget // recovery only, from the actual AfterInvalidate edges
 }
 
-func (sources computeSources) changedSinceCheckpoint(t *table) bool {
-	if t.PersistencyMode != Safe && t.PersistencyMode != Logged {
-		return false
-	}
-	if changed, ok := sources.changed[t]; ok {
-		return changed
-	}
-	for _, shard := range t.ActiveShards() {
-		if shard != nil && shard.hasCommittedLookupChanges() {
-			sources.changed[t] = true
-			return true
+type storedLookupTarget struct {
+	table  *table
+	column *column
+}
+
+// Finish linking before consuming any WAL evidence. A table with a changed
+// computed column may have no WAL of its own. Propagate the same table-level
+// AfterInvalidate event as a live write, without running triggers or loading
+// values. Visit each source once, even for cycles and shared inputs.
+func (sources computeSources) markReplayedLookups() {
+	seen := make(map[*table]bool)
+	var pending []*table
+	for source := range sources.dependents {
+		if source.PersistencyMode != Safe && source.PersistencyMode != Logged {
+			continue
+		}
+		for _, shard := range source.ActiveShards() {
+			if shard != nil && shard.hasCommittedLookupChanges() {
+				seen[source] = true
+				pending = append(pending, source)
+				break
+			}
 		}
 	}
-	sources.changed[t] = false
-	return false
+	for len(pending) > 0 {
+		source := pending[0]
+		pending = pending[1:]
+		for _, target := range sources.dependents[source] {
+			if target.column.lookupRecovery == nil {
+				target.column.markLookupRecovery(target.table.ActiveShards())
+			}
+			if !seen[target.table] {
+				seen[target.table] = true
+				pending = append(pending, target.table)
+			}
+		}
+	}
 }
 
 func (sources computeSources) lookup(schema string, foldSchema bool, name string, foldName bool) *table {
@@ -2289,10 +2311,7 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 		}
 		if local && sources.loading != nil {
 			for source := range registeredInvalidationSources {
-				if sources.changedSinceCheckpoint(source) {
-					targetColumn.markLookupRecovery(t.ActiveShards())
-					break
-				}
+				sources.dependents[source] = append(sources.dependents[source], storedLookupTarget{t, targetColumn})
 			}
 		}
 		targetColumn.storedLookup.Store(local)
