@@ -1943,7 +1943,8 @@ func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessS
 	} else {
 		var limits map[uuid.UUID]partitionMutationExtent
 		partitionUpdate := hasMutationCallback && columnInput.topology.mode == ShardModePartition && slices.Contains(callbackCols, "$update")
-		if partitionUpdate && sharedClusterSource(t) && (currentTx == nil || currentTx.Mode == TxCursorStability) {
+		distributedUpdate := partitionUpdate && sharedClusterSource(t)
+		if distributedUpdate && (currentTx == nil || currentTx.Mode == TxCursorStability) {
 			ctx, cancel := context.WithCancel(scanQueryContext(currentTx, context.Background()))
 			defer cancel()
 			runtime := *executionAccess.runtime
@@ -1952,7 +1953,11 @@ func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessS
 		} else if partitionUpdate || executionAccess.producerInput.readsInsertTarget(t, currentTx) {
 			limits = t.partitionMutationLimits(currentTx, executionAccess)
 		}
-		if partitionUpdate && t.mayMovePartition(currentTx, executionAccess) {
+		// Serial order prevents local workers from contending for the same
+		// destination lock. Distributed updates have no local declaration
+		// input to classify assignments. Keep their existing shard fanout,
+		// extent ownership and nonblocking destination admission.
+		if partitionUpdate && !distributedUpdate && t.mayMovePartition(currentTx, executionAccess) {
 			executionAccess.ensureRuntime().partitionMoves = true
 		}
 		var values scanResultCollector
