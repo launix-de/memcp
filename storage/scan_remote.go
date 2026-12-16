@@ -19,7 +19,7 @@ import "github.com/launix-de/memcp/scm"
 import "github.com/launix-de/memcp/storage/mosi"
 
 // Version 22 combines native redirect progress with shared lambda code and binary parameters.
-const scanWireVersion = 23
+const scanWireVersion = 24
 
 type remoteScanShard struct {
 	Schema   uint64       `json:"schema"`
@@ -164,7 +164,7 @@ func (database *database) executeScanTask(ctx context.Context, s *scanRPCSession
 	if request.Operator == shardUniqueTryAdmit && (input != nil || !request.Access.Mutation) {
 		return nil, fmt.Errorf("partition admission requires the current write generation")
 	}
-	if request.Access.MutationExtent != nil && (request.Operator != shardReduce || !request.Access.Mutation || !scanMutates(request.MapColumns)) {
+	if (request.Access.MutationExtent != nil || len(request.Access.CursorExtent) != 0) && (request.Operator != shardReduce || !request.Access.Mutation || !scanMutates(request.MapColumns)) {
 		return nil, fmt.Errorf("partition extent requires a mutation scan")
 	}
 	if (request.Operator == shardOrdered) != (request.Order != nil) {
@@ -186,6 +186,9 @@ func (database *database) executeScanTask(ctx context.Context, s *scanRPCSession
 	}
 	defer invocation.close()
 	tx, decode := invocation.tx, invocation.decode
+	if len(request.Access.CursorExtent) != 0 && (request.Access.MutationExtent != nil || input != nil || tx.Mode != TxCursorStability) {
+		return nil, fmt.Errorf("invalid cursor mutation owner")
+	}
 	filter, err := scm.UnmarshalProcedure(request.Filter, decode)
 	if err != nil {
 		return nil, err
@@ -910,7 +913,13 @@ func (w *mosiWriter) access(a remoteScanAccess) {
 	if a.MutationExtent != nil {
 		flags |= 4
 	}
+	if len(a.CursorExtent) != 0 {
+		flags |= 8
+	}
 	w.data = append(w.data, flags)
+	if len(a.CursorExtent) != 0 {
+		w.blob(a.CursorExtent)
+	}
 	if a.MutationExtent != nil {
 		w.blob(a.MutationExtent.Shard[:])
 		w.number(uint64(a.MutationExtent.Main))
@@ -929,10 +938,16 @@ func (w *mosiWriter) access(a remoteScanAccess) {
 }
 func (r *nodeReader) access() remoteScanAccess {
 	flags := r.octet()
-	if flags&^7 != 0 {
+	if flags&^15 != 0 {
 		panic("invalid scan access flags")
 	}
 	a := remoteScanAccess{Mutation: flags&1 != 0, Covered: flags&2 != 0}
+	if flags&8 != 0 {
+		a.CursorExtent = r.blob()
+		if len(a.CursorExtent) == 0 {
+			panic("empty cursor mutation owner")
+		}
+	}
 	if flags&4 != 0 {
 		key := r.blob()
 		main, delta := r.uint(), r.uint()

@@ -2351,3 +2351,37 @@ func TestPartitionMutationExtentRoundTrip(t *testing.T) {
 		mustReject(int(n))
 	}
 }
+
+// A peer may replace a row before this scan gets its writer. A row appended
+// by this scan after admission, on the other hand, must not be revisited.
+func TestCursorPartitionExtentAtRemoteWriterAdmission(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "tremote_cursor_extent", 4)
+	peer, service, _ := setupRemoteScanConnection(t)
+	var parts remoteScanDescription
+	if err := service.control(context.Background(), peer, "scan.describe", remoteScanDescribe{scanWireVersion, tbl.schema.Name, tbl.Name}, &parts, true); err != nil {
+		t.Fatal(err)
+	}
+	shard := tbl.ActiveShards()[0]
+	stub := &storageShard{uuid: shard.uuid, t: tbl}
+	target := &shardScanTarget{resource: parts[0].Resource, executor: &peerScanExecutor{peer: peer, ctx: context.Background(), prepared: parts[0].remoteScanShard}}
+	stub.scanTarget.Store(target)
+	count := func(owner scm.Scmer, want int64) {
+		t.Helper()
+		mapper := scm.Eval(scm.Read(t.Name(), "(lambda (acc update) (+ acc 1))", true), &scm.Globalenv)
+		invocation := shardScanInvocation{mapReduce: mapper, callbackCols: []string{"$update"}, neutral: scm.NewInt(0),
+			access: scanAccess{runtime: &scanAccessRuntime{mutation: true, cursorExtent: owner}}}
+		result := invocation.delegate(stub, shardReadDelegation{target})
+		if result.err.r != nil || !result.res.IsInt() || result.res.Int() != want {
+			t.Fatalf("remote writer saw %v, want %d, error %v", result.res, want, result.err.r)
+		}
+	}
+	waiting := newCursorExtentOwner(context.Background())
+	arriving := newCursorExtentOwner(context.Background())
+	shard.registerCursorExtent(nil, arriving)
+	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(5), scm.NewString("arrived")}}, nil, scm.NewNil(), false, nil)
+	count(arriving, 4)
+	count(waiting, 5)
+	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(6), scm.NewString("later")}}, nil, scm.NewNil(), false, nil)
+	count(waiting, 5)
+	count(newCursorExtentOwner(context.Background()), 6)
+}

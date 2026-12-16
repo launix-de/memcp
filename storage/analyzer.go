@@ -182,6 +182,7 @@ type scanAccessSegment struct {
 }
 
 type scanAccessRuntime struct {
+	cursorExtent   scm.Scmer                // synchronous registration at first partition write admission
 	mutationExtent *partitionMutationExtent // pre-write extent of this partition, including earlier statements in this transaction
 	initializer    *nativeColumnInitializer // invocation-only original-T construction; no serialized schema authority
 	mutation       bool                     // invocation-owned: acquire M before selecting cluster mutation rows

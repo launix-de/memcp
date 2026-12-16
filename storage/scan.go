@@ -16,6 +16,7 @@ Copyright (C) 2023-2026  Carl-Philip Hänsch
 */
 package storage
 
+import "context"
 import "fmt"
 import "sort"
 import "slices"
@@ -1695,6 +1696,47 @@ func (s *storageShard) mutationUpper(access scanAccess, delta int) uint32 {
 	return bound.Main + bound.Delta
 }
 
+// Cursor stability must see replacements made before its shard writer was
+// acquired. Pinning every partition in an earlier pass can hide both a deleted
+// record and its live replacement. Instead the first scan or move to acquire
+// each writer registers the boundary, before any of this scan's appends.
+// Peers share only this invocation's coordinates, never a writer or row data.
+func newCursorExtentOwner(ctx context.Context) scm.Scmer {
+	var mu sync.Mutex
+	limits := make(map[uuid.UUID]partitionMutationExtent)
+	return scm.NewClusterCallback(ctx, func(args ...scm.Scmer) scm.Scmer {
+		if len(args) != 3 || !args[0].IsString() || !args[1].IsInt() || !args[2].IsInt() {
+			panic("invalid partition writer extent")
+		}
+		id, err := uuid.Parse(args[0].String())
+		main, delta := args[1].Int(), args[2].Int()
+		if err != nil || main < 0 || main > int64(^uint32(0)) || delta < 0 || delta > int64(^uint32(0))-main {
+			panic("invalid partition writer coordinates")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if previous, ok := limits[id]; ok {
+			if previous.Main != uint32(main) || previous.Delta > uint32(delta) {
+				panic("partition generation changed during mutation; retry transaction")
+			}
+			return scm.NewInt(int64(previous.Delta))
+		}
+		limits[id] = partitionMutationExtent{id, uint32(main), uint32(delta)}
+		return args[2]
+	}, nil)
+}
+
+// The caller owns M. Never wait for the coordinator under a shard mutex.
+func (s *storageShard) registerCursorExtent(tx *TxContext, owner scm.Scmer) *partitionMutationExtent {
+	extent := s.captureMutationExtent(tx)
+	delta := scm.Apply(owner, scm.NewString(extent.Shard.String()), scm.NewInt(int64(extent.Main)), scm.NewInt(int64(extent.Delta)))
+	if !delta.IsInt() || delta.Int() < 0 || delta.Int() > int64(extent.Delta) {
+		panic("invalid partition writer boundary")
+	}
+	extent.Delta = uint32(delta.Int())
+	return &extent
+}
+
 // A partition-key UPDATE or a self-insert can append to a shard whose worker
 // has not run yet. Capture only the immutable extents before any mapper runs.
 // The admitted topology fixes main rows. The normal scan still applies
@@ -1870,7 +1912,13 @@ func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessS
 	} else {
 		var limits map[uuid.UUID]partitionMutationExtent
 		partitionUpdate := hasMutationCallback && columnInput.topology.mode == ShardModePartition && slices.Contains(callbackCols, "$update")
-		if partitionUpdate || executionAccess.producerInput.readsInsertTarget(t, currentTx) {
+		if partitionUpdate && sharedClusterSource(t) && (currentTx == nil || currentTx.Mode == TxCursorStability) {
+			ctx, cancel := context.WithCancel(scanQueryContext(currentTx, context.Background()))
+			defer cancel()
+			runtime := *executionAccess.runtime
+			runtime.cursorExtent = newCursorExtentOwner(ctx)
+			executionAccess.runtime = &runtime
+		} else if partitionUpdate || executionAccess.producerInput.readsInsertTarget(t, currentTx) {
 			limits = t.partitionMutationLimits(currentTx, executionAccess)
 		}
 		var values scanResultCollector
@@ -2404,6 +2452,11 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 		t = writeAccess.shard
 	}
 
+	if access.runtime != nil && !access.runtime.cursorExtent.IsNil() {
+		runtime := *access.runtime
+		runtime.mutationExtent = t.registerCursorExtent(currentTx, runtime.cursorExtent)
+		access.runtime = &runtime
+	}
 	var mutationGuard *uniqueWriteGuard
 	input := currentTx.mutationInputFor(t.t)
 	programInput := mutationTriggerProgramInput(input)
@@ -2585,6 +2638,9 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 		mapper = t.OpenMapReducer(callbackCols, mapReduce, skipShardReadLock, 0, nil, currentTx, access.columnInput)
 	}
 	mapper.uniqueGuard = mutationGuard
+	if access.runtime != nil {
+		mapper.cursorExtent = access.runtime.cursorExtent
+	}
 	mapper.exactUpdate = mapper.exactUpdate || access.producerInput.exactEventFor(t.t, currentTx, nativeMutationUpdate)
 	defer mapper.Close()
 	// Use a guarded lock that will always be released on panic to avoid leaked locks.
@@ -2922,6 +2978,9 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 		mapper = t.OpenMapReducer(callbackCols, mapReduce, skipShardReadLock, stride, batchdata, currentTx, access.columnInput)
 	}
 	mapper.uniqueGuard = mutationGuard
+	if access.runtime != nil {
+		mapper.cursorExtent = access.runtime.cursorExtent
+	}
 	mapper.exactUpdate = mapper.exactUpdate || access.producerInput.exactEventFor(t.t, currentTx, nativeMutationUpdate)
 	defer mapper.Close()
 

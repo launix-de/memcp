@@ -1875,11 +1875,11 @@ func isRuntimeComputedColumn(colDesc *column) bool {
 }
 
 func (t *storageShard) UpdateFunctionBatch(idx uint32, withTrigger bool, alreadyLocked bool, batch *triggerBatch, deletedRows *uint64, currentTx *TxContext, uniqueGuard *uniqueWriteGuard, eventWriter *nativeMutationEventWriter, declarations []*column, input *nativeMutationInput, initializedColumns *nativeColumnInitialInput, exactUpdate bool, assignments nativeMutationAssignments, borrowedScope bool) func(...scm.Scmer) scm.Scmer {
-	return t.updateFunctionBatch(idx, withTrigger, alreadyLocked, batch, deletedRows, currentTx, uniqueGuard, eventWriter, declarations, input, initializedColumns, exactUpdate, assignments, borrowedScope, 0, false)
+	return t.updateFunctionBatch(idx, withTrigger, alreadyLocked, batch, deletedRows, currentTx, uniqueGuard, eventWriter, declarations, input, initializedColumns, exactUpdate, assignments, borrowedScope, 0, false, scm.NewNil())
 }
 
 // Only the native catalog editor supplies the final write capability.
-func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, alreadyLocked bool, batch *triggerBatch, deletedRows *uint64, currentTx *TxContext, uniqueGuard *uniqueWriteGuard, eventWriter *nativeMutationEventWriter, declarations []*column, input *nativeMutationInput, initializedColumns *nativeColumnInitialInput, exactUpdate bool, assignments nativeMutationAssignments, borrowedScope bool, repeatDistance int, catalogWrite bool) func(...scm.Scmer) scm.Scmer {
+func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, alreadyLocked bool, batch *triggerBatch, deletedRows *uint64, currentTx *TxContext, uniqueGuard *uniqueWriteGuard, eventWriter *nativeMutationEventWriter, declarations []*column, input *nativeMutationInput, initializedColumns *nativeColumnInitialInput, exactUpdate bool, assignments nativeMutationAssignments, borrowedScope bool, repeatDistance int, catalogWrite bool, cursorExtent scm.Scmer) func(...scm.Scmer) scm.Scmer {
 	if catalogWrite && !nativeCatalogRelation(t.t) {
 		panic("catalog write capability requires a native catalog relation")
 	}
@@ -2316,6 +2316,11 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 							write = destination.localPartitionWriter(currentTx)
 						})
 						defer write.Release()
+						if !cursorExtent.IsNil() {
+							t.runWithWriteLockReleased(currentTx, func() {
+								write.shard.registerCursorExtent(currentTx, cursorExtent)
+							})
+						}
 					} else if uniqueGuard == nil {
 						t.runWithWriteLockReleased(currentTx, func() {
 							t.t.admitPartitionDestination(destination, currentTx)
@@ -2944,6 +2949,7 @@ func releaseShardMapReducerWorkspace(workspace *shardMapReducerWorkspace) {
 // processMainBlock/processDeltaBlock – tight loops suitable for JIT compilation.
 // For remote shards, Stream() will be backed by an RPC returning the accumulator per batch.
 type ShardMapReducer struct {
+	cursorExtent       scm.Scmer
 	uniqueGuard        *uniqueWriteGuard // current mutation callback owns logical UNIQUE keys
 	shard              *storageShard
 	currentTx          *TxContext
@@ -3525,7 +3531,7 @@ func (t *storageShard) initMapReducer(mr *ShardMapReducer, cols []string, mapRed
 		if needsMutationMetadata && mr.isUpdate[i] {
 			getter := func(id uint32, batchid uint32) scm.Scmer {
 				borrowedLock := mr.shardWriteLocked && (mr.currentTx == nil || mr.currentTx.mutationOperation == nil)
-				return mr.bindMutationCallback(mr.shard.updateFunctionBatch(id, true, borrowedLock, mr.deleteBatch, &mr.deletedRows, mr.currentTx, mr.uniqueGuard, mr.eventWriter, mr.mutationColumns, mr.mutationInput, mr.columnInput, mr.exactUpdate, mr.assignments, false, mr.repeatDistance, false))
+				return mr.bindMutationCallback(mr.shard.updateFunctionBatch(id, true, borrowedLock, mr.deleteBatch, &mr.deletedRows, mr.currentTx, mr.uniqueGuard, mr.eventWriter, mr.mutationColumns, mr.mutationInput, mr.columnInput, mr.exactUpdate, mr.assignments, false, mr.repeatDistance, false, mr.cursorExtent))
 			}
 			mr.mainGetters[i] = getter
 			mr.deltaGetters[i] = getter
