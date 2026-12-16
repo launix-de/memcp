@@ -205,7 +205,7 @@ func withNativeTableMutation(targets []*table, descriptor nativeMutationDescript
 		// input records an existing producer contract, not checked statement
 		// admission or another transaction. Distributed operators retain their
 		// existing native protocol rather than receiving unencoded authority.
-		if parent != nil && descriptor.event == nativeMutationUpdate && parent.remoteObject == nil &&
+		if parent != nil && (descriptor.event == nativeMutationUpdate || descriptor.event == nativeMutationInsert) && parent.remoteObject == nil &&
 			!parent.remoteInvocation && parent.coordinator == nil && parent.relationData == nil {
 			local := true
 			for _, target := range targets {

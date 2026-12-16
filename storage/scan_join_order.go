@@ -403,7 +403,7 @@ func materializeScanJoinRecords(currentTx *TxContext, input *scanJoinOrderInput,
 		mapper := mappers[ref.shard]
 		if mapper == nil {
 			mapper = ref.shard.OpenMapper(input.readCols, identity, false, currentTx, input.columnInput)
-			mapper.exactUpdate = mapper.exactUpdate || input.producerInput.exactUpdateFor(ref.shard.t, currentTx)
+			mapper.exactUpdate = mapper.exactUpdate || input.producerInput.exactEventFor(ref.shard.t, currentTx, nativeMutationUpdate)
 			mappers[ref.shard] = mapper
 		}
 		values := mapper.MapOne(ref.recid)
@@ -540,7 +540,7 @@ func (readers *scanJoinOrderMapReaders) values(tuple *scanJoinOrderTuple, dst []
 			mapper := inputMappers[record.shard]
 			if mapper == nil {
 				mapper = record.shard.OpenMapper(input.lateMapCols, readers.identity, false, input.dataTx, input.columnInput)
-				mapper.exactUpdate = mapper.exactUpdate || readers.spec.producerInput.exactUpdateFor(record.shard.t, input.dataTx)
+				mapper.exactUpdate = mapper.exactUpdate || readers.spec.producerInput.exactEventFor(record.shard.t, input.dataTx, nativeMutationUpdate)
 				inputMappers[record.shard] = mapper
 			}
 			lateValues[ref.table] = mapper.MapOne(record.recid).Slice()

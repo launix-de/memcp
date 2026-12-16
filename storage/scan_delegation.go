@@ -104,7 +104,7 @@ func (invocation shardScanInvocation) delegate(shard *storageShard, failure shar
 	if invocation.order != nil {
 		mutationColumns = invocation.order.projected
 	}
-	if scanMutates(mutationColumns) && invocation.access.producerInput.exactUpdateFor(shard.t, invocation.tx) {
+	if scanMutates(mutationColumns) && invocation.access.producerInput.exactEventFor(shard.t, invocation.tx, nativeMutationUpdate) {
 		panic("local mutation execution input cannot be delegated")
 	}
 	target := failure.target

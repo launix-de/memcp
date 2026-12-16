@@ -91,11 +91,8 @@ func (input *nativeMutationInput) originalExecution() *TxContext {
 	return input.execution
 }
 
-func (input *nativeMutationInput) exactUpdateFor(t *table, tx *TxContext) bool {
-	if input == nil {
-		return false
-	}
-	if input.event == nativeMutationUpdate {
+func (input *nativeMutationInput) exactEventFor(t *table, tx *TxContext, event nativeMutationEvent) bool {
+	if input != nil && input.event == event {
 		for _, target := range input.targets {
 			if target == t {
 				if input.originalExecution() != tx {
@@ -106,6 +103,23 @@ func (input *nativeMutationInput) exactUpdateFor(t *table, tx *TxContext) bool {
 		}
 	}
 	return false
+}
+
+// Only reads of the INSERT target need a common row boundary. Plain local
+// producers carry their event on the native argument. Checked statements
+// already own an immutable target and event in their operation.
+func (input *nativeMutationInput) readsInsertTarget(t *table, tx *TxContext) bool {
+	if input != nil {
+		return input.exactEventFor(t, tx, nativeMutationInsert)
+	}
+	if tx == nil || tx.mutationOperation == nil {
+		return false
+	}
+	op := tx.mutationOperation
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	effect := op.effects[t]
+	return effect != nil && effect.event == nativeMutationInsert && !op.producerDone
 }
 
 func producerInputFromScmer(value scm.Scmer) *nativeMutationInput {
@@ -135,7 +149,7 @@ func (s *storageShard) retainMutationSource(tx *TxContext, input *nativeMutation
 	if !updates {
 		return
 	}
-	exact := input.exactUpdateFor(s.t, tx)
+	exact := input.exactEventFor(s.t, tx, nativeMutationUpdate)
 	if operation := tx.mutationOperation; operation != nil {
 		operation.mu.Lock()
 		effect := operation.effects[s.t]

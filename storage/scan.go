@@ -1695,8 +1695,8 @@ func (s *storageShard) mutationUpper(access scanAccess, delta int) uint32 {
 	return bound.Main + bound.Delta
 }
 
-// A partition-key UPDATE can append to a shard whose worker has not run
-// yet. Capture only the immutable delta extents before any mapper runs.
+// A partition-key UPDATE or a self-insert can append to a shard whose worker
+// has not run yet. Capture only the immutable extents before any mapper runs.
 // The admitted topology fixes main rows. The normal scan still applies
 // visibility, index selection and predicates exactly once on each owner.
 func (t *table) partitionMutationLimits(tx *TxContext, access scanAccess) map[uuid.UUID]partitionMutationExtent {
@@ -1869,7 +1869,8 @@ func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessS
 		}
 	} else {
 		var limits map[uuid.UUID]partitionMutationExtent
-		if hasMutationCallback && columnInput.topology.mode == ShardModePartition && slices.Contains(callbackCols, "$update") {
+		partitionUpdate := hasMutationCallback && columnInput.topology.mode == ShardModePartition && slices.Contains(callbackCols, "$update")
+		if partitionUpdate || executionAccess.producerInput.readsInsertTarget(t, currentTx) {
 			limits = t.partitionMutationLimits(currentTx, executionAccess)
 		}
 		var values scanResultCollector
@@ -2584,7 +2585,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 		mapper = t.OpenMapReducer(callbackCols, mapReduce, skipShardReadLock, 0, nil, currentTx, access.columnInput)
 	}
 	mapper.uniqueGuard = mutationGuard
-	mapper.exactUpdate = mapper.exactUpdate || access.producerInput.exactUpdateFor(t.t, currentTx)
+	mapper.exactUpdate = mapper.exactUpdate || access.producerInput.exactEventFor(t.t, currentTx, nativeMutationUpdate)
 	defer mapper.Close()
 	// Use a guarded lock that will always be released on panic to avoid leaked locks.
 	locked := false
@@ -2621,10 +2622,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 	maxInsertIndex := len(t.deltaRows())
 	feedbackPopulation := int64(t.main_count) + int64(maxInsertIndex) - int64(t.deletions.Count())
 	var feedbackCandidates int64
-	visibleUpper := t.main_count + uint32(maxInsertIndex)
-	if hasMutationCallback {
-		visibleUpper = t.mutationUpper(access, maxInsertIndex)
-	}
+	visibleUpper := t.mutationUpper(access, maxInsertIndex)
 	var pendingRecids []uint32
 	var mutationSeen map[uint32]struct{}
 	if hasMutationCallback {
@@ -2924,7 +2922,7 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 		mapper = t.OpenMapReducer(callbackCols, mapReduce, skipShardReadLock, stride, batchdata, currentTx, access.columnInput)
 	}
 	mapper.uniqueGuard = mutationGuard
-	mapper.exactUpdate = mapper.exactUpdate || access.producerInput.exactUpdateFor(t.t, currentTx)
+	mapper.exactUpdate = mapper.exactUpdate || access.producerInput.exactEventFor(t.t, currentTx, nativeMutationUpdate)
 	defer mapper.Close()
 
 	locked := false
@@ -2945,10 +2943,7 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 		}
 	}()
 	maxInsertIndex := len(t.deltaRows())
-	visibleUpper := t.main_count + uint32(maxInsertIndex)
-	if hasMutationCallback {
-		visibleUpper = t.mutationUpper(access, maxInsertIndex)
-	}
+	visibleUpper := t.mutationUpper(access, maxInsertIndex)
 	var pendingRecids []uint32
 	var pendingBatchids []uint32
 	var mutationSeen map[uint64]struct{}

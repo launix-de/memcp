@@ -393,7 +393,7 @@ func scanOrderBatchAccept(currentTx *TxContext, source scanOrderTableSpec, batch
 			}
 			reads[shard] = shard.acquireSnapshotRead(currentTx)
 			mapper = shard.OpenMapReducer(callbackCols, mapReduce, false, 0, nil, currentTx, source.columnInput)
-			mapper.exactUpdate = mapper.exactUpdate || source.producerInput.exactUpdateFor(shard.t, currentTx)
+			mapper.exactUpdate = mapper.exactUpdate || source.producerInput.exactEventFor(shard.t, currentTx, nativeMutationUpdate)
 			mappers[shard] = mapper
 		}
 		return mapper

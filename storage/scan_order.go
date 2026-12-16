@@ -1390,7 +1390,7 @@ func mergeScanOrderQueues(currentTx *TxContext, tables []scanOrderTableSpec, q g
 		}
 		if spec.recordVisitor == nil {
 			sq.mapper = sq.shard.OpenMapReducer(sq.callbackCols, sq.callback, false, 0, nil, inputTx, tables[sq.tableIdx].columnInput)
-			sq.mapper.exactUpdate = sq.mapper.exactUpdate || spec.producerInput.exactUpdateFor(sq.shard.t, inputTx)
+			sq.mapper.exactUpdate = sq.mapper.exactUpdate || spec.producerInput.exactEventFor(sq.shard.t, inputTx, nativeMutationUpdate)
 		}
 		if !spec.postOrderFilter.IsNil() {
 			sq.postOrderMapper = sq.shard.OpenMapper(
@@ -1652,7 +1652,7 @@ func consumeDirectScanOrder(queue *shardqueue, spec *scanOrderTableSpec, current
 		queue.shard.initReadMapReducer(&mapperStorage, spec.callbackCols, spec.callback, false, currentTx, spec.columnInput)
 	} else {
 		mapper = queue.shard.OpenMapReducer(spec.callbackCols, spec.callback, false, 0, nil, currentTx, spec.columnInput)
-		mapper.exactUpdate = mapper.exactUpdate || spec.producerInput.exactUpdateFor(queue.shard.t, currentTx)
+		mapper.exactUpdate = mapper.exactUpdate || spec.producerInput.exactEventFor(queue.shard.t, currentTx, nativeMutationUpdate)
 	}
 	defer mapper.Close()
 	var postOrderMapper *ShardMapReducer
@@ -2105,7 +2105,7 @@ func (t *table) scanOrderFirst(currentTx *TxContext, accessSchema scm.Scmer, acc
 		foundShard.initReadMapReducer(&mapperStorage, callbackCols, mapReduce, mapperAlreadyLocked, currentTx, columnInput)
 	} else {
 		mapper = foundShard.OpenMapReducer(callbackCols, mapReduce, mapperAlreadyLocked, 0, nil, currentTx, columnInput)
-		mapper.exactUpdate = mapper.exactUpdate || producerInput.exactUpdateFor(foundShard.t, currentTx)
+		mapper.exactUpdate = mapper.exactUpdate || producerInput.exactEventFor(foundShard.t, currentTx, nativeMutationUpdate)
 	}
 	defer mapper.Close()
 	result := mapper.Stream(scm.ApplyOnce(neutral, nil), []uint32{foundID}, nil)
