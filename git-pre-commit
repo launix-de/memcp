@@ -287,7 +287,7 @@ PYFLAGS
 #   with the same data directory before the suite continues.
 
 run_memcp_forever() {
-  local generation=0
+  local generation=0 rc=0
   terminate_memcp_child() {
     if [ -z "${memcp_pid:-}" ]; then
       return
@@ -309,8 +309,12 @@ run_memcp_forever() {
   trap 'terminate_memcp_child' USR1
   while true; do
     echo "🚀 (re)Starting MemCP on port $test_port..."
-    pkill -f "memcp.*--api-port=$test_port" || true
-    sleep 1
+    # A successful wait has already reaped the previous server. The
+    # runner still requires a new generation and a successful SQL probe.
+    if (( generation == 0 || rc != 0 )); then
+      pkill -f "memcp.*--api-port=$test_port" || true
+      sleep 1
+    fi
     mysql_args=()
     if [ "$enable_mysql" -ne 1 ]; then
       mysql_args+=(--disable-mysql)
@@ -334,8 +338,8 @@ run_memcp_forever() {
         tail -n 2000 "$memcp_log"
         echo "--- end MemCP log at unexpected exit ---"
       fi
+      sleep 0.5
     fi
-    sleep 0.5
   done
 }
 
