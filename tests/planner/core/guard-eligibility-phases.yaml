@@ -211,6 +211,37 @@ test_cases:
     result:
     - false
     - true
+- name: Source and cost checks without observations retain their order on dispatch and locked recheck
+  scm: |-
+    (begin
+      (define session (newsession))
+      (define state (newsession))
+      (define check (lambda (phase) (begin
+        (state "events" (merge (state "events") (list phase)))
+        (state phase))))
+      (define parser (lambda (schema query policy planning tx) (begin
+        (planner_record_guard_condition (list check "source") planning "semantic")
+        (planner_record_guard_condition (list check "cost") planning "cost")
+        17)))
+      (with_autocommit session nil nil "adjacent eligibility" (lambda (tx) (begin
+        (define variant (sql_compile_queryplan_variant (list parser) "memcp-tests" "SELECT 17" nil session tx "specialized"))
+        (define variants (list variant))
+        (define formula (sql_queryplan_compile_formula tx
+          (sql_queryplan_formula_dispatch variants (make_structural_catalog 'ast) 0)
+          (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))
+        (define run (lambda (source cost) (begin
+          (state "source" source) (state "cost" cost) (state "events" (list))
+          (define answer (formula session tx nil nil nil '()))
+          (define first (state "events"))
+          (state "events" (list))
+          (define match_found (not (nil? (sql_queryplan_matching_variant variants session tx nil nil nil '()))))
+          (list answer first match_found (state "events")))))
+        (list (run false true) (run true false) (run true true))))))
+  expect:
+    result:
+    - [0, [source], false, [source]]
+    - [0, [source, cost], false, [source, cost]]
+    - [17, [source, cost], true, [source, cost]]
 cleanup:
 - sql: DROP VIEW IF EXISTS eligibility_view
 - sql: DROP TABLE IF EXISTS eligibility_source
