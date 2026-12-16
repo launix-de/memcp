@@ -7012,7 +7012,7 @@ scalar comparison work rather than an uncalibrated multiplier. */
 			true)
 		(if (or (not (empty_list? (qb_group block))) (or (not (nil? (qb_having block))) (query_block_has_aggregates? block)))
 			(begin
-				(define group_stage (physical_group_for_block grouped_block (make_group_stage_for_block grouped_block src)))
+				(define group_stage (physical_group_for_block grouped_block (make_group_stage_for_block grouped_block src nil)))
 				(if (direct_base_group_plan_preferred? group_stage)
 					(lower_direct_base_group_stage group_stage fields (qb_order block) (qb_offset block) (qb_limit block))
 					(if (direct_base_group_plan_eligible? group_stage)
@@ -12847,13 +12847,13 @@ stars through the same catalog-aware path used by physical lowering. */
 								(or (not (nil? (qb_having branch)))
 									(query_block_has_aggregates? branch)))))))))))
 
-(define grouped_union_branch_stream_plan (lambda (branch)
+(define grouped_union_branch_stream_plan (lambda (branch position)
 	(begin
 		(define src (car (qb_sources branch)))
 		(if (not (source_is_base_table? src))
 			nil
 			(begin
-				(define stage (physical_group_for_block branch (make_group_stage_for_block branch src)))
+				(define stage (physical_group_for_block branch (make_group_stage_for_block branch src position)))
 				(define final_block (group_stage_final_block stage (group_stage_final_extra_sources stage)))
 				(if (union_ordered_branch_supported? final_block)
 					(list (list (lower_group_stage_prepare_using (list stage) (list stage) stage true nil)) final_block nil)
@@ -12976,7 +12976,7 @@ stars through the same catalog-aware path used by physical lowering. */
 						(union_semijoin_branch_with_sources branch
 							(list (cadr sources) (car sources))))))))))
 
-(define prejoined_union_branch_stream_plan (lambda (branch)
+(define prejoined_union_branch_stream_plan (lambda (branch position)
 	(begin
 		(define prejoin (physical_prejoin_plan branch))
 		(define prepare (nth prejoin 0))
@@ -12984,7 +12984,7 @@ stars through the same catalog-aware path used by physical lowering. */
 		(define stream (if (union_ordered_branch_supported? rewritten)
 			(list '() rewritten nil)
 			(if (grouped_union_branch? rewritten)
-				(grouped_union_branch_stream_plan rewritten)
+				(grouped_union_branch_stream_plan rewritten position)
 				nil)))
 		(if (nil? stream)
 			nil
@@ -13019,7 +13019,7 @@ stars through the same catalog-aware path used by physical lowering. */
 			(list (nth prepared 0) core_block nil)
 			nil))))
 
-(define union_ordered_branch_stream_plan (lambda (branch)
+(define union_ordered_branch_stream_plan (lambda (branch position)
 	(if (not (query_block? branch))
 		nil
 		(if (union_ordered_branch_supported? branch)
@@ -13029,9 +13029,9 @@ stars through the same catalog-aware path used by physical lowering. */
 				(if (not (nil? semijoin))
 					semijoin
 					(if (physical_prejoin_supported? branch)
-						(prejoined_union_branch_stream_plan branch)
+						(prejoined_union_branch_stream_plan branch position)
 						(if (grouped_union_branch? branch)
-							(grouped_union_branch_stream_plan branch)
+							(grouped_union_branch_stream_plan branch position)
 							(begin
 								(define row_number (row_number_union_branch_stream_plan branch))
 								(if (not (nil? row_number))
@@ -13207,7 +13207,7 @@ lowering and any genuinely necessary branch-local order barrier. */
 		(define branches (union_branches block))
 		(define aligned (map branches (lambda (branch) (union_align_branch_fields branch titles width))))
 		(define order_positions (union_order_positions titles (union_order block)))
-		(define plans (map aligned union_ordered_branch_stream_plan))
+		(define plans (mapIndex aligned (lambda (i branch) (union_ordered_branch_stream_plan branch i))))
 		(define specs (if (reduce plans (lambda (ok plan) (and ok (not (nil? plan)))) true)
 			(map plans (lambda (plan)
 				(union_ordered_scan_spec (nth plan 1) titles order_positions (nth plan 2))))

@@ -7223,7 +7223,7 @@ NULL is UNKNOWN. Keep SQL collation for non-NULL values. */
 		(quoted_runtime_list '())
 		(list (quote cons) (car exprs) (runtime_cons_list_expr (cdr exprs))))))
 
-(define make_group_stage_for_block (lambda (block src)
+(define make_group_stage_for_block (lambda (block src union_position)
 	(begin
 		(define alias (source_alias src))
 		(define session_keys (query_expr_session_reads block))
@@ -7241,7 +7241,10 @@ NULL is UNKNOWN. Keep SQL collation for non-NULL values. */
 			(merge (list visible_ags having_ags order_ags))
 			(merge (list visible_ags having_ags order_ags (list aggregate_count_descriptor))))))
 		(make_group_stage
-			(concat "group:" (source_relation src) ":" (stable_structural_hash (list keys ags) false))
+			/* Ordered UNION prepares all branches in one scope. Their private
+			packets must be distinct even for equal tables, keys and aggregates. */
+			(concat "group:" (if (nil? union_position) "" (concat "union:" union_position ":"))
+				(source_relation src) ":" (stable_structural_hash (list keys ags) false))
 			src
 			session_keys
 			keys
