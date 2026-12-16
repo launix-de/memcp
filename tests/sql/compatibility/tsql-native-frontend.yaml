@@ -1906,6 +1906,36 @@ test_cases:
   - name: Aborted before insert publishes no identity row
     sql: SELECT COUNT(*) AS n FROM tsql_identity_completion_trigger
     expect: {rows: 1, data: [{n: 0}]}
+  - name: Ordered INSERT TOP assigns consecutive identities to the selected rows and reserves exactly the tail
+    setup:
+      - sql: DROP TABLE IF EXISTS identity_batch_source
+      - sql: DROP TABLE IF EXISTS identity_batch_target
+      - sql: CREATE TABLE identity_batch_source(v INT)
+      - sql: CREATE TABLE identity_batch_target(id INT IDENTITY PRIMARY KEY,v INT)
+      - scm: '(insert (table "memcp-tests" false "identity_batch_source" false nil) ''("v") (map (produceN 300) (lambda (i) (list i))))'
+      - sql: INSERT TOP (257) INTO identity_batch_target(v) SELECT v FROM identity_batch_source ORDER BY v DESC
+      - sql: INSERT INTO identity_batch_target(v) SELECT v FROM identity_batch_source WHERE v < 0
+      - sql: INSERT INTO identity_batch_target(v) VALUES (42)
+    sql: SELECT COUNT(*) AS n,MIN(id) AS first,MAX(id) AS last,SUM(CASE WHEN v+id=300 THEN 0 ELSE 1 END) AS mismatches FROM identity_batch_target
+    expect: {rows: 1, data: [{n: 258, first: 1, last: 258, mismatches: 0}]}
+    cleanup:
+      - sql: DROP TABLE IF EXISTS identity_batch_target
+      - sql: DROP TABLE IF EXISTS identity_batch_source
+  - name: Identity overflow in the last streamed row aborts all earlier batches
+    setup:
+      - sql: DROP TABLE IF EXISTS identity_tail_source
+      - sql: DROP TABLE IF EXISTS identity_tail_target
+      - sql: CREATE TABLE identity_tail_source(v INT)
+      - sql: CREATE TABLE identity_tail_target(id TINYINT IDENTITY(128,1),v INT)
+      - scm: '(insert (table "memcp-tests" false "identity_tail_source" false nil) ''("v") (map (produceN 129) (lambda (i) (list i))))'
+    sql: INSERT INTO identity_tail_target(v) SELECT v FROM identity_tail_source ORDER BY v
+    expect: {error: true, contains: 'IDENTITY exceeds the declared range'}
+  - name: No full batch survives a failed tail
+    sql: SELECT COUNT(*) AS n FROM identity_tail_target
+    expect: {rows: 1, data: [{n: 0}]}
+    cleanup:
+      - sql: DROP TABLE IF EXISTS identity_tail_target
+      - sql: DROP TABLE IF EXISTS identity_tail_source
   - name: Streaming identity insertion retains bounded native sink performance
     setup:
       - sql: DROP TABLE IF EXISTS tsql_identity_perf_target
