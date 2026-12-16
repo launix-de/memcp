@@ -989,6 +989,45 @@ func (db *database) adoptedCacheRegistration(adopted []*table) func() {
 	}
 }
 
+// A checkpoint only refreshes physical fields of existing declarations.
+// DELETE followed by INSERT would transiently remove an unchanged group
+// key and run nested cache DML under a rebuilding shard's lock or after
+// commit preparation has closed producer admission. Emit one native UPDATE
+// per changed row, preserving actual OLD and NEW for every dependency.
+func refreshCatalogTables(tx *TxContext, shard *storageShard, columns []string, recids []uint32, existing, proposed [][]scm.Scmer) bool {
+	if len(existing) != len(proposed) {
+		panic("catalog checkpoint lost its table declarations")
+	}
+	byName := make(map[string][]scm.Scmer, len(proposed))
+	for _, row := range proposed {
+		byName[catalogTableName(row)] = row
+	}
+	changed := false
+	for j, row := range existing {
+		name := catalogTableName(row)
+		next := byName[name]
+		if next == nil {
+			panic("catalog checkpoint changed table identity")
+		}
+		delete(byName, name)
+		var changes []scm.Scmer
+		for k, column := range columns {
+			if !sameUpdateValue(row[k], next[k]) {
+				changes = append(changes, scm.NewString(column), next[k])
+			}
+		}
+		if len(changes) == 0 {
+			continue
+		}
+		update := shard.updateFunctionBatch(recids[j], true, false, nil, nil, tx, nil, nil, shard.t.columnDeclarations(), nil, nil, false, nil, false, 0, true, scm.NewNil())
+		if !update(scm.NewSlice(changes)).Bool() {
+			panic("catalog checkpoint failed to update its table declaration")
+		}
+		changed = true
+	}
+	return changed
+}
+
 type catalogEditMode uint8
 
 const (
@@ -1075,67 +1114,36 @@ func (db *database) editCatalogLocked(tx *TxContext, rows *catalogRows, relation
 		db.catalog.live[i] = shard
 		fields := catalogRelations[i].columns()
 		columns := catalogRelationColumns(relation)
-		wanted := make(map[string]int, len(rows[i]))
-		for _, row := range rows[i] {
-			wanted[catalogRowKey(fields, row)]++
-		}
 		recids, existing := catalogShardRecords(tx, shard, columns, tableOwners)
-		// A checkpoint only refreshes physical fields of existing
-		// table declarations. Emit one UPDATE per changed row. A DELETE
-		// followed by INSERT would transiently remove an unchanged group
-		// key and run nested cache DML under a rebuilding shard's lock
-		// or after commit preparation has closed producer admission.
-		var checkpoint map[string][]scm.Scmer
 		if mode == catalogRefresh {
-			checkpoint = make(map[string][]scm.Scmer, len(rows[i]))
+			relationChanged = refreshCatalogTables(tx, shard, columns, recids, existing, rows[i])
+		} else {
+			wanted := make(map[string]int, len(rows[i]))
 			for _, row := range rows[i] {
-				name := catalogTableName(row)
-				if checkpoint[name] != nil {
-					panic("duplicate table in catalog checkpoint")
-				}
-				checkpoint[name] = row
+				wanted[catalogRowKey(fields, row)]++
 			}
-			if len(checkpoint) != len(existing) {
-				panic("catalog checkpoint lost its table declarations")
-			}
-		}
-		for j, row := range existing {
-			key := catalogRowKey(fields, row)
-			if wanted[key] > 0 {
-				wanted[key]--
-				continue
-			}
-			if checkpoint != nil {
-				next := checkpoint[catalogTableName(row)]
-				if next == nil || wanted[catalogRowKey(fields, next)] != 1 {
-					panic("catalog checkpoint changed table identity")
+			for j, row := range existing {
+				key := catalogRowKey(fields, row)
+				if wanted[key] > 0 {
+					wanted[key]--
+					continue
 				}
-				changes := make([]scm.Scmer, 0, len(columns)*2)
-				for k, column := range columns {
-					if !sameUpdateValue(row[k], next[k]) {
-						changes = append(changes, scm.NewString(column), next[k])
-					}
-				}
-				shard.updateFunctionBatch(recids[j], true, false, nil, nil, tx, nil, nil, shard.t.columnDeclarations(), nil, nil, false, nil, false, 0, true, scm.NewNil())(scm.NewSlice(changes))
-				wanted[catalogRowKey(fields, next)]--
+				shard.updateFunctionBatch(recids[j], true, false, nil, nil, tx, nil, nil, shard.t.columnDeclarations(), nil, nil, false, nil, false, 0, true, scm.NewNil())()
 				relationChanged = true
-				continue
 			}
-			shard.updateFunctionBatch(recids[j], true, false, nil, nil, tx, nil, nil, shard.t.columnDeclarations(), nil, nil, false, nil, false, 0, true, scm.NewNil())()
-			relationChanged = true
-		}
-		var inserts [][]scm.Scmer
-		for _, row := range rows[i] {
-			key := catalogRowKey(fields, row)
-			if wanted[key] == 0 {
-				continue
+			var inserts [][]scm.Scmer
+			for _, row := range rows[i] {
+				key := catalogRowKey(fields, row)
+				if wanted[key] == 0 {
+					continue
+				}
+				wanted[key]--
+				inserts = append(inserts, row)
 			}
-			wanted[key]--
-			inserts = append(inserts, row)
-		}
-		if len(inserts) > 0 {
-			shard.insertValues(columns, inserts, false, nil, nil, false, tx, nil, true)
-			relationChanged = true
+			if len(inserts) > 0 {
+				shard.insertValues(columns, inserts, false, nil, nil, false, tx, nil, true)
+				relationChanged = true
+			}
 		}
 		// This batch invokes native update functions directly, without a scan
 		// reducer's Close. Deletion-only edits must join the same WAL barrier

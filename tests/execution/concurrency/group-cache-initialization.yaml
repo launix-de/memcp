@@ -199,6 +199,19 @@ test_cases:
       data:
         - marker_count: 1
 
+  - name: "Metadata after initialization contains the committed column exactly once"
+    syntax: postgresql
+    sql: |
+      SELECT c.column_name FROM information_schema.tables t
+      JOIN information_schema.columns c
+        ON c.table_schema=t.table_schema AND c.table_name=t.table_name
+      WHERE t.table_schema='memcp-tests' AND t.table_name='.creation_barrier'
+      ORDER BY c.ordinal_position
+    expect:
+      rows: 1
+      data:
+        - column_name: id
+
   - name: "Cold aggregate caller 1/12"
     parallel: cold_group_cache
     sql: "SELECT SUM(value) AS total FROM aggregate_source WHERE nullable_key = NULL"
