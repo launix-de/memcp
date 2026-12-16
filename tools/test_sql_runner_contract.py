@@ -505,6 +505,44 @@ class HookDiagnosticsContractTest(unittest.TestCase):
         end = self.hook.index("\n}\n", start) + 3
         return self.hook[start:end]
 
+    def test_reaped_shutdown_restarts_without_crash_backoff(self):
+        # Exercise the real loop with three short-lived children. Observe
+        # waiting decisions without relying on process scheduling or elapsed time.
+        with tempfile.TemporaryDirectory() as directory:
+            child = Path(directory, "memcp")
+            child.write_text("""#!/bin/bash
+echo "$*" >> launches
+if [[ $(wc -l < launches) == 2 ]]; then exit 7; fi
+""")
+            child.chmod(0o700)
+            script = self.function("run_memcp_forever") + """
+test_port=51000
+enable_mysql=0
+enable_tds=0
+test_data_dir=fixture
+memcp_log=out
+supervisor_generation_file=generation
+pkill() { :; }
+sleep() { echo "delay $1" >> events; }
+wait() {
+    builtin wait "$1"
+    result=$?
+    echo "exit $(cat generation) $result" >> events
+    if (( generation >= 3 )); then exit 0; fi
+    return "$result"
+}
+run_memcp_forever
+"""
+            result = subprocess.run(["bash", "-c", script], cwd=directory,
+                                    capture_output=True, text=True, timeout=5, check=True)
+            self.assertIn("code=7", result.stdout)
+            self.assertEqual(Path(directory, "events").read_text().splitlines(),
+                             ["delay 1", "exit 1 0", "exit 2 7", "delay 0.5",
+                              "delay 1", "exit 3 0"])
+            launches = Path(directory, "launches").read_text().splitlines()
+            self.assertEqual(launches, [launches[0]] * 3)
+            self.assertIn("-data fixture", launches[0])
+
     def test_nonresponding_http_readiness_has_overall_deadline(self):
         import socketserver
         import subprocess
