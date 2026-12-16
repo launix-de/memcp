@@ -5621,7 +5621,7 @@ a different preparation/materialization contract and must keep its own cost. */
 				(define base_rows (max 1 (planner_estimate_planning_value
 					(planner_source_row_estimate_using_stages stages src) 1000000)))
 				(define probe_condition (lookup_probe_condition_from_sources sources default_alias bound src condition))
-				(define key_sets (unique_lookup_key_sets src stages))
+				(define key_sets (unique_lookup_key_sets src (join_optimizer_source_stage stages src)))
 				(define keys (if (empty_list? key_sets) '() (car key_sets)))
 				(define bound_keys (filter keys (lambda (col)
 					(reduce (split_and_terms probe_condition) (lambda (found term)

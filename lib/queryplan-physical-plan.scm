@@ -10397,7 +10397,7 @@ key lists as well as the optional-access workload that selects its producer. */
 								(coalesceNil (planner_stage_input_rows (gs_input driver_stage)) rows)
 								(planner_estimate_planning_value
 									(planner_source_row_estimate_using_stages stages src) rows)))
-							(define key_sets (unique_lookup_key_sets src stages))
+							(define key_sets (unique_lookup_key_sets src (join_optimizer_source_stage stages src)))
 							(define bound_keys (filter (if (empty_list? key_sets) '() (car key_sets)) (lambda (col)
 								(reduce (split_and_terms bound_condition) (lambda (found term)
 									(or found (unique_lookup_join_term? default_alias src col term))) false))))

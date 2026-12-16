@@ -4183,18 +4183,12 @@ coercion and collations do not have the same ordering proof. */
 (define unique_lookup_join_term? (lambda (default_alias src key_col term)
 	(unique_left_join_key_term? default_alias src key_col term)))
 
-(define unique_lookup_key_sets (lambda (src stages)
-	(begin
-		(define group_cache_stage (stage_for_group_cache_source stages src))
-		(if (group_stage? group_cache_stage)
-			(list (group_key_cols (gs_keys group_cache_stage)))
-			(if (source_is_base_table? src)
-				(source_unique_key_sets src)
-				(if (stage_output_relation? (source_relation src))
-					(begin
-						(define stage (stage_by_id stages (stage_output_relation_id (source_relation src))))
-						(if (group_stage? stage) (list (group_key_cols (gs_keys stage))) '()))
-					'()))))))
+/* Use the exact producer already admitted for this lookup. Resolving a
+named group again would repeat its full invocation-lifetime proof. */
+(define unique_lookup_key_sets (lambda (src stage)
+	(if (group_stage? stage)
+		(list (group_key_cols (gs_keys stage)))
+		(if (source_is_base_table? src) (source_unique_key_sets src) '()))))
 
 (define lookup_probe_term_from_sources? (lambda (sources default_alias bound_sources lookup term)
 	(begin
@@ -4265,9 +4259,7 @@ an explicit stronger proof before they may authorize a native row mutation. */
 
 (define source_is_unique_lookup_from_sources? (lambda (sources default_alias bound_sources src stages condition planning_session membership_equivalent comparison_contracts)
 	(begin
-		(define stage (coalesceNil
-			(source_stage_output_stage stages src)
-			(stage_for_group_cache_source stages src)))
+		(define stage (join_optimizer_source_stage stages src))
 		(define lookup_condition (lookup_probe_condition_from_sources
 			sources default_alias bound_sources src condition))
 		/* A nullable UNIQUE key with distinct NULLs is not unique under a
@@ -4293,7 +4285,7 @@ an explicit stronger proof before they may authorize a native row mutation. */
 		(define key_descriptions (if native_source (constraints "Unique") '()))
 		(define key_sets (if native_source
 			(map key_descriptions (lambda (key) (key "Cols")))
-			(unique_lookup_key_sets src stages)))
+			(unique_lookup_key_sets src stage)))
 		(if (and native_source planning_session) (map (merge_unique key_sets)
 			(lambda (key_col) (begin
 				(define declaration (find columns (lambda (column) (equal?? (column "Field") key_col)) nil))
@@ -4448,7 +4440,7 @@ not the null-safe domain equality used for session and grouped bindings. */
 
 (define order_prefix_distinguishes_source_rows? (lambda (all_sources src default_alias items stages condition bound_sources)
 	(or (source_is_unique_lookup_from_sources? all_sources default_alias bound_sources src stages condition nil false '())
-		(reduce (unique_lookup_key_sets src stages) (lambda (unique keys)
+		(reduce (unique_lookup_key_sets src (join_optimizer_source_stage stages src)) (lambda (unique keys)
 			(or unique (and (not (empty_list? keys))
 				(reduce keys (lambda (covered col)
 					(and covered (or
