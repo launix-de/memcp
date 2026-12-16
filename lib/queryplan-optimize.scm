@@ -5426,9 +5426,9 @@ the logical lookup still carries an alias which no longer exists. */
 					(stage_by_id stage_catalog
 						(stage_output_relation_id (source_relation exists_src)))
 					(lowering_catalog_stages stage_catalog)))
-				(define probe_sources (list exists_src))
-				(define rewritten_sources (rewrite_scalar_first_probe_sources_using
-					(qb_stages block) sources probe_sources default_alias))
+				(define probe_index (probe_stage_alias_index (qb_stages block) (list exists_src) nil))
+				(define rewritten_sources (rewrite_scalar_first_probe_sources_using_index
+					(qb_stages block) sources probe_index default_alias))
 				(define driver_sources
 					(without_source_alias rewritten_sources (source_alias exists_src)))
 				(define candidate_telemetry
@@ -5437,8 +5437,8 @@ the logical lookup still carries an alias which no longer exists. */
 					(merge (list candidate_telemetry (gs_facts stage)))))
 				(define probe (first_driver_lookup_key costed_stage driver_sources))
 				(define rewrite_consumer (lambda (expr)
-					(rewrite_scalar_first_probe_expr
-						(qb_stages block) probe_sources default_alias expr)))
+					(rewrite_scalar_first_probe_expr_using_index
+						(qb_stages block) probe_index default_alias expr)))
 				(hybrid_reorder_query_block_using stage_catalog
 					(make_query_block
 						(qb_schema block)

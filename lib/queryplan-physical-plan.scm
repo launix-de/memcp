@@ -1005,21 +1005,24 @@ from silently overriding the physical planner. */
 					(partitioned_stage_output_sources stages probe_sources)
 					'())))
 		(define default_alias (qassoc_get (qb_facts block) (quote default_alias) (if (empty_list? sources) nil (source_alias (car sources)))))
-		(define rewritten_sources (rewrite_scalar_first_probe_sources_using
-			stages sources selected_probe_sources default_alias))
+		/* Every consumer sees the same selected producers and lexical scope.
+		Compute their dependency closures once, including for the ON terms. */
+		(define probe_index (probe_stage_alias_index stages selected_probe_sources nil))
+		(define rewritten_sources (rewrite_scalar_first_probe_sources_using_index
+			stages sources probe_index default_alias))
 		(make_query_block
 			(qb_schema block)
 			/* probe_sources is the caller's already costed and semantics-checked
 			selection. Do not rerun the unbounded cache heuristic while removing it. */
 			(sources_without_probe_outputs rewritten_sources selected_probe_sources)
-			(rewrite_scalar_first_probe_fields stages selected_probe_sources default_alias (qb_fields block))
-			(rewrite_scalar_first_probe_expr stages selected_probe_sources default_alias (qb_where block))
+			(rewrite_scalar_first_probe_fields_using_index stages probe_index default_alias (qb_fields block))
+			(rewrite_scalar_first_probe_expr_using_index stages probe_index default_alias (qb_where block))
 			(qb_group block)
-			(rewrite_scalar_first_probe_expr stages selected_probe_sources default_alias (qb_having block))
-			(rewrite_scalar_first_probe_order stages selected_probe_sources default_alias (qb_order block))
+			(rewrite_scalar_first_probe_expr_using_index stages probe_index default_alias (qb_having block))
+			(rewrite_scalar_first_probe_order_using_index stages probe_index default_alias (qb_order block))
 			(qb_limit block)
 			(qb_offset block)
-			(rewrite_scalar_first_probe_fields stages selected_probe_sources default_alias (qb_hidden block))
+			(rewrite_scalar_first_probe_fields_using_index stages probe_index default_alias (qb_hidden block))
 			(qb_stages block)
 			(join_optimizer_facts_without_aliases
 				(qassoc_set
@@ -1141,8 +1144,8 @@ from silently overriding the physical planner. */
 		(define default_alias (qassoc_get (qb_facts membership_rewritten) (quote default_alias) (if (empty_list? sources) nil (source_alias (car sources)))))
 		(define presence_probe_sources (presence_probe_output_sources
 			stage_lookup sources default_alias allow_unbounded_presence))
-		(define rewritten (query_block_with_presence_probes_using
-			stage_lookup membership_rewritten allow_unbounded_presence))
+		(define rewritten (query_block_with_selected_probe_sources_using
+			stage_lookup presence_probe_sources membership_rewritten))
 		(make_query_block
 			(qb_schema rewritten)
 			(qb_sources rewritten)

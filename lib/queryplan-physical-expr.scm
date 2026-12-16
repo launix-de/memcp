@@ -9888,16 +9888,6 @@ aggregate scan. Keep every ambiguous outer-join shape on the shared group cache.
 	(map_assoc (coalesceNil fields '()) (lambda (_title expr)
 		(rewrite_scalar_first_probe_expr_using_index stages index default_alias expr)))))
 
-(define rewrite_scalar_first_probe_fields (lambda (stages sources default_alias fields)
-	(map_assoc (coalesceNil fields '()) (lambda (_title expr)
-		(rewrite_scalar_first_probe_expr stages sources default_alias expr)))))
-
-(define rewrite_scalar_first_probe_order (lambda (stages sources default_alias order_items)
-	(map (coalesceNil order_items '()) (lambda (item)
-		(match item
-			'(expr dir) (list (rewrite_scalar_first_probe_expr stages sources default_alias expr) dir)
-			_ item)))))
-
 (define rewrite_scalar_first_probe_order_using_index (lambda (stages index default_alias order_items)
 	(map (coalesceNil order_items '()) (lambda (item)
 		(match item
@@ -9943,15 +9933,6 @@ aggregate scan. Keep every ambiguous outer-join shape on the shared group cache.
 (define rewrite_scalar_first_probe_aggregates (lambda (stages sources default_alias ags)
 	(map (coalesceNil ags '()) (lambda (ag)
 		(rewrite_scalar_first_probe_aggregate stages sources default_alias ag)))))
-
-(define rewrite_scalar_first_probe_sources_using (lambda (stages sources rewrite_sources default_alias)
-	(map (coalesceNil sources '()) (lambda (src)
-		(list
-			(source_alias src)
-			(source_schema src)
-			(source_relation src)
-			(source_outer? src)
-			(rewrite_scalar_first_probe_expr stages rewrite_sources default_alias (source_join_expr src)) (source_declarations src))))))
 
 (define rewrite_scalar_first_probe_sources_using_index (lambda (stages sources index default_alias)
 	(map (coalesceNil sources '()) (lambda (src)
