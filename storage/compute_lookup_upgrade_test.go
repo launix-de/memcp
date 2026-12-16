@@ -15,11 +15,28 @@ import (
 
 type lookupCheckpointFixture struct {
 	PersistenceEngine
-	payload []byte
+	payload      []byte
+	changedShard string
+	hiddenShard  string
 }
 
 func (f lookupCheckpointFixture) ReadColumn(string, string) io.ReadCloser {
 	return io.NopCloser(bytes.NewReader(f.payload))
+}
+
+func (f lookupCheckpointFixture) ReplayLog(shard string, readOnly bool) (map[string]struct{}, chan interface{}, PersistenceLogfile) {
+	if !readOnly {
+		panic("lookup recovery must not consume the source log")
+	}
+	entries := make(chan interface{}, 2)
+	if shard == f.changedShard {
+		entries <- LogEntryInsert{txID: "committed", cols: []string{"id"}, values: [][]scm.Scmer{{scm.NewInt(1)}}}
+	} else if shard == f.hiddenShard {
+		entries <- LogEntryInsertHidden{txID: "committed", cols: []string{"id"}, values: [][]scm.Scmer{{scm.NewInt(2)}}}
+		entries <- LogEntryCommit{txID: "committed"}
+	}
+	close(entries)
+	return map[string]struct{}{"committed": {}}, entries, nil
 }
 
 // Use independent wire fixtures so a writer regression cannot silently
@@ -101,8 +118,35 @@ func TestComputedLookupCheckpointUpgrade(t *testing.T) {
 				if dependent && version == 4 {
 					// Even a v4 file needs repair when its source had committed
 					// WAL, but the next generation must reuse its own values.
-					score.markLookupRecovery([]*storageShard{shard})
-					shard.columns["score"] = nil
+					// An independent lookup on the very same shard must still
+					// use its checkpoint. Both proxies have the same sentinel.
+					other := &column{Name: "other"}
+					other.storedLookup.Store(true)
+					mixed := &table{schema: db, Name: "mixed", PersistencyMode: Safe, Columns: []*column{score, other}}
+					shard = &storageShard{t: mixed, main_count: 1, columns: map[string]ColumnStorage{"score": nil, "other": nil}}
+					mixed.Shards = []*storageShard{shard}
+					source := func(name string, id byte) *table {
+						tbl := &table{schema: db, Name: name, PersistencyMode: Safe}
+						input := &storageShard{t: tbl}
+						input.uuid[0] = id
+						tbl.Shards = []*storageShard{input}
+						return tbl
+					}
+					changed, unchanged := source("changed", 2), source("unchanged", 3)
+					// Include both an empty log and a committed, still hidden row.
+					// Neither changes the visible input for the other lookup.
+					hidden := source("hidden", 4)
+					db.persistence = lookupCheckpointFixture{payload: saved.Bytes(), changedShard: changed.Shards[0].uuid.String(), hiddenShard: hidden.Shards[0].uuid.String()}
+					sources := computeSources{loading: db, dependents: map[*table][]storedLookupTarget{
+						changed:   {{mixed, score}},
+						unchanged: {{mixed, other}},
+						hidden:    {{mixed, other}},
+					}}
+					sources.markReplayedLookups()
+					untouched := shard.ensureColumnLoaded("other", false, nil).(*StorageComputeProxy)
+					if got := untouched.GetValue(0); !scm.Equal(got, scm.NewInt(128)) || shard.hasPendingComputedWritesLocked() {
+						t.Fatalf("unrelated source replay discarded a clean lookup: %v", got)
+					}
 					recovered := shard.ensureColumnLoaded("score", false, nil).(*StorageComputeProxy)
 					if got := recovered.GetValue(0); !scm.Equal(got, scm.NewInt(1128)) {
 						t.Fatalf("replayed source left a stale lookup %v", got)
