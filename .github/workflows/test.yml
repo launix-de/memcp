@@ -39,7 +39,8 @@ jobs:
 
     services:
       mariadb:
-        image: mariadb:10.11
+        # Official MariaDB 10.11 manifest, mirrored for the dump compatibility check.
+        image: ${{ matrix.group == 'ordinary-1' && 'mirror.gcr.io/library/mariadb@sha256:c337adf7a93246ddfda55015e45c8c7a0c7cb04674e4fcde7f8c471dd4f1cf71' || '' }}
         env:
           MARIADB_ROOT_PASSWORD: recovery-test
         ports:
