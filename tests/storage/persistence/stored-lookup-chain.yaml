@@ -3,7 +3,6 @@
 metadata:
   description: Recover indirect persisted lookups before reading either input table
   isolated: true
-  restart_after_setup: true
 setup:
 - sql: DROP TABLE IF EXISTS chain_leaf
 - sql: DROP TABLE IF EXISTS chain_middle
@@ -43,6 +42,9 @@ setup:
       (rebuild (table "memcp-tests" false "chain_leaf" false nil) true false)
       true)
 test_cases:
+- name: Reopen the two lookup levels before the first read
+  sql: SHUTDOWN
+  expect: {rows: 0}
 - name: Clean restart preserves both lookup levels
   sql: SELECT id,copied FROM chain_leaf ORDER BY id
   expect: {rows: 3, data: [{id: 1, copied: 129}, {id: 2, copied: 128}, {id: 3, copied: 129}]}

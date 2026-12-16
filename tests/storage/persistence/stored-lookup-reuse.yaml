@@ -3,7 +3,6 @@
 metadata:
   description: Reuse clean lookups beside a recovered lookup in the same shard
   isolated: true
-  restart_after_setup: true
 setup:
 - sql: DROP TABLE IF EXISTS reuse_rows
 - sql: DROP TABLE IF EXISTS reuse_rates
@@ -43,6 +42,9 @@ setup:
 # Recomputing the clean price lookup would repeat 12,582,912 modular
 # additions. Both budgets include the first read, with no warmup.
 test_cases:
+- name: Reopen the persisted prices and rates before the first read
+  sql: SHUTDOWN
+  expect: {rows: 0}
 - name: First read after a clean restart returns both stored columns
   sql: *read
   max_time: 0.3

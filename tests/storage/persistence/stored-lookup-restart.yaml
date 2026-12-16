@@ -3,7 +3,6 @@
 metadata:
   description: Read computed lookups after one source change and restart
   isolated: true
-  restart_after_setup: true
 setup:
 - sql: DROP TABLE IF EXISTS cold_driver
 - sql: DROP TABLE IF EXISTS cold_base
@@ -45,6 +44,9 @@ setup:
         (list "score") (lambda (acc v) (+ acc v)) 0 + false))
       (if (equal? s 33896) true (error "pre-restart driver sum " s)))
 test_cases:
+- name: Reopen the checkpoint before changing the cold source
+  sql: SHUTDOWN
+  expect: {rows: 0}
 - name: Update a cold source before reading the driver
   sql: UPDATE cold_base SET val=1127 WHERE id=127
   expect: {affected_rows: 1}
