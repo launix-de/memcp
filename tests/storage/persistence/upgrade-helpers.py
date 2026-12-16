@@ -10,6 +10,7 @@ never inspects or names planner-owned tables, columns or operators.
 import json
 import base64
 import urllib.request
+import os
 import pathlib
 import subprocess
 import sys
@@ -113,17 +114,46 @@ ALIAS_VARIANTS = {
 }
 
 
+# Before the NULL-domain fix this exact writer returned one NULL per window.
+# Keep the raw result in the writer oracle, including on its second process.
+NULL_SUM_WRITER = 'a92801bb01b2d4bd75268d8dc5e148dfd69ce554'
+RANGE_SUM = 'correlated range sum'
+GROUPED_SUM = 'correlated range sum grouped by tenant'
+NULL_ROWS = '1\tNULL\n2\tNULL\n3\tNULL\n4\tNULL'
+# The equality fixes the tenant, so there is at most one group. An empty
+# group set yields NULL in scalar position, just like SUM on empty input.
+GROUPED_SQL = (
+    'SELECT w.id, (SELECT SUM(e.amount) FROM up_group_events e '
+    'WHERE e.tenant_id=w.tenant_id AND e.happened_at<=w.range_to GROUP BY e.tenant_id) '
+    'FROM up_group_windows w ORDER BY w.id'
+)
+
+
+def checked_series(name, repetitions, sql, expected):
+    print(f'checking query: {name} ({repetitions} executions)', flush=True)
+    outputs = []
+    for execution in range(1, repetitions + 1):
+        actual = query(sql)
+        if actual != expected:
+            raise AssertionError(
+                f'{name} execution {execution}: expected {expected!r}, got {actual!r}')
+        outputs.append(actual)
+    return outputs
+
+
 def run_cases(changed=False, oracle=None):
+    writer = mode in ('record', 'old-check')
+    pinned = os.environ.get('UPGRADE_BASE_SHA') == NULL_SUM_WRITER
     results = {}
     for name, repetitions, sql, expected in cases(changed):
-        print(f'checking query: {name} ({repetitions} executions)', flush=True)
-        outputs = []
-        for execution in range(1, repetitions + 1):
-            actual = query(sql)
-            if actual != expected:
-                raise AssertionError(
-                    f'{name} execution {execution}: expected {expected!r}, got {actual!r}')
-            outputs.append(actual)
+        historical = writer and pinned and name == RANGE_SUM
+        outputs = checked_series(name, repetitions, sql, NULL_ROWS if historical else expected)
+        if name == RANGE_SUM and (historical or not writer):
+            grouped = checked_series(GROUPED_SUM, repetitions, GROUPED_SQL, expected)
+            if not writer and outputs != grouped:
+                raise AssertionError('candidate SUM forms disagree')
+            if pinned:
+                results[GROUPED_SUM] = grouped
         if check_alias_variants and name in ALIAS_VARIANTS:
             print(f'checking alias variant: {name} ({repetitions} executions)', flush=True)
             for execution, reference in enumerate(outputs, 1):
@@ -133,8 +163,19 @@ def run_cases(changed=False, oracle=None):
                         f'{name} alias variant execution {execution}: '
                         f'expected {reference!r}, got {actual!r}')
         results[name] = outputs
-    if oracle is not None and results != oracle:
-        raise AssertionError('public SQL results differ from the old-writer oracle')
+    if oracle is not None:
+        if results.keys() != oracle.keys():
+            raise AssertionError('public query set differs from the old-writer oracle')
+        for name, actual in results.items():
+            reference = name
+            if pinned and not writer and name == RANGE_SUM:
+                # The raw historical series stays in the oracle. Both new
+                # forms must match the writer's verified grouped series.
+                if oracle[name] != [NULL_ROWS] * len(actual):
+                    raise AssertionError('unexpected historical correlated SUM series')
+                reference = GROUPED_SUM
+            if actual != oracle[reference]:
+                raise AssertionError(f'{name} differs from old-writer {reference}')
     return results
 
 
@@ -383,7 +424,7 @@ def check_lookup(first, second):
 
 if mode == 'record':
     write_oracle(args[0], run_cases())
-elif mode == 'check':
+elif mode in ('old-check', 'check'):
     run_cases(oracle=load_oracle(args[0]))
 elif mode in ('mutate', 'cold-mutate'):
     oracle = load_oracle(args[0])
