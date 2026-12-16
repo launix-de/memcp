@@ -6952,7 +6952,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 		(if (source_outer? src) (nth tail 2) (cons matched (nth tail 2)))
 		(nth tail 3)))))
 
-(define flatten_source_list (lambda (sources ctx preceding consumer_where)
+(define flatten_source_list (lambda (sources ctx preceding consumer)
 	(if (empty_list? sources)
 		(list '() '() '() '())
 		(begin
@@ -6966,7 +6966,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 			(define relation (if (literal_only_union_block? raw_relation)
 				(literal_union_relation raw_relation) raw_relation))
 			(define tail (flatten_source_list rest ctx
-				(if (nil? preceding) nil (append preceding src)) consumer_where))
+				(if (nil? preceding) nil (append preceding src)) consumer))
 			(define tail_sources (nth tail 0))
 			(define tail_rewrites (nth tail 1))
 			(define tail_wheres (nth tail 2))
@@ -7009,9 +7009,12 @@ bindings are stable here, unlike mutable SQL session variables. */
 								(if (ordered_limited_derived_supported? inner src)
 									/* Only literal bounds admit compile-time rank arithmetic. Executable
 									bounds and owned helpers stay on the complete ordered producer.
-									A consumer subquery also needs the completed page before its join. */
+									Subqueries and reductions consume the completed page. A stored
+									rank cannot represent a transaction's private row visibility. */
 									(if (and (empty_list? (qb_stages inner)) (single_source? (qb_sources inner))
-										(not (expr_contains_subquery? consumer_where))
+										(or (nil? consumer)
+											(and (not (expr_contains_subquery? (qb_where consumer)))
+												(not (grouped_derived_relation? consumer))))
 										(number? (logical_window_literal_value (qb_limit inner)))
 										(or (nil? (qb_offset inner)) (number? (logical_window_literal_value (qb_offset inner)))))
 										(begin
@@ -7621,7 +7624,7 @@ consumed it; the union's result_titles fact retains the public projection. */
 								(define flattened_sources (flatten_source_list prepruned_sources child_ctx
 									(if (reduce prepruned_sources (lambda (found src)
 										(or found (source_lateral? src))) false) '() nil)
-									(qb_where block)))
+									block))
 								(define raw_flattened_source_list (nth flattened_sources 0))
 								/* Existing logical stages may already retain the source as a
 								correlation domain. Only eliminate bindings before any stages

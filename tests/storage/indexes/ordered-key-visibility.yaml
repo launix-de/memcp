@@ -1,0 +1,73 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Ordered index keys retain visibility across delete rollback and commit
+  isolated: true
+setup:
+  - sql: DROP TABLE IF EXISTS page_visibility
+  - sql: CREATE TABLE page_visibility (id INT PRIMARY KEY, sort_key INT)
+  - scm: |
+      (begin
+        (define input (table "memcp-tests" false "page_visibility" false nil))
+        (insert input '("id" "sort_key") (map (produceN 10006) (lambda (i) (list (+ i 1) i))))
+        (rebuild input true false)
+        true)
+  - sql: DELETE FROM page_visibility WHERE id > 6
+test_cases:
+  - name: The cold page contains exactly three live main rows
+    sql: &page SELECT COUNT(*) AS n, SUM(p.id) AS total FROM (SELECT id FROM page_visibility ORDER BY sort_key LIMIT 3 OFFSET 2) p
+    expect: &initial
+      rows: 1
+      data: [{n: 3, total: 12}]
+  - name: A second reader sees the same main keys
+    syntax: psql
+    sql: *page
+    expect: *initial
+  - name: Begin reversible deletion
+    session_id: page_owner
+    sql: BEGIN
+  - name: Remove one of the first rows
+    session_id: page_owner
+    sql: DELETE FROM page_visibility WHERE id = 2
+    expect: {affected_rows: 1}
+  - name: The transaction reads the shifted page
+    session_id: page_owner
+    sql: *page
+    expect: &shifted
+      rows: 1
+      data: [{n: 3, total: 15}]
+  - name: Undo restores the main key
+    session_id: page_owner
+    sql: ROLLBACK
+  - name: The restored key participates in ordering
+    syntax: tsql
+    sql: &offset SELECT COUNT(*) AS n, SUM(p.id) AS total FROM (SELECT id FROM page_visibility ORDER BY sort_key OFFSET 2 ROWS FETCH NEXT 3 ROWS ONLY) p
+    expect: *initial
+  - name: Commit the same deletion in autocommit
+    sql: DELETE FROM page_visibility WHERE id = 2
+    expect: {affected_rows: 1}
+  - name: Committed deletion leaves the shifted page
+    syntax: tsql
+    sql: *offset
+    expect: *shifted
+  - name: A new delta version can reuse the released key
+    sql: INSERT INTO page_visibility VALUES (2,1)
+    expect: {affected_rows: 1}
+  - name: The new delta row contributes to the offset
+    syntax: psql
+    sql: *page
+    expect: *initial
+  - name: Surviving keys retain exact values
+    sql: SELECT id, sort_key FROM page_visibility ORDER BY id
+    expect:
+      ordered: true
+      rows: 6
+      data:
+        - {id: 1, sort_key: 0}
+        - {id: 2, sort_key: 1}
+        - {id: 3, sort_key: 2}
+        - {id: 4, sort_key: 3}
+        - {id: 5, sort_key: 4}
+        - {id: 6, sort_key: 5}
+cleanup:
+  - sql: DROP TABLE IF EXISTS page_visibility
