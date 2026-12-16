@@ -342,7 +342,7 @@ func catalogShardRecords(tx *TxContext, shard *storageShard, columns []string, t
 		}
 		if position := deltaPositions[i]; position >= 0 {
 			for j := mainEnd; j < len(recids); j++ {
-				row := delta[recids[j]-mainRows]
+				row := delta[recids[j]-mainRows].Slice()
 				if position < len(row) {
 					values[j*width+i] = row[position]
 				}

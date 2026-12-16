@@ -711,7 +711,7 @@ func TestTypedFilterMixedMainDelta(t *testing.T) {
 	shard := benchmarkMapReduceFusionShard(4)
 	shard.mu.Lock()
 	shard.deltaColumns["amount"] = 0
-	shard.publishDeltaRows([][]scm.Scmer{{scm.NewFloat(3.5)}, {scm.NewNil()}})
+	shard.publishDeltaRows([]scm.Scmer{scm.NewSlice([]scm.Scmer{scm.NewFloat(3.5)}), scm.NewSlice([]scm.Scmer{scm.NewNil()})})
 	shard.mu.Unlock()
 	column := shard.getColumnStorageOrPanic("amount", false, nil)
 	readers := []ColumnReader{newCachedColumnReaderTx(column, nil, false, ReadAuto)}

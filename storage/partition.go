@@ -753,7 +753,7 @@ type partitioningSet struct {
 
 type shardPartitionSnapshot struct {
 	deletions NonLockingReadMap.NonBlockingBitMap
-	inserts   [][]scm.Scmer
+	inserts   []scm.Scmer
 	mainCount uint32
 	mainCols  []ColumnStorage
 	deltaCols []int
@@ -766,7 +766,7 @@ func (s *storageShard) snapshotPartitionState(schema []shardDimension) shardPart
 	}
 	s.mu.RLock()
 	snap.deletions = s.deletions.Copy()
-	snap.inserts = append([][]scm.Scmer(nil), s.deltaRows()...)
+	snap.inserts = append([]scm.Scmer(nil), s.deltaRows()...)
 	snap.mainCount = s.main_count
 	for i, sd := range schema {
 		snap.mainCols[i], _ = s.columns[sd.Column]
@@ -816,11 +816,12 @@ func (snap shardPartitionSnapshot) partition(schema []shardDimension) (result ma
 
 	partitionMainRows(schema, snap.mainCount, &snap.deletions, snap.mainCols, result)
 
-	for idx, row := range snap.inserts {
+	for idx, entry := range snap.inserts {
 		recid := snap.mainCount + uint32(idx)
 		if snap.deletions.Get(uint(recid)) {
 			continue
 		}
+		row := entry.Slice()
 		for i, colIdx := range snap.deltaCols {
 			values[i] = row[colIdx]
 		}
@@ -1641,10 +1642,11 @@ func (s *storageShard) partition(schema []shardDimension) (result map[int][]uint
 	for i, sd := range schema {
 		deltacols[i], _ = s.deltaColumns[sd.Column]
 	}
-	for idx, dataset := range s.deltaRows() {
+	for idx, entry := range s.deltaRows() {
 		if s.deletions.Get(uint(s.main_count + uint32(idx))) {
 			continue
 		}
+		dataset := entry.Slice()
 		for i, cs := range deltacols {
 			values[i] = dataset[cs]
 		}

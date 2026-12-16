@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/launix-de/memcp/scm"
 )
@@ -513,7 +514,7 @@ func TestDeltaBatchPublicationAllowsLockFreeReaders(t *testing.T) {
 					return
 				}
 				for i := range rows {
-					if len(rows[i]) != 2 || shard.getDelta(i, "id").Int() != int64(i+1) {
+					if len(rows[i].Slice()) != 2 || shard.getDelta(i, "id").Int() != int64(i+1) {
 						t.Errorf("incomplete or replaced delta row %d", i)
 						return
 					}
@@ -540,7 +541,7 @@ func TestDeltaBatchPublicationAllowsLockFreeReaders(t *testing.T) {
 	}
 	close(done)
 	readers.Wait()
-	if len(original) != 1 || &original[0][0] != &shard.deltaRows()[0][0] {
+	if len(original) != 1 || &original[0].Slice()[0] != &shard.deltaRows()[0].Slice()[0] {
 		t.Fatal("capacity growth replaced a published row or snapshot extent")
 	}
 	if len(shard.deltaRows()) != 1+batches*batchSize {
@@ -3100,7 +3101,7 @@ func TestNewShardRetainsComputedColumnDefinition(t *testing.T) {
 			shard := NewShard(tbl)
 			// Construction remains private until the reader acquires its rights.
 			shard.deltaColumns["input"] = 0
-			shard.publishDeltaRows([][]scm.Scmer{{scm.NewInt(7)}, {scm.NewInt(11)}})
+			shard.publishDeltaRows([]scm.Scmer{scm.NewSlice([]scm.Scmer{scm.NewInt(7)}), scm.NewSlice([]scm.Scmer{scm.NewInt(11)})})
 			release := shard.GetRead(nil, false)
 			defer release.Release()
 			reader := shard.ColumnReaderTx(nil, "computed", false, ReadAuto).GetValue
@@ -3509,6 +3510,44 @@ func TestScanCancelledBetweenInitializationAndShardRead(t *testing.T) {
 	}
 }
 
+func TestDeltaDirectoryRetainsRowWidthsAndCapacityCharge(t *testing.T) {
+	// Recovery can extend the physical column set between batches. Keep spare
+	// directory slots so the append also exercises a shared backing array.
+	shard := &storageShard{t: &table{}, deltaColumns: map[string]int{"id": 0}}
+	rows := make([]scm.Scmer, 1, 8)
+	rows[0] = scm.NewSlice([]scm.Scmer{scm.NewInt(1)})
+	shard.publishDeltaRows(rows)
+	before := shard.insertRows.Load()
+	shard.insertDatasetFromLog([]string{"id", "payload"}, [][]scm.Scmer{
+		{scm.NewInt(2), scm.NewString("two")},
+		{scm.NewInt(3), scm.NewNil()},
+	})
+	after := shard.insertRows.Load()
+	if len(before.rows) != 1 || len(after.rows) != 3 || len(after.rows[0].Slice()) != 1 ||
+		len(after.rows[1].Slice()) != 2 || len(after.rows[2].Slice()) != 2 {
+		t.Fatal("replay changed snapshot extent or row width")
+	}
+	if &before.rows[0].Slice()[0] != &after.rows[0].Slice()[0] {
+		t.Fatal("replay copied the earlier row")
+	}
+	for i := range after.rows {
+		if shard.getDelta(i, "id") != scm.NewInt(int64(i+1)) {
+			t.Fatalf("wrong replayed id at %d", i)
+		}
+	}
+	if !shard.getDelta(0, "payload").IsNil() || shard.getDelta(1, "payload").String() != "two" ||
+		!shard.getDelta(2, "payload").IsNil() {
+		t.Fatal("mixed-width delta values changed")
+	}
+	want := unsafe.Sizeof(*after) + uintptr(cap(after.rows))*unsafe.Sizeof(scm.Scmer{})
+	for _, row := range after.rows {
+		want += uintptr(scm.ComputeSize(row)) - unsafe.Sizeof(row)
+	}
+	if got := after.size(); got != uint(want) {
+		t.Fatalf("directory and distinct backing size = %d, want %d", got, want)
+	}
+}
+
 func TestRepeatedDeltaBatchRetainsDistinctRecords(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "memcp-tests", 1)
 	shard := tbl.ActiveShards()[0]
@@ -3529,7 +3568,7 @@ func TestRepeatedDeltaBatchRetainsDistinctRecords(t *testing.T) {
 		t.Fatal("duplicate batch must add independent records without retaining duplicate payloads")
 	}
 	for i := 1; i <= 2; i++ {
-		if &before.rows[i][0] != &after.rows[i+2][0] {
+		if &before.rows[i].Slice()[0] != &after.rows[i+2].Slice()[0] {
 			t.Fatalf("record %d lost immutable backing", i)
 		}
 	}

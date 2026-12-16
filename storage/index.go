@@ -1738,7 +1738,8 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext) {
 		return a.itemid < b.itemid
 	})
 	// fill deltaBtree with global record IDs
-	for i, data := range s.t.deltaRows() {
+	for i, entry := range s.t.deltaRows() {
+		data := entry.Slice()
 		recid := s.t.main_count + uint32(i)
 		pair := indexPair{itemid: int(recid), data: data}
 		if state.precomputedDelta {
@@ -1935,7 +1936,7 @@ func (s *StorageIndex) iterateRecSetFirst(tx *TxContext, state *storageIndexStat
 			if recid < s.t.main_count {
 				return cols[col].get(recid)
 			}
-			return cols[col].deltaValue(recid, s.t.deltaRows()[recid-s.t.main_count])
+			return cols[col].deltaValue(recid, s.t.deltaRows()[recid-s.t.main_count].Slice())
 		}
 		lessRecID := func(leftID, rightID uint32) bool {
 			for col := range s.Cols {
@@ -1998,7 +1999,7 @@ func (s *StorageIndex) iterateRecSetFirst(tx *TxContext, state *storageIndexStat
 			if recid < s.t.main_count {
 				return cols[col].get(recid)
 			}
-			return cols[col].deltaValue(recid, s.t.deltaRows()[recid-s.t.main_count])
+			return cols[col].deltaValue(recid, s.t.deltaRows()[recid-s.t.main_count].Slice())
 		}
 		hybridsort.Slice(items, func(i, j int) bool {
 			for col := range s.Cols {
@@ -2126,7 +2127,7 @@ func (s *StorageIndex) bindColdRangeMatcher(tx *TxContext, bounds scanAccess, in
 				if recid < s.t.main_count {
 					return cols[col].get(recid)
 				}
-				return cols[col].deltaValue(recid, s.t.deltaRows()[recid-s.t.main_count])
+				return cols[col].deltaValue(recid, s.t.deltaRows()[recid-s.t.main_count].Slice())
 			}
 			inRange, _ := s.rowWithinBounds(bounds, indexBounds, cmpCols, lastSorted, sortedMask, unboundedMask, lowerInclusive, upperInclusive, valueAt)
 			if inRange && !lowerInclusive {

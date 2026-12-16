@@ -3092,7 +3092,7 @@ func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExistin
 	}
 	// Allocate complete delta replacements before changing any shared state.
 	positions := make([]int, len(shards))
-	rows := make([][][]scm.Scmer, len(shards))
+	rows := make([][]scm.Scmer, len(shards))
 	initial := make(map[string]columnInitialExtent, len(shards))
 	for i, shard := range shards {
 		if shard.main_count == 0 && len(shard.deltaRows()) == 0 {
@@ -3104,8 +3104,9 @@ func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExistin
 			position = len(shard.deltaColumns)
 		}
 		positions[i] = position
-		rows[i] = make([][]scm.Scmer, len(shard.deltaRows()))
-		for j, old := range shard.deltaRows() {
+		rows[i] = make([]scm.Scmer, len(shard.deltaRows()))
+		for j, entry := range shard.deltaRows() {
+			old := entry.Slice()
 			width := len(old)
 			if width <= position {
 				width = position + 1
@@ -3113,7 +3114,7 @@ func (t *table) initializeColumnRowsLocked(tx *TxContext, c *column, fillExistin
 			row := make([]scm.Scmer, width)
 			copy(row, old)
 			row[position] = value
-			rows[i][j] = row
+			rows[i][j] = scm.NewSlice(row)
 		}
 		initial[shard.uuid.String()] = columnInitialExtent{shard.main_count, uint32(len(shard.deltaRows()))}
 	}

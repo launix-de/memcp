@@ -430,7 +430,7 @@ func (capture *liveShardTransfer) write(writer io.Writer) error {
 			}
 		}
 		for _, row := range shard.deltaRows() {
-			value, err := freezeScanValue(scm.NewSlice(row))
+			value, err := freezeScanValue(row)
 			if err != nil {
 				return err
 			}
@@ -661,7 +661,7 @@ func (cluster *nodeCluster) installLiveShard(cell *replicaCell, packet mosiPacke
 				}
 			}
 		}
-		rows := make([][]scm.Scmer, 0)
+		rows := make([]scm.Scmer, 0)
 		for range header.DeltaRows {
 			var raw schemeValue
 			if err := readLiveRecord(reader, &raw); err != nil {
@@ -671,7 +671,10 @@ func (cluster *nodeCluster) installLiveShard(cell *replicaCell, packet mosiPacke
 			if err != nil {
 				return err
 			}
-			rows = append(rows, row.Slice())
+			if !row.IsSlice() {
+				return fmt.Errorf("invalid live delta row")
+			}
+			rows = append(rows, row)
 		}
 		shard.publishDeltaRows(rows)
 		shard.plannerMainRows.Store(header.Main)

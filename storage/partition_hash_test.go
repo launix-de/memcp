@@ -75,7 +75,7 @@ func TestHashPartitionAutoIncrementRoutesGeneratedRows(t *testing.T) {
 		}
 		idx := shard.deltaColumns["id"]
 		for _, row := range shard.deltaRows() {
-			id := row[idx]
+			id := row.Slice()[idx]
 			if id.Int() < 1 || id.Int() > 128 || seen[id.Int()] || computeShardDimensionIndex(d, id) != bucket {
 				t.Fatalf("invalid or misrouted ID %v in bucket %d", id, bucket)
 			}

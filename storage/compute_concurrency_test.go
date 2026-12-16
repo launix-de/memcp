@@ -733,7 +733,7 @@ func TestComputeSetDoesNotUpgradeShardReadOwnership(t *testing.T) {
 			t.Run(fmt.Sprintf("main=%t/batch=%t", main, batch), func(t *testing.T) {
 				shard := &storageShard{t: &table{PersistencyMode: Memory}, main_count: 1,
 					columns: make(map[string]ColumnStorage)}
-				shard.publishDeltaRows([][]scm.Scmer{{}})
+				shard.publishDeltaRows([]scm.Scmer{scm.NewSlice(nil)})
 				shard.setState(WRITE)
 				proxy := &StorageComputeProxy{shard: shard, colName: "cached", isOrdered: true,
 					count: 1, delta: make(map[uint32]scm.Scmer)}
