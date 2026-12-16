@@ -1,0 +1,54 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Visible column owners across aliases, renames and nullable joins
+setup:
+- sql: DROP TABLE IF EXISTS meta_owner_next
+- sql: DROP TABLE IF EXISTS meta_owner_base
+- sql: DROP TABLE IF EXISTS meta_owner_keys
+- sql: CREATE TABLE meta_owner_base (id INT PRIMARY KEY, label VARCHAR(8))
+- sql: CREATE TABLE meta_owner_keys (id INT PRIMARY KEY, tab VARCHAR(50))
+- sql: INSERT INTO meta_owner_keys VALUES (1,'meta_owner_base'),(2,'meta_owner_missing')
+cleanup:
+- sql: DROP TABLE IF EXISTS meta_owner_next
+- sql: DROP TABLE IF EXISTS meta_owner_base
+- sql: DROP TABLE IF EXISTS meta_owner_keys
+test_cases:
+- name: Inner source names are private to each declaration
+  sql: |
+    SELECT owner.id, c.column_name AS col FROM meta_owner_keys owner
+    JOIN information_schema.columns c ON c.table_name=owner.tab
+      AND c.table_schema='memcp-tests' ORDER BY owner.id,c.ordinal_position
+  expect: {rows: 2, data: [{id: 1,col: id},{id: 1,col: label}]}
+- name: Nullable operand preserves missing tables
+  sql: |
+    SELECT k.id,c.column_name AS col FROM meta_owner_keys k
+    LEFT JOIN information_schema.columns c ON c.table_name=k.tab AND c.table_schema='memcp-tests'
+    ORDER BY k.id,c.ordinal_position
+  expect: {rows: 3, data: [{id: 1,col: id},{id: 1,col: label},{id: 2,col: null}]}
+- name: Repeated catalog sources keep independent owner bindings
+  sql: |
+    SELECT a.column_name AS lhs,b.column_name AS rhs FROM information_schema.columns a
+    JOIN information_schema.columns b ON a.table_schema=b.table_schema AND a.table_name=b.table_name
+    WHERE a.table_schema='memcp-tests' AND a.table_name='meta_owner_base'
+      AND a.ordinal_position=1 AND b.ordinal_position=2
+  expect: {rows: 1, data: [{lhs: id,rhs: label}]}
+- name: The new table name exposes the same column order and keys
+  setup:
+  - sql: RENAME TABLE meta_owner_base TO meta_owner_next
+  sql: |
+    SELECT table_name,column_name,column_key FROM information_schema.columns
+    WHERE table_schema='memcp-tests' AND table_name IN ('meta_owner_base','meta_owner_next')
+    ORDER BY ordinal_position
+  expect:
+    rows: 2
+    data:
+    - {table_name: meta_owner_next,column_name: id,column_key: PRI}
+    - {table_name: meta_owner_next,column_name: label,column_key: ""}
+- name: A joined projection supplies one random value per row to both references
+  sql: |
+    SELECT k.id,d.r=d.r AS same_value FROM meta_owner_keys k
+    JOIN (SELECT a.id,RAND() AS r FROM meta_owner_keys a JOIN meta_owner_keys b ON a.id=b.id) d
+      ON k.id=d.id ORDER BY k.id
+  expect: {rows: 2, data: [{id: 1,same_value: true},{id: 2,same_value: true}]}

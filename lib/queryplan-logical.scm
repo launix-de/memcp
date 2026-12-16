@@ -6878,7 +6878,7 @@ available, including when that key is not exported by the derived relation. */
 		(or (not (nil? (qb_having block)))
 			(or (not (nil? (qb_limit block)))
 				(or (not (nil? (qb_offset block)))
-					(query_block_has_aggregates? block)))))))
+					(query_block_has_local_aggregates? block)))))))
 
 (define untangle_flattened_base_source (lambda (src ctx)
 	(list
@@ -7083,7 +7083,13 @@ bindings are stable here, unlike mutable SQL session variables. */
 												(prepend_derived_rewrite alias effective_projection tail_rewrites)
 												(if (nil? parent_condition) tail_wheres (cons parent_condition tail_wheres))
 												(merge (list (nth stage_rebinding 0) tail_stages))))
-										(if (or (source_outer? src) (not (nil? (source_join_expr src))))
+										/* Substitution may evaluate an exported expression more than once.
+										Keep the whole joined operand unless its fields are repeatable. */
+										(if (or (source_outer? src)
+											(and (not (nil? (source_join_expr src)))
+												(or lateral (scalar_source_shape_supported? inner_sources)
+													(not (reduce (qb_fields inner) (lambda (ok field)
+														(and ok (contribution_pure_expr? field))) true)))))
 											(if (scalar_source_shape_supported? inner_sources)
 												(begin
 													(define only_inner (car inner_sources))
@@ -7119,11 +7125,15 @@ bindings are stable here, unlike mutable SQL session variables. */
 														(prepend_derived_rewrite alias effective_projection tail_rewrites)
 														tail_wheres
 														(merge (list (nth stage_rebinding 0) tail_stages))))
-												(neumann_fail "untangle_query" "multi-source derived JOIN needs relation-unit lowering"))
+												/* Only an independent producer can be reduced as a complete
+												operand. Its ON stays at the join boundary. */
+												(if lateral
+													(neumann_fail "untangle_query" "multi-source lateral JOIN needs relation-unit lowering")
+													(list (cons (source_with_relation src inner) tail_sources) tail_rewrites tail_wheres tail_stages)))
 											(list
 												(merge (list inner_sources (rewrite_sources_join_for_derived alias (qb_fields inner) tail_sources)))
 												(prepend_derived_rewrite alias (qb_fields inner) tail_rewrites)
-												(cons (qb_where inner) tail_wheres)
+												(cons (combine_where (qb_where inner) (rewrite_derived_ref alias (qb_fields inner) (source_join_expr src))) tail_wheres)
 												(merge (list (qb_stages inner) tail_stages)))))))))
 ))))))
 

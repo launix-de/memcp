@@ -648,9 +648,11 @@ Only bounded scalar formatting remains in frontend helpers. */
 						(list (quote equal?) (catalog_col "k" "ordinal") (catalog_col "kc" "key_ordinal"))
 						(catalog_equal_col "c" "kc" "schema_name") (catalog_equal_col "c" "kc" "table_name")
 						(list (quote equal?) (catalog_col "c" "storage_name") (catalog_col "kc" "column_name"))))))
-			(catalog_view_query (list (catalog_source "c" "columns"))
-				(list "table_catalog" "def" "table_schema" (catalog_col "c" "schema_name")
-					"table_name" (sql_catalog_display_table (catalog_col "c" "schema_name") (catalog_col "c" "table_name"))
+			/* The owning table supplies the display name for both projection and
+				visibility. Join by its stable key so renames do not change ownership. */
+			(catalog_view_query (list (catalog_source "owner" "tables") (catalog_source "c" "columns"))
+				(list "table_catalog" "def" "table_schema" (catalog_col "owner" "schema_name")
+					"table_name" (catalog_col "owner" "visible_name")
 					"column_name" (catalog_col "c" "visible_name")
 					"ordinal_position" (list (quote +) (catalog_col "c" "ordinal") 1)
 					"column_default" (list (quote sql_catalog_default) (catalog_col "c" "default")
@@ -662,8 +664,10 @@ Only bounded scalar formatting remains in frontend helpers. */
 					"extra" (list (quote if) (catalog_col "c" "auto_increment") "auto_increment" "")
 					"privileges" "select,insert,update,references" "column_comment" (catalog_col "c" "comment")
 					"is_generated" "NEVER" "generation_expression" "")
-				(list (quote and) (catalog_visible_expr "c")
-					(list (quote sql_catalog_visible_table) (sql_catalog_display_table (catalog_col "c" "schema_name") (catalog_col "c" "table_name")))
+				(list (quote and) (catalog_equal_col "c" "owner" "schema_name")
+					(list (quote equal?) (catalog_col "c" "table_name") (catalog_col "owner" "storage_name"))
+					(catalog_visible_expr "owner")
+					(list (quote sql_catalog_visible_table) (catalog_col "owner" "visible_name"))
 					(list (quote not) (catalog_col "c" "is_temp")))))
 
 		"statistics" (catalog_view_query (list (catalog_source "k" "keys") (catalog_source "kc" "key_columns"))
