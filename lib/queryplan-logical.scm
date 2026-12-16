@@ -2430,15 +2430,6 @@ as consumers so correlated helper domains cannot lose a referenced binding. */
 						(and (or (nil? (qb_offset inner)) (not (empty_list? (qb_order inner))))
 							(equal? (qb_limit inner) 1)))))))))
 
-(define single_row_derived_supported? (lambda (inner)
-	(and (query_block? inner)
-		(and (not (empty_list? (qb_sources inner)))
-			(and (empty_list? (qb_group inner))
-				(and (nil? (qb_having inner))
-					(and (not (query_block_has_aggregates? inner))
-						(and (or (nil? (qb_offset inner)) (not (empty_list? (qb_order inner))))
-							(equal? (qb_limit inner) 1)))))))))
-
 (define scalar_aggregate_supported? (lambda (inner)
 	(and (query_block? inner)
 		(and (not (empty_list? (qb_sources inner)))
@@ -3982,68 +3973,6 @@ without separately proving two-valued semantics. */
 			(list source)
 			output_exprs))))
 
-(define make_limited_derived_stage_source (lambda (alias inner original_relation)
-	(begin
-		(if (not (single_row_derived_supported? inner))
-			(neumann_fail "untangle_query" "derived relation stage currently supports a non-grouped LIMIT 1 relation")
-			true)
-		(define inner_src (car (qb_sources inner)))
-		(if (not (source_is_base_table? inner_src))
-			(neumann_fail "untangle_query" "derived relation stage requires a base inner source")
-			true)
-		(define inner_default (source_alias inner_src))
-		(define keys '(1))
-		(define ags (dedupe_aggregates_by_col
-			(merge_unique (extract_assoc (qb_fields inner) (lambda (_title expr)
-				(list (list
-					(canonical_column_expr_for_alias inner_default expr)
-					(scalar_once_reduce_first)
-					nil)))))))
-		(define stage_input (make_query_block
-			(qb_schema inner)
-			(qb_sources inner)
-			'()
-			(coalesceNil (qb_where inner) true)
-			'() nil
-			(qb_order inner)
-			(qb_limit inner)
-			(qb_offset inner)
-			'()
-			(qb_stages inner)
-			(qb_facts inner)))
-		(define stage_id (concat "derived-once:" (stable_structural_hash (list original_relation alias ags) false)))
-		(define stage (make_group_stage
-			stage_id
-			stage_input
-			'()
-			keys
-			ags
-			nil
-			'()
-			'()
-			nil nil
-			(list
-				(list (quote condition) true)
-				(list (quote domain) '())
-				(list (quote lookup-keys) '())
-				(list (quote preserve_empty_domain) true)
-				(list (quote null_semantics) (quote scalar))
-				(list (quote partition_by) '())
-				(list (quote partition_order) (qb_order inner))
-				(list (quote partition_offset) (coalesceNil (qb_offset inner) 0))
-				(list (quote partition_limit) 1)
-				(list (quote result_max_rows_per_partition) 1)
-				(list (quote on_overflow) (quote ignore)))))
-		(define projection (map_assoc (qb_fields inner) (lambda (_title expr)
-			(begin
-				(define value_expr (canonical_column_expr_for_alias inner_default expr))
-				(define ag (list value_expr (scalar_once_reduce_first) nil))
-				(scalar_once_value_expr stage_input alias ag)))))
-		(list
-			(list alias (group_stage_schema stage) (make_stage_output_relation stage_id) false nil)
-			projection
-			stage))))
-
 (define grouped_derived_relation? (lambda (inner)
 	(and (query_block? inner)
 		(or (not (empty_list? (qb_group inner)))
@@ -4131,14 +4060,14 @@ the existing aggregate-domain rewrite collects all payloads into one stage. */
 						(and (nil? (qb_having inner))
 							(and (not (query_block_has_aggregates? inner))
 								(and (scalar_source_shape_supported? (qb_sources inner))
-									/* The row-number rewrite below stores its order as base-table
-									columns. An ORDER expression realized by a decorrelated helper
-									is still streamable, but it is not a base storage column. Keep
-									that complete logical relation in the ordinary limited-derived
-									stage instead of misclassifying the helper alias as a column of
-									the driver. */
+									/* Keep the complete ORDER/LIMIT query-block and its owned helpers.
+									The existing dataset lowerer applies the window before its
+									consumer join. A helper-produced order expression keeps the
+									existing general limited-derived admission below. */
 									(direct_source_order_items?
 										(car (qb_sources inner)) (qb_order inner))))))))))))
+
+
 
 (define make_ordered_limited_derived_rewrite (lambda (src alias inner)
 	(begin
@@ -4184,7 +4113,7 @@ the existing aggregate-domain rewrite collects all payloads into one stage. */
 						(list (list (quote car) (quote mapped)) 0)
 						(quote acc))))
 			0
-			(list (list (quote kind) (quote ordered-window)))))
+			(list (list (quote kind) (quote ordered-window)) (list (quote rank_input) inner_where))))
 		(define rn_expr (list (quote get_column) alias false rn_col false))
 		(define offset_value (coalesceNil (qb_offset inner) 0))
 		(define upper_bound (+ offset_value (qb_limit inner)))
@@ -4745,8 +4674,10 @@ IDs. Give each instance its own IDs and source aliases before their plans meet. 
 						(define sortdirs (merge (list
 							(map partition_exprs (lambda (_expr) false))
 							(window_order_dirs_for_orc order_items))))
+						(define condition (coalesceNil (uctx_get ctx (quote window-row-condition) true) true))
 						(define col (canonical_orc_column_name "row_number" src
-							(list sortcols sortdirs (count partition_exprs))))
+							(list sortcols sortdirs (count partition_exprs)
+								(canonical_helper_expr_using src condition))))
 						(define stage (make_window_stage
 							(concat "window-row-number:" col)
 							src
@@ -4777,9 +4708,7 @@ IDs. Give each instance its own IDs and source aliases before their plans meet. 
 										(list (quote define) (quote prev_partition) (list (quote cadr) (quote acc)))
 										(list (quote define) (quote inner_acc) (list (quote car) (quote acc)))
 										(list (quote define) (quote eff_acc) (list (quote if)
-											(list (quote or)
-												(list (quote nil?) (quote prev_partition))
-												(list (quote equal?) (quote row_partition) (quote prev_partition)))
+											(list (quote equal?) (quote row_partition) (quote prev_partition))
 											(quote inner_acc)
 											0))
 										(list (quote writer) (list (quote +) (quote eff_acc) 1))
@@ -4787,7 +4716,8 @@ IDs. Give each instance its own IDs and source aliases before their plans meet. 
 											(list (quote +) (quote eff_acc) 1)
 											(list (quote cons) (quote row_partition) (list (quote list)))))))
 							(if (empty_list? partition_exprs) 0 (list (quote list) 0 nil))
-							(list (list (quote kind) (quote ordered-window)))))
+							(list (list (quote kind) (quote ordered-window))
+								(list (quote condition) condition))))
 						(list
 							(list (quote get_column) alias false col false)
 							(list stage)
@@ -5033,6 +4963,22 @@ below any of them could change which membership rows the subquery returns. */
 
 (define direct_positive_in_term_rewrite_using (lambda (expr outer_sources ctx mode)
 	(match expr
+		((symbol sql_type_expr) formula type collation)
+		/* The annotation does not change BOOLEAN truth, but is still part of
+		the SQL result contract. Cross it only for this proven positive conjunct;
+		OR truth-cloud, NOT, CASE and value consumers keep their existing owner. */
+		(if (and (expression_equal? mode true)
+			(equal? (sql_datatype_name type) "BOOLEAN"))
+			(begin
+				(define rewritten (direct_positive_in_term_rewrite_using
+					formula outer_sources ctx mode))
+				(if (nil? rewritten) nil
+					(list (list 'sql_type_expr (nth rewritten 0) type collation)
+						(nth rewritten 1) (nth rewritten 2))))
+			nil)
+		((quote sql_type_expr) formula type collation)
+		(direct_positive_in_term_rewrite_using
+			(list 'sql_type_expr formula type collation) outer_sources ctx mode)
 		((symbol inner_select_in) probe subquery)
 		(if (uctx_get ctx (quote defer-subquery-rewrites) false)
 			(list (make_dependent_subquery_marker
@@ -6629,7 +6575,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 		(if (source_outer? src) (nth tail 2) (cons matched (nth tail 2)))
 		(nth tail 3)))))
 
-(define flatten_source_list (lambda (sources ctx preceding)
+(define flatten_source_list (lambda (sources ctx preceding consumer_where)
 	(if (empty_list? sources)
 		(list '() '() '() '())
 		(begin
@@ -6643,7 +6589,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 			(define relation (if (literal_only_union_block? raw_relation)
 				(literal_union_relation raw_relation) raw_relation))
 			(define tail (flatten_source_list rest ctx
-				(if (nil? preceding) nil (append preceding src))))
+				(if (nil? preceding) nil (append preceding src)) consumer_where))
 			(define tail_sources (nth tail 0))
 			(define tail_rewrites (nth tail 1))
 			(define tail_wheres (nth tail 2))
@@ -6684,26 +6630,24 @@ bindings are stable here, unlike mutable SQL session variables. */
 										tail_wheres
 										(cons (nth staged 2) (merge (list (qb_stages inner) tail_stages)))))
 								(if (ordered_limited_derived_supported? inner src)
-									(if (and (empty_list? (qb_stages inner)) (single_source? (qb_sources inner)))
-										/* The existing stage-free window recipe remains unchanged. A relation with
-										owned helpers must retain its complete producer below ORDER/LIMIT. */
+									/* An outer subquery introduces its own helpers during decorrelation.
+									Finish the page before that join, instead of materializing a rank
+									column for the producer as well as ranking in the consumer. */
+									(if (and (empty_list? (qb_stages inner)) (single_source? (qb_sources inner))
+										(not (expr_contains_subquery? consumer_where)))
 										(begin
 											(define staged (make_ordered_limited_derived_rewrite src alias inner))
+											(define requalified_inner_stages (requalify_stages_for_derived (source_alias (car (qb_sources inner))) alias (qb_stages inner)))
 											(list
 												(merge (list (nth staged 0) tail_sources))
 												(prepend_derived_rewrite alias (nth staged 1) tail_rewrites)
 												(cons (nth staged 2) tail_wheres)
-												(cons (nth staged 3) tail_stages)))
+												(cons (nth staged 3) (merge (list requalified_inner_stages tail_stages)))))
 										(list (cons (source_with_relation src inner) tail_sources) tail_rewrites tail_wheres tail_stages))
-									(if (or (source_outer? src) (not (nil? (source_join_expr src))))
-										(neumann_fail "untangle_query" "derived relation stage with outer join needs relation-unit lowering")
-										(begin
-											(define staged (make_limited_derived_stage_source alias inner relation))
-											(list
-												(cons (nth staged 0) tail_sources)
-												(prepend_derived_rewrite alias (nth staged 1) tail_rewrites)
-												tail_wheres
-												(cons (nth staged 2) (merge (list (qb_stages inner) tail_stages))))))))
+									/* Keep LIMIT 1 on the same complete relation path as other windows.
+									The bounded producer owns ordering before outer filtering/null extension. */
+									(list (cons (source_with_relation src inner) tail_sources)
+										tail_rewrites tail_wheres tail_stages)))
 							(begin
 								(define inner_sources (coalesceNil (qb_sources inner) '()))
 								(if (empty_list? inner_sources)
@@ -7297,7 +7241,8 @@ consumed it; the union's result_titles fact retains the public projection. */
 									(qb_sources block) outer_direct_consumers))
 								(define flattened_sources (flatten_source_list prepruned_sources child_ctx
 									(if (reduce prepruned_sources (lambda (found src)
-										(or found (source_lateral? src))) false) '() nil)))
+										(or found (source_lateral? src))) false) '() nil)
+									(qb_where block)))
 								(define raw_flattened_source_list (nth flattened_sources 0))
 								/* Existing logical stages may already retain the source as a
 								correlation domain. Only eliminate bindings before any stages

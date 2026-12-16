@@ -16,6 +16,23 @@ package storage
 
 import "github.com/launix-de/memcp/scm"
 
+func scanAccessWithCoverage(schema scm.Scmer, covered bool) scm.Scmer {
+	if !schema.IsSlice() || len(schema.Slice()) == 0 {
+		return schema
+	}
+	items := append([]scm.Scmer(nil), schema.Slice()...)
+	meta, ok := decodeScanAccessHeader(items[0])
+	if !ok {
+		panic("invalid scan access schema")
+	}
+	consumer := scanAccessConsumerScan
+	if covered {
+		consumer = scanAccessConsumerCoveredScan
+	}
+	items[0] = preserveScanAccessHeaderMetadata(newScanAccessHeader(meta.count, consumer, meta.projections, meta.mapperSlot), items[0])
+	return scm.NewSlice(items)
+}
+
 func initScanAccessData(en *scm.Env) {
 	declare := func(name string, fn func(...scm.Scmer) scm.Scmer, description string) {
 		scm.Declare(en, &scm.Declaration{Name: name, Fn: fn, Type: &scm.TypeDescriptor{
@@ -67,20 +84,7 @@ func initScanAccessData(en *scm.Env) {
 		return shiftCompiledScanAccessSlots(a[0], scm.ToInt(a[1]))
 	}, "relocates value slots in an immutable physical access schema")
 	declare("scan_access_cover", func(a ...scm.Scmer) scm.Scmer {
-		if !a[0].IsSlice() || len(a[0].Slice()) == 0 {
-			return a[0]
-		}
-		items := append([]scm.Scmer(nil), a[0].Slice()...)
-		meta, ok := decodeScanAccessHeader(items[0])
-		if !ok {
-			panic("invalid scan access schema")
-		}
-		consumer := scanAccessConsumerScan
-		if scm.ToBool(a[1]) {
-			consumer = scanAccessConsumerCoveredScan
-		}
-		items[0] = preserveScanAccessHeaderMetadata(newScanAccessHeader(meta.count, consumer, meta.projections, meta.mapperSlot), items[0])
-		return scm.NewSlice(items)
+		return scanAccessWithCoverage(a[0], scm.ToBool(a[1]))
 	}, "records planner-proven residual coverage in a physical schema")
 	declare("scan_feedback_key", func(a ...scm.Scmer) scm.Scmer {
 		return staticFilterFeedbackKey(a[0], a[1].Slice())

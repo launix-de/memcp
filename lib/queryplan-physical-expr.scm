@@ -5014,7 +5014,7 @@ here: their UNKNOWN rows are in neither SQL truth set. */
 					(if (nil? output_col) nil
 						(list output_src output_col (cadr joined)))))))))
 
-(define candidate_recset_branch_carrier (lambda (branch)
+(define candidate_recset_branch_carrier (lambda (branch keys_only)
 	(if (> (count (qb_sources branch)) 1)
 		(joined_candidate_recset_branch_carrier branch)
 		(match (recset_project_join_branch_parts branch)
@@ -5023,48 +5023,67 @@ here: their UNKNOWN rows are in neither SQL truth set. */
 				(define condition (combine_where (qb_where branch) (source_join_expr src)))
 				(define filtercols (extract_columns_for_alias src condition))
 				(list src source_col
-					(compile_scan_plan (quote scan_recset)
-						(physical_query_tx_symbol)
-						(source_table_expr src)
-						(cons (quote list) filtercols)
-						(list (quote lambda)
-							(map filtercols (lambda (col) (symbol (concat alias "." col))))
-							(lower_column_expr_for_alias src condition)))))
-			_ nil))))
-
-(define joined_candidate_recset_branch_expr (lambda (target_src branch target_col)
-	(begin
-		(define carrier (candidate_recset_branch_carrier branch))
-		(if (nil? carrier)
-			nil
-			(list (quote recset_project_join)
-				(physical_query_tx_symbol)
-				(nth carrier 2)
-				(quoted_runtime_list (list (nth carrier 1)))
-				(source_table_expr target_src)
-				(quoted_runtime_list (list target_col)))))))
-
-(define recset_project_join_branch_expr (lambda (target_src branch target_col)
-	(if (> (count (qb_sources branch)) 1)
-		(joined_candidate_recset_branch_expr target_src branch target_col)
-		(match (recset_project_join_branch_parts branch)
-			'(src source_col) (begin
-				(define alias (source_alias src))
-				(define condition (combine_where (qb_where branch) (source_join_expr src)))
-				(define filtercols (extract_columns_for_alias src condition))
-				(list (quote recset_project_join)
-					(physical_query_tx_symbol)
-					(compile_scan_plan (quote scan_recset)
+					(apply compile_scan_plan (merge (list (quote scan_recset)
 						(physical_query_tx_symbol)
 						(source_table_expr src)
 						(cons (quote list) filtercols)
 						(list (quote lambda)
 							(map filtercols (lambda (col) (symbol (concat alias "." col))))
 							(lower_column_expr_for_alias src condition)))
-					(quoted_runtime_list (list source_col))
-					(source_table_expr target_src)
-					(quoted_runtime_list (list target_col))))
+						(if keys_only (list (quoted_runtime_list (list source_col))) '())))))
 			_ nil))))
+
+/* UNION commutes with key projection only when every branch supplies the
+same physical source and key. A shared carrier then needs one target projection
+and remains eligible for ordered key access. Different sources or columns must
+project independently before their target row identities can be combined. */
+(define candidate_recset_union_parts (lambda (carriers)
+	(begin
+		(define first (car carriers))
+		(define relation (source_table_expr (car first)))
+		(define column (cadr first))
+		(if (reduce (cdr carriers) (lambda (same item)
+			(and same (equal? relation (source_table_expr (car item)))
+				(equal? column (cadr item)))) true)
+			(list relation column
+				(if (single_source? carriers) (nth first 2)
+					(list (quote recset_union) (physical_query_tx_symbol)
+						(cons (quote list) (map carriers (lambda (item) (nth item 2)))))))
+			nil))))
+
+(define union_candidate_carriers (lambda (input)
+	(begin
+		/* Both lookup and join consume only the source key. Keep row
+		identities throughout a mixed union with a joined branch. */
+		(define project_keys (reduce (union_branches input) (lambda (simple branch)
+			(and simple (single_source? (qb_sources branch)))) true))
+		(define carriers (map (union_branches input) (lambda (branch)
+			(candidate_recset_branch_carrier branch project_keys))))
+		(if (or (empty_list? carriers) (reduce carriers
+			(lambda (missing item) (or missing (nil? item))) false))
+			nil carriers))))
+
+(define membership_driver_key_unique? (lambda (src column)
+	(and (source_is_base_table? src) (planner_columns_unique? src (list column)))))
+
+(define project_union_candidate_carriers (lambda (src input target_col)
+	(begin
+		(define carriers (union_candidate_carriers input))
+		(if (nil? carriers) nil
+			(begin
+				(define project (lambda (item)
+					(list (quote recset_project_join) (physical_query_tx_symbol)
+						(nth item 2) (quoted_runtime_list (list (cadr item)))
+						(source_table_expr src) (quoted_runtime_list (list target_col)))))
+				/* Only a unique target bounds the new ordered seek population
+				by the input keys. Keep the existing branch projections for
+				one-to-many targets whose fanout can exceed that estimate. */
+				(define shared (if (membership_driver_key_unique? src target_col)
+					(candidate_recset_union_parts carriers) nil))
+				(if (nil? shared)
+					(list (quote recset_union) (physical_query_tx_symbol)
+						(cons (quote list) (map carriers project)))
+					(project shared)))))))
 
 /* Build the exact, query-local membership subset for one ordered driver batch.
 The forward projection limits the candidate relation before its predicate is
@@ -5521,16 +5540,7 @@ filters; membership does not require the source key to be unique. */
 				(source_table_expr src)
 				(quoted_runtime_list (nth direct 2)))
 			(if (union_block? input)
-				(begin
-					(define projected (map (union_branches input) (lambda (branch)
-						(recset_project_join_branch_expr src branch target_col))))
-					(if (reduce projected (lambda (unsupported item) (or unsupported (nil? item))) false)
-						nil
-						(if (single_source? projected)
-							(car projected)
-							(list (quote recset_union)
-								(physical_query_tx_symbol)
-								(cons (quote list) projected)))))
+				(project_union_candidate_carriers src input target_col)
 				(if (not (nil? query_direct))
 					(build_query_membership_recset_plan (nth query_direct 4) (gs_input stage)
 						(car query_direct) (nth query_direct 1) src (nth query_direct 2) (nth query_direct 3))
@@ -5787,6 +5797,9 @@ filter; they must not reconstruct the choice from enclosing block facts. */
 		Reorder telemetry must precede fallback work, or full-table estimates hide
 		the index-reduced row and byte counts before cost-based operator selection. */
 		(define estimated_facts (merge (list
+			(if (membership_driver_key_unique? src (nth membership 2))
+				(list (list (quote membership_unique_driver_rows) (planner_source_row_count src)))
+				'())
 			(gs_facts stage)
 			(membership_candidate_work_facts stage planning_session))))
 		/* Carrier-specific work belongs here, after the logical estimates. A

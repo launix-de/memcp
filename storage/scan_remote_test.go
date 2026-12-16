@@ -2228,3 +2228,86 @@ func TestRemoteScanDirectionUsesNativeValueContract(t *testing.T) {
 		t.Fatal("nonportable comparator accepted")
 	}
 }
+
+func TestProjectedKeyLookupRoundTrip(t *testing.T) {
+	Init(scm.Globalenv)
+	a, b := scm.NewString("a"), scm.NewString("b")
+	zero, two := scm.NewInt(0), scm.NewInt(2)
+	for _, values := range [][]scm.Scmer{nil, {a, zero, b, two}} {
+		keys := recSetProjectKeys{width: 2, values: values}
+		local := keys.lookupPredicate()
+		encoded, err := scm.MarshalProcedure(local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		remote, err := scm.UnmarshalProcedure(encoded, scm.ProcedureDecode{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, predicate := range []scm.Scmer{local, remote} {
+			for _, sample := range []struct {
+				x, y scm.Scmer
+				want bool
+			}{{a, zero, len(values) > 0}, {b, two, len(values) > 0}, {a, two, false}, {b, zero, false}, {scm.NewNil(), zero, false}, {a, scm.NewNil(), false}} {
+				if got := scm.ToBool(scm.Apply(predicate, sample.x, sample.y)); got != sample.want {
+					t.Fatalf("projected key %+v returned %v", sample, got)
+				}
+			}
+			func() {
+				defer func() {
+					if recover() != "recset key lookup received the wrong number of key values" {
+						t.Fatal("missing lookup arity error")
+					}
+				}()
+				scm.Apply(predicate, a)
+			}()
+		}
+	}
+}
+
+func TestProjectedUnionPreservesInputs(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "tprojectedunion", 4)
+	RebuildTable(tbl, true, false)
+	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewString("duplicate")}, {scm.NewInt(5), scm.NewNil()}}, nil, scm.NewNil(), false, nil)
+	project := func(condition, column string) scm.Scmer {
+		filter := scm.Eval(scm.Read(t.Name(), condition, true), &scm.Globalenv)
+		return tbl.scanProjectedKeys(nil, scm.NewSlice(nil), nil, []string{"id"}, filter, []string{column})
+	}
+	left := project("(lambda (id) (< id 3))", "id")
+	right := project("(lambda (id) (> id 1))", "id")
+	input := unionProjectedKeys([]scm.Scmer{right, left, right})
+	union := projectedKeysFromScmer(input)
+	keys := sourceProjectKeys(nil, input, []string{"id"})
+	if !keys.buildNumericLookup() || keys.numericSpan != 5 || union.keys.numericSpan != 0 {
+		t.Fatal("numeric lookup must be private to the ordered consumer")
+	}
+	if got := projectJoin(nil, input, []string{"id"}, tbl, []string{"id"}).count; got != 6 {
+		t.Fatalf("expected all six target rows including the duplicate, got %d", got)
+	}
+	t.Run("mismatched columns", func(t *testing.T) {
+		defer func() {
+			if recover() != "incompatible projected key columns" {
+				t.Fatal("expected column mismatch")
+			}
+		}()
+		sourceProjectKeys(nil, input, []string{"payload"})
+	})
+	if union.keys.count() != 5 || projectedKeysFromScmer(left).keys.count() != 2 || projectedKeysFromScmer(right).keys.count() != 4 {
+		t.Fatal("incorrect distinct counts after union")
+	}
+	for i := int64(1); i <= 5; i++ {
+		if !union.keys.contains([]scm.Scmer{scm.NewInt(i)}) {
+			t.Fatalf("missing id %d", i)
+		}
+	}
+	payload := project("(lambda (id) (> id 0))", "payload")
+	if projectedKeysFromScmer(payload).keys.count() != 5 {
+		t.Fatal("null payload entered key projection")
+	}
+	defer func() {
+		if recover() != "incompatible projected key union" {
+			t.Fatal("expected column mismatch")
+		}
+	}()
+	unionProjectedKeys([]scm.Scmer{left, payload})
+}

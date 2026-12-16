@@ -3001,6 +3001,309 @@ test_cases:
       - sql: "DROP TABLE IF EXISTS in_prune_lookup"
       - sql: "DROP TABLE IF EXISTS in_prune_rhs"
 
+  - name: Typed positive membership preserves its declaration and exact truth-context boundary
+    scm: |-
+      (begin
+        (define sub (make_query_block "memcp-tests" '() (list "value" 1)
+          true nil nil nil nil nil nil '() nil))
+        (define term (list 'inner_select_in 1 sub))
+        (define ctx (make_uctx nil (list (list 'defer-subquery-rewrites true))))
+        (define annotation (list 'sql_type_expr term "BOOLEAN" "typed-membership-contract"))
+        (define accepted (direct_positive_in_term_rewrite_using annotation '() ctx true))
+        (define predicate (nth accepted 0))
+        (define marker (nth predicate 1))
+        (if (and
+          (expression_equal? (car predicate) 'sql_type_expr)
+          (equal? (nth predicate 2) "BOOLEAN")
+          (equal? (nth predicate 3) "typed-membership-contract")
+          (expression_equal? (dep_subquery_kind marker) 'in-where)
+          (expression_equal? (dep_subquery_probe marker) 1)
+          (expression_equal? (dep_subquery_query marker) sub)
+          (empty_list? (nth accepted 1)) (empty_list? (nth accepted 2))
+          (nil? (direct_positive_in_term_rewrite_using annotation '() ctx false))
+          (nil? (direct_positive_in_term_rewrite_using annotation '() ctx "truth"))
+          (nil? (direct_positive_in_term_rewrite_using
+            (list 'sql_type_expr term "INTEGER" nil) '() ctx true))
+          (nil? (direct_positive_in_term_rewrite_using
+            (list 'sql_type_expr (list 'not term) "BOOLEAN" nil) '() ctx true))
+          (nil? (direct_positive_in_term_rewrite_using
+            (list 'sql_type_expr (list 'if true term false) "BOOLEAN" nil) '() ctx true)))
+          true (error "typed positive membership crossed a non-conjunct boundary")))
+  - cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    expect:
+      data:
+      - amount: 10
+        id: 1
+      rows: 1
+    name: TSQL typed grouped IN preserves HAVING and duplicate group semantics
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    sql: SELECT id,amount FROM typed_in_target WHERE id IN(SELECT member_id FROM typed_in_members GROUP BY member_id HAVING
+      COUNT(*)>1) ORDER BY id
+    syntax: tsql
+  - cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    expect:
+      data:
+      - amount: 10
+        id: 1
+      - amount: 20
+        id: 2
+      rows: 2
+    name: TSQL typed grouped IN remains a positive AND conjunct with NULL and duplicate RHS
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    sql: SELECT id,amount FROM typed_in_target WHERE id<=2 AND id IN(SELECT member_id FROM typed_in_members GROUP BY member_id)
+      ORDER BY id
+    syntax: tsql
+  - cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    expect:
+      data:
+      - amount: 20
+        id: 2
+      - amount: 40
+        id: 4
+      rows: 2
+    name: TSQL positive amount conjunct preserves typed grouped membership context
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    sql: SELECT id,amount FROM typed_in_target WHERE amount>=20 AND id IN(SELECT member_id FROM typed_in_members GROUP BY
+      member_id) ORDER BY id
+    syntax: tsql
+  - cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    name: TSQL typed grouped IN updates each physical target once despite duplicate membership
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    steps:
+    - sql: UPDATE typed_in_target SET amount=amount+1 WHERE id IN(SELECT member_id FROM typed_in_members GROUP BY member_id)
+    - expect:
+        data:
+        - amount: 11
+          id: 1
+        - amount: 21
+          id: 2
+        - amount: 30
+          id: 3
+        - amount: 41
+          id: 4
+        rows: 4
+      sql: SELECT id,amount FROM typed_in_target ORDER BY id
+    syntax: tsql
+  - cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    name: TSQL typed grouped IN deletes only actual nonNULL memberships
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    steps:
+    - sql: DELETE FROM typed_in_target WHERE id IN(SELECT member_id FROM typed_in_members GROUP BY member_id)
+    - expect:
+        data:
+        - amount: 30
+          id: 3
+        rows: 1
+      sql: SELECT id,amount FROM typed_in_target ORDER BY id
+    syntax: tsql
+  - cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    expect:
+      data:
+      - amount: 30
+        id: 3
+      - amount: 40
+        id: 4
+      rows: 2
+    name: Typed membership does not alter OR UNKNOWN behavior with a nullable RHS
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    sql: SELECT id,amount FROM typed_in_target WHERE id=3 OR id IN(SELECT member_id FROM typed_in_members WHERE bucket=2)
+      ORDER BY id
+    syntax: tsql
+  - cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    expect:
+      data:
+      - id: 1
+        match_value: -1
+      - id: 2
+        match_value: -1
+      - id: 3
+        match_value: -1
+      - id: 4
+        match_value: 1
+      rows: 4
+    name: Typed membership in CASE retains full UNKNOWN value semantics
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    sql: SELECT id,CASE WHEN id IN(SELECT member_id FROM typed_in_members WHERE bucket=2) THEN 1 WHEN NOT(id IN(SELECT member_id
+      FROM typed_in_members WHERE bucket=2)) THEN 0 ELSE -1 END AS match_value FROM typed_in_target ORDER BY id
+    syntax: tsql
+
+  - name: "SQL ordered membership with overlapping aliases"
+    syntax: mysql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID <= 102
+        UNION
+        SELECT b.result FROM in_renderjob b WHERE b.ID >= 102
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 2, data: [{ID: 3}, {ID: 1}]}
+  - name: "SQL ordered membership with different projected columns"
+    syntax: mysql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_nullable_rhs a WHERE a.ID = 1
+        UNION
+        SELECT b.grp FROM in_nullable_rhs b WHERE b.ID = 2
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 2, data: [{ID: 2}, {ID: 1}]}
+  - name: "SQL ordered membership with different source tables"
+    syntax: mysql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID = 101
+        UNION
+        SELECT b.ID FROM membership_item b WHERE b.ID = 5
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 2, data: [{ID: 5}, {ID: 1}]}
+  - name: "SQL ordered membership with only NULLs in the second branch"
+    syntax: mysql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID = 101
+        UNION
+        SELECT b.result FROM in_nullable_rhs b WHERE b.ID >= 2
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 1, data: [{ID: 1}]}
+  - name: "PSQL ordered membership with overlapping aliases"
+    syntax: psql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID <= 102
+        UNION
+        SELECT b.result FROM in_renderjob b WHERE b.ID >= 102
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 2, data: [{ID: 3}, {ID: 1}]}
+  - name: "PSQL ordered membership with different projected columns"
+    syntax: psql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_nullable_rhs a WHERE a.ID = 1
+        UNION
+        SELECT b.grp FROM in_nullable_rhs b WHERE b.ID = 2
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 2, data: [{ID: 2}, {ID: 1}]}
+  - name: "PSQL ordered membership with different source tables"
+    syntax: psql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID = 101
+        UNION
+        SELECT b.ID FROM membership_item b WHERE b.ID = 5
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 2, data: [{ID: 5}, {ID: 1}]}
+  - name: "PSQL ordered membership with only NULLs in the second branch"
+    syntax: psql
+    sql: |
+      SELECT d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID = 101
+        UNION
+        SELECT b.result FROM in_nullable_rhs b WHERE b.ID >= 2
+      ) ORDER BY d.ID DESC LIMIT 2
+    expect: {rows: 1, data: [{ID: 1}]}
+  - name: "TSQL ordered membership with overlapping aliases"
+    syntax: tsql
+    sql: |
+      SELECT TOP 2 d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID <= 102
+        UNION
+        SELECT b.result FROM in_renderjob b WHERE b.ID >= 102
+      ) ORDER BY d.ID DESC
+    expect: {rows: 2, data: [{ID: 3}, {ID: 1}]}
+  - name: "TSQL ordered membership with different projected columns"
+    syntax: tsql
+    sql: |
+      SELECT TOP 2 d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_nullable_rhs a WHERE a.ID = 1
+        UNION
+        SELECT b.grp FROM in_nullable_rhs b WHERE b.ID = 2
+      ) ORDER BY d.ID DESC
+    expect: {rows: 2, data: [{ID: 2}, {ID: 1}]}
+  - name: "TSQL ordered membership with different source tables"
+    syntax: tsql
+    sql: |
+      SELECT TOP 2 d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID = 101
+        UNION
+        SELECT b.ID FROM membership_item b WHERE b.ID = 5
+      ) ORDER BY d.ID DESC
+    expect: {rows: 2, data: [{ID: 5}, {ID: 1}]}
+  - name: "TSQL ordered membership with only NULLs in the second branch"
+    syntax: tsql
+    sql: |
+      SELECT TOP 2 d.ID FROM in_fop_files d
+      WHERE d.ID IN (
+        SELECT a.result FROM in_renderjob a WHERE a.ID = 101
+        UNION
+        SELECT b.result FROM in_nullable_rhs b WHERE b.ID >= 2
+      ) ORDER BY d.ID DESC
+    expect: {rows: 1, data: [{ID: 1}]}
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS in_prefilter_doc"
   - sql: "DROP TABLE IF EXISTS in_prefilter_file"

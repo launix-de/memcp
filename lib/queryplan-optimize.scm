@@ -4307,17 +4307,16 @@ extrapolated as though the iterator were an unbiased table sample. */
 			(membership_work_value work (quote membership_candidate_expression_operations) 0)))))
 
 (define membership_projected_driver_rows (lambda (candidate_input_rows candidate_rows driver_rows work)
-	(begin
-		(define branches (max 1 (membership_work_value work (quote membership_candidate_probe_branches) 1)))
-		(define candidate_domain_rows (/ candidate_input_rows branches))
-		(if (> candidate_domain_rows 0)
-			(* driver_rows (min 1 (/ candidate_rows candidate_domain_rows)))
-			0))))
+	(* driver_rows (membership_candidate_density candidate_input_rows candidate_rows work))))
 
 (define membership_candidate_density (lambda (candidate_input_rows candidate_rows work)
 	(begin
 		(define branches (max 1 (membership_work_value work (quote membership_candidate_probe_branches) 1)))
-		(define candidate_domain_rows (/ candidate_input_rows branches))
+		/* A projected key can match at most one row on a unique driver.
+		RHS selectivity alone describes coverage of its own domain, which
+		may be much smaller than the ordered relation being scanned. */
+		(define candidate_domain_rows (max (/ candidate_input_rows branches)
+			(membership_work_value work (quote membership_unique_driver_rows) 0)))
 		(if (> candidate_domain_rows 0)
 			(min 1 (/ candidate_rows candidate_domain_rows))
 			0))))

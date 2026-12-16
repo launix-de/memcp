@@ -78,7 +78,46 @@ func scanCollectRow(values ...scm.Scmer) scm.Scmer {
 func scanAppendRows(values ...scm.Scmer) scm.Scmer {
 	return scm.NewSlice(append(values[0].Slice(), values[1].Slice()...))
 }
+
+// A projected key index owns only immutable scalar tuples. The worker receives
+// neither the source RecSet nor shard-local row identifiers. Preserve the
+// complete-key comparison and exact arity of recset_key_index on both sides.
+func (*recSetProjectKeys) ClusterObjectType() string { return "projected-keys" }
+func (*recSetProjectKeys) LocalCallableRecipe() bool { return true }
+func (keys *recSetProjectKeys) Serialize(*scm.SerializationContext) (scm.Scmer, error) {
+	return scm.NewSlice([]scm.Scmer{scm.NewSymbol("projected_key_lookup"), scm.NewInt(int64(keys.width)),
+		scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), scm.NewSlice(keys.values)})}), nil
+}
+func (keys *recSetProjectKeys) lookupPredicate() scm.Scmer {
+	return scm.NewClusterFunc(func(values ...scm.Scmer) scm.Scmer {
+		if len(values) != keys.width {
+			panic("recset key lookup received the wrong number of key values")
+		}
+		return scm.NewBool(!scanJoinOrderKeyHasNull(values) && keys.contains(values))
+	}, keys, scanKeyPredicateType)
+}
+
 func declareScanKeyPredicate(en *scm.Env) {
+	scm.Declare(en, &scm.Declaration{Name: "projected_key_lookup", Fn: func(args ...scm.Scmer) scm.Scmer {
+		width := args[0].WithoutSourceInfo()
+		if !width.IsInt() || width.Int() <= 0 || int64(int(width.Int())) != width.Int() {
+			panic("invalid projected key width")
+		}
+		values := mustScmerSlice(args[1], "projected keys")
+		keys := recSetProjectKeys{width: int(width.Int()), values: make([]scm.Scmer, len(values))}
+		if len(values)%keys.width != 0 {
+			panic("incomplete projected key")
+		}
+		for i, v := range values {
+			keys.values[i] = v.WithoutSourceInfo()
+			if keys.values[i].IsNil() {
+				panic("NULL in projected key")
+			}
+		}
+		keys.sortAndDeduplicate()
+		return keys.lookupPredicate()
+	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "reconstruct an immutable lookup from complete non-null key tuples", Params: []*scm.TypeDescriptor{{Kind: "int", Label: "width"}, {Kind: "list", Label: "values"}}, Return: &scm.TypeDescriptor{Kind: "func"}}})
+
 	scm.Declare(en, &scm.Declaration{Name: "scan_true", Fn: scanTrue, Type: &scm.TypeDescriptor{Kind: "func", Const: true, Params: []*scm.TypeDescriptor{{Kind: "any", Variadic: true}}, Return: &scm.TypeDescriptor{Kind: "bool"}}})
 	scm.Declare(en, &scm.Declaration{Name: "scan_collect_row", Fn: scanCollectRow, Type: &scm.TypeDescriptor{Kind: "func", Params: []*scm.TypeDescriptor{{Kind: "list"}, {Kind: "any", Variadic: true}}, Return: &scm.TypeDescriptor{Kind: "list"}}})
 	scm.Declare(en, &scm.Declaration{Name: "scan_append_rows", Fn: scanAppendRows, Type: &scm.TypeDescriptor{Kind: "func", Params: []*scm.TypeDescriptor{{Kind: "list"}, {Kind: "list"}}, Return: &scm.TypeDescriptor{Kind: "list"}}})

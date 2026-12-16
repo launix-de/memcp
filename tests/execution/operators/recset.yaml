@@ -510,6 +510,21 @@ test_cases:
           "ok"
           (error "union composite key index returned wrong membership")))
 
+  - name: "Projected composite membership handles empty and overlapping branches"
+    scm: |
+      (begin
+        (define tbl (table "memcp-tests" false "recset_items" false))
+        (define keys (list "tenant" "active"))
+        (define tenant (scan_recset nil tbl '() '() '("tenant") (lambda (t) (equal? t 1)) keys))
+        (define active (scan_recset nil tbl '() '() '("active") (lambda (a) (equal? a 1)) keys))
+        (define empty (scan_recset nil tbl '() '() '() (lambda () false) keys))
+        (define lookup (recset_key_index nil (recset_union nil (list tenant empty active tenant)) keys))
+        (define missing (recset_key_index nil (recset_union nil (list empty empty)) keys))
+        (list (lookup 1 1) (lookup 1 0) (lookup 2 1) (lookup 2 0)
+          (lookup nil 1) (lookup 1 nil) (missing 1 1) (missing 2 0)))
+    expect:
+      result: [true, true, true, false, false, false, false, false]
+
   - name: "recset key index rejects lookup arity mismatch"
     scm: |
       (begin

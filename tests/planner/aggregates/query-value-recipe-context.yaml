@@ -172,4 +172,39 @@ test_cases:
     - cluster object transaction requires an export context
     - cluster object transaction requires an export context
   critical: true
+
+- name: Retained UNION inputs use current request handles even under an already current parent
+  scm: |-
+    (begin
+      (define a (newsession))
+      (define b (newsession))
+      (tx_begin a)
+      (tx_begin b)
+      (try (lambda () (begin
+        (define ta (a "__memcp_tx"))
+        (define tb (b "__memcp_tx"))
+        (define leaf (make_query_block "memcp-tests" (list) (list "v" 42)
+          true (list) nil (list) 1 nil (list) (list) (list (list 'keep 7))))
+        (define local (physical_node_with_planning_context leaf a ta))
+        (define foreign (physical_node_with_planning_context leaf b tb))
+        (define mixed (make_union_block 'union_all (list local foreign) (list) 2 0 (list)))
+        (define parent (make_query_block "memcp-tests"
+          (list (list "x" "memcp-tests" mixed false nil)) (list "v" 42)
+          true (list) nil (list) nil nil (list) (list) (qb_facts local)))
+        (define updated (physical_node_with_planning_context parent a ta))
+        (define branches (union_branches (source_relation (car (qb_sources updated)))))
+        (define facts (qb_facts (cadr branches)))
+        (define result (list
+          (identical? (car branches) local)
+          (identical? (planner_context_session facts) a)
+          (identical? (planner_context_tx facts) ta)
+          (identical? (planner_context_tx (qb_facts foreign)) tb)
+          (identical? updated (physical_node_with_planning_context updated a ta))
+          (qassoc_get facts 'keep nil)
+          (count facts)))
+        (tx_rollback b) (tx_rollback a) result))
+        (lambda (failure) (begin (tx_rollback b) (tx_rollback a) (error failure)))))
+  expect:
+    result: [true, true, true, true, true, 7, 3]
+  critical: true
 cleanup: []

@@ -19,6 +19,7 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 package storage
 
 import "fmt"
+import "slices"
 import "math"
 import "time"
 import "runtime/debug"
@@ -751,16 +752,76 @@ func (t *storageShard) collectRecSet(access scanAccess, conditionCols []string, 
 	return part
 }
 
-func (r *recSet) projectJoin(currentTx *TxContext, sourceKeyCols []string, target *table, targetKeyCols []string) *recSet {
-	if r == nil || r.table == nil {
-		return &recSet{table: target}
+// Key consumers may share the same source. Return the descriptor by value
+// so each consumer builds its own numeric lookup over the immutable tuples.
+func sourceProjectKeys(tx *TxContext, source scm.Scmer, columns []string) recSetProjectKeys {
+	if source.IsCustom(tagProjectedKeys) {
+		projection := projectedKeysFromScmer(source)
+		if !slices.Equal(projection.columns, columns) {
+			panic("incompatible projected key columns")
+		}
+		return projection.keys
+	}
+	return RecSetFromScmer(source).collectProjectJoinKeys(tx, columns, SessionStateFromTx(tx))
+}
+
+func projectJoin(currentTx *TxContext, source scm.Scmer, sourceKeyCols []string, target *table, targetKeyCols []string) *recSet {
+	if source.IsCustom(TagRecSet) {
+		if r := RecSetFromScmer(source); r == nil || r.table == nil {
+			return &recSet{table: target}
+		}
 	}
 	if len(sourceKeyCols) == 0 || len(sourceKeyCols) != len(targetKeyCols) {
 		panic("recset_project_join: source and target key columns must have the same non-zero length")
 	}
-	ss := SessionStateFromTx(currentTx)
-	keys := r.collectProjectJoinKeys(currentTx, sourceKeyCols, ss)
-	return target.projectJoinKeysToRecSet(currentTx, targetKeyCols, keys, ss)
+	keys := sourceProjectKeys(currentTx, source, sourceKeyCols)
+	return target.projectJoinKeysToRecSet(currentTx, targetKeyCols, keys, SessionStateFromTx(currentTx))
+}
+
+// A projected set cannot be mistaken for a row-addressable RecSet. Its
+// identity is the source table and the ordered projection. Neither crosses
+// the wire when the resulting membership predicate is sent to another shard.
+const tagProjectedKeys = 108
+
+type projectedKeys struct {
+	source  *table
+	columns []string
+	keys    recSetProjectKeys
+}
+
+func projectedKeysFromScmer(v scm.Scmer) *projectedKeys {
+	return (*projectedKeys)(v.Custom(tagProjectedKeys))
+}
+
+// Use the normal scan owner for visibility, compiled bounds, delegation and
+// cancellation. Only complete key tuples can participate in a positive match.
+func (t *table) scanProjectedKeys(tx *TxContext, schema scm.Scmer, values []scm.Scmer, filterColumns []string, filter scm.Scmer, columns []string) scm.Scmer {
+	rows := t.scan(tx, schema, values, filterColumns, filter, columns, scm.NewFunc(scanCollectRow), scm.NewSlice(nil), scm.NewFunc(scanAppendRows), false)
+	keys := recSetProjectKeys{width: len(columns)}
+	for _, row := range rows.Slice() {
+		tuple := row.Slice()
+		if !scanJoinOrderKeyHasNull(tuple) {
+			keys.values = append(keys.values, tuple...)
+		}
+	}
+	keys.sortAndDeduplicate()
+	return scm.NewCustom(tagProjectedKeys, unsafe.Pointer(&projectedKeys{t, columns, keys}))
+}
+
+// Distinct key projection distributes over union for the same source and
+// columns. Always copy input tuples before sorting so operands stay immutable.
+func unionProjectedKeys(values []scm.Scmer) scm.Scmer {
+	first := projectedKeysFromScmer(values[0])
+	keys := recSetProjectKeys{width: first.keys.width}
+	for _, v := range values {
+		p := projectedKeysFromScmer(v)
+		if p.source != first.source || !slices.Equal(p.columns, first.columns) {
+			panic("incompatible projected key union")
+		}
+		keys.values = append(keys.values, p.keys.values...)
+	}
+	keys.sortAndDeduplicate()
+	return scm.NewCustom(tagProjectedKeys, unsafe.Pointer(&projectedKeys{first.source, first.columns, keys}))
 }
 
 type recSetProjectKeys struct {
