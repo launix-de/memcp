@@ -152,7 +152,7 @@ func TestCacheCellProgramsDoNotRetainTheCreatingTransaction(t *testing.T) {
 	ensure := loadGroupCacheCellPrograms(t)
 	cacheDescription := scm.Apply(scm.Globalenv.Vars[scm.Symbol("make_group_cache")],
 		scm.NewString(dbName), scm.NewString(cacheName),
-		scm.NewSlice([]scm.Scmer{scm.NewSlice([]scm.Scmer{scm.NewSymbol(scm.Symbol("point"))})}))
+		scm.NewSlice([]scm.Scmer{scm.NewSlice([]scm.Scmer{scm.NewSymbol("point")})}))
 	sources := scm.NewSlice([]scm.Scmer{scm.NewString(dbName), scm.NewString("items")})
 	first := NewTxContext(TxCursorStability)
 	defer first.Rollback()

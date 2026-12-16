@@ -2267,7 +2267,7 @@ func TestProjectedKeyLookupRoundTrip(t *testing.T) {
 
 func TestProjectedUnionPreservesInputs(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "tprojectedunion", 4)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewString("duplicate")}, {scm.NewInt(5), scm.NewNil()}}, nil, scm.NewNil(), false, nil)
 	project := func(condition, column string) scm.Scmer {
 		filter := scm.Eval(scm.Read(t.Name(), condition, true), &scm.Globalenv)
