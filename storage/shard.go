@@ -4889,8 +4889,17 @@ func (t *storageShard) rebuild(all bool) *storageShard {
 			fmt.Println(b.String())
 		}
 
-		// Eagerly rebuild indexes with sufficient Savings so the first
-		// query after rebuild does not pay a cold-start full-scan penalty.
+		// An ordered proxy can repair a missing value only through a published
+		// table scan. This successor is still private and locked. Leave an
+		// incomplete index with its existing lazy builder until publication.
+		readyForIndex := func(name string) bool {
+			cs := result.columns[name]
+			if proxy, ok := cs.(*StorageComputeProxy); ok && proxy.isOrdered {
+				// Cloning marks only rows in the new main extent as valid.
+				return proxy.validMask.Count() == uint(result.main_count)
+			}
+			return cs != nil
+		}
 		for _, idx := range result.Indexes {
 			if idx.loadSavings() >= 2.0 && (idx.baseState == nil || !idx.baseState.active) {
 				// Verify all required columns exist before building the index.
@@ -4901,14 +4910,14 @@ func (t *storageShard) rebuild(all bool) *storageShard {
 					if len(idx.ColMapFn) > i && !idx.ColMapFn[i].IsNil() {
 						// computed column: check that all source columns exist
 						for _, mc := range idx.ColMapCols[i] {
-							if cs, ok := result.columns[mc]; !ok || cs == nil {
+							if !readyForIndex(mc) {
 								allFound = false
 								break
 							}
 						}
 					} else {
 						// raw column: check the column itself exists
-						if cs, ok := result.columns[colName]; !ok || cs == nil {
+						if !readyForIndex(colName) {
 							allFound = false
 						}
 					}

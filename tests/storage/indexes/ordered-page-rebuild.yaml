@@ -1,0 +1,52 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Ordered page aggregates across a shard rebuild with new rows
+  isolated: true
+setup:
+  - sql: DROP TABLE IF EXISTS indexed_page_input
+  - sql: CREATE TABLE indexed_page_input (id INT PRIMARY KEY, sort_key INT)
+  - sql: INSERT INTO indexed_page_input VALUES (6,60),(2,20),(3,30),(1,10),(5,50),(4,40)
+test_cases:
+  - name: First page reduction establishes the ordered keys
+    sql: &page SELECT COUNT(*) AS n, SUM(p.id) AS total FROM (SELECT id FROM indexed_page_input ORDER BY sort_key LIMIT 3 OFFSET 2) p
+    expect: &first
+      rows: 1
+      data: [{n: 3, total: 12}]
+  - name: Repeated reduction retains the page
+    sql: *page
+    expect: *first
+  - name: PostgreSQL reduction sees the same rows
+    syntax: psql
+    sql: *page
+    expect: *first
+  - name: TSQL reduction sees the same rows
+    syntax: tsql
+    sql: &offset SELECT COUNT(*) AS n, SUM(p.id) AS total FROM (SELECT id FROM indexed_page_input ORDER BY sort_key OFFSET 2 ROWS FETCH NEXT 3 ROWS ONLY) p
+    expect: *first
+  - name: Rebuild with previously unranked rows completes
+    scm: |
+      (begin
+        (define input (table "memcp-tests" false "indexed_page_input" false))
+        (insert input '("id" "sort_key") (map (produceN 3000) (lambda (i) (list (+ i 7) (- 0 i)))))
+        (rebuild input true false)
+        true)
+    expect:
+      result: true
+  - name: Repaired page uses the new sort order
+    sql: *page
+    expect: &second
+      rows: 1
+      data: [{n: 3, total: 9009}]
+  - name: Repeated TSQL reduction reads the newly published keys
+    syntax: tsql
+    sql: *offset
+    expect: *second
+  - name: Removing the new rows restores the earlier page
+    setup:
+      - sql: DELETE FROM indexed_page_input WHERE id >= 7
+    syntax: psql
+    sql: *page
+    expect: *first
+cleanup:
+  - sql: DROP TABLE IF EXISTS indexed_page_input
