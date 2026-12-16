@@ -19,10 +19,12 @@ import "github.com/launix-de/memcp/storage/mosi"
 // checkpoint; unlike sync.RWMutex, a queued writer must not block that nesting.
 // This lock is used only at transaction/maintenance boundaries, never per row.
 type definitionMutex struct {
-	mu      sync.Mutex
-	readers int
-	writer  bool
-	changed chan struct{}
+	mu              sync.Mutex
+	readers         int
+	writer          bool
+	versionedWriter bool
+	catalogReaders  int
+	changed         chan struct{}
 }
 
 func (m *definitionMutex) waitLocked() <-chan struct{} {
@@ -89,19 +91,28 @@ func (m *definitionMutex) RUnlock() {
 }
 
 func (m *definitionMutex) TryLock() bool {
+	return m.tryWrite(false)
+}
+
+func (m *definitionMutex) tryWrite(versioned bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.writer || m.readers != 0 {
+	if m.writer || m.readers != 0 || (!versioned && m.catalogReaders != 0) {
 		return false
 	}
 	m.writer = true
+	m.versionedWriter = versioned
 	return true
 }
 
 func (m *definitionMutex) LockContext(ctx context.Context) error {
+	return m.writeContext(ctx, false)
+}
+
+func (m *definitionMutex) writeContext(ctx context.Context, versioned bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for m.writer || m.readers != 0 {
+	for m.writer || m.readers != 0 || (!versioned && m.catalogReaders != 0) {
 		wait := m.waitLocked()
 		m.mu.Unlock()
 		select {
@@ -113,6 +124,7 @@ func (m *definitionMutex) LockContext(ctx context.Context) error {
 		m.mu.Lock()
 	}
 	m.writer = true
+	m.versionedWriter = versioned
 	return nil
 }
 
@@ -123,7 +135,33 @@ func (m *definitionMutex) Unlock() {
 		panic("definition write released without ownership")
 	}
 	m.writer = false
+	m.versionedWriter = false
 	m.notifyLocked()
+}
+
+// Only ACID catalog rows have private versions. Keep cursor-stability
+// writers and physical maintenance out for the whole reader lifetime,
+// including writers that arrive after a scan has selected its partition.
+func (m *definitionMutex) tryCatalogRead() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.writer && !m.versionedWriter {
+		return false
+	}
+	m.catalogReaders++
+	return true
+}
+
+func (m *definitionMutex) releaseCatalogRead() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.catalogReaders == 0 {
+		panic("catalog read released without ownership")
+	}
+	m.catalogReaders--
+	if m.catalogReaders == 0 {
+		m.notifyLocked()
+	}
 }
 
 // Definition leases belong to the actual transaction, rather than a parser or
@@ -142,6 +180,7 @@ type schemaLease struct {
 	previousPending bool
 	reader          atomic.Pointer[mosi.ReadLease]
 	readLocked      atomic.Bool
+	catalogRead     bool // transactionSchemas.mu
 	description     atomic.Pointer[schemaDescriptionLease]
 }
 
@@ -510,6 +549,12 @@ func (tx *TxContext) readSchema(db *database, purpose schemaReadPurpose, headerL
 		// same-T authority refresh on a replaced, unowned reader container.
 		lease.reader.Store(reader)
 		lease.readLocked.Store(definitionLocked)
+		// Once the stronger admission is held it also excludes every
+		// unversioned writer, including during a later same-owner upgrade.
+		if definitionLocked && lease.catalogRead {
+			db.definitionMu.releaseCatalogRead()
+			lease.catalogRead = false
+		}
 		admitted = true
 		return
 	}
@@ -612,6 +657,9 @@ func (tx *TxContext) releaseRemoteSchemaReads() {
 		for _, lease := range *leases {
 			if lease.readLocked.Swap(false) {
 				lease.db.definitionMu.RUnlock()
+			}
+			if lease.catalogRead {
+				lease.db.definitionMu.releaseCatalogRead()
 			}
 			lease.reader.Swap(nil).Release()
 		}
@@ -740,13 +788,14 @@ func (tx *TxContext) writeSchema(db *database) {
 	}
 	// Keep a retained shared proof until admission succeeds or rollback ends.
 	// Another DDL must not validate this transaction's uncommitted CS values.
-	acquired := db.definitionMu.TryLock()
+	versioned := tx.Mode == TxACID && tx.canDescribeLocally(db)
+	acquired := db.definitionMu.tryWrite(versioned)
 	var waitError error
 	// A fresh autocommit declaration holds no data/generation rights which
 	// another reader or maintenance operation might need before it can finish.
 	// Wait there; a mixed script or explicit transaction must instead retry.
 	if !acquired && waitable {
-		waitError = db.definitionMu.LockContext(scanQueryContext(tx, context.Background()))
+		waitError = db.definitionMu.writeContext(scanQueryContext(tx, context.Background()), versioned)
 		acquired = waitError == nil
 	}
 	if !acquired {
@@ -766,6 +815,7 @@ func (tx *TxContext) writeSchema(db *database) {
 	if lease != nil {
 		write.reader.Store(lease.reader.Swap(nil))
 		write.description.Store(lease.description.Load())
+		write.catalogRead = lease.catalogRead
 	}
 	next[db] = write
 	scope.leases.Store(&next)
@@ -939,6 +989,9 @@ func (tx *TxContext) releaseSchemaAuthority() {
 				lease.db.definitionMu.Unlock()
 			} else if lease.readLocked.Swap(false) {
 				lease.db.definitionMu.RUnlock()
+			}
+			if lease.catalogRead {
+				lease.db.definitionMu.releaseCatalogRead()
 			}
 			lease.reader.Swap(nil).Release()
 		}

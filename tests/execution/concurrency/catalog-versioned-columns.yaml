@@ -49,3 +49,26 @@ test_cases:
     expect: {rows: 3, data: [{name: id}, {name: added}, {name: local_field}]}
   - {session_id: cv_read, sql: ROLLBACK}
   - {session_id: cv_read, sql: *columns, expect: *expanded}
+- name: Unversioned schema edits cannot expose private columns to another reader
+  steps:
+  - {session_id: cv_direct, sql: BEGIN}
+  - {session_id: cv_direct, sql: ALTER TABLE column_visibility ADD COLUMN pending INT}
+  - session_id: cv_observer
+    sql: *columns
+    expect: {error: true, contains: "catalog read conflicts with an unversioned schema writer"}
+  - {session_id: cv_direct, sql: ROLLBACK}
+  - {session_id: cv_observer, sql: *columns, expect: *expanded}
+- name: An open reader excludes unversioned changes only until its decision
+  steps:
+  - {session_id: cv_read, sql: START ACID TRANSACTION}
+  - {session_id: cv_read, sql: *columns, expect: *expanded}
+  - {session_id: cv_direct, sql: BEGIN}
+  - session_id: cv_direct
+    sql: &append ALTER TABLE column_visibility ADD COLUMN after_read INT
+    expect: {error: true, contains: "schema change conflicts with another transaction"}
+  - {session_id: cv_direct, sql: ROLLBACK}
+  - {session_id: cv_read, sql: COMMIT}
+  - {session_id: cv_direct, sql: BEGIN}
+  - {session_id: cv_direct, sql: *append}
+  - {session_id: cv_direct, sql: ROLLBACK}
+  - {session_id: cv_observer, sql: *columns, expect: *expanded}

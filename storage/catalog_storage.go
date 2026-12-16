@@ -1998,6 +1998,29 @@ func publishCatalogDatabaseName(name string) {
 	}
 }
 
+// A descriptive lease pins the selected local namespace. Transactional
+// catalog rows additionally require versioned writes until the decision.
+// Neither admission permits reading arbitrary live definition objects.
+func (tx *TxContext) admitCatalogRows(db *database) {
+	tx.admitSchemaDescription(db)
+	if db.schemaRecoveryRequired.Load() {
+		panic("schema checkpoint requires recovery of the uncertain original transaction")
+	}
+	tx.schemas.mu.Lock()
+	defer tx.schemas.mu.Unlock()
+	lease := tx.schemaLease(db)
+	if lease == nil {
+		panic("catalog input lost its native schema admission")
+	}
+	if lease.write || lease.readLocked.Load() || lease.catalogRead {
+		return
+	}
+	if !db.definitionMu.tryCatalogRead() {
+		panic("catalog read conflicts with an unversioned schema writer; retry transaction")
+	}
+	lease.catalogRead = true
+}
+
 // scanTopology resolves only the selected database keys before pinning native
 // shard generations. All scan variants retain their existing access schema.
 func (t *table) scanTopology(tx *TxContext, access scanAccess) *tableShardTopology {
@@ -2018,10 +2041,16 @@ func (t *table) scanTopology(tx *TxContext, access scanAccess) *tableShardTopolo
 			}
 		}
 		for i := minimum; i <= maximum; i++ {
-			// Retain logical tenant definitions, not a synthetic table witness.
-			// Internal checkpointing still uses its existing nil-Tx owner.
+			// The operator reads transactional system_schema rows. Only the
+			// installed tenant namespace is needed for an initialized local
+			// partition. Original shard input and row visibility stay with
+			// this scan. Definition consumers retain their own admission.
 			db := databases.Get(dimension.Pivots[i].String())
-			tx.readSchema(db, schemaReadDefinitions, nil, nil)
+			if topology.shards[i] != nil && tx != nil && tx.transactionState != nil && tx.State == TxActive && tx.canDescribeLocally(db) {
+				tx.admitCatalogRows(db)
+			} else {
+				tx.readSchema(db, schemaReadDefinitions, nil, nil)
+			}
 			if topology.shards[i] == nil && db != nil {
 				// A cold legacy import can need its own identity-maintenance
 				// admission. Finish that private load before taking the same
