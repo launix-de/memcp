@@ -1809,7 +1809,7 @@ existing, already-safe direct probe. */
 						(and (empty_list? (qb_order src))
 							(and (nil? (qb_limit src)) (nil? (qb_offset src))
 								(and (not (nil? (scalar_first_probe_keytable_key_index stage (car (qb_sources src)) keys)))
-									(scalar_first_probe_keytable_cost_preferred? stage probe_work_rows))))))))))))
+									(scalar_first_probe_keytable_cost_preferred? stage probe_work_rows)))))))))))
 
 /* untangle_query's derived-table inlining commonly collapses a simple
 `FROM (SELECT ... FROM t WHERE t.pk = domain) alias` down to gs_input being
@@ -3713,7 +3713,7 @@ probe. */
 						(list (list "plan" lookup_kind) (list "cost" (planner_cost_explain lookup_cost)))
 						(list (list "plan" "scan_order") (list "cost" (planner_cost_explain scan_cost))))))
 					planning_session)
-				(if (equal? chosen lookup_kind) lookup_expr scan_expr)))))))
+				(if (equal? chosen lookup_kind) lookup_expr scan_expr))))))
 
 (define lower_scalar_cardinality_probe_expr (lambda (sources default_alias stage requested_col)
 	(begin
@@ -4859,7 +4859,7 @@ would lose nested-stage and join semantics. */
 								(nth lookup_parts 1)
 								"exists"
 								'()
-								nil))))))))))
+								nil)))))))))
 
 (define lower_dml_driver_membership_probe_expr (lambda (sources default_alias _fallback_schema stage _probe)
 	(begin
@@ -7945,7 +7945,7 @@ every group row and its canonical identity stays independent of bound values. */
 					(list (quote lambda)
 						(map key_names (lambda (col) (symbol col)))
 						aggregate_value_expr))
-					(list (physical_query_tx_symbol))))))))))
+					(list (physical_query_tx_symbol)))))))))
 
 (define direct_group_aggregate_read_expr (lambda (alias ag)
 	(begin
@@ -7994,7 +7994,7 @@ every group row and its canonical identity stays independent of bound values. */
 					expr)
 				(cons head tail) (cons head
 					(replace_direct_group_expr_tail_indexed alias keys key_names ags key_index tail (cdr resolved)))
-				_ expr))))))
+				_ expr)))))
 
 (define replace_direct_group_expr (lambda (alias keys key_names ags expr)
 	(begin
@@ -9987,7 +9987,7 @@ aggregate scan. Keep every ambiguous outer-join shape on the shared group cache.
 				(if (range_domain_unbounded_from? domain) '() (list (range_domain_from domain)))
 				(if (range_domain_unbounded_to? domain) '() (list (range_domain_to domain))))))))))
 	(reduce (merge (list (range_stage_lookup_keys stage) boundary_exprs)) (lambda (ok expr)
-		(and ok (stage_lookup_expr_resolves_in_sources? sources default_alias expr))) true))))
+		(and ok (stage_lookup_expr_resolves_in_sources? sources default_alias expr))) true)))
 
 (define probe_context_row_count (lambda (sources)
 	(planner_add_estimates (map (coalesceNil sources '()) planner_source_row_count))))
@@ -10412,7 +10412,7 @@ Choose between those two using actual affected-key work, not distance. */
 											(tx_check tx)
 											(snapshot_group_publish cache fixed payload tx axis values state population
 												(if rebuild nil nearest) candidates)
-											(snapshot_group_total state)))))))))))))) fallback))))
+											(snapshot_group_total state)))))))))))))) fallback)))
 
 /* Range partition rows use the same relation, with an internal partition marker.
 Actual aggregate rows carry an ordered coordinate. Refining a partition leaves
@@ -10527,7 +10527,7 @@ old snapshot cells intact; only the new disjoint children need new state. */
 			(physical_query_tx_symbol)
 			(list (quote lambda) '() (lower_scalar_aggregate_query_probe_expr
 				all_stages stage value_expr keys lookup_keys reduce_expr neutral_expr (quote direct)))
-			(list (quote lambda) '() (lower_snapshot_group_cells stage cache payload fixed sources probe)) nil)))))
+			(list (quote lambda) '() (lower_snapshot_group_cells stage cache payload fixed sources probe)) nil))))
 
 /* Fixed ordered bounds select the same kind of state projection as moving
 bounds. Expose that access geometry to the common RecMap candidate builder. */

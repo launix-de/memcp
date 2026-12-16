@@ -133,7 +133,8 @@ func readerACollectRangeNullIDs(t *testing.T, shard *storageShard, composite, fo
 	// Existing generation-owned getters also resolve delta slots. Read logical
 	// IDs so a rebuild's physical row permutation cannot become the oracle.
 	projection := &StorageIndex{t: shard, Cols: []string{"id"}}
-	getters := projection.buildGetters(nil, nil, shard.t.bindColumnInput(nil))
+	access.columnInput = shard.t.bindColumnInput(nil)
+	getters := projection.buildGetters(nil, nil, access.columnInput)
 	defer releaseIndexGetters(getters)
 	var got []int64
 	var buffer [2]uint32
