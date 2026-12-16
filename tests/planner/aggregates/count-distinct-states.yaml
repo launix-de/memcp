@@ -1,0 +1,121 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: COUNT DISTINCT excludes SQL NULL before first grouped payload, scalar reduction and partial-state
+    combination
+setup:
+- sql: DROP TABLE IF EXISTS count_null_rows
+- sql: CREATE TABLE count_null_rows(id INT PRIMARY KEY,g INT,v INT,s VARCHAR(8))
+- sql: INSERT count_null_rows VALUES(1,1,NULL,NULL),(2,2,NULL,NULL),(3,2,NULL,NULL),(4,3,NULL,NULL),(5,3,5,'five'),(6,3,5,'five'),(7,3,7,'seven'),(8,4,0,''),(9,4,0,''),(10,NULL,NULL,NULL)
+cleanup:
+- sql: DROP TABLE IF EXISTS count_null_rows
+test_cases:
+- name: A warmed completed group follows committed insert and delete without a new cache policy
+  steps:
+  - sql: SELECT g,COUNT(DISTINCT v) AS n FROM count_null_rows WHERE g=1 GROUP BY g
+    expect:
+      rows: 1
+      data:
+      - g: 1
+        n: 0
+  - sql: INSERT count_null_rows VALUES(11,1,9,'nine')
+    expect:
+      affected_rows: 1
+  - sql: SELECT g,COUNT(DISTINCT v) AS n FROM count_null_rows WHERE g=1 GROUP BY g
+    expect:
+      rows: 1
+      data:
+      - g: 1
+        n: 1
+  - sql: DELETE FROM count_null_rows WHERE id=11
+    expect:
+      affected_rows: 1
+  - sql: SELECT g,COUNT(DISTINCT v) AS n FROM count_null_rows WHERE g=1 GROUP BY g
+    expect:
+      rows: 1
+      data:
+      - g: 1
+        n: 0
+- name: The shared mapper excludes NULL before a collision is possible
+  scm: |-
+    (begin
+      (define mapped (eval (aggregate_map_value_expr (count_distinct_descriptor nil) nil)))
+      (list (list? mapped) (count mapped)))
+  expect:
+    result:
+    - true
+    - 0
+- name: The shared mapper retains zero and empty text as singleton values
+  scm: |-
+    (begin
+      (define ag (count_distinct_descriptor nil))
+      (list (eval (aggregate_map_value_expr ag 0)) (eval (aggregate_map_value_expr ag ""))))
+  expect:
+    result:
+    - - 0
+    - - ''
+- name: A first dictionary insertion does not need a merge collision to exclude NULL
+  scm: |-
+    (begin
+      (define mapped (eval (aggregate_map_value_expr (count_distinct_descriptor nil) nil)))
+      (define entry (set_assoc (list) 1 mapped (eval (count_distinct_reduce))))
+      (count (get_assoc entry 1)))
+  expect:
+    result: 0
+- name: Both partial distinct sets normalize NULL before combination
+  scm: |-
+    (begin
+      (define combine (eval (count_distinct_combine)))
+      (list (combine (list nil 0 5) (list nil 5 7))
+        (combine (list nil) (list)) (combine (list) (list nil))))
+  expect:
+    result:
+    - - 0
+      - 5
+      - 7
+    - []
+    - []
+- name: Ordinary bag aggregate mapping remains exactly the original operand
+  scm: |-
+    (expression_equal? (aggregate_map_value_expr aggregate_count_descriptor
+      (list (quote get_column) "r" false "v" false))
+      (list (quote get_column) "r" false "v" false))
+  expect:
+    result: true
+- name: The executable correction changes actual aggregate column identity but preserves alias equivalence
+  scm: |-
+    (begin
+    (define old_distinct_reduce (lambda ()
+      (list (quote lambda) (list (quote a) (quote b))
+        (list (quote begin)
+          (list (quote define) (quote aa) (list (quote if)
+            (list (quote list?) (quote a))
+            (quote a)
+            (list (quote if) (list (quote nil?) (quote a)) (list (quote list)) (list (quote cons) (quote a) (list (quote list))))))
+          (list (quote define) (quote bb) (list (quote if)
+            (list (quote list?) (quote b))
+            /* Batch input may contain NULL; discard it while accumulating,
+            not on every read of the cached distinct cardinality. */
+            (list (quote filter) (quote b)
+              (list (quote lambda) (list (quote value)) (list (quote not) (list (quote nil?) (quote value)))))
+            (list (quote if) (list (quote nil?) (quote b)) (list (quote list)) (list (quote cons) (quote b) (list (quote list))))))
+          (list (quote merge_unique)
+            (list (quote cons) (quote aa)
+              (list (quote cons) (quote bb) (list (quote list)))))))))
+
+      (define src (list "r" "memcp-tests" "count_null_rows" false nil nil))
+      (define renamed (list "again" "memcp-tests" "count_null_rows" false nil nil))
+      (define value (list (quote get_column) "r" false "v" false))
+      (define newag (count_distinct_descriptor value))
+      (define oldag (list value (old_distinct_reduce) (list (quote list))))
+      (list (not (equal? (aggregate_col_name_using src oldag)
+          (aggregate_col_name_using src newag)))
+        (equal? (aggregate_col_name_using src newag)
+          (aggregate_col_name_using renamed (count_distinct_descriptor
+            (list (quote get_column) "again" false "v" false))))))
+  expect:
+    result:
+    - true
+    - true
