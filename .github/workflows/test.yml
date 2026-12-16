@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [ordinary, restart-1, restart-2, restart-3]
+        group: [ordinary-1, ordinary-2, restart-1, restart-2, restart-3]
     needs: changes
     if: ${{ needs.changes.outputs.relevant == 'true' }}
     # Preserve the Python 3.12 AST representation used by the unchanged guard.
@@ -86,7 +86,7 @@ jobs:
           retention-days: 7
 
       - name: Verify dump and restore compatibility
-        if: matrix.group == 'ordinary'
+        if: matrix.group == 'ordinary-1'
         env:
           MEMCP_RECOVERY_MARIADB_PASSWORD: recovery-test
         run: >-
