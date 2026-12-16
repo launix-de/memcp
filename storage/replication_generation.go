@@ -306,7 +306,52 @@ func (r *replicationManager) schemaTransferData(db *database) []byte {
 	if err != nil {
 		panic(err)
 	}
-	return data
+	// The live declaration document intentionally has no durable catalog root.
+	// Carry the tenant's actual resource names in the authenticated stream.
+	// They identify native inputs, never permissions, storage paths or payloads.
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		panic(err)
+	}
+	partitions := make(map[string]uuid.UUID, len(catalogRelations))
+	for i, relation := range catalogRelations {
+		shard := db.catalog.live[i]
+		if shard == nil || shard.catalogOwner != db.Name || shard.t != systemSchemaTables[i] || shard.catalogPrivate.Load() {
+			panic("cluster schema lost its catalog partition")
+		}
+		partitions[relation.name] = shard.uuid
+	}
+	document["live_catalog_shards"] = marshalCatalogValue(partitions)
+	return marshalCatalogValue(document)
+}
+
+// Decode the complete directory before entering the cold loader. Physical
+// generations belong to the transport digest, not the parked reader's logical
+// declaration comparison. A live directory is never a durable checkpoint.
+func clusterCatalogDirectory(data []byte) ([]byte, []uuid.UUID, error) {
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		return nil, nil, err
+	}
+	raw, present := document["live_catalog_shards"]
+	if !present {
+		return nil, nil, fmt.Errorf("cluster schema lacks its catalog directory")
+	}
+	var partitions map[string]uuid.UUID
+	if err := json.Unmarshal(raw, &partitions); err != nil || len(partitions) != len(catalogRelations) {
+		return nil, nil, fmt.Errorf("incomplete cluster catalog directory")
+	}
+	ids := make([]uuid.UUID, len(catalogRelations))
+	seen := make(map[uuid.UUID]bool, len(ids))
+	for i, relation := range catalogRelations {
+		id := partitions[relation.name]
+		if id == uuid.Nil || seen[id] {
+			return nil, nil, fmt.Errorf("invalid cluster catalog partition for %s", relation.name)
+		}
+		ids[i], seen[id] = id, true
+	}
+	delete(document, "live_catalog_shards")
+	return marshalCatalogValue(document), ids, nil
 }
 
 // prepareResource rebuilds exactly one logical shard, never its siblings. Its
@@ -1174,6 +1219,14 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 	if identity.Name != name {
 		return fmt.Errorf("schema identity mismatch")
 	}
+	var catalogIDs []uuid.UUID
+	if r.cluster != nil && !native {
+		var err error
+		data, catalogIDs, err = clusterCatalogDirectory(data)
+		if err != nil {
+			return err
+		}
+	}
 	probe := newDatabase()
 	if err := json.Unmarshal(data, probe); err != nil {
 		return err
@@ -1208,8 +1261,25 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 			}
 		}()
 	}
+	if len(catalogIDs) != 0 && db == nil {
+		return fmt.Errorf("cluster schema lost its mounted database")
+	}
 	if db != nil {
-		if native || r.cluster != nil {
+		if len(catalogIDs) != 0 {
+			db.loadOnce.Do(func() {
+				// Loading a rootless document normally creates private RAM
+				// partitions. Publishing those as new local modifiers would
+				// split one tenant into a different MOSI domain on every peer.
+				db.initializeSchemaSnapshot(data, backup, catalogNamespacePrivate)
+				for i, id := range catalogIDs {
+					shard := loadDiskShard(db, catalogBackendDatabase(), catalogRelationID(i), id, catalogFormatVersion, false)
+					r.declareShard(shard, source, false)
+					db.catalog.live[i] = shard
+				}
+				publishCatalogShards(db.Name, &db.catalog.live)
+				db.publishInitializedCatalog(nil, db.tables.GetAll())()
+			})
+		} else if native || r.cluster != nil {
 			db.loadOnce.Do(func() { db.initializeSchemaSnapshot(data, backup, catalogNamespaceCurrent) })
 		} else {
 			db.ensureLoaded()
@@ -1265,7 +1335,7 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 				defer db.definitionMu.RUnlock()
 				sharedClusterRead = true
 			} else {
-				return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction")
+				return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction (definition lease)")
 			}
 		}
 		db.persistenceLifecycle.Lock()
@@ -1300,7 +1370,7 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 		}
 		after, err := r.schemaDigest(data)
 		if err != nil || before != after {
-			return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction")
+			return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction (declaration digest)")
 		}
 	}
 	if db != nil && r.cluster == nil && !native {
@@ -1383,7 +1453,7 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 	} else {
 		defer replacement.closeTransactionLog()
 		if sharedClusterRead && !r.retainsClusterDefinitions(db, replacement) {
-			return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction")
+			return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction (loaded definitions)")
 		}
 		if native {
 			db.catalogMu.Lock()

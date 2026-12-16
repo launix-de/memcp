@@ -5,6 +5,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,16 @@ func TestClusterSchemaStreamInstallsColdAndRestartedReceiverBeforeGrant(t *testi
 			if f.cell.ownstate.Phase() != wanted || f.cell.clusterstate.Phase() != wanted {
 				t.Fatal("complete schema failed to publish matching local/outward permission")
 			}
+			for i, original := range f.original.catalog.live {
+				got := f.cold.catalog.live[i]
+				if got == nil || got == original || got.replicationResource() != original.replicationResource() {
+					t.Fatalf("receiver replaced the catalog identity for %s", catalogRelations[i].name)
+				}
+				cell := f.receiver.manager.lookupCell(got.replicationResource())
+				if cell == nil || got.coherence.Load() != cell || cell.ownstate.Phase().Readable() || cell.clusterstate.Phase().Readable() {
+					t.Fatalf("schema grant must bind %s without granting shard rights", catalogRelations[i].name)
+				}
+			}
 			ack := f.packet(t, f.back)
 			if ack.Kind != "ack" || ack.Content != packets[0].Content || ack.Epoch != f.header.Epoch {
 				t.Fatal("schema ACK did not bind the captured generation")
@@ -242,4 +253,41 @@ func TestClusterSchemaStreamRejectsIncompleteOrChangedAuthority(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClusterSchemaDirectoryRequiresDistinctCompletePartitions(t *testing.T) {
+	ids := make(map[string]uuid.UUID)
+	for _, relation := range catalogRelations {
+		ids[relation.name] = uuid.New()
+	}
+	first, second := catalogRelations[0].name, catalogRelations[1].name
+	check := func(want bool) {
+		t.Helper()
+		wire := marshalCatalogValue(map[string]any{"live_catalog_shards": ids, "name": "tenant"})
+		doc, got, err := clusterCatalogDirectory(wire)
+		if (err == nil) != want {
+			t.Fatalf("expected valid=%v, got %v", want, err)
+		}
+		if !want {
+			return
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(doc, &fields) != nil || len(fields) != 1 || string(fields["name"]) != `"tenant"` {
+			t.Fatalf("transport identities leaked into declaration: %s", doc)
+		}
+		for i, relation := range catalogRelations {
+			if got[i] != ids[relation.name] {
+				t.Fatalf("wrong input for %s", relation.name)
+			}
+		}
+	}
+	check(true)
+	ids[first] = ids[second]
+	check(false)
+	ids[first] = uuid.Nil
+	check(false)
+	delete(ids, first)
+	check(false)
+	ids["foreign"] = uuid.New()
+	check(false)
 }

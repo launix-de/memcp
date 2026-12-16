@@ -65,7 +65,10 @@ func TestParkedClusterReaderAcceptsOnlyPhysicalSchemaHandover(t *testing.T) {
 	reader.endStatement()
 	for _, change := range []string{"missing table", "changed source", "changed table version", "changed column"} {
 		t.Run(change, func(t *testing.T) {
-			var doc catalogDocument
+			var doc struct {
+				catalogDocument
+				Partitions json.RawMessage `json:"live_catalog_shards"`
+			}
 			if err := json.Unmarshal(packet, &doc); err != nil {
 				t.Fatal(err)
 			}
