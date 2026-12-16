@@ -1109,6 +1109,46 @@ func schemaImportMaintenance(db *database) (release func(), err error) {
 	return db.admitNativeMaintenance(db.admitLocalCatalog(true)), nil
 }
 
+// A rootless cluster transfer may renew a parked reader's physical rights
+// only if the private loader (including recovery) produced exactly the live
+// declarations. The transfer digest alone does not bind shard identities,
+// allocator epochs or the objects that would survive installation.
+// Caller holds catalog publication, definition read and schema ownership.
+func (r *replicationManager) retainsClusterDefinitions(db, incoming *database) bool {
+	if db.Name != incoming.Name || db.incarnationID() == "" || db.incarnationID() != incoming.incarnationID() ||
+		db.catalogVersion != incoming.catalogVersion {
+		return false
+	}
+	for _, current := range db.tables.GetAll() {
+		if !current.isEphemeralQueryTable() && (db.tables.Get(current.Name) != current || incoming.tables.Get(current.Name) == nil) {
+			return false
+		}
+	}
+	for _, next := range incoming.tables.GetAll() {
+		current := db.tables.Get(next.Name)
+		if current == nil || current.isEphemeralQueryTable() || incoming.tables.Get(next.Name) != next ||
+			current.RuntimeIdentity == "" || current.RuntimeIdentity != next.RuntimeIdentity ||
+			current.CatalogVersion.Load() != next.CatalogVersion.Load() {
+			return false
+		}
+		left, right := current.localTableAllocator(), next.localTableAllocator()
+		if left.Version != right.Version || left.Epoch != right.Epoch || !r.sameReplicaDeclaration(current, next) {
+			return false
+		}
+	}
+	sources := db.procedures.GetAll()
+	if len(sources) != len(incoming.procedures.GetAll()) {
+		return false
+	}
+	for _, current := range sources {
+		next := incoming.procedures.Get(current.Name)
+		if next == nil || !bytes.Equal(marshalCatalogValue(current), marshalCatalogValue(next)) {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *replicationManager) installSchema(source, name string, engine PersistenceEngine, data []byte, backup bool) error {
 	native := readCatalogRoot(data) != nil
 	if !native {
@@ -1146,6 +1186,7 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 	// database, preserving ongoing DML and runtime content ownership.
 	db := databases.Get(name)
 	definitionChanged := true
+	sharedClusterRead := false
 	var declarationCut *catalogSnapshot
 	var declarationRevision, declarationIncarnation string
 	schemaOwned := false
@@ -1211,15 +1252,21 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 			}
 		}
 		if definitionChanged {
-			if !db.definitionMu.TryLock() {
+			if db.definitionMu.TryLock() {
+				defer db.definitionMu.Unlock()
+				releaseMaintenance, err := schemaImportMaintenance(db)
+				if err != nil {
+					return err
+				}
+				defer releaseMaintenance()
+			} else if !native && r.cluster != nil && !backup && db.definitionMu.TryRLock() {
+				// Cluster peers send live schema documents without a local
+				// catalog root. A shared lease permits verification only.
+				defer db.definitionMu.RUnlock()
+				sharedClusterRead = true
+			} else {
 				return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction")
 			}
-			defer db.definitionMu.Unlock()
-			releaseMaintenance, err := schemaImportMaintenance(db)
-			if err != nil {
-				return err
-			}
-			defer releaseMaintenance()
 		}
 		db.persistenceLifecycle.Lock()
 		defer db.persistenceLifecycle.Unlock()
@@ -1240,6 +1287,20 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 			if table.triggerDeclarationsInUse() {
 				return fmt.Errorf("native trigger declarations are in use; retry after the transaction finishes")
 			}
+		}
+	}
+	if sharedClusterRead {
+		local, err := db.marshalSchema(true)
+		if err != nil {
+			return err
+		}
+		before, err := r.schemaDigest(local)
+		if err != nil {
+			return err
+		}
+		after, err := r.schemaDigest(data)
+		if err != nil || before != after {
+			return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction")
 		}
 	}
 	if db != nil && r.cluster == nil && !native {
@@ -1321,6 +1382,9 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 		adopted = db.tables.GetAll()
 	} else {
 		defer replacement.closeTransactionLog()
+		if sharedClusterRead && !r.retainsClusterDefinitions(db, replacement) {
+			return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction")
+		}
 		if native {
 			db.catalogMu.Lock()
 			db.catalog.live = replacement.catalog.live
@@ -1441,6 +1505,9 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 				continue
 			}
 
+			if sharedClusterRead {
+				return fmt.Errorf("shared schema lost its verified physical handover")
+			}
 			// TODO: a changed declaration (including CREATE/DROP TRIGGER)
 			// must retain the currently owned shard payload and its live deltas
 			// when publishing the new metadata. Replacing that payload from a
@@ -1466,24 +1533,26 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 				db.blobRefState().table.Store(table)
 			}
 		}
-		for _, definition := range db.procedures.GetAll() {
-			if replacement.procedures.Get(definition.Name) == nil {
-				db.procedures.Remove(definition.Name)
-				definition.releaseSourceMemory(db)
+		if !sharedClusterRead {
+			for _, definition := range db.procedures.GetAll() {
+				if replacement.procedures.Get(definition.Name) == nil {
+					db.procedures.Remove(definition.Name)
+					definition.releaseSourceMemory(db)
+				}
 			}
-		}
-		for _, definition := range replacement.procedures.GetAll() {
-			definition.moveSourceMemoryOwner(db)
-			if previous := db.procedures.Set(definition.Name, definition); previous != nil && previous != definition {
-				previous.releaseSourceMemory(db)
+			for _, definition := range replacement.procedures.GetAll() {
+				definition.moveSourceMemoryOwner(db)
+				if previous := db.procedures.Set(definition.Name, definition); previous != nil && previous != definition {
+					previous.releaseSourceMemory(db)
+				}
 			}
+			if db.incarnationID() != replacement.incarnationID() {
+				db.catalogProofVersion.Store(0)
+			}
+			db.catalogVersion = replacement.catalogVersion
+			db.incarnation.Store(replacement.incarnation.Load())
+			db.publishTableNamesLocked(db.catalogView().pendingNames)
 		}
-		if db.incarnationID() != replacement.incarnationID() {
-			db.catalogProofVersion.Store(0)
-		}
-		db.catalogVersion = replacement.catalogVersion
-		db.incarnation.Store(replacement.incarnation.Load())
-		db.publishTableNamesLocked(db.catalogView().pendingNames)
 	}
 	registerAdoptedCaches := db.publishInitializedCatalog(readCatalogRoot(data), adopted)
 	r.schemaShards(db, source, false)
