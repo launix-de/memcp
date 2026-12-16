@@ -2599,6 +2599,11 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(parser '((atom "CHOOSE" true) "(" (define index tsql_expression) ","
 			(define values (+ tsql_expression ",")) ")") (tsql_choose_expr index values))
 
+		/* Recognize the quantifier before a speculative COUNT argument
+		can interpret DISTINCT (expr) as a function call. */
+		(parser '((define count_type tsql_count_type) "(" (atom "DISTINCT" true) (define e tsql_expression) ")")
+			'('sql_type_expr '('count_distinct e) count_type nil))
+
 		(parser '((define count_type tsql_count_type) "(" "*" ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list) _over) count_type nil))
 		(parser '((define count_type tsql_count_type) "(" (? (atom "ALL" true)) (define e tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list e) _over) count_type nil))
 		(parser '((atom "SUM" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "SUM" (list s) _over))
@@ -2606,8 +2611,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(parser '((atom "MIN" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "MIN" (list s) _over))
 		(parser '((atom "MAX" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "MAX" (list s) _over))
 
-		(parser '((define count_type tsql_count_type) "(" (atom "DISTINCT" true) (define e tsql_expression) ")")
-			'('sql_type_expr '('count_distinct e) count_type nil))
 		(parser '((define count_type tsql_count_type) "(" "*" ")")
 			'('sql_type_expr '((quote aggregate) 1 (quote +) 0) count_type nil))
 		(parser '((define count_type tsql_count_type) "(" (? (atom "ALL" true)) (define e tsql_expression) ")")
