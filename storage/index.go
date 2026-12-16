@@ -2418,11 +2418,10 @@ func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValu
 	}
 start_scan:
 
-	var isNative bool
-	if sampling != nil {
-		isNative = s.Native
-	} else {
-		// Retain the complete index state. Eviction only detaches the owner pointer.
+	// The shard read lock protects stored keys and delta rows. Eviction
+	// detaches the state without changing a retained generation. Only a
+	// cold lookup or computed inputs require another state acquisition.
+	if sampling == nil && (!stateActive || len(state.computedRevisions) != 0) {
 		if !s.mu.TryLock() {
 			if selected != nil {
 				selected(s, false)
@@ -2446,9 +2445,9 @@ start_scan:
 			}
 			return
 		}
-		isNative = s.Native
 		s.mu.Unlock()
 	}
+	isNative := s.Native
 
 	if bounds.runtime != nil && bounds.runtime.prefixMerge != nil {
 		if len(s.Cols) == 0 || s.Cols[0] != bounds.runtime.prefixMerge.column ||
