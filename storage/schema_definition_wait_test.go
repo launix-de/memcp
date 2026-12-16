@@ -102,3 +102,18 @@ func TestOriginalSchemaReaderCancellationDoesNotRetireWriter(t *testing.T) {
 		t.Fatal("cancelled waiter prevented a later real definition reader")
 	}
 }
+
+func TestCancelledDefinitionWriterCannotAcquireFreeLock(t *testing.T) {
+	var mutex definitionMutex
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, versioned := range []bool{false, true} {
+		if err := mutex.writeContext(ctx, versioned); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled writer (versioned=%t) returned %v", versioned, err)
+		}
+		if !mutex.TryLock() {
+			t.Fatal("cancelled writer retained a definition lease")
+		}
+		mutex.Unlock()
+	}
+}

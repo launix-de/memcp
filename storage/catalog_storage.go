@@ -2003,22 +2003,23 @@ func publishCatalogDatabaseName(name string) {
 // Neither admission permits reading arbitrary live definition objects.
 func (tx *TxContext) admitCatalogRows(db *database) {
 	tx.admitSchemaDescription(db)
-	if db.schemaRecoveryRequired.Load() {
-		panic("schema checkpoint requires recovery of the uncertain original transaction")
-	}
 	tx.schemas.mu.Lock()
 	defer tx.schemas.mu.Unlock()
 	lease := tx.schemaLease(db)
 	if lease == nil {
 		panic("catalog input lost its native schema admission")
 	}
-	if lease.write || lease.readLocked.Load() || lease.catalogRead {
-		return
+	if !lease.write && !lease.readLocked.Load() && !lease.catalogRead {
+		if !db.definitionMu.tryCatalogRead() {
+			panic("catalog read conflicts with an unversioned schema writer; retry transaction")
+		}
+		lease.catalogRead = true
 	}
-	if !db.definitionMu.tryCatalogRead() {
-		panic("catalog read conflicts with an unversioned schema writer; retry transaction")
+	// A writer may have released its lease with an uncertain decision
+	// since namespace admission. The transaction now owns cleanup.
+	if db.schemaRecoveryRequired.Load() {
+		panic("schema checkpoint requires recovery of the uncertain original transaction")
 	}
-	lease.catalogRead = true
 }
 
 // scanTopology resolves only the selected database keys before pinning native

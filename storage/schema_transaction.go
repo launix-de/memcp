@@ -123,6 +123,9 @@ func (m *definitionMutex) writeContext(ctx context.Context, versioned bool) erro
 		}
 		m.mu.Lock()
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.writer = true
 	m.versionedWriter = versioned
 	return nil
