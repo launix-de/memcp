@@ -487,3 +487,50 @@ func TestFileWALAppendAfterTornTail(t *testing.T) {
 		}
 	}
 }
+
+func TestInsertFrameUsesPersistentScalarBytes(t *testing.T) {
+	doc, err := scm.NewBSONFromJSON(`{"key":[1,null,"value"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := scm.NewDateNanoWithZone(1700000000, 123456789, 17)
+	row := []scm.Scmer{
+		scm.NewNil(), scm.NewBool(true), scm.NewInt(9007199254740993), scm.NewFloat(1.25),
+		scm.NewString("<&>\n\u2028"), scm.NewString("\xff"), stamp, doc,
+		scm.NewSlice([]scm.Scmer{stamp, doc, scm.NewString("x")}),
+	}
+	var encoded [][]byte
+	for _, v := range row {
+		field, err := scm.MarshalPersistentJSON(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded = append(encoded, field)
+	}
+	for _, tc := range []struct {
+		rows [][]scm.Scmer
+		wire string
+	}{
+		{nil, "null"},
+		{[][]scm.Scmer{}, "[]"},
+		{[][]scm.Scmer{nil, {}}, "[[],[]]"},
+		{[][]scm.Scmer{row}, "[[" + string(bytes.Join(encoded, []byte(","))) + "]]"},
+	} {
+		if got := marshalPersistedRows(tc.rows); string(got) != tc.wire {
+			t.Fatalf("row payload %s, want %s", got, tc.wire)
+		}
+		for _, hidden := range []bool{false, true} {
+			prefix := "insert "
+			want := "insert-v2 "
+			if hidden {
+				prefix, want = "insert-hidden ", "insert-hidden-v2 "
+			}
+			var buf bytes.Buffer
+			encodeFileInsert(&buf, prefix, "tx/7", nil, tc.rows)
+			want += `{"cols":null,"values":` + tc.wire + `,"tx":"tx/7"}` + "\n"
+			if buf.String() != want {
+				t.Fatalf("frame %q, want %q", buf.String(), want)
+			}
+		}
+	}
+}
