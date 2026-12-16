@@ -52,5 +52,30 @@ test_cases:
         - {id: 2, amount: 2, running: 9}
         - {id: 3, amount: 5, running: 14}
 
+  - name: First selective read over the restored computation
+    sql: &range SELECT id, running FROM ordered_creation WHERE running >= 9 AND running < 15 ORDER BY id
+    expect: &two {rows: 2, data: [{id: 2, running: 9}, {id: 3, running: 14}]}
+  - name: PostgreSQL reads the same restored range
+    syntax: psql
+    sql: *range
+    expect: *two
+  - name: TSQL reads the same restored range
+    syntax: tsql
+    sql: *range
+    expect: *two
+  - name: A repeated range read retains the same two rows
+    sql: *range
+    expect: *two
+  - name: Rebuild after appending previously unranked rows
+    scm: |
+      (begin
+        (define input (table "memcp-tests" false "ordered_creation" false nil))
+        (insert input '("id" "amount") (map (produceN 3000) (lambda (i) (list (+ i 4) 1))))
+        (rebuild input true false)
+        true)
+    expect: {result: true}
+  - name: The new suffix is readable on the published shard
+    sql: SELECT id, running FROM ordered_creation WHERE running >= 3013 ORDER BY id
+    expect: {rows: 2, data: [{id: 3002, running: 3013}, {id: 3003, running: 3014}]}
 cleanup:
   - sql: DROP TABLE IF EXISTS ordered_creation
