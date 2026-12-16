@@ -6016,6 +6016,7 @@ func (s *storageShard) appendPartitionUpdate(columns []string, row []scm.Scmer, 
 	s.lockForMutation(tx, guard)
 	defer s.mu.Unlock()
 	s.checkPartitionUpdate()
+	s.ensureMainCount(true, tx)
 	topology := s.generation.Load()
 	bucket := 0
 	for _, dim := range topology.dimensions {
@@ -6073,6 +6074,7 @@ func (s *storageShard) movePreparedUpdateLocked(id uint32, target *storageShard,
 		}
 		defer target.mu.Unlock()
 		target.checkPartitionUpdate()
+		target.ensureMainCount(true, tx)
 		target.insertPreparedLocked(columns, [][]scm.Scmer{row}, nil, false, true, nil, tx, guard, nil)
 	}
 	if acid {

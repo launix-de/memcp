@@ -54,6 +54,7 @@ const (
 	shardUniqueProbe
 	shardUniqueReserve
 	shardUniqueAdmit
+	shardMutationExtent
 )
 
 type shardScanInvocation struct {

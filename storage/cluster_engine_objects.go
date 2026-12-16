@@ -242,6 +242,9 @@ func (s *storageShard) executeClusterRequest(ctx context.Context, r scm.ClusterR
 				}
 				return scanResult{res: scm.NewBool(true), inputCount: inputCount}, nil
 			}
+			if input.operator == shardMutationExtent {
+				return scanResult{res: scm.NewInt(int64(len(s.deltaRows())))}, nil
+			}
 			if input.operator == shardUniqueAdmit {
 				return scanResult{res: scm.NewBool(true)}, nil
 			}

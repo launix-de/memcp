@@ -91,11 +91,12 @@ func (value schemeValue) reconstruct(decode ...scm.ProcedureDecode) (result scm.
 // the existing scan engine; no residual predicate or mandatory constraint is
 // discarded by delegation. Runtime physical source sets remain nonportable.
 type remoteScanAccess struct {
-	Mutation   bool          `json:"mutation,omitempty"`
-	Orders     [][]byte      `json:"orders,omitempty"`
-	Boundaries []scm.Scmer   `json:"boundaries,omitempty"`
-	Values     []schemeValue `json:"values,omitempty"`
-	Covered    bool          `json:"covered,omitempty"`
+	MutationDeltaLimit *uint32       `json:"mutation_delta_limit,omitempty"`
+	Mutation           bool          `json:"mutation,omitempty"`
+	Orders             [][]byte      `json:"orders,omitempty"`
+	Boundaries         []scm.Scmer   `json:"boundaries,omitempty"`
+	Values             []schemeValue `json:"values,omitempty"`
+	Covered            bool          `json:"covered,omitempty"`
 }
 
 func freezeScanAccess(access scanAccess, bindings ...*scm.SerializationContext) (remoteScanAccess, error) {
@@ -105,6 +106,9 @@ func freezeScanAccess(access scanAccess, bindings ...*scm.SerializationContext) 
 		return remoteScanAccess{}, fmt.Errorf("remote scan requires a portable read access contract")
 	}
 	out := remoteScanAccess{Mutation: access.runtime != nil && access.runtime.mutation, Covered: access.plannerFilterCovered || access.runtime != nil && access.runtime.filterCovered}
+	if access.runtime != nil {
+		out.MutationDeltaLimit = access.runtime.mutationDeltaLimit
+	}
 	for i := 0; i < access.len(); i++ {
 		original, operands := access.boundaryParts(i)
 		box := *original
@@ -212,7 +216,7 @@ func (access remoteScanAccess) bind(decode ...scm.ProcedureDecode) (scanAccess, 
 			return scanAccess{}, err
 		}
 	}
-	return scanAccess{runtime: &scanAccessRuntime{mutation: access.Mutation, suffix: scanAccessSegment{items: access.Boundaries, values: values}, filterCovered: access.Covered}}, nil
+	return scanAccess{runtime: &scanAccessRuntime{mutation: access.Mutation, mutationDeltaLimit: access.MutationDeltaLimit, suffix: scanAccessSegment{items: access.Boundaries, values: values}, filterCovered: access.Covered}}, nil
 }
 
 // A cancelled or rejected completion must retire offers its receiver never

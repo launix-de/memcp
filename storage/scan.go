@@ -18,7 +18,9 @@ package storage
 
 import "fmt"
 import "sort"
+import "slices"
 import "sync"
+import "github.com/google/uuid"
 import "time"
 import "strings"
 import "sync/atomic"
@@ -1664,6 +1666,55 @@ func (t *table) scanWithBatchFrom(currentTx *TxContext, source *recSet, accessSc
 	return t.scanWithBatchInput(currentTx, source, accessSchema, accessValues, requiredAccess, conditionCols, condition, callbackCols, mapReduce, neutral, combine, isOuter, stride, batchdata, columnInput)
 }
 
+// A partition-key UPDATE can append to a shard whose worker has not run
+// yet. Capture only the immutable delta extents before any mapper runs.
+// The admitted topology fixes main rows. The normal scan still applies
+// visibility, index selection and predicates exactly once on each owner.
+func (t *table) partitionMutationLimits(tx *TxContext, access scanAccess) map[uuid.UUID]uint32 {
+	var mu sync.Mutex
+	var failure any
+	limits := make(map[uuid.UUID]uint32)
+	done := t.iterateShardsParallel(tx, access, nil, func(s *storageShard, _ bool, acquisitionFailure any) {
+		defer func() {
+			if r := recover(); r != nil {
+				mu.Lock()
+				if failure == nil {
+					failure = r
+				}
+				mu.Unlock()
+			}
+		}()
+		var n int64
+		if delegation, ok := acquisitionFailure.(shardReadDelegation); ok {
+			result := (shardScanInvocation{operator: shardMutationExtent, tx: tx, access: scanAccess{runtime: &scanAccessRuntime{mutation: true}}}).delegate(s, delegation)
+			if result.err.r != nil {
+				panic(result.err)
+			}
+			if !result.res.IsInt() {
+				panic("missing partition mutation extent")
+			}
+			n = result.res.Int()
+		} else if acquisitionFailure != nil {
+			panic(acquisitionFailure)
+		} else {
+			n = int64(len(s.deltaRows()))
+		}
+		if n < 0 || n > int64(^uint32(0)) {
+			panic("invalid partition mutation extent")
+		}
+		mu.Lock()
+		limits[s.uuid] = uint32(n)
+		mu.Unlock()
+	})
+	if done != nil {
+		<-done
+	}
+	if failure != nil {
+		panic(failure)
+	}
+	return limits
+}
+
 func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessSchema scm.Scmer, accessValues []scm.Scmer, requiredAccess scanAccess, conditionCols []string, condition scm.Scmer, callbackCols []string, mapReduce scm.Scmer, neutral scm.Scmer, combine scm.Scmer, isOuter bool, stride int, batchdata []scm.Scmer, columnInput nativeTableInput) scm.Scmer {
 	ss := SessionStateFromTx(currentTx)
 	querySeq := querySeqFromTx(currentTx)
@@ -1786,6 +1837,10 @@ func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessS
 			}
 		}
 	} else {
+		var limits map[uuid.UUID]uint32
+		if hasMutationCallback && columnInput.topology.mode == ShardModePartition && slices.Contains(callbackCols, "$update") {
+			limits = t.partitionMutationLimits(currentTx, executionAccess)
+		}
 		var values scanResultCollector
 		done := t.iterateShardsParallel(currentTx, executionAccess, values.prepare, func(s *storageShard, solo bool, acquisitionFailure any) {
 			defer func() {
@@ -1793,6 +1848,19 @@ func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessS
 					values.send(solo, scanResult{err: scanError{r, string(debug.Stack())}})
 				}
 			}()
+			executionAccess := executionAccess
+			if limits != nil {
+				limit, ok := limits[s.uuid]
+				if !ok {
+					panic("partition generation changed during mutation")
+				}
+				var runtime scanAccessRuntime
+				if executionAccess.runtime != nil {
+					runtime = *executionAccess.runtime
+				}
+				runtime.mutationDeltaLimit = &limit
+				executionAccess.runtime = &runtime
+			}
 			if delegation, ok := acquisitionFailure.(shardReadDelegation); ok {
 				invocation := shardScanInvocation{tx: currentTx, access: executionAccess, conditionCols: conditionCols, condition: condition, callbackCols: callbackCols, mapReduce: mapReduce, neutral: neutral, stride: stride, batchdata: batchdata, source: source}
 				values.send(solo, invocation.delegate(s, delegation))
@@ -2523,6 +2591,9 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 	feedbackPopulation := int64(t.main_count) + int64(maxInsertIndex) - int64(t.deletions.Count())
 	var feedbackCandidates int64
 	visibleUpper := t.main_count + uint32(maxInsertIndex)
+	if hasMutationCallback && access.runtime != nil && access.runtime.mutationDeltaLimit != nil {
+		visibleUpper = t.main_count + min(uint32(maxInsertIndex), *access.runtime.mutationDeltaLimit)
+	}
 	var pendingRecids []uint32
 	var mutationSeen map[uint32]struct{}
 	if hasMutationCallback {
@@ -2844,6 +2915,9 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 	}()
 	maxInsertIndex := len(t.deltaRows())
 	visibleUpper := t.main_count + uint32(maxInsertIndex)
+	if hasMutationCallback && access.runtime != nil && access.runtime.mutationDeltaLimit != nil {
+		visibleUpper = t.main_count + min(uint32(maxInsertIndex), *access.runtime.mutationDeltaLimit)
+	}
 	var pendingRecids []uint32
 	var pendingBatchids []uint32
 	var mutationSeen map[uint64]struct{}

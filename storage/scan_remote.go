@@ -158,8 +158,11 @@ func (database *database) executeScanTask(ctx context.Context, s *scanRPCSession
 	if request.Version != scanWireVersion || !request.Shard.Resource.valid() || request.Shard.Resource.Shard == "" {
 		return nil, fmt.Errorf("invalid remote scan contract")
 	}
-	if request.Operator > shardUniqueAdmit || request.Stride < 0 || (request.Operator != shardReduce && request.Stride != 0) || (request.Stride == 0 && len(request.Batch) != 0) || (request.Stride > 0 && len(request.Batch)%request.Stride != 0) {
+	if request.Operator > shardMutationExtent || request.Stride < 0 || (request.Operator != shardReduce && request.Stride != 0) || (request.Stride == 0 && len(request.Batch) != 0) || (request.Stride > 0 && len(request.Batch)%request.Stride != 0) {
 		return nil, fmt.Errorf("invalid remote scan invocation")
+	}
+	if request.Access.MutationDeltaLimit != nil && (request.Operator != shardReduce || !request.Access.Mutation || !scanMutates(request.MapColumns)) {
+		return nil, fmt.Errorf("partition extent requires a mutation scan")
 	}
 	if (request.Operator == shardOrdered) != (request.Order != nil) {
 		return nil, fmt.Errorf("missing or unexpected ordered scan contract")
@@ -882,7 +885,13 @@ func (w *mosiWriter) access(a remoteScanAccess) {
 	if a.Covered {
 		flags |= 2
 	}
+	if a.MutationDeltaLimit != nil {
+		flags |= 4
+	}
 	w.data = append(w.data, flags)
+	if a.MutationDeltaLimit != nil {
+		w.number(uint64(*a.MutationDeltaLimit))
+	}
 	w.blobs(a.Orders)
 	w.values(a.Values)
 	w.number(uint64(len(a.Boundaries)))
@@ -896,10 +905,19 @@ func (w *mosiWriter) access(a remoteScanAccess) {
 }
 func (r *nodeReader) access() remoteScanAccess {
 	flags := r.octet()
-	if flags&^3 != 0 {
+	if flags&^7 != 0 {
 		panic("invalid scan access flags")
 	}
-	a := remoteScanAccess{Mutation: flags&1 != 0, Covered: flags&2 != 0, Orders: r.blobs(), Values: r.values()}
+	a := remoteScanAccess{Mutation: flags&1 != 0, Covered: flags&2 != 0}
+	if flags&4 != 0 {
+		n := r.uint()
+		if n > uint64(^uint32(0)) {
+			panic("invalid mutation delta extent")
+		}
+		limit := uint32(n)
+		a.MutationDeltaLimit = &limit
+	}
+	a.Orders, a.Values = r.blobs(), r.values()
 	n := r.uint()
 	if n > uint64(len(r.data)) {
 		panic("truncated scan boundaries")
