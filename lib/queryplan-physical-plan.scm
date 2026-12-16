@@ -12911,15 +12911,21 @@ stars through the same catalog-aware path used by physical lowering. */
 		(if (not (source_is_base_table? src))
 			(neumann_fail "build_queryplan" "UNION ALL ORDER BY requires base table branches")
 			true)
-		(define alias (source_alias src))
-		(define fields (qb_fields branch))
-		(define exprs (projection_exprs fields))
 		(define condition (combine_where (qb_where branch) (source_join_expr src)))
 		(define memberships (driver_memberships_for_source src condition))
 		(define membership_bindings (membership_recset_bindings src memberships))
-		(if (not (equal? (count memberships) (count membership_bindings)))
-			(neumann_fail "build_queryplan" "streamed UNION membership requires a RecSet carrier")
-			true)
+		/* A branch whose membership needs a row probe is still a valid
+		ordered producer. Only the multi-table scan requires every
+		membership to have its own RecSet binding. */
+		(if (equal? (count memberships) (count membership_bindings))
+			(union_bound_scan_spec src (qb_fields branch) titles order_positions
+				table_override condition membership_bindings)
+			nil))))
+
+(define union_bound_scan_spec (lambda (src fields titles order_positions table_override condition membership_bindings)
+	(begin
+		(define alias (source_alias src))
+		(define exprs (projection_exprs fields))
 		(define bound_memberships (map membership_bindings (lambda (binding) (nth binding 0))))
 		(define filter_condition (replace_driver_membership_markers src condition bound_memberships))
 		(define order_exprs (map order_positions (lambda (pos) (nth exprs pos))))
@@ -13063,12 +13069,13 @@ lowering and any genuinely necessary branch-local order barrier. */
 		(define aligned (map branches (lambda (branch) (union_align_branch_fields branch titles width))))
 		(define order_positions (union_order_positions titles (union_order block)))
 		(define plans (map aligned union_ordered_branch_stream_plan))
-		(if (reduce plans (lambda (ok plan) (and ok (not (nil? plan)))) true)
+		(define specs (if (reduce plans (lambda (ok plan) (and ok (not (nil? plan)))) true)
+			(map plans (lambda (plan)
+				(union_ordered_scan_spec (nth plan 1) titles order_positions (nth plan 2))))
+			nil))
+		(if (and (not (nil? specs)) (reduce specs (lambda (ok spec) (and ok (not (nil? spec)))) true))
 			(begin
-				(define prepared (map plans (lambda (plan) (nth plan 1))))
 				(define prepares (merge (map plans (lambda (plan) (nth plan 0)))))
-				(define specs (map plans (lambda (plan)
-					(union_ordered_scan_spec (nth plan 1) titles order_positions (nth plan 2)))))
 				(define membership_bindings (merge_unique (map specs (lambda (spec) (nth spec 6)))))
 				(define scan_plan (compile_scan_plan (quote scan_order_multi)
 					(physical_query_tx_symbol)

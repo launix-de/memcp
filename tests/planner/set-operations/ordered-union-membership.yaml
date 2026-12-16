@@ -1,0 +1,64 @@
+metadata:
+  version: "1.0"
+  description: "Ordered UNION ALL branches with correlated membership and session predicates"
+  isolated: true
+
+setup:
+  - sql: "DROP TABLE IF EXISTS union_probe_items"
+  - sql: "CREATE TABLE union_probe_items (id INT PRIMARY KEY, v INT)"
+  - sql: "INSERT INTO union_probe_items VALUES (1,10),(2,NULL),(3,30)"
+
+test_cases:
+  - name: "Repeated existence probes read the current session value 1 and retain NULL correlation"
+    session_id: "projection_probes"
+    setup:
+      - sql: "SET @projection_actor = 1"
+    sql: |
+      SELECT 1 AS arm, a.id FROM union_probe_items a
+      WHERE EXISTS (SELECT 1 FROM union_probe_items b WHERE b.id = @projection_actor)
+        AND a.id = @projection_actor
+      UNION ALL
+      SELECT 2 AS arm, a.id FROM union_probe_items a
+      WHERE EXISTS (SELECT 1 FROM union_probe_items b WHERE b.id = @projection_actor)
+        AND NOT EXISTS (SELECT 1 FROM union_probe_items b WHERE b.v = a.v)
+      ORDER BY arm, id
+    expect:
+      rows: 2
+      data:
+        - {arm: 1, id: 1}
+        - {arm: 2, id: 2}
+
+  - name: "Repeated existence probes read the current session value 3 and retain NULL correlation"
+    session_id: "projection_probes"
+    setup:
+      - sql: "SET @projection_actor = 3"
+    sql: |
+      SELECT 1 AS arm, a.id FROM union_probe_items a
+      WHERE EXISTS (SELECT 1 FROM union_probe_items b WHERE b.id = @projection_actor)
+        AND a.id = @projection_actor
+      UNION ALL
+      SELECT 2 AS arm, a.id FROM union_probe_items a
+      WHERE EXISTS (SELECT 1 FROM union_probe_items b WHERE b.id = @projection_actor)
+        AND NOT EXISTS (SELECT 1 FROM union_probe_items b WHERE b.v = a.v)
+      ORDER BY arm, id
+    expect:
+      rows: 2
+      data:
+        - {arm: 1, id: 3}
+        - {arm: 2, id: 2}
+
+  - name: "A global offset counts duplicate rows from both branches"
+    sql: |
+      SELECT a.id FROM union_probe_items a
+      WHERE NOT EXISTS (SELECT 1 FROM union_probe_items b WHERE b.v = a.v)
+      UNION ALL
+      SELECT a.id FROM union_probe_items a
+      ORDER BY id LIMIT 2 OFFSET 1
+    expect:
+      rows: 2
+      data:
+        - {id: 2}
+        - {id: 2}
+
+cleanup:
+  - sql: "DROP TABLE IF EXISTS union_probe_items"
