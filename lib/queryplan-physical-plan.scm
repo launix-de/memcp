@@ -9121,6 +9121,11 @@ Logical UNION inputs sum branch counts; query blocks read their own sources. */
 
 (define join_scan_probe_context (lambda (tree sources default_rows stages planning_session)
 	(begin
+		/* Costing and leaf emission resolve the same physical groups.
+		Share lifetime proofs only within this join. Keep the original stage
+		list for consumers that enumerate logical declarations. */
+		(define stages (if (or (empty_list? stages) (lowering_catalog? stages))
+			stages (make_indexed_lowering_catalog stages nil)))
 		(map sources (lambda (src)
 			(begin
 				(define stage (stage_for_group_cache_source stages src))
@@ -9134,6 +9139,7 @@ Logical UNION inputs sum branch counts; query blocks read their own sources. */
 			(physical_join_tree_probe_work tree sources stages)))
 		(list
 			(list (quote probe_work_context) true)
+			(list 'group_lookup stages)
 			(list (quote driver_alias) (if (nil? tree) nil
 				(join_optimizer_tree_first_alias tree)))
 			(list (quote default) (coalesceNil (car work) default_rows))
@@ -10518,6 +10524,7 @@ keeps one ON-match bit and the caller's accumulator, including NULL extension. *
 				(if (not (or (source_is_base_table? src) (row_domain_relation? (source_relation src))))
 					(neumann_fail "build_queryplan" "multi-source query-block lowering only supports base tables after untangle")
 					true)
+				(define group_lookup (qassoc_get probe_context 'group_lookup stages))
 				(define alias (source_alias src))
 				(define condition_parts (physical_partition_condition default_alias src future_sources final_condition))
 				(define local_condition (nth condition_parts 0))
@@ -10570,7 +10577,7 @@ keeps one ON-match bit and the caller's accumulator, including NULL extension. *
 						allow_ordered_batch
 						false
 						(prefiltered_driver_recset_expr_for_membership
-							src (source_table_expr_using stages src) condition membership stages)
+							src (source_table_expr_using group_lookup src) condition membership stages)
 						(+ (count (acceptance_required_sources
 							(membership_downstream_sources all_sources src membership)
 							default_alias final_condition))
@@ -10722,7 +10729,7 @@ keeps one ON-match bit and the caller's accumulator, including NULL extension. *
 				(define branch_bindings (if access_path_build_allowed
 					(membership_or_recset_bindings src condition planning_session planning_tx) '()))
 				(define branch_candidates (if (empty_list? branch_bindings) nil
-					(membership_or_candidate_recset src (source_table_expr_using stages src)
+					(membership_or_candidate_recset src (source_table_expr_using group_lookup src)
 						condition branch_bindings)))
 				(define unique_scalar_carrier (if (or membership_driver (source_outer? src)
 					(nil? (qassoc_get facts (quote scalar_filter_condition) nil))) nil
@@ -10731,15 +10738,15 @@ keeps one ON-match bit and the caller's accumulator, including NULL extension. *
 				(define raw_base_table_expr (if membership_driver membership_table_expr
 					(if (not (nil? unique_scalar_carrier)) unique_scalar_carrier
 						(if (not access_path_selected)
-							(source_table_expr_using stages src)
+							(source_table_expr_using group_lookup src)
 							(scan_access_path_table_expr stages src access_path_candidate)))))
 				/* Share each future truth projection across this query, including
 				inner continuations reached through another binding. Finite windows retain their braking candidates;
 				this alternative estimates a complete unbounded driver traversal. */
 				(define join_truth_candidates (if (and
 					(and (nil? row_number_stage_filter)
-						(or (nil? (stage_for_group_cache_source stages src))
-							(not (stage_has_residual_outer_refs? (stage_for_group_cache_source stages src)))))
+						(or (nil? (stage_for_group_cache_source group_lookup src))
+							(not (stage_has_residual_outer_refs? (stage_for_group_cache_source group_lookup src)))))
 					(and (not outer_scan) (and (not (source_outer? src))
 						(not (query_limit_active? offset_value limit_value)))))
 					(join_truth_access_candidates stages all_sources src
@@ -10753,12 +10760,12 @@ keeps one ON-match bit and the caller's accumulator, including NULL extension. *
 					(equal? alias (qassoc_get facts
 						(quote recmap_source_domain_alias) nil))))
 				(define candidate_base_table_expr (if (nil? branch_candidates) raw_base_table_expr
-					(if (equal? raw_base_table_expr (source_table_expr_using stages src)) branch_candidates
+					(if (equal? raw_base_table_expr (source_table_expr_using group_lookup src)) branch_candidates
 						(list (quote recset_intersect) (physical_query_tx_symbol)
 							(cons (quote list) (list raw_base_table_expr branch_candidates))))))
 				(define base_table_expr (if (not recmap_domain_driver)
 					candidate_base_table_expr
-					(if (equal? candidate_base_table_expr (source_table_expr_using stages src))
+					(if (equal? candidate_base_table_expr (source_table_expr_using group_lookup src))
 						inherited_recmap_domain
 						(list (quote recset_intersect)
 							(physical_query_tx_symbol)
@@ -10766,7 +10773,7 @@ keeps one ON-match bit and the caller's accumulator, including NULL extension. *
 								inherited_recmap_domain candidate_base_table_expr))))))
 				(define table_expr (if (or (not scalar_carrier_driver) scalar_membership_filter)
 					base_table_expr
-					(if (equal? base_table_expr (source_table_expr_using stages src))
+					(if (equal? base_table_expr (source_table_expr_using group_lookup src))
 						consumed_scalar_carrier
 						(list (quote recset_intersect)
 							(physical_query_tx_symbol)
