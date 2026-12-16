@@ -125,7 +125,7 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 		(define row_values (mapIndex ags (lambda (i ag)
 			(if (runtime_distinct_aggregate? ag) (runtime_distinct_neutral ag)
 				(and union_input (equal? ag aggregate_count_descriptor)) 1
-				(if relation_input (nth value_params i) (lower_column_expr_for_alias src (car ag)))))))
+				(nth value_params i)))))
 		(define old_params (mapIndex ags (lambda (i _ag) (symbol (concat "__old_" i)))))
 		(define new_params (mapIndex ags (lambda (i _ag) (symbol (concat "__new_" i)))))
 		(define collision (list 'lambda (cons '$update (merge (list old_params new_params)))
@@ -133,22 +133,28 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 				(list (nth value_names i) (if (runtime_distinct_aggregate? ag) (nth old_params i)
 					(list (cadr ag) (nth old_params i) (nth new_params i)))))))))))
 		(define insert_group (runtime_group_insert_expr group_table group_names
-			(merge (list key_values row_values))
+			(merge (list key_params row_values))
 			(merge (list '("$update") value_names (map value_names (lambda (col) (concat "NEW." col))))) collision key_names nil))
 		(define fill_distinct (mapIndex distinct_indices (lambda (j i) (begin
-			(define value (if relation_input (nth value_params i) (lower_column_expr_for_alias src (car (nth ags i)))))
+			(define value (nth value_params i))
 			(list 'if (list 'nil? value) nil
 				(runtime_group_insert_expr (nth distinct_vars j) (merge (list key_names '("value")))
-					(merge (list key_values (list value))) '() (list 'lambda '() nil)
+					(merge (list key_params (list value))) '() (list 'lambda '() nil)
 					(merge (list key_names '("value"))) nil))))))
 		(define fill_row (cons 'begin (merge (list (list insert_group) fill_distinct (list nil)))))
 		/* Each branch emits a bounded key/operand tuple straight into the native
 		scope-owned relations. Scalar nil reduction carries no accumulated row bag. */
+		(define fill_params (merge (list key_params value_params)))
+		(define fill_consumer (list 'lambda fill_params fill_row))
+		(define emit_tuple (list 'lambda fill_params (cons '__emit_group_tuple fill_params)))
+		(define fill_at_owner (lambda (producer)
+			(list 'with_relation_output (physical_query_tx_symbol) fill_consumer
+				(list 'lambda (list '__emit_group_tuple) producer))))
 		(define fill (if union_input
-			(lower_union_block_as_dataset_reduce src keys key_names ags
+			(fill_at_owner (lower_union_block_as_dataset_reduce src keys key_names ags
 				(mapIndex ags (lambda (i _ag) (concat "__runtime_operand_" i)))
-				(list 'lambda (merge (list key_params value_params)) fill_row)
-				(list 'lambda (list 'acc 'row) nil) nil (list 'lambda (list 'left 'right) nil))
+				emit_tuple
+				(list 'lambda (list 'acc 'row) nil) nil (list 'lambda (list 'left 'right) nil)))
 			query_input (begin
 				(define input_fields (merge (list
 					(merge (mapIndex keys (lambda (i expression) (list (nth key_names i) expression))))
@@ -177,16 +183,18 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 						(list 'reduce_assoc
 							(build_query_grouped_assoc_plan (nth prepared 1) keys key_names ags false)
 							(list 'lambda (list '__count_acc '__count_keys '__count_values)
-								(list 'apply (list 'lambda (merge (list key_params value_params)) fill_row)
+								(list 'apply fill_consumer
 									(list 'merge (list 'list '__count_keys '__count_values)))) nil)
-						(lower_query_block_as_dataset_reduce (nth prepared 1) (qb_fields (nth prepared 1))
-							(list 'lambda (merge (list key_params value_params)) fill_row)
-							(list 'lambda (list 'acc 'row) nil) nil (list 'lambda (list 'left 'right) nil))))
+						(fill_at_owner (lower_query_block_as_dataset_reduce (nth prepared 1) (qb_fields (nth prepared 1))
+							emit_tuple
+							(list 'lambda (list 'acc 'row) nil) nil (list 'lambda (list 'left 'right) nil)))))
 					(nth prepared 2)))))
-			(compile_scan_plan 'scan (physical_query_tx_symbol) '__runtime_group_input
+			(fill_at_owner (compile_scan_plan 'scan (physical_query_tx_symbol) '__runtime_group_input
 				(quoted_runtime_list input_columns) (list 'lambda input_params (lower_column_expr_for_alias src condition))
 				(quoted_runtime_list input_columns) (list 'lambda (cons '__acc input_params)
-					fill_row) nil nil false)))
+					(cons '__emit_group_tuple (merge (list key_values
+						(map ags (lambda (ag) (lower_column_expr_for_alias src (car ag))))))))
+					nil nil false))))
 		/* Native keys deduplicate complete (group,value) tuples. Fold each surviving
 		value once through the original aggregate state reducer; ordinary bag aggregates
 		have already consumed their full input and are not touched by this pass. */

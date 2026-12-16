@@ -3994,6 +3994,30 @@ func Init(en scm.Env) {
 			}, Return: &scm.TypeDescriptor{Kind: "bool"}},
 	})
 
+	// Only the output callback crosses a delegated scan. The consumer may
+	// hold invocation-local relations which have no catalog entry on peers.
+	scm.Declare(&en, &scm.Declaration{
+		Name: "with_relation_output",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			ctx, cancel := context.WithCancel(scanQueryContext(scmerToTxContext(a[0]), context.Background()))
+			defer cancel()
+			consume := a[1]
+			done := scm.NewNil()
+			emit := scm.NewClusterCallback(ctx, func(row ...scm.Scmer) scm.Scmer {
+				scm.Apply(consume, row...)
+				return done
+			}, &done)
+			scm.Apply(a[2], emit)
+			return done
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "streams complete producer tuples to an output-only consumer at its invocation owner", HasSideEffects: true,
+			Params: []*scm.TypeDescriptor{
+				{Kind: "any", Label: "transaction"},
+				{Kind: "func", Label: "consume"},
+				{Kind: "func", Label: "producer", NoEscape: true, Params: []*scm.TypeDescriptor{{Kind: "func", Label: "emit"}}, Return: &scm.TypeDescriptor{Kind: "any"}},
+			}, Return: &scm.TypeDescriptor{Kind: "any"}},
+	})
+
 	scm.Declare(&en, &scm.Declaration{
 		Name: "populate_cache_table",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
