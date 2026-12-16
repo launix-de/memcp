@@ -1,0 +1,56 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: "1.0"
+  description: Ordered column declaration and computation share one catalog decision
+  isolated: true
+
+setup:
+  - sql: DROP TABLE IF EXISTS ordered_creation
+  - sql: CREATE TABLE ordered_creation (id INT PRIMARY KEY, amount INT)
+  - sql: INSERT INTO ordered_creation VALUES (3, 5), (1, 7), (2, 11)
+
+test_cases:
+  - name: Create the stored column and its ordered computation in one call
+    scm: |
+      (createcolumn (table "memcp-tests" false "ordered_creation" false nil) "running" "INT" '()
+        (list "sortcols" '("id") "sortdirs" (list false)
+          "partitioncount" 0 "mapcols" '("amount")
+          "mapreducefn" (lambda (acc set_value amount) (begin
+            (define total (+ acc amount))
+            (set_value total)
+            total))
+          "reduceinit" 0))
+    expect:
+      result: true
+
+  - name: The new column covers all preexisting rows in key order
+    sql: SELECT id, amount, running FROM ordered_creation ORDER BY id
+    expect: &initial
+      rows: 3
+      data:
+        - {id: 1, amount: 7, running: 7}
+        - {id: 2, amount: 11, running: 18}
+        - {id: 3, amount: 5, running: 23}
+
+  - name: Persist the declaration and computation together
+    sql: SHUTDOWN
+
+  - name: Recovered values retain their ordering
+    sql: SELECT id, amount, running FROM ordered_creation ORDER BY id
+    expect: *initial
+
+  - name: Change a middle input after recovery
+    sql: UPDATE ordered_creation SET amount = 2 WHERE id = 2
+
+  - name: The recovered computation maintains the whole affected suffix
+    sql: SELECT id, amount, running FROM ordered_creation ORDER BY id
+    expect:
+      rows: 3
+      data:
+        - {id: 1, amount: 7, running: 7}
+        - {id: 2, amount: 2, running: 9}
+        - {id: 3, amount: 5, running: 14}
+
+cleanup:
+  - sql: DROP TABLE IF EXISTS ordered_creation
