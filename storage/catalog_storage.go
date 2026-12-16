@@ -60,17 +60,24 @@ func catalogPartitionIndex(d shardDimension, value scm.Scmer) int {
 // catalogRoot is the "catalog" member of schema.json: the database's own
 // catalog shards. Readers that predate it ignore the member.
 type catalogRoot struct {
-	Version  int               `json:"version"`
-	Revision string            `json:"revision,omitempty"`
-	Shards   map[string]string `json:"shards"`
-	Forwards map[string]string `json:"forwards,omitempty"`
+	// A source-only checkpoint may retire the last WAL evidence of a change.
+	// Carry the dependent generation and column in that same atomic decision.
+	LookupRepairs map[uuid.UUID][]string `json:"lookup_repairs,omitempty"`
+	Version       int                    `json:"version"`
+	Revision      string                 `json:"revision,omitempty"`
+	Shards        map[string]string      `json:"shards"`
+	Forwards      map[string]string      `json:"forwards,omitempty"`
 }
 
 // databaseCatalog owns authoritative definition shards and their last durable
 // checkpoint. Go tables/columns are local runtime projections of these rows.
 type databaseCatalog struct {
-	rootReady atomic.Bool
-	revision  atomic.Pointer[string]
+	// Physical checkpoint hints only. Writers never take a catalog or shard
+	// lock while holding this mutex. Retired UUIDs cannot match a new shard.
+	lookupMu      sync.Mutex
+	lookupRepairs map[uuid.UUID][]string
+	rootReady     atomic.Bool
+	revision      atomic.Pointer[string]
 	// Guarded by database.catalogMu: the shards named by the newest root
 	// handed to the schema.json commit queue, and files awaiting removal.
 	committed   [catalogRelationCount]*storageShard
@@ -456,6 +463,38 @@ func catalogDefinitionRevision(rows *catalogRows) string {
 	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
+func (state *databaseCatalog) markLookup(id uuid.UUID, name string) {
+	state.lookupMu.Lock()
+	defer state.lookupMu.Unlock()
+	if state.lookupRepairs == nil {
+		state.lookupRepairs = make(map[uuid.UUID][]string)
+	}
+	names := state.lookupRepairs[id]
+	if !slices.Contains(names, name) {
+		state.lookupRepairs[id] = append(names, name)
+	}
+}
+
+func (state *databaseCatalog) forgetLookups(id uuid.UUID) {
+	state.lookupMu.Lock()
+	delete(state.lookupRepairs, id)
+	state.lookupMu.Unlock()
+}
+
+func (state *databaseCatalog) lookupSnapshot() map[uuid.UUID][]string {
+	state.lookupMu.Lock()
+	defer state.lookupMu.Unlock()
+	if len(state.lookupRepairs) == 0 {
+		return nil
+	}
+	snapshot := make(map[uuid.UUID][]string, len(state.lookupRepairs))
+	for id, names := range state.lookupRepairs {
+		snapshot[id] = slices.Clone(names)
+		slices.Sort(snapshot[id])
+	}
+	return snapshot
+}
+
 // readCatalogRoot extracts the catalog root of a schema.json, if any.
 func readCatalogRoot(data []byte) *catalogRoot {
 	var probe struct {
@@ -567,7 +606,7 @@ func (db *database) loadCatalogDocument(root *catalogRoot, snapshot bool) (docum
 func (db *database) commitCatalog(rows *catalogRows, live [catalogRelationCount]*storageShard, durable, journaled bool) (*catalogRoot, uint64) {
 	state := &db.catalog
 	state.generation++
-	root := &catalogRoot{Version: catalogFormatVersion, Shards: make(map[string]string, catalogRelationCount), Forwards: make(map[string]string)}
+	root := &catalogRoot{LookupRepairs: state.lookupSnapshot(), Version: catalogFormatVersion, Shards: make(map[string]string, catalogRelationCount), Forwards: make(map[string]string)}
 	if revision := db.catalog.revision.Load(); revision != nil {
 		root.Revision = *revision
 	}

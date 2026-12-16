@@ -360,7 +360,7 @@ func TestQualifiedLookupComputeTriggerUsesPhysicalTargetColumn(t *testing.T) {
 	}
 	// Feed the qualified planner input explicitly; other tests may normalize the lambda.
 	refs[0].inputCols = []string{"base.ref_id"}
-	base.registerComputeTriggersWithRefs("cached", computor, refs)
+	base.registerComputeTriggersWithRefs("cached", computor, refs, computeSources{})
 	tr, ok := findTriggerByPrefixAndTiming(src.Triggers, ".cache:base:cached|scan0|src|", AfterInsert)
 	if !ok {
 		t.Fatal("missing qualified lookup dependency trigger")
@@ -924,7 +924,7 @@ func TestOrderedKeysetScanRetainsTargetAndProducerDependencies(t *testing.T) {
 	if !found {
 		t.Fatalf("ordered keyset lost prefix dependency: %#v", refs[0])
 	}
-	if findScanNode(target, "keys", "items") == nil || !containsScan(target) {
+	if (computeSources{}).findScanNode(target, "keys", "items") == nil || !containsScan(target) {
 		t.Fatal("ordered keyset was not recognized as a scan")
 	}
 }

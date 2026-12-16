@@ -789,6 +789,19 @@ func withComputeInvalidationWave(t *table, colName string, tx *TxContext, invali
 	}
 }
 
+// A cold dependent column can still have persisted values. Load only that
+// column on a full invalidation, retaining the generation until the revision
+// change makes the proxy ineligible for eviction.
+func (s *storageShard) invalidateStoredComputation(name string, tx *TxContext) bool {
+	access := s.GetRead(tx, false)
+	defer access.Release()
+	proxy, ok := access.shard.ensureColumnLoaded(name, false, tx).(*StorageComputeProxy)
+	if ok {
+		proxy.InvalidateAll()
+	}
+	return ok
+}
+
 // invalidateComputedColumn propagates invalidation through computed-cache
 // dependency edges. A transaction-local visited set makes one synchronous invalidation
 // wave idempotent and prevents malformed cyclic computed definitions from
@@ -796,7 +809,16 @@ func withComputeInvalidationWave(t *table, colName string, tx *TxContext, invali
 func invalidateComputedColumn(t *table, colName string, tx *TxContext) {
 	withComputeInvalidationWave(t, colName, tx, func() bool {
 		invalidated := false
+		stored := t.PersistencyMode != Memory && t.PersistencyMode != Cache && !t.RuntimeOnly && t.schema.localLookupCheckpoints()
 		for _, s := range t.maintenanceShards() {
+			if stored {
+				if c := s.schemaColumn(colName); c != nil && c.storedLookup.Load() {
+					if s.invalidateStoredComputation(colName, tx) {
+						invalidated = true
+					}
+					continue
+				}
+			}
 			s.mu.RLock()
 			col := s.columns[colName]
 			s.mu.RUnlock()

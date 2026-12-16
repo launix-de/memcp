@@ -650,7 +650,7 @@ func TestKeytableEvictionDoesNotWaitForDependencyRebuild(t *testing.T) {
 	source.CreateColumn(nil, "id", "int", nil, nil)
 	target.CreateColumn(nil, "cached", "int", nil, nil)
 	db.schemalock.Lock()
-	target.registerComputeTriggersWithRefs("cached", scm.NewNil(), []scanJoinInfo{{schema: "gcdb", table: "source"}})
+	target.registerComputeTriggersWithRefs("cached", scm.NewNil(), []scanJoinInfo{{schema: "gcdb", table: "source"}}, computeSources{})
 	db.schemalock.Unlock()
 	if len(source.Triggers) == 0 || len(target.GetTriggers(AfterDropTable)) == 0 {
 		t.Fatal("fixture has no dependency/self-cleanup triggers")

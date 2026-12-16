@@ -1,0 +1,71 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Recover indirect persisted lookups before reading either input table
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS chain_leaf
+- sql: DROP TABLE IF EXISTS chain_middle
+- sql: DROP TABLE IF EXISTS chain_parent
+- sql: CREATE TABLE chain_parent (id INT PRIMARY KEY, val INT)
+- sql: CREATE TABLE chain_middle (id INT PRIMARY KEY, parent_id INT)
+- sql: CREATE TABLE chain_leaf (id INT PRIMARY KEY, middle_id INT)
+- sql: INSERT INTO chain_parent VALUES (128,128),(129,129)
+- sql: INSERT INTO chain_middle VALUES (7,129),(8,128)
+- sql: INSERT INTO chain_leaf VALUES (1,7),(2,8),(3,7)
+- scm: |
+    (begin
+      (define middle (table "memcp-tests" false "chain_middle" false nil))
+      (define leaf (table "memcp-tests" false "chain_leaf" false nil))
+      (rebuild (table "memcp-tests" false "chain_parent" false nil) true false)
+      (rebuild middle true false)
+      (rebuild leaf true false)
+      (createcolumn middle "score" "INT" (list) (list) (list "parent_id")
+        (lambda (parent_id)
+          (scan nil (table "memcp-tests" false "chain_parent" false nil)
+            (list) (list)
+            (list "id") (lambda (id) (equal? id (outer 1 parent_id)))
+            (list "val") (lambda (acc val) val)
+            0 (lambda (old value) value) false)))
+      (createcolumn leaf "copied" "INT" (list) (list) (list "middle_id")
+        (lambda (middle_id)
+          (scan nil (table "memcp-tests" false "chain_middle" false nil)
+            (list) (list)
+            (list "id") (lambda (id) (equal? id (outer 1 middle_id)))
+            (list "score") (lambda (acc score) score)
+            0 (lambda (old value) value) false))))
+- sql: SELECT id,copied FROM chain_leaf ORDER BY id
+  expect: {rows: 3, data: [{id: 1, copied: 129}, {id: 2, copied: 128}, {id: 3, copied: 129}]}
+- scm: |
+    (begin
+      (rebuild (table "memcp-tests" false "chain_middle" false nil) true false)
+      (rebuild (table "memcp-tests" false "chain_leaf" false nil) true false)
+      true)
+test_cases:
+- name: Reopen the two lookup levels before the first read
+  sql: SHUTDOWN
+  expect: {rows: 0}
+- name: Clean restart preserves both lookup levels
+  sql: SELECT id,copied FROM chain_leaf ORDER BY id
+  expect: {rows: 3, data: [{id: 1, copied: 129}, {id: 2, copied: 128}, {id: 3, copied: 129}]}
+- name: Commit only the parent change
+  sql: UPDATE chain_parent SET val=3129 WHERE id=129
+  expect: {affected_rows: 1}
+- name: Crash before a new checkpoint
+  scm: (crash)
+  expect: {interrupted_ok: true}
+- name: Recover committed parent work
+  action: restart
+- name: Both indirect references reflect replay on the very first read
+  sql: SELECT id,copied FROM chain_leaf ORDER BY id
+  expect: {rows: 3, data: [{id: 1, copied: 3129}, {id: 2, copied: 128}, {id: 3, copied: 3129}]}
+- name: The intermediate lookup agrees
+  sql: SELECT id,score FROM chain_middle ORDER BY id
+  expect: {rows: 2, data: [{id: 7, score: 3129}, {id: 8, score: 128}]}
+- name: The parent has its committed rows
+  sql: SELECT id,val FROM chain_parent ORDER BY id
+  expect: {rows: 2, data: [{id: 128, val: 128}, {id: 129, val: 3129}]}
+cleanup:
+- sql: DROP TABLE IF EXISTS chain_leaf
+- sql: DROP TABLE IF EXISTS chain_middle
+- sql: DROP TABLE IF EXISTS chain_parent
