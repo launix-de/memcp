@@ -1791,15 +1791,14 @@ existing, already-safe direct probe. */
 	(including ones with nested dependent stages, like a nested EXISTS check)
 	already uses. So qb_stages on src need not be empty here -- only the shape
 	of src's own group/having/order/limit and its join-key's uniqueness matter. */
-	(and (stage_result_reusable? stage)
-		(and (single_source? (qb_sources src))
-			(and (source_is_base_table? (car (qb_sources src)))
-				(and (empty_list? (qb_group src))
-					(and (nil? (qb_having src))
-						(and (empty_list? (qb_order src))
-							(and (nil? (qb_limit src)) (nil? (qb_offset src))
-								(and (not (nil? (scalar_first_probe_keytable_key_index stage (car (qb_sources src)) keys)))
-									(scalar_first_probe_keytable_cost_preferred? stage probe_work_rows)))))))))))
+	(and (single_source? (qb_sources src))
+		(source_is_base_table? (car (qb_sources src)))
+		(empty_list? (qb_group src))
+		(nil? (qb_having src))
+		(empty_list? (qb_order src))
+		(nil? (qb_limit src))
+		(nil? (qb_offset src))
+		(scalar_first_probe_keytable_eligible_base? stage (car (qb_sources src)) keys probe_work_rows))))
 
 /* untangle_query's derived-table inlining commonly collapses a simple
 `FROM (SELECT ... FROM t WHERE t.pk = domain) alias` down to gs_input being
@@ -1808,9 +1807,11 @@ single source has been inlined. That shape is eligible for the same keytable
 treatment as the query-block case; there is just no (qb_sources src) to look
 through to reach the base table -- src already is it. */
 (define scalar_first_probe_keytable_eligible_base? (lambda (stage src keys probe_work_rows)
-	(and (stage_result_reusable? stage)
-		(and (not (nil? (scalar_first_probe_keytable_key_index stage src keys)))
-			(scalar_first_probe_keytable_cost_preferred? stage probe_work_rows)))))
+	/* Shape and uniqueness use only the already bound declarations.
+	Check lifetime before costing a qualifying keytable. */
+	(and (not (nil? (scalar_first_probe_keytable_key_index stage src keys)))
+		(stage_result_reusable? stage)
+		(scalar_first_probe_keytable_cost_preferred? stage probe_work_rows))))
 
 (define lower_keytable_scalar_first_probe_expr (lambda (all_stages stage requested_col resolved_lookup_key partition_limit maintained)
 	(begin

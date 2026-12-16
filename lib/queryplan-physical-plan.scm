@@ -3960,29 +3960,27 @@ outer CASE/short-circuit expression must keep its existing row-bound probe. */
 			(if (equal? chosen "query_recmap") candidate nil)))))
 
 (define group_stage_nested_scalar_recmap_candidate (lambda (stages stage)
-	(if (stage_result_reusable? stage)
-		(begin
-			(define src (gs_input stage))
-			(define condition (coalesceNil
-				(qassoc_get (gs_facts stage) (quote condition) true) true))
-			(if (not (equal? condition true))
-				nil
-				(begin
-					(define fields (reduce (gs_aggregates stage) (lambda (result ag)
-						(match ag
-							(cons value_expr _rest) (merge (list result (list "recmap" value_expr)))
-							_ result)) '()))
-					(define candidate_block (if (source_is_base_table? src)
-						(make_query_block (source_schema src) (list src) fields true
-							'() nil '() nil nil '() '() (gs_facts stage))
-						(if (query_block? src)
-							(make_query_block (qb_schema src) (qb_sources src) fields (qb_where src)
-								'() nil '() nil nil '() (qb_stages src) (qb_facts src))
-							nil)))
-					(if (nil? candidate_block)
-						nil
-						(nested_scalar_recmap_candidate stages candidate_block)))))
-		nil)))
+	(begin
+		(define src (gs_input stage))
+		(define condition (coalesceNil
+			(qassoc_get (gs_facts stage) (quote condition) true) true))
+		(if (or (not (equal? condition true)) (not (stage_result_reusable? stage)))
+			nil
+			(begin
+				(define fields (reduce (gs_aggregates stage) (lambda (result ag)
+					(match ag
+						(cons value_expr _rest) (merge (list result (list "recmap" value_expr)))
+						_ result)) '()))
+				(define candidate_block (if (source_is_base_table? src)
+					(make_query_block (source_schema src) (list src) fields true
+						'() nil '() nil nil '() '() (gs_facts stage))
+					(if (query_block? src)
+						(make_query_block (qb_schema src) (qb_sources src) fields (qb_where src)
+							'() nil '() nil nil '() (qb_stages src) (qb_facts src))
+						nil)))
+				(if (nil? candidate_block)
+					nil
+					(nested_scalar_recmap_candidate stages candidate_block)))))))
 
 (define rewrite_nested_scalar_recmap_expr (lambda (candidate expr)
 	(if (nil? candidate)
@@ -4723,26 +4721,26 @@ this candidate remains available to costing after null rejection. */
 			candidates))))
 
 (define group_range_recmap_candidate (lambda (stages stage block)
-	(if (stage_result_reusable? stage)
-		(begin
-			(define drivers (filter (qb_sources block) source_is_base_table?))
-			(if (not (single_source? drivers)) '()
-				(begin
-					(define candidates (reduce (filter (qb_sources block) (lambda (src)
-						(stage_output_relation? (source_relation src)))) (lambda (found output)
-							(merge (list found (group_range_recmap_candidates_for_output
-								stages stage block (car drivers) output found)))) '()))
-					(define map_exprs (reduce candidates (lambda (found item)
-						(begin
-							(define expr (cadr (nth (nth item 5) 2)))
-							(if (nil? (find found (lambda (prior) (equal? prior expr)) nil))
-								(merge (list found (list expr))) found))) '()))
-					(map map_exprs (lambda (map_expr)
-						(begin
-							(define compatible (filter candidates (lambda (item)
-								(equal? map_expr (cadr (nth (nth item 5) 2))))))
-							(list (car drivers) (nth (car compatible) 3) compatible map_expr)))))))
-		'())))
+	(begin
+		(define drivers (filter (qb_sources block) source_is_base_table?))
+		(define outputs (filter (qb_sources block) (lambda (src)
+			(stage_output_relation? (source_relation src)))))
+		(if (or (not (single_source? drivers)) (empty_list? outputs)
+			(not (stage_result_reusable? stage))) '()
+			(begin
+				(define candidates (reduce outputs (lambda (found output)
+						(merge (list found (group_range_recmap_candidates_for_output
+							stages stage block (car drivers) output found)))) '()))
+				(define map_exprs (reduce candidates (lambda (found item)
+					(begin
+						(define expr (cadr (nth (nth item 5) 2)))
+						(if (nil? (find found (lambda (prior) (equal? prior expr)) nil))
+							(merge (list found (list expr))) found))) '()))
+				(map map_exprs (lambda (map_expr)
+					(begin
+						(define compatible (filter candidates (lambda (item)
+							(equal? map_expr (cadr (nth (nth item 5) 2))))))
+						(list (car drivers) (nth (car compatible) 3) compatible map_expr)))))))))
 
 (define group_range_recmap_var (lambda (candidate)
 	(symbol (concat "__group_range_recmap_"
