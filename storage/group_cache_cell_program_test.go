@@ -148,12 +148,12 @@ func requireCacheCellProgramRows(t *testing.T, cache *table, keys []int64) {
 func TestCacheCellProgramsDoNotRetainTheCreatingTransaction(t *testing.T) {
 	const dbName = "test_cache_cell_program_owner"
 	const cacheName = ".grp:cell-program-owner"
-	setupScanParallelTestTable(t, dbName)
+	source := setupScanParallelTestTable(t, dbName)
 	ensure := loadGroupCacheCellPrograms(t)
 	cacheDescription := scm.Apply(scm.Globalenv.Vars[scm.Symbol("make_group_cache")],
 		scm.NewString(dbName), scm.NewString(cacheName),
 		scm.NewSlice([]scm.Scmer{scm.NewSlice([]scm.Scmer{scm.NewSymbol("point")})}))
-	sources := scm.NewSlice([]scm.Scmer{scm.NewString(dbName), scm.NewString("items")})
+	sources := scm.NewSlice([]scm.Scmer{NewTableScmer(source)})
 	first := NewTxContext(TxCursorStability)
 	defer first.Rollback()
 	first.beginQuery(nil, 1, "cache-cell program creator")
