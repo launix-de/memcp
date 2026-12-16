@@ -200,17 +200,24 @@ test_cases:
         - marker_count: 1
 
   - name: "Metadata after initialization contains the committed column exactly once"
+    setup:
+      - sql: DROP TABLE IF EXISTS public_creation_probe
+      - sql: CREATE TABLE public_creation_probe (id INT PRIMARY KEY) ENGINE=memory
+      - sql: INSERT INTO public_creation_probe VALUES (1)
+    cleanup:
+      - sql: DROP TABLE IF EXISTS public_creation_probe
     syntax: postgresql
     sql: |
-      SELECT c.column_name FROM information_schema.tables t
+      SELECT t.table_name, c.column_name FROM information_schema.tables t
       JOIN information_schema.columns c
         ON c.table_schema=t.table_schema AND c.table_name=t.table_name
-      WHERE t.table_schema='memcp-tests' AND t.table_name='.creation_barrier'
+      WHERE t.table_schema='memcp-tests' AND t.table_name IN ('.creation_barrier','public_creation_probe')
       ORDER BY c.ordinal_position
     expect:
       rows: 1
       data:
-        - column_name: id
+        - table_name: public_creation_probe
+          column_name: id
 
   - name: "Cold aggregate caller 1/12"
     parallel: cold_group_cache
