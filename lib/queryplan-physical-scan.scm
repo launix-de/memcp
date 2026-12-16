@@ -177,8 +177,10 @@ schema column, request capture or a raw-column ordering assumption. */
 								(define lifted (scan_plan_lift value))
 								(if (has? (list (quote equal?) (quote equal??)) operator)
 									(scan_plan_boundary "equal" column lifted lifted true true true true
-										(if (equal? operator (quote equal??)) "utf8mb4_general_ci" "")
-										(equal? operator (quote equal??)))
+										/* Equal includes NULL = NULL. EqualSQL also needs
+										the NULL point as a candidate, but retains its SQL
+										predicate for a nullable binding. */
+										(if (equal? operator (quote equal??)) "utf8mb4_general_ci" "") true)
 									(begin
 										(define inclusive (has? (list (quote <=) (quote >=)) operator))
 										(define lower (not (equal? reversed (has? (list (quote >) (quote >=)) operator))))
@@ -313,7 +315,7 @@ Keep its residual: exclusions, word boundaries and relevance are not gram facts.
 		_ (begin
 			(define want (scan_plan_comparison expr params columns))
 			(if (and (not (nil? want)) (not (want "retain_residual"))
-				(or (not (want "null_safe"))
+				(or (not (want "null_safe")) (expression_equal? (car expr) (quote equal?))
 					(and (not (nil? (want "lower"))) (not (list? (want "lower"))) (not (symbol? (want "lower")))))
 				(reduce covered (lambda (found have) (or found (scan_plan_boundary_covers have want))) false))
 				true expr)))))
