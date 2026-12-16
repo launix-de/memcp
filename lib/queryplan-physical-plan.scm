@@ -412,12 +412,14 @@ A matching physical name alone cannot authorize adding their aggregates
 to a maintained carrier. Resolve lifetime in the whole declaring scope. */
 (define named_group_cache_source (lambda (catalog candidates src)
 	(reduce (coalesceNil candidates '()) (lambda (found stage)
-		(if (and (group_stage? stage)
-			(equal? (group_stage_cache_schema stage) (source_schema src))
-			(equal? (group_stage_cache_relation stage) (source_relation src))
-			(not (invocation_group_stage? catalog stage)))
-			(if (nil? found) stage (merge_group_prepare_stage found stage))
-			found)) nil)))
+		(if (not (group_stage? stage)) found
+			(begin
+				(define cache (group_stage_cache stage))
+				(if (and (equal? (group_cache_schema cache) (source_schema src))
+					(equal? (group_cache_relation cache) (source_relation src))
+					(not (invocation_group_stage? catalog stage)))
+					(if (nil? found) stage (merge_group_prepare_stage found stage))
+					found)))) nil)))
 
 (define stage_for_group_cache_source (lambda (stages src)
 	(if (scoped_stage_table_relation? (source_relation src))
@@ -458,9 +460,9 @@ to a maintained carrier. Resolve lifetime in the whole declaring scope. */
 		(if (or (not (group_stage? stage)) (invocation_group_stage? catalog stage))
 			index
 			(begin
+				(define cache (group_stage_cache stage))
 				(define key (stage_dependency_group_cache_key
-					(group_stage_cache_schema stage)
-					(group_stage_cache_relation stage)))
+					(group_cache_schema cache) (group_cache_relation cache)))
 				(define previous (get_assoc index key))
 				/* A physical source no longer names an individual logical
 				consumer. Its prepare must retain every aggregate extension. */
@@ -681,18 +683,21 @@ Preparation and the final scan must see the same caller transaction. */
 	(begin
 		(define catalog (make_indexed_lowering_catalog stages nil))
 		(define dependency_graph (stage_dependency_graph catalog))
-		(define counts (reduce stages (lambda (found stage)
+		/* Preserve declaration order and distinguish same-ID variants.
+		Only a closed, maintained producer contributes a carrier key. */
+		(define keys (map stages (lambda (stage)
 			(if (closed_group_prepare_stage? catalog dependency_graph stage)
-				(begin
-					(define key (stage_prepare_backbone_signature catalog stage))
-					(set_assoc found key (+ 1 (coalesceNil (get_assoc found key) 0))))
-				found)) '()))
-		(map stages (lambda (stage)
-			(if (and (closed_group_prepare_stage? catalog dependency_graph stage)
-				(> (coalesceNil (get_assoc counts (stage_prepare_backbone_signature catalog stage)) 0) 1))
-				(group_stage_with_facts stage
-					(qassoc_set (gs_facts stage) (quote shared_prepare) true))
-				stage))))))
+				(maintained_group_prepare_signature stage) nil))))
+		(define counts (reduce keys (lambda (found key)
+			(if (nil? key) found
+				(set_assoc found key (+ 1 (coalesceNil (get_assoc found key) 0))))) '()))
+		(mapIndex stages (lambda (i stage) (begin
+			(define key (nth keys i))
+			(if (nil? key) stage
+				(if (> (get_assoc counts key) 1)
+					(group_stage_with_facts stage
+						(qassoc_set (gs_facts stage) (quote shared_prepare) true))
+					stage))))))))
 
 (define group_stage_lowering_catalog (lambda (stage)
 	(coalesceNil (qassoc_get (gs_facts stage) 'lowering_catalog nil)
@@ -1472,6 +1477,13 @@ cache scan for every output row. */
 columns are independent extensions of that carrier. Collect all compatible
 extensions before emitting DDL/fill code so one query has one creator and one
 key-fill recipe per carrier. */
+(define maintained_group_prepare_signature (lambda (stage)
+	(begin
+		(define cache (group_stage_cache stage))
+		/* Canonical carrier naming includes complete key and condition semantics. */
+		(concat "stage-prepare:" (stable_structural_hash
+			(list (group_cache_schema cache) (group_cache_relation cache)) true)))))
+
 /* Preparation ownership is resolved in the current complete catalog. A saved
 stage receipt may omit a dependency that this caller has already resolved.
 Use one context for eager selection, lazy exclusion and carrier identity. */
@@ -1480,15 +1492,7 @@ Use one context for eager selection, lazy exclusion and carrier identity. */
 		(logical_stage_key stage)
 		(if (invocation_group_stage? catalog stage)
 			(concat "invocation-prepare:" (gs_id stage))
-			(begin
-				(define cache (group_stage_cache stage))
-				/* Canonical carrier naming already includes the complete key and
-				condition semantics. It is therefore the physical identity used to
-				collect all aggregate columns and emit exactly one initializer. */
-				(concat "stage-prepare:"
-					(stable_structural_hash (list
-						(group_cache_schema cache)
-						(group_cache_relation cache)) true)))))))
+			(maintained_group_prepare_signature stage)))))
 
 (define group_prepare_stage_with_aggregates (lambda (stage aggregates)
 	(make_group_stage
