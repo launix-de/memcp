@@ -167,6 +167,7 @@ python3 "$HELPERS" current-date-write "$MYSQL_PORT" "$API_PORT"
 python3 "$HELPERS" scalar-candidate-write "$MYSQL_PORT" "$API_PORT" "$ORACLES/scalar-storage.json"
 # All original OLD/public comparisons precede account-specific candidate DML.
 python3 "$ACCOUNTS" lifecycle "$MYSQL_PORT" "$API_PORT" "$ORACLES"
+python3 "$HELPERS" lookup-write "$MYSQL_PORT" "$API_PORT"
 stop_server
 
 # The post-DML oracle is derived from the old reference plus specified
@@ -174,6 +175,7 @@ stop_server
 start_server candidate candidate-restart
 # Exact specified account identities survive the existing post-DML restart.
 python3 "$ACCOUNTS" reopen-check "$MYSQL_PORT" "$API_PORT" "$ORACLES"
+python3 "$HELPERS" lookup-reopen "$MYSQL_PORT"
 python3 "$HELPERS" scalar-candidate-check "$MYSQL_PORT" "$API_PORT" "$ORACLES/scalar-storage.json"
 python3 "$HELPERS" cold-mutate "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants
 python3 "$HELPERS" check "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants

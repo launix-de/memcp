@@ -372,6 +372,15 @@ def scalar_current_check(api_port):
                  'complete candidate-only mixed and numeric scalar rows')
 
 
+def check_lookup(first, second):
+    # Rows 1 and 3 share a source. Verify the source and its materialized
+    # dependents separately, so a lost source edit cannot mask a stale lookup.
+    scalar_exact(query('SELECT id, amount FROM up_rates ORDER BY id'),
+                 f'1\t{first}\n2\t{second}', 'stored lookup source')
+    scalar_exact(query('SELECT id, rate_id, amount FROM up_charges ORDER BY id'),
+                 f'1\t1\t{first}\n2\t2\t{second}\n3\t1\t{first}', 'stored lookup values')
+
+
 if mode == 'record':
     write_oracle(args[0], run_cases())
 elif mode == 'check':
@@ -426,6 +435,33 @@ elif mode == 'scalar-fill-record':
 elif mode == 'scalar-legacy-check':
     api_port, oracle_path = args
     scalar_legacy_check(api_port, oracle_path)
+elif mode == 'lookup-write':
+    api_port, = args
+    query('CREATE TABLE up_rates (id INT PRIMARY KEY, amount INT)')
+    query('CREATE TABLE up_charges (id INT PRIMARY KEY, rate_id INT)')
+    query('INSERT INTO up_rates VALUES (1,10),(2,20)')
+    query('INSERT INTO up_charges VALUES (1,1),(2,2),(3,1)')
+    scalar_exact(scalar_request(api_port, r'''
+        (define charges (table "memcp-tests" false "up_charges" false nil))
+        (createcolumn charges "amount" "INT" (list) (list) (list "rate_id")
+          (lambda (rate_id)
+            (scan nil (table "memcp-tests" false "up_rates" false nil)
+              (list) (list) (list "id") (lambda (id) (equal? id (outer 1 rate_id)))
+              (list "amount") (lambda (acc amount) amount) 0 (lambda (a b) b) false)))
+        true'''), True, 'declare stored lookup')
+    check_lookup(10, 20)
+    # Checkpoint only this new fixture before changing the source alone.
+    scalar_exact(scalar_request(api_port, '''
+        (rebuild (table "memcp-tests" false "up_charges" false nil) true false)
+        true'''), True, 'checkpoint stored lookup')
+    query('UPDATE up_rates SET amount=15 WHERE id=1')
+    check_lookup(15, 20)
+elif mode == 'lookup-reopen':
+    check_lookup(15, 20)
+    query('UPDATE up_rates SET amount=27 WHERE id=2')
+    check_lookup(15, 27)
+    query('DROP TABLE up_charges')
+    query('DROP TABLE up_rates')
 elif mode == 'scalar-candidate-write':
     api_port, oracle_path = args
     scalar_legacy_check(api_port, oracle_path)
