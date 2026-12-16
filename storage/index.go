@@ -672,7 +672,11 @@ func (s *StorageIndex) rowWithinBounds(bounds scanAccess, indexBounds *scanIndex
 		v := getter(i)
 		if i == lastSorted {
 			upperLast := indexBounds.upperLast()
-			if scanAccessBoundaryHasUpperBound(bounds, i) {
+			hasUpper := !upperLast.IsNil() || indexBounds.lastNullPoint
+			if i != indexBounds.lastSlot {
+				hasUpper = scanAccessBoundaryHasUpperBound(bounds, i)
+			}
+			if hasUpper {
 				if upperInclusive {
 					if s.compareAt(i, upperLast, v) < 0 {
 						return false, true
@@ -687,8 +691,17 @@ func (s *StorageIndex) rowWithinBounds(bounds scanAccess, indexBounds *scanIndex
 			if v.IsNil() && bounds.boundaryStrictComparison(i) {
 				return false, false
 			}
-			if indexBounds.len() > i && scanAccessBoundaryHasLowerBound(bounds, i) {
-				comparison := s.compareAt(i, v, indexBounds.lower(bounds, i))
+			if indexBounds.len() <= i {
+				continue
+			}
+			lower := indexBounds.lastLower
+			hasLower := !lower.IsNil() || indexBounds.lastNullPoint
+			if i != indexBounds.lastSlot {
+				lower = indexBounds.lower(bounds, i)
+				hasLower = !lower.IsNil() || scanAccessBoundaryIsNullPoint(bounds, i)
+			}
+			if hasLower {
+				comparison := s.compareAt(i, v, lower)
 				if comparison < 0 || (comparison == 0 && !lowerInclusive) {
 					return false, false
 				}

@@ -1814,6 +1814,11 @@ type scanIndexBounds struct {
 	compareCols  int
 	firstLower   scm.Scmer
 	lastUpper    scm.Scmer
+	// A shorter physical prefix can stop before the last restriction.
+	// Reuse its endpoint values only for the matching slot.
+	lastSlot      int
+	lastLower     scm.Scmer
+	lastNullPoint bool
 }
 
 func newScanIndexBounds(access scanAccess) scanIndexBounds {
@@ -1886,9 +1891,15 @@ func (b *scanIndexBounds) truncate(access scanAccess, length int) {
 // unbounded ORDER coordinates retained only for physical index ordering.
 func (b *scanIndexBounds) updateLastUpper(access scanAccess) {
 	b.lastUpper = scm.NewNil()
+	b.lastLower = scm.NewNil()
+	b.lastSlot = -1
+	b.lastNullPoint = false
 	for i := b.usableSorted - 1; i >= 0; i-- {
 		if !scanAccessBoundaryIsUnboundedOrder(access, i) {
+			b.lastSlot = i
+			b.lastLower = b.lower(access, i)
 			b.lastUpper = access.boundValue(i, true)
+			b.lastNullPoint = b.lastLower.IsNil() && b.lastUpper.IsNil() && scanAccessBoundaryIsNullPoint(access, i)
 			return
 		}
 	}
