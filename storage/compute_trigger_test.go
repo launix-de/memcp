@@ -360,7 +360,7 @@ func TestQualifiedLookupComputeTriggerUsesPhysicalTargetColumn(t *testing.T) {
 	}
 	// Feed the qualified planner input explicitly; other tests may normalize the lambda.
 	refs[0].inputCols = []string{"base.ref_id"}
-	base.registerComputeTriggersWithRefs("cached", computor, refs)
+	base.registerComputeTriggersWithRefs("cached", computor, refs, computeSources{})
 	tr, ok := findTriggerByPrefixAndTiming(src.Triggers, ".cache:base:cached|scan0|src|", AfterInsert)
 	if !ok {
 		t.Fatal("missing qualified lookup dependency trigger")
