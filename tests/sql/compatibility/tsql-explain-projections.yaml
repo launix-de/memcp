@@ -1,0 +1,40 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  description: Explain resolved projections with and without a row source
+setup:
+- sql: DROP TABLE IF EXISTS explained_width
+- sql: CREATE TABLE explained_width (id INT PRIMARY KEY, label NVARCHAR(8) NULL)
+- sql: INSERT INTO explained_width VALUES(1,N'short'),(2,NULL)
+test_cases:
+- name: Standalone catalog expression produces a named plan
+  sql: EXPLAIN SELECT COL_LENGTH(N'dbo.explained_width',N'label') AS declared_width
+  expect:
+    rows: 1
+    result_contains: [code, declared_width]
+- name: Standalone catalog expression still returns the byte width
+  sql: SELECT COL_LENGTH(N'dbo.explained_width',N'label') AS declared_width
+  expect:
+    rows: 1
+    data:
+    - declared_width: 16
+- name: Explain an ordered projection using the bound column
+  sql: EXPLAIN SELECT id, label AS explained_label FROM dbo.explained_width ORDER BY id
+  expect:
+    rows: 1
+    result_contains: [code, explained_label]
+- name: Explain resolves missing columns before execution
+  sql: EXPLAIN SELECT missing_explain_column FROM dbo.explained_width
+  expect:
+    error: true
+    contains: missing_explain_column
+- name: Projection returns complete rows after the failed binding
+  sql: SELECT id, label AS explained_label FROM dbo.explained_width ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - {id: 1, explained_label: short}
+    - {id: 2, explained_label: null}
+cleanup:
+- sql: DROP TABLE IF EXISTS explained_width
