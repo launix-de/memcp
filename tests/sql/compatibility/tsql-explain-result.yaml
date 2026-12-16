@@ -1,0 +1,29 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  description: Plain EXPLAIN returns a single code column for the requested projection
+setup:
+  - sql: DROP TABLE IF EXISTS explain_values
+  - sql: CREATE TABLE explain_values (id INT PRIMARY KEY, v INT)
+  - sql: INSERT INTO explain_values VALUES (1, 4), (2, 4), (3, 7)
+test_cases:
+  - name: A constant projection produces one explanation
+    sql: EXPLAIN SELECT 17 AS explained_constant
+    expect:
+      rows: 1
+      result_contains: ['"code"', explained_constant]
+  - name: Explaining a grouped query returns its columns in one explanation
+    sql: EXPLAIN SELECT v AS explained_key, COUNT(*) AS explained_total FROM explain_values GROUP BY v ORDER BY v
+    expect:
+      rows: 1
+      result_contains: ['"code"', explained_key, explained_total]
+  - name: Executing the same projection still produces its two groups
+    sql: SELECT v AS explained_key, COUNT(*) AS explained_total FROM explain_values GROUP BY v ORDER BY v
+    expect:
+      rows: 2
+      data:
+        - {explained_key: 4, explained_total: 2}
+        - {explained_key: 7, explained_total: 1}
+cleanup:
+  - sql: DROP TABLE IF EXISTS explain_values
