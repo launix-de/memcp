@@ -27,7 +27,7 @@ test_cases:
   - name: Rebuild with previously unranked rows completes
     scm: |
       (begin
-        (define input (table "memcp-tests" false "indexed_page_input" false))
+        (define input (table "memcp-tests" false "indexed_page_input" false nil))
         (insert input '("id" "sort_key") (map (produceN 3000) (lambda (i) (list (+ i 7) (- 0 i)))))
         (rebuild input true false)
         true)
