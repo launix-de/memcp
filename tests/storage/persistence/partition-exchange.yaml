@@ -1,0 +1,51 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Partitioned updates exchanging rows in both directions
+  isolated: true
+setup:
+  - sql: DROP TABLE IF EXISTS partition_exchange
+  - sql: CREATE TABLE partition_exchange(bucket INT, payload INT) ENGINE=SAFE
+  - scm: |
+      (begin
+        (define t (table "memcp-tests" false "partition_exchange" false nil))
+        (insert t '("bucket" "payload") (map (produceN 256) (lambda (i) (list (if (< i 128) 1 21) i))))
+        (partitiontable t (list (list "bucket" (list 10))))
+        (rebuild t true false))
+test_cases:
+  - name: Exchange the two occupied partitions in one statement
+    sql: UPDATE partition_exchange SET bucket=22-bucket
+    expect: {affected_rows: 256}
+  - name: Each side holds the complete opposite payload range
+    sql: &rows |
+      SELECT bucket, COUNT(*) AS n, COUNT(DISTINCT payload) AS different,
+             MIN(payload) AS lo, MAX(payload) AS hi
+      FROM partition_exchange GROUP BY bucket ORDER BY bucket
+    expect: &swapped
+      rows: 2
+      data:
+        - {bucket: 1, n: 128, different: 128, lo: 128, hi: 255}
+        - {bucket: 21, n: 128, different: 128, lo: 0, hi: 127}
+  - name: Begin a second exchange
+    sql: START ACID TRANSACTION
+    session_id: exchange
+  - name: Move the same rows back under the caller transaction
+    sql: UPDATE partition_exchange SET bucket=22-bucket
+    session_id: exchange
+    expect: {affected_rows: 256}
+  - name: The caller sees the two original payload ranges
+    sql: *rows
+    session_id: exchange
+    expect:
+      rows: 2
+      data:
+        - {bucket: 1, n: 128, different: 128, lo: 0, hi: 127}
+        - {bucket: 21, n: 128, different: 128, lo: 128, hi: 255}
+  - name: Undo the second exchange
+    sql: ROLLBACK
+    session_id: exchange
+  - name: Both committed ranges survive the rollback
+    sql: *rows
+    expect: *swapped
+cleanup:
+  - sql: DROP TABLE IF EXISTS partition_exchange
