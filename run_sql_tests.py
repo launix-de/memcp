@@ -3038,10 +3038,14 @@ def find_free_port(start: int = 20000, end: int = 60000) -> int:
     raise RuntimeError("No free port found in range %d-%d" % (start, end))
 
 
-def load_suite_metadata(spec_file: str) -> Dict[str, Any]:
+def load_suite_spec(spec_file: str) -> Dict[str, Any]:
     with open(spec_file, 'r') as f:
-        spec = yaml.safe_load(f) or {}
-    metadata = spec.get('metadata', {}) if isinstance(spec, dict) else {}
+        spec = yaml.safe_load(f)
+    return spec if isinstance(spec, dict) else {}
+
+
+def suite_metadata(spec: Dict[str, Any]) -> Dict[str, Any]:
+    metadata = spec.get('metadata', {})
     return metadata if isinstance(metadata, dict) else {}
 
 
@@ -3055,9 +3059,29 @@ def suite_requires_cluster(metadata: Dict[str, Any]) -> bool:
     raise ValueError("metadata.cluster must be a boolean or mapping")
 
 
+def ordinary_suite_inputs(spec_files: List[str]) -> Tuple[List[str], bool, bool]:
+    """Collect ports only for suites assigned to the ordinary server."""
+    ordinary_specs = []
+    enable_mysql = enable_tds = False
+    for path in spec_files:
+        metadata = suite_metadata(load_suite_spec(path))
+        if suite_requires_cluster(metadata):
+            print(f"⏭️  Cluster suite: {path} (use tools/replication_cluster_stress.py)")
+        else:
+            ordinary_specs.append(path)
+            enable_mysql = enable_mysql or bool(metadata.get("requires_mysql"))
+            enable_tds = enable_tds or bool(metadata.get("requires_tds"))
+    return ordinary_specs, enable_mysql, enable_tds
+
+
 def suite_scan_debugging(spec_file: str) -> bool:
+    return _suite_scan_debugging(spec_file, load_suite_spec(spec_file))
+
+
+def _suite_scan_debugging(spec_file: str, spec: Dict[str, Any]) -> bool:
     """Declare scan diagnostics without changing a shared flag in test cases."""
-    value = load_suite_metadata(spec_file).get("scan_debugging", False)
+    metadata = suite_metadata(spec)
+    value = metadata.get("scan_debugging", False)
     if not isinstance(value, bool):
         raise ValueError(f"{spec_file}: metadata.scan_debugging must be boolean")
     if value:
@@ -3065,13 +3089,13 @@ def suite_scan_debugging(spec_file: str) -> bool:
                                 Path(spec_file).read_text()))
         if "ScanDebugging" in writes:
             raise ValueError(f"{spec_file}: the runner owns ScanDebugging; remove case-level toggles")
-        if writes and not load_suite_metadata(spec_file).get("isolated"):
+        if writes and not metadata.get("isolated"):
             raise ValueError(f"{spec_file}: global setting changes require isolated: true")
         if (re.search(r'\bTRUNCATE\s+(?:TABLE\s+)?`?system_statistic`?\s*\.\s*`?scans`?\b',
                       Path(spec_file).read_text(), re.IGNORECASE)
-                and not load_suite_metadata(spec_file).get("isolated")):
+                and not metadata.get("isolated")):
             raise ValueError(f"{spec_file}: global scan-log resets require isolated: true")
-        if suite_requires_managed_restart(spec_file):
+        if suite_restart_weight(spec):
             raise ValueError(f"{spec_file}: scan-diagnostics clusters cannot restart the server")
     return value
 
@@ -3114,34 +3138,67 @@ def scan_debugging_cluster(base_url: str):
         change_scan_debugging(base_url, previous)
 
 
-def suite_requires_managed_restart(spec_file: str) -> bool:
-    with open(spec_file, 'r') as f:
-        spec = yaml.safe_load(f) or {}
-    test_cases = spec.get('test_cases', []) if isinstance(spec, dict) else []
-    for test_case in test_cases:
-        if not isinstance(test_case, dict):
+def suite_restart_weight(spec: Dict[str, Any]) -> int:
+    """Count restart boundaries without splitting a suite or changing its order."""
+    weight = 0
+    for case in spec.get("test_cases", []):
+        if not isinstance(case, dict):
             continue
-        if test_case.get("action") in ("restart", "observe_atomic_schema"):
-            return True
-        sql = test_case.get("sql")
-        if isinstance(sql, str) and sql.strip().upper() == "SHUTDOWN":
-            return True
-    return False
+        sql = case.get("sql")
+        if (case.get("action") in ("restart", "observe_atomic_schema")
+                or (isinstance(sql, str) and sql.strip().upper() == "SHUTDOWN")):
+            weight += 1
+    return weight
+
+
+SQL_RESTART_GROUPS = ("restart-1", "restart-2", "restart-3")
+
+
+def select_sql_group(weights: Dict[str, int], group: str) -> List[str]:
+    """Assign whole suites to CI jobs, retaining discovery order in each job."""
+    if not group:
+        return list(weights)
+    if group == "ordinary":
+        return [path for path, weight in weights.items() if not weight]
+    if group not in SQL_RESTART_GROUPS:
+        raise ValueError(f"Unknown SQL test group {group!r}")
+    # Distribute the longest restart sequences first. Stable ties ensure every
+    # job independently derives exactly the same partition from its checkout.
+    loads = dict.fromkeys(SQL_RESTART_GROUPS, 0)
+    selected = set()
+    for path in sorted(weights, key=lambda p: (-weights[p], p)):
+        if weights[path] == 0:
+            break
+        owner = min(loads, key=loads.get)
+        loads[owner] += weights[path]
+        if owner == group:
+            selected.add(path)
+    return [path for path in weights if path in selected]
 
 
 def suite_execution_mode(spec_file: str) -> str:
+    return suite_execution_mode_for_spec(load_suite_spec(spec_file))
+
+
+def suite_execution_mode_for_spec(spec: Dict[str, Any]) -> str:
     """Choose concurrent or exclusive scheduling on the shared server.
 
     Isolation is a scheduling barrier, not a storage-lifecycle boundary.  A
     restart suite must run alone, but it must come back on the same data
     directory so persistence and cross-feature interaction remain observable.
     """
-    metadata = load_suite_metadata(spec_file)
-    if (suite_requires_managed_restart(spec_file)
+    metadata = suite_metadata(spec)
+    if (suite_restart_weight(spec)
             or metadata.get("isolated")
             or metadata.get("requires_mysql") or metadata.get("requires_tds")):
         return "exclusive"
     return "parallel"
+
+
+def suite_schedule(spec_file: str) -> Tuple[str, bool]:
+    """Classify a single file snapshot, without retaining it across selections."""
+    spec = load_suite_spec(spec_file)
+    return suite_execution_mode_for_spec(spec), _suite_scan_debugging(spec_file, spec)
 
 
 def normalize_jobs(jobs: Optional[int]) -> int:
@@ -4056,13 +4113,7 @@ def main():
         print_usage()
         sys.exit(1)
 
-    ordinary_specs = []
-    for path in spec_files:
-        if suite_requires_cluster(load_suite_metadata(path)):
-            print(f"⏭️  Cluster suite: {path} (use tools/replication_cluster_stress.py)")
-        else:
-            ordinary_specs.append(path)
-    spec_files = ordinary_specs
+    spec_files, enable_mysql, enable_tds = ordinary_suite_inputs(spec_files)
     if not spec_files:
         return
 
@@ -4086,8 +4137,6 @@ def main():
     base_url = f"http://localhost:{port}"
     global is_connect_only_mode
     is_connect_only_mode = connect_only
-    enable_mysql = any(load_suite_metadata(spec_file).get("requires_mysql") for spec_file in spec_files)
-    enable_tds = any(load_suite_metadata(spec_file).get("requires_tds") for spec_file in spec_files)
 
     lifecycle = {}
     startup_started = time.monotonic()

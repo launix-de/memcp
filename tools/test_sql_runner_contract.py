@@ -93,6 +93,11 @@ from run_sql_tests import (  # noqa: E402
     sql_request_is_retry_safe,
     start_memcp_process,
     suite_execution_mode,
+    suite_schedule,
+    suite_restart_weight,
+    select_sql_group,
+    SQL_RESTART_GROUPS,
+    ordinary_suite_inputs,
     scan_debugging_cluster,
     suite_scan_debugging,
     wait_for_shared_supervisor_generation,
@@ -2518,6 +2523,88 @@ class ScanDebuggingClusterContractTest(unittest.TestCase):
         self.assertEqual(suite_execution_mode(str(path)), "exclusive")
 
 
+class SQLGroupContractTest(unittest.TestCase):
+    def test_whole_suites_are_selected_once_in_discovery_order(self):
+        weights = {"plain": 0, "b": 1, "z": 4, "a": 1, "short": 0, "c": 2, "d": 1}
+        self.assertEqual(select_sql_group(weights, ""), list(weights))
+        self.assertEqual(select_sql_group(weights, "ordinary"), ["plain", "short"])
+        restarts = [select_sql_group(weights, group) for group in SQL_RESTART_GROUPS]
+        self.assertCountEqual([path for paths in restarts for path in paths],
+                              ["b", "z", "a", "c", "d"])
+        self.assertEqual([sum(weights[path] for path in paths) for paths in restarts],
+                         [4, 3, 2])
+        reversed_weights = dict(reversed(list(weights.items())))
+        for group, paths in zip(SQL_RESTART_GROUPS, restarts):
+            self.assertEqual(paths, [path for path in weights if path in paths])
+            self.assertEqual(select_sql_group(reversed_weights, group), paths[::-1])
+        with self.assertRaises(ValueError):
+            select_sql_group(weights, "restart-unknown")
+
+    def test_discovery_partitions_only_the_existing_local_selection(self):
+        root = Path(__file__).resolve().parents[1]
+        hook = (root / "git-pre-commit").read_text()
+        discovery = hook.split("if ! test_files=$(python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "tests" / "storage" / "persistence"
+            directory.mkdir(parents=True)
+            for name, metadata, cases in (
+                    ("ordinary", {"isolated": True}, [{"sql": "SELECT 1"}]),
+                    ("shutdown", {}, [{"sql": "SHUTDOWN"}]),
+                    ("sequence", {}, [{"action": "restart"}, {"action": "restart"}]),
+                    ("observe", {}, [{"action": "observe_atomic_schema"}]),
+                    ("cluster", {"cluster": {}}, [{"action": "restart"}]),
+                    ("manual", {"ci": False}, [{"sql": "SHUTDOWN"}])):
+                (directory / (name + ".yaml")).write_text(json.dumps({
+                    "metadata": {"description": name, **metadata}, "test_cases": cases}))
+
+            def selected(group):
+                env = dict(os.environ, MEMCP_SQL_GROUP=group, PYTHONPATH=str(root))
+                output = subprocess.check_output([sys.executable, "-c", discovery],
+                                                 cwd=tmp, env=env, text=True, stderr=subprocess.PIPE)
+                return [Path(path).stem for path in output.splitlines()]
+
+            self.assertEqual(selected(""), ["observe", "ordinary", "sequence", "shutdown"])
+            self.assertEqual(selected("ordinary"), ["ordinary"])
+            self.assertCountEqual([path for group in SQL_RESTART_GROUPS for path in selected(group)],
+                                  ["observe", "sequence", "shutdown"])
+            with self.assertRaises(subprocess.CalledProcessError):
+                selected("unknown")
+
+    def test_restart_boundaries_use_the_same_rules_as_exclusive_execution(self):
+        self.assertEqual(suite_restart_weight({"test_cases": [
+            {"sql": " shutdown "}, {"sql": "SELECT 'SHUTDOWN'"},
+            {"action": "observe_atomic_schema"}, {"action": "restart"},
+            {"action": "restart", "sql": "SHUTDOWN"}]}), 4)
+        self.assertEqual(suite_restart_weight({"metadata": {"isolated": True}}), 0)
+
+    def test_required_jobs_check_every_group_and_reject_missing_results(self):
+        import yaml
+        root = Path(__file__).resolve().parents[1]
+        for file, key, required in (("test", "test", "sql-test"),
+                                     ("jit-test", "jit-test", "jit-test")):
+            jobs = yaml.safe_load((root / ".github/workflows" / (file + ".yml")).read_text())["jobs"]
+            group_job = jobs[key]
+            self.assertEqual(group_job["strategy"]["matrix"]["group"],
+                             ["ordinary", *SQL_RESTART_GROUPS])
+            self.assertFalse(group_job["strategy"]["fail-fast"])
+            hook = next(step for step in group_job["steps"] if step.get("run") == "bash git-pre-commit")
+            self.assertEqual(hook["env"]["MEMCP_SQL_GROUP"], "${{ matrix.group }}")
+            gate = jobs["required-sql"]
+            self.assertEqual(gate["name"], required)
+            self.assertEqual(gate["needs"], ["changes", key])
+            self.assertEqual(gate["if"], "${{ always() }}")
+            step, = gate["steps"]
+            self.assertEqual(step["env"]["RESULT"], "${{ needs." + key + ".result }}")
+            for changes, relevant, result in itertools.product(
+                    ("success", "failure"), ("true", "false", ""),
+                    ("success", "failure", "cancelled", "skipped", "")):
+                env = dict(os.environ, CHANGES=changes, RELEVANT=relevant, RESULT=result)
+                rc = subprocess.run(["bash", "-e", "-c", step["run"]], env=env).returncode
+                accepted = (changes == "success" and
+                            (relevant, result) in (("true", "success"), ("false", "skipped")))
+                self.assertEqual(rc == 0, accepted, (file, changes, relevant, result))
+
+
 class SuiteClassificationBatchContractTest(unittest.TestCase):
     def classify(self, paths: list[Path]) -> subprocess.CompletedProcess:
         root = Path(__file__).resolve().parents[1]
@@ -2548,6 +2635,35 @@ for tf in "${debug_sequential_tests[@]}"; do printf 'debug_exclusive\0%s\0' "$tf
         path = directory / name
         path.write_text(json.dumps({"metadata": metadata, "test_cases": cases or []}), encoding="utf-8")
         return path
+
+    def test_each_selection_reads_one_current_suite(self):
+        import yaml
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.write_suite(root, "same.yaml", {"scan_debugging": True})
+            with mock.patch("run_sql_tests.yaml.safe_load", wraps=yaml.safe_load) as parse:
+                self.assertEqual(suite_schedule(str(path)), ("parallel", True))
+                self.assertEqual(parse.call_count, 1)
+                self.write_suite(root, "same.yaml", {}, [{"action": "restart"}])
+                self.assertEqual(suite_schedule(str(path)), ("exclusive", False))
+                self.assertEqual(parse.call_count, 2)
+
+    def test_only_selected_suites_request_server_ports(self):
+        import yaml
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cluster = str(self.write_suite(root, "cluster.yaml",
+                {"cluster": True, "requires_mysql": True, "requires_tds": True}))
+            mysql = str(self.write_suite(root, "mysql.yaml", {"requires_mysql": True}))
+            tds = str(self.write_suite(root, "tds.yaml", {"requires_tds": True}))
+            ordinary = str(self.write_suite(root, "ordinary.yaml", {}))
+            with mock.patch("run_sql_tests.yaml.safe_load", wraps=yaml.safe_load) as parse:
+                self.assertEqual(ordinary_suite_inputs([ordinary, cluster, tds]),
+                                 ([ordinary, tds], False, True))
+                self.assertEqual(parse.call_count, 3)
+            self.assertEqual(ordinary_suite_inputs([cluster]), ([], False, False))
+            self.assertEqual(ordinary_suite_inputs([mysql]), ([mysql], True, False))
+            self.assertEqual(ordinary_suite_inputs([tds, mysql]), ([tds, mysql], True, True))
 
     def test_batch_preserves_order_and_spaced_paths_in_all_four_phases(self):
         with tempfile.TemporaryDirectory(prefix="classification paths ") as tmp:
