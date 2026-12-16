@@ -3151,6 +3151,7 @@ def suite_restart_weight(spec: Dict[str, Any]) -> int:
     return weight
 
 
+SQL_ORDINARY_GROUPS = ("ordinary-1", "ordinary-2")
 SQL_RESTART_GROUPS = ("restart-1", "restart-2", "restart-3")
 
 
@@ -3160,6 +3161,11 @@ def select_sql_group(weights: Dict[str, int], group: str) -> List[str]:
         return list(weights)
     if group == "ordinary":
         return [path for path, weight in weights.items() if not weight]
+    if group in SQL_ORDINARY_GROUPS:
+        # Interleave whole files across topics. Keep execution in discovery order.
+        ordinary = sorted(path for path, weight in weights.items() if not weight)
+        selected = set(ordinary[SQL_ORDINARY_GROUPS.index(group)::len(SQL_ORDINARY_GROUPS)])
+        return [path for path in weights if path in selected]
     if group not in SQL_RESTART_GROUPS:
         raise ValueError(f"Unknown SQL test group {group!r}")
     # Distribute the longest restart sequences first. Stable ties ensure every

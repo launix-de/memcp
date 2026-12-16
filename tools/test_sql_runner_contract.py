@@ -96,6 +96,7 @@ from run_sql_tests import (  # noqa: E402
     suite_schedule,
     suite_restart_weight,
     select_sql_group,
+    SQL_ORDINARY_GROUPS,
     SQL_RESTART_GROUPS,
     ordinary_suite_inputs,
     scan_debugging_cluster,
@@ -2524,6 +2525,14 @@ class ScanDebuggingClusterContractTest(unittest.TestCase):
 
 
 class SQLGroupContractTest(unittest.TestCase):
+    def test_ordinary_groups_cover_odd_counts_in_discovery_order(self):
+        weights = {"z": 0, "b": 0, "restart": 1, "m": 0, "a": 0, "c": 0}
+        groups = [select_sql_group(weights, group) for group in SQL_ORDINARY_GROUPS]
+        self.assertEqual(groups, [["z", "a", "c"], ["b", "m"]])
+        self.assertCountEqual(sum(groups, []), select_sql_group(weights, "ordinary"))
+        for key, paths in zip(SQL_ORDINARY_GROUPS, groups):
+            self.assertEqual(select_sql_group(dict(reversed(list(weights.items()))), key), paths[::-1])
+
     def test_whole_suites_are_selected_once_in_discovery_order(self):
         weights = {"plain": 0, "b": 1, "z": 4, "a": 1, "short": 0, "c": 2, "d": 1}
         self.assertEqual(select_sql_group(weights, ""), list(weights))
@@ -2548,6 +2557,7 @@ class SQLGroupContractTest(unittest.TestCase):
             directory = Path(tmp) / "tests" / "storage" / "persistence"
             directory.mkdir(parents=True)
             for name, metadata, cases in (
+                    ("plain", {}, [{"sql": "SELECT 2"}]),
                     ("ordinary", {"isolated": True}, [{"sql": "SELECT 1"}]),
                     ("shutdown", {}, [{"sql": "SHUTDOWN"}]),
                     ("sequence", {}, [{"action": "restart"}, {"action": "restart"}]),
@@ -2563,8 +2573,12 @@ class SQLGroupContractTest(unittest.TestCase):
                                                  cwd=tmp, env=env, text=True, stderr=subprocess.PIPE)
                 return [Path(path).stem for path in output.splitlines()]
 
-            self.assertEqual(selected(""), ["observe", "ordinary", "sequence", "shutdown"])
-            self.assertEqual(selected("ordinary"), ["ordinary"])
+            self.assertEqual(selected(""), ["observe", "ordinary", "plain", "sequence", "shutdown"])
+            self.assertEqual(selected("ordinary"), ["ordinary", "plain"])
+            self.assertEqual(selected("ordinary-1"), ["ordinary"])
+            self.assertEqual(selected("ordinary-2"), ["plain"])
+            self.assertCountEqual([path for group in SQL_ORDINARY_GROUPS for path in selected(group)],
+                                  ["ordinary", "plain"])
             self.assertCountEqual([path for group in SQL_RESTART_GROUPS for path in selected(group)],
                                   ["observe", "sequence", "shutdown"])
             with self.assertRaises(subprocess.CalledProcessError):
@@ -2585,10 +2599,13 @@ class SQLGroupContractTest(unittest.TestCase):
             jobs = yaml.safe_load((root / ".github/workflows" / (file + ".yml")).read_text())["jobs"]
             group_job = jobs[key]
             self.assertEqual(group_job["strategy"]["matrix"]["group"],
-                             ["ordinary", *SQL_RESTART_GROUPS])
+                             [*SQL_ORDINARY_GROUPS, *SQL_RESTART_GROUPS])
             self.assertFalse(group_job["strategy"]["fail-fast"])
             hook = next(step for step in group_job["steps"] if step.get("run") == "bash git-pre-commit")
             self.assertEqual(hook["env"]["MEMCP_SQL_GROUP"], "${{ matrix.group }}")
+            recovery, = [step for step in group_job["steps"]
+                         if step.get("name", "").startswith("Verify dump and restore compatibility")]
+            self.assertEqual(recovery["if"], "matrix.group == 'ordinary-1'")
             gate = jobs["required-sql"]
             self.assertEqual(gate["name"], required)
             self.assertEqual(gate["needs"], ["changes", key])
