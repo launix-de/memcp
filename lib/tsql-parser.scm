@@ -3707,13 +3707,13 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(define expanded (tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views query policy tx) tx planning_session) (tsql_column_compiler planning_session)))
 		(define identity (tsql_insert_identity database tbl planning_session tx))
 		(define row_expr (cons list (map (produceN (count columns))
-				(lambda (i) (begin
-					/* SQL source contracts come from the logical projection compiler. */
-					(define info (sql_projection_info_at expanded i '()))
-					(sql_type_formula '() (tsql_assignment_expr
-						(list (quote sql_type_expr) '('nth 'item (+ (* i 2) 1))
-							(sql_info_datatype info) (sql_info_collation info))
-						(nth declarations i))))))))
+			(lambda (i) (begin
+				/* SQL source contracts come from the logical projection compiler. */
+				(define info (sql_projection_info_at expanded i '()))
+				(sql_type_formula '() (tsql_assignment_expr
+					(list (quote sql_type_expr) '('nth 'item (+ (* i 2) 1))
+						(sql_info_datatype info) (sql_info_collation info))
+					(nth declarations i))))))))
 		(define generated (if (nil? identity) false (not (has? columns (identity "Field")))))
 		(define insert_expr (tsql_native_insert_expr (quote __tsql_insert_target) identity columns
 			(if generated (quote __tsql_batch) (list list row_expr))
