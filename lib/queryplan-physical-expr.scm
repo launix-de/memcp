@@ -363,7 +363,14 @@ an unbound symbol in the callback when costing selects the probe alternative. */
 Walk a compound head too, so the first aggregate/source is not skipped.
 Quoted program data never executes and cannot make a producer volatile. */
 (define scalar_access_probe_expr_volatile? (lambda (expr)
-	(query_requires_fresh_invocation? expr nil false)))
+	(match expr
+		((symbol quote) _datum) false
+		(cons head tail)
+		(or (coalesceNil (fresh_invocation_intrinsics head) false)
+			(scalar_access_probe_expr_volatile? head)
+			(reduce tail (lambda (found item)
+				(or found (scalar_access_probe_expr_volatile? item))) false))
+		_ false)))
 
 (define scalar_access_probe_entry_add_if_independent (lambda (src expr state)
 	(if (and (scalar_access_probe_expr_contains_independent? src expr)

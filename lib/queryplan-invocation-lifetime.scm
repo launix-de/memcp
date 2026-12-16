@@ -114,11 +114,15 @@ quote data stays opaque. No projected expression is evaluated or emitted. */
 
 /* This is a fixed language-declaration index, independent of a query, a
 transaction or a cached result. Freeze it once instead of allocating and
-interpreting fourteen comparisons for every node visited by the classifier.
+interpreting repeated comparisons for every node visited by the classifier.
 AST equality preserves the distinction between symbols, strings and callables. */
 (define fresh_invocation_intrinsics (begin
 	(define declarations (make_structural_catalog 'ast))
-	(map (list 'now now 'sysdate sysdate 'sql_rand sql_rand 'randomBytes randomBytes
+	/* The statement clock changes between executions. Only per-call
+	intrinsics also prohibit sharing inside one result-row execution. */
+	(declarations 'now false)
+	(declarations now false)
+	(map (list 'sysdate sysdate 'sql_rand sql_rand 'randomBytes randomBytes
 		'uuid uuid 'uuid_v1 uuid_v1 'uuid_v4 uuid_v4 'uuid_v7 uuid_v7)
 		(lambda (intrinsic) (declarations intrinsic true)))
 	(declarations)))

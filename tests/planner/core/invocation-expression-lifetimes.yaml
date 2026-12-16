@@ -655,4 +655,14 @@ test_cases:
       (query_requires_fresh_invocation? (list 'quote (list 'sysdate)) nil false))
   expect:
     result: [true, true, false]
+- name: Statement clocks refresh across executions while random and wall clocks also refresh per call
+  scm: |
+    (map (list 'now now 'sysdate sysdate 'sql_rand sql_rand)
+      (lambda (fn) (begin
+        (define nested (list (list 'min (list fn)) (list 'sum 1)))
+        (list (query_requires_fresh_invocation? nested nil false)
+          (scalar_access_probe_expr_volatile? nested)
+          (scalar_access_probe_expr_volatile? (list 'quote nested))))))
+  expect:
+    result: [[true, false, false], [true, false, false], [true, true, false], [true, true, false], [true, true, false], [true, true, false]]
 cleanup: []

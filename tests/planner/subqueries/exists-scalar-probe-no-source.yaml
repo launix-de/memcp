@@ -375,8 +375,8 @@ test_cases:
           (SELECT MIN(RAND()) FROM espn_parent c) AS x,
           (SELECT MIN(RANDOM()) FROM espn_parent d) AS y,
           (SELECT MIN(RAND()) FROM espn_parent e) AS z")
-        (define formula (cached_parse (newcachemap) (list parse_sql) "memcp-tests" query nil "root" sess true nil))
-        (sql_execute_formula sess nil formula (lambda (row) (output "row" row)) (lambda fields nil))
+        (define formula (cached_parse (newcachemap) "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil))
+        (sql_execute_formula sess nil formula (lambda (row) (output "row" row)) (lambda fields nil) (list))
         (define row (output "row"))
         (define draws (map (list "x" "y" "z") (lambda (name) (get_assoc row name))))
         (list (get_assoc row "first_sum") (get_assoc row "second_sum")
