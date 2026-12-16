@@ -1885,11 +1885,12 @@ outer joins. */
 						(presence_probe_output_sources stage_lookup rewrite_sources rewrite_default_alias
 							(equal? result_sink (quote boolean-recset)))))
 					'()))
+				(define stage_probe_index (probe_stage_alias_index stage_lookup stage_probe_sources_for_rewrite nil))
 				(define keys (if (empty_list? (gs_keys stage))
 					'(1)
 					(if (query_block? src)
 						(map (gs_keys stage) (lambda (key)
-							(rewrite_scalar_first_probe_expr stage_lookup stage_probe_sources_for_rewrite rewrite_default_alias
+							(rewrite_scalar_first_probe_expr_using_index stage_lookup stage_probe_index rewrite_default_alias
 								(rewrite_stage_graph_expr input_probe_column_map '()
 									(rewrite_group_range_recmaps_expr range_recmap_candidates key)))))
 						(gs_keys stage))))
@@ -1898,7 +1899,7 @@ outer joins. */
 					(match item '(expr _dir) (canonical_column_expr_for_alias alias expr)))))
 				(define key_index (make_group_key_index keys prepare_resolved_order_exprs))
 				(define condition (if (query_block? src)
-					(rewrite_scalar_first_probe_expr stage_lookup stage_probe_sources_for_rewrite rewrite_default_alias
+					(rewrite_scalar_first_probe_expr_using_index stage_lookup stage_probe_index rewrite_default_alias
 						(rewrite_group_range_recmaps_expr range_recmap_candidates
 							(rewrite_stage_graph_expr input_probe_column_map '()
 								(coalesceNil (qassoc_get (gs_facts stage) (quote condition) true) true))))
@@ -1914,14 +1915,15 @@ outer joins. */
 					(rewrite_group_range_recmaps_expr range_recmap_candidates
 						(rewrite_nested_scalar_recmap_expr recmap_candidate ags)))
 				(define lowering_ags (if (query_block? src)
-					(rewrite_scalar_first_probe_aggregates stage_lookup stage_probe_sources_for_rewrite rewrite_default_alias
+					(rewrite_scalar_first_probe_aggregates_using_index stage_lookup stage_probe_index rewrite_default_alias
 						(rewrite_stage_graph_expr input_probe_column_map '() recmap_ags))
 					recmap_ags))
 				(define result_sink_ags (if (and (equal? result_sink (quote boolean-recset))
 					(query_block? src))
-					(rewrite_scalar_first_probe_aggregates stage_lookup
-						(filter rewrite_sources (lambda (candidate)
-							(stage_output_relation? (source_relation candidate))))
+					(rewrite_scalar_first_probe_aggregates_using_index stage_lookup
+						(probe_stage_alias_index stage_lookup
+							(filter rewrite_sources (lambda (candidate)
+								(stage_output_relation? (source_relation candidate)))) nil)
 						rewrite_default_alias ags)
 					lowering_ags))
 				(define key_names (group_key_cols keys))
@@ -5179,8 +5181,9 @@ batch. This is intentionally separate from the direct-column fast path above. */
 									(define source_prefix (map direct_pairs cadr))
 									(define target_prefix_exprs (map direct_pairs
 										(lambda (pair) (nth pair 2))))
+									(define input_index (probe_stage_alias_index stages input_sources nil))
 									(define rewritten_values (map alternatives (lambda (pair)
-										(rewrite_scalar_first_probe_expr stages input_sources
+										(rewrite_scalar_first_probe_expr_using_index stages input_index
 											(source_alias target) (car pair)))))
 									(define target_alternative_exprs (map rewritten_values (lambda (expr)
 										(merge (list target_prefix_exprs (list expr))))))

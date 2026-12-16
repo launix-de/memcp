@@ -1056,7 +1056,8 @@ output coordinate or aggregate. Explicit transactions still use the producer. */
 				(define mapped_input (query_block_with_invariant_property_values mapped_input property_cover))
 				(define recmap_value (rewrite_group_range_recmaps_expr range_candidates value_expr))
 				(define mapped_value (if (empty_list? remaining_sources) recmap_value
-					(rewrite_scalar_first_probe_expr probe_catalog remaining_sources nil recmap_value)))
+					(rewrite_scalar_first_probe_expr_using_index probe_catalog
+						(probe_stage_alias_index probe_catalog remaining_sources nil) nil recmap_value)))
 				(define mapped_value (rewrite_invariant_property_value property_cover mapped_value))
 				(define consumed_stages (qassoc_get (qb_facts mapped_input)
 					(quote consumed_probe_stage_ids) '()))
@@ -9810,8 +9811,9 @@ aggregate scan. Keep every ambiguous outer-join shape on the shared group cache.
 						(set_assoc with_exact insensitive_key index_entry))))) '()))))
 
 (define probe_stage_alias_index (lambda (stages sources consumers)
-	(probe_stage_alias_index_using_graph
-		stages (stage_dependency_graph stages) sources consumers '() nil true)))
+	(if (empty_list? (coalesceNil sources '())) '()
+		(probe_stage_alias_index_using_graph
+			stages (stage_dependency_graph stages) sources consumers '() nil true))))
 
 (define probe_stage_entry_for_alias_using_index (lambda (index default_alias tblvar tbl_ignorecase)
 	(get_assoc index
@@ -9880,10 +9882,6 @@ aggregate scan. Keep every ambiguous outer-join shape on the shared group cache.
 			(rewrite_scalar_first_probe_expr_using_index stages index default_alias item))))
 		_ expr)))
 
-(define rewrite_scalar_first_probe_expr (lambda (stages sources default_alias expr)
-	(rewrite_scalar_first_probe_expr_using_index stages
-		(probe_stage_alias_index stages sources nil) default_alias expr)))
-
 (define rewrite_scalar_first_probe_fields_using_index (lambda (stages index default_alias fields)
 	(map_assoc (coalesceNil fields '()) (lambda (_title expr)
 		(rewrite_scalar_first_probe_expr_using_index stages index default_alias expr)))))
@@ -9894,45 +9892,45 @@ aggregate scan. Keep every ambiguous outer-join shape on the shared group cache.
 			'(expr dir) (list (rewrite_scalar_first_probe_expr_using_index stages index default_alias expr) dir)
 			_ item)))))
 
-(define rewrite_scalar_first_probe_aggregate (lambda (stages sources default_alias ag)
+(define rewrite_scalar_first_probe_aggregate_using_index (lambda (stages index default_alias ag)
 	(match ag
 		'(((symbol scalar_order_value) value_expr order_exprs dirs offset_value) reduce neutral)
 		(list
 			(list (quote scalar_order_value)
-				(rewrite_scalar_first_probe_expr stages sources default_alias value_expr)
-				(map order_exprs (lambda (expr) (rewrite_scalar_first_probe_expr stages sources default_alias expr)))
+				(rewrite_scalar_first_probe_expr_using_index stages index default_alias value_expr)
+				(map order_exprs (lambda (expr) (rewrite_scalar_first_probe_expr_using_index stages index default_alias expr)))
 				dirs
 				offset_value)
 			reduce
 			neutral)
 		'(((quote scalar_order_value) value_expr order_exprs dirs offset_value) reduce neutral)
-		(rewrite_scalar_first_probe_aggregate stages sources default_alias (list
+		(rewrite_scalar_first_probe_aggregate_using_index stages index default_alias (list
 			(list (quote scalar_order_value) value_expr order_exprs dirs offset_value)
 			reduce
 			neutral))
 		'(((symbol scalar_order_value) value_expr order_expr dir) reduce neutral)
 		(list
 			(list (quote scalar_order_value)
-				(rewrite_scalar_first_probe_expr stages sources default_alias value_expr)
-				(list (rewrite_scalar_first_probe_expr stages sources default_alias order_expr))
+				(rewrite_scalar_first_probe_expr_using_index stages index default_alias value_expr)
+				(list (rewrite_scalar_first_probe_expr_using_index stages index default_alias order_expr))
 				(list dir)
 				0)
 			reduce
 			neutral)
 		'(((quote scalar_order_value) value_expr order_expr dir) reduce neutral)
-		(rewrite_scalar_first_probe_aggregate stages sources default_alias (list
+		(rewrite_scalar_first_probe_aggregate_using_index stages index default_alias (list
 			(list (quote scalar_order_value) value_expr order_expr dir)
 			reduce
 			neutral))
 		'(expr reduce neutral)
-		(list (rewrite_scalar_first_probe_expr stages sources default_alias expr) reduce neutral)
+		(list (rewrite_scalar_first_probe_expr_using_index stages index default_alias expr) reduce neutral)
 		'(expr reduce neutral finalize)
-		(list (rewrite_scalar_first_probe_expr stages sources default_alias expr) reduce neutral finalize)
+		(list (rewrite_scalar_first_probe_expr_using_index stages index default_alias expr) reduce neutral finalize)
 		_ ag)))
 
-(define rewrite_scalar_first_probe_aggregates (lambda (stages sources default_alias ags)
+(define rewrite_scalar_first_probe_aggregates_using_index (lambda (stages index default_alias ags)
 	(map (coalesceNil ags '()) (lambda (ag)
-		(rewrite_scalar_first_probe_aggregate stages sources default_alias ag)))))
+		(rewrite_scalar_first_probe_aggregate_using_index stages index default_alias ag)))))
 
 (define rewrite_scalar_first_probe_sources_using_index (lambda (stages sources index default_alias)
 	(map (coalesceNil sources '()) (lambda (src)
