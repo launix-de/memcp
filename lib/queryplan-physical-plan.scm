@@ -650,6 +650,15 @@ to a maintained carrier. Resolve lifetime in the whole declaring scope. */
 					(qassoc_set_without (gs_facts stage) (quote lowering_catalog) catalog (quote stage_catalog))
 					(qassoc_set_without (gs_facts stage) (quote stage_catalog) catalog (quote lowering_catalog))))))))
 
+/* Synthetic groups are built after the block's stages were catalogued.
+Preparation and the final scan must see the same caller transaction. */
+(define physical_group_for_block (lambda (block stage)
+	(begin
+		(define catalog (query_block_lowering_catalog block))
+		(if (expression_equal? (lowering_catalog_input_profile catalog) 'caller)
+			(group_stage_with_lowering_catalog stage catalog)
+			stage))))
+
 (define stages_with_canonical_group_caches (lambda (stages signatures)
 	/* A shared physical name does not authorize sharing the descriptor's
 	query-local dimension expressions. Bind each use in its own source scope. */
@@ -3008,7 +3017,7 @@ kinds inherit the global aggregate consumer without expression-specific code. */
 							(qb_hidden probe_rewritten)
 							'()
 							(qb_facts probe_rewritten)))
-						(define main_stage (make_group_stage_for_query_block grouped_input_block))
+						(define main_stage (physical_group_for_block grouped_input_block (make_group_stage_for_query_block grouped_input_block)))
 						(define main_stage_lookup (lowering_catalog_with_planning_session
 							(lowering_catalog_with_local_stages stage_lookup (list main_stage))
 							(planner_context_session (qb_facts block))))
@@ -7003,7 +7012,7 @@ scalar comparison work rather than an uncalibrated multiplier. */
 			true)
 		(if (or (not (empty_list? (qb_group block))) (or (not (nil? (qb_having block))) (query_block_has_aggregates? block)))
 			(begin
-				(define group_stage (make_group_stage_for_block grouped_block src))
+				(define group_stage (physical_group_for_block grouped_block (make_group_stage_for_block grouped_block src)))
 				(if (direct_base_group_plan_preferred? group_stage)
 					(lower_direct_base_group_stage group_stage fields (qb_order block) (qb_offset block) (qb_limit block))
 					(if (direct_base_group_plan_eligible? group_stage)
@@ -12089,7 +12098,7 @@ or query-local ordered table. */
 		(define grouped_block (expand_grouped_query_block block))
 		(if (or (not (empty_list? (qb_group block))) (or (not (nil? (qb_having block))) (query_block_has_aggregates? block)))
 			(begin
-				(define group_stage (make_group_stage_for_query_block grouped_block))
+				(define group_stage (physical_group_for_block grouped_block (make_group_stage_for_query_block grouped_block)))
 				(define direct_supported (and
 					(empty_list? (coalesceNil (qb_order grouped_block) '()))
 					(direct_join_group_supported? group_stage)))
@@ -12844,7 +12853,7 @@ stars through the same catalog-aware path used by physical lowering. */
 		(if (not (source_is_base_table? src))
 			nil
 			(begin
-				(define stage (make_group_stage_for_block branch src))
+				(define stage (physical_group_for_block branch (make_group_stage_for_block branch src)))
 				(define final_block (group_stage_final_block stage (group_stage_final_extra_sources stage)))
 				(if (union_ordered_branch_supported? final_block)
 					(list (list (lower_group_stage_prepare_using (list stage) (list stage) stage true nil)) final_block nil)
