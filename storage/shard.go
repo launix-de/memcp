@@ -5262,6 +5262,18 @@ func (t *storageShard) closeRetiredLog() {
 	}
 }
 
+// Each index is registered separately and retains its shard. Successors
+// receive copies of the definitions. Only retire the predecessor after its
+// last reader has drained, outside shard and directory locks.
+func (t *storageShard) deregisterRetiredIndexes() {
+	t.mu.RLock()
+	indexes := slices.Clone(t.indexDirectorySnapshot())
+	t.mu.RUnlock()
+	for _, index := range indexes {
+		GlobalCache.Remove(index)
+	}
+}
+
 func (t *storageShard) RemoveFromDisk() {
 	if t.t.schema != nil && clusterRetainsShard(t) {
 		return
@@ -5274,6 +5286,7 @@ func (t *storageShard) RemoveFromDisk() {
 		// Borrow one published directory, never the mutable declaration slice.
 		columns := t.t.columnDeclarations()
 		t.closeRetiredLog()
+		t.deregisterRetiredIndexes()
 		// Release blob refcounts before removing column files.
 		// Skip for COLD shards (columns not loaded) -- orphaned blobs will be cleaned by (clean).
 		for _, col := range columns {

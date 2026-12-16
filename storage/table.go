@@ -4942,9 +4942,25 @@ func (t *table) finishOverflowRebuild(index int, source *storageShard) {
 	}
 
 	t.mu.Lock()
+	previous := t.topology.Load()
 	t.publishTopologyLocked()
 	t.mu.Unlock()
 	source.mu.Unlock()
+
+	// Overflow publication bypasses the normal database rebuild retirement
+	// queue. A scan pinned before the swap can still register an index.
+	// Retire only RAM registrations here. File retention is unchanged.
+	if rebuilt != source && previous != nil {
+		retired := replacedShardGeneration{source, previous.drained, previous.retirementDependencies}
+		if retired.ready() {
+			source.deregisterRetiredIndexes()
+		} else {
+			go func() {
+				retired.wait()
+				source.deregisterRetiredIndexes()
+			}()
+		}
+	}
 	t.collectStatistics()
 }
 

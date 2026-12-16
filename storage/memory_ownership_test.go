@@ -557,3 +557,95 @@ func TestComputeProxyMemoryConcurrentPublication(t *testing.T) {
 		t.Fatalf("concurrent bytes = %d, want %d", got, want)
 	}
 }
+
+func TestRetiredShardReleasesOnlyItsIndexRegistrations(t *testing.T) {
+	defer setupGCTest(t)()
+	CreateDatabase("gcdb", false)
+	makeTable := func(name string) *storageShard {
+		tbl, _ := CreateTable(nil, "gcdb", name, Safe, false)
+		tbl.CreateColumn(nil, "id", "INT", nil, nil)
+		tbl.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(1)}}, nil, scm.NewNil(), false, nil)
+		return tbl.ActiveShards()[0]
+	}
+	old, live := makeTable("retired"), makeTable("live")
+	before := GlobalCache.Stat()
+	register := func(shard *storageShard, size int64) *StorageIndex {
+		index := &StorageIndex{t: shard, Cols: []string{"id"}, ColOrderMeta: []string{"bin:asc"}}
+		shard.mu.Lock()
+		shard.Indexes = append(shard.Indexes, index)
+		shard.mu.Unlock()
+		GlobalCache.AddItem(index, size, TypeIndex, indexCleanup, indexLastUsed, indexGetScore)
+		return index
+	}
+	check := func(count, size int64) {
+		t.Helper()
+		now := GlobalCache.Stat()
+		gotCount := now.CountByType[TypeIndex] - before.CountByType[TypeIndex]
+		gotSize := now.SizeByType[TypeIndex] - before.SizeByType[TypeIndex]
+		if gotCount != count || gotSize != size {
+			t.Fatalf("index registrations = %d (%d bytes), want %d (%d bytes)", gotCount, gotSize, count, size)
+		}
+	}
+	register(old, 100)
+	register(old, 200)
+	survivor := register(live, 400)
+	check(3, 700)
+	DropTable(nil, "gcdb", "retired", false)
+	check(1, 400)
+	old.RemoveFromDisk()
+	GlobalCache.SetSize(survivor, 450)
+	check(1, 450)
+	DropTable(nil, "gcdb", "live", false)
+	check(0, 0)
+}
+
+func TestOverflowIndexRetirementWaitsForPreAppendReader(t *testing.T) {
+	defer setupGCTest(t)()
+	CreateDatabase("gcdb", false)
+	tbl, _ := CreateTable(nil, "gcdb", "overflow_items", Safe, false)
+	tbl.CreateColumn(nil, "id", "INT", nil, nil)
+	tbl.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(1)}, {scm.NewInt(2)}}, nil, scm.NewNil(), false, nil)
+	topology := tbl.pinActiveTopology()
+	release := sync.OnceFunc(topology.releaseOperation)
+	defer release()
+	source := topology.shards[0]
+	_, appended := tbl.appendFreeShardDurably(nil, topology, source, Settings.ShardSize+1, false)
+	if appended == nil || appended == source {
+		t.Fatal("overflow did not append an independent shard")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for tbl.overflowRebuilds.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("overflow publication blocked on a pinned reader")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if tbl.ActiveShards()[0] == source {
+		t.Fatal("overflow did not publish the successor")
+	}
+
+	// A reader admitted before append may finish building its index after
+	// publication. Retirement must include this late registration.
+	before := GlobalCache.Stat().CountByType[TypeIndex]
+	index := &StorageIndex{t: source, Cols: []string{"id"}, ColOrderMeta: []string{"bin:asc"}}
+	source.mu.Lock()
+	source.Indexes = append(source.Indexes, index)
+	source.mu.Unlock()
+	GlobalCache.AddItem(index, 100, TypeIndex, indexCleanup, indexLastUsed, indexGetScore)
+	defer GlobalCache.Remove(index)
+	if got := GlobalCache.Stat().CountByType[TypeIndex]; got != before+1 {
+		t.Fatalf("registrations while pinned = %d, want %d", got, before+1)
+	}
+	release()
+	deadline = time.Now().Add(5 * time.Second)
+	for GlobalCache.Stat().CountByType[TypeIndex] != before {
+		if time.Now().After(deadline) {
+			t.Fatal("retired generation retained its late index")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := tbl.Count(); got != 2 {
+		t.Fatalf("surviving row count = %d, want 2", got)
+	}
+	DropTable(nil, "gcdb", "overflow_items", false)
+}
