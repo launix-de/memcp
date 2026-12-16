@@ -955,21 +955,21 @@ fields and ordering retain their executable formulas and declared contracts. */
 (define annotate_sql_outputs (lambda (query)
 	(sql_annotate_query_outputs query true)))
 
-/* Each frontend supplies the qualified incoming-row names valid in this
-clause. Both row roles use the guarded target declarations. The inner target
-scope keeps unqualified reads on the existing row. */
-(define sql_duplicate_update_value (lambda (database name value incoming_names tx planning_session)
+/* A frontend that exposes an incoming row in the assignment namespace
+places it alongside the target, so unqualified columns can be ambiguous.
+VALUES(col) instead qualifies the incoming value without competing with
+unqualified target columns. Both roles use the same guarded declarations. */
+(define sql_duplicate_update_value (lambda (database name value incoming_alias tx planning_session)
 	(begin
 		(define declarations (sql_relation_declarations database name tx))
 		(sql_guard_source_declarations database name declarations planning_session)
 		(define row_source (lambda (alias)
 			(source_with_declarations (list alias database name false nil nil) declarations)))
-		(define source (row_source name))
-		(define context (binding_root_context (list source value) "duplicate-update" planning_session))
-		(define incoming_entries
-			(binding_scope_entries (map incoming_names row_source) '() "duplicate-update" context 0))
-		(define target_entries
-			(binding_scope_entries (list source) (list incoming_entries) "duplicate-update" context 0))
-		(define scopes (list target_entries incoming_entries))
+		(define target (row_source name))
+		(define sources (if (nil? incoming_alias) (list target) (list target (row_source incoming_alias))))
+		(define context (binding_root_context (list sources value) "duplicate-update" planning_session))
+		(define entries (binding_scope_entries sources '() "duplicate-update" context 0))
+		(define scopes (if (or (not (nil? incoming_alias)) (equal?? name "VALUES")) (list entries)
+			(list entries (binding_scope_entries (list (row_source "VALUES")) '() "duplicate-update" context 0))))
 		(define bound (bind_query_expr scopes value "duplicate-update" context))
 		(sql_type_formula (map (merge scopes) binding_entry_source) bound))))

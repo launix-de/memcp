@@ -295,7 +295,7 @@ test_cases:
     syntax: postgresql
     sql: |
       INSERT INTO pg_upsert (id, v) VALUES (1, 'c'), (2, 'd')
-      ON CONFLICT (id) DO UPDATE SET v = CONCAT(v, pg_upsert.v, EXCLUDED.V)
+      ON CONFLICT (id) DO UPDATE SET v = CONCAT(pg_upsert.v, pg_upsert.v, EXCLUDED.V)
     expect: {}
 
   - name: "PostgreSQL conflict reads both existing values before replacing the row"
@@ -313,6 +313,15 @@ test_cases:
       INSERT INTO pg_upsert (id, v) VALUES (2, 'e')
       ON CONFLICT (id) DO UPDATE SET v = "excluded"."v"
     expect: {}
+
+  - name: "PostgreSQL rejects ambiguous conflict assignment reads"
+    syntax: postgresql
+    sql: |
+      INSERT INTO pg_upsert (id, v) VALUES (1, 'bad')
+      ON CONFLICT (id) DO UPDATE SET v = v
+    expect:
+      error: true
+      contains: "ambiguous unqualified column: v"
 
   - name: "PostgreSQL conflict rejects an undeclared incoming column"
     syntax: postgresql

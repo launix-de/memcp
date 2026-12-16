@@ -1005,7 +1005,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(set updaterows2 (if (nil? updaterows3) nil
 				(map_assoc (merge updaterows3) (lambda (col value)
 					(sql_duplicate_update_value (coalesce schema2 schema) tbl value
-						(if (nil? conflictupdates) (list "VALUES") (list "VALUES" "excluded")) tx planning_session)))))
+						(if (nil? conflictupdates) nil "excluded") tx planning_session)))))
 			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 false))
 			(set updatecols (if (nil? updaterows3) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
 			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) false))
@@ -1046,7 +1046,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(set updaterows2 (if (nil? updaterows) nil
 				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_duplicate_update_value (coalesce schema2 schema) tbl value (list "VALUES") tx planning_session)))))
+					(sql_duplicate_update_value (coalesce schema2 schema) tbl value nil tx planning_session)))))
 			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 false))
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
 			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) false))
