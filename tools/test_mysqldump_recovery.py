@@ -303,10 +303,12 @@ def application_fixture(schema_path: Path) -> tuple[str, dict[str, list[str]]]:
     return ";\n".join(statements) + ";\n", expected_columns
 
 
-def free_port() -> int:
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return int(listener.getsockname()[1])
+def memcp_ports() -> tuple[int, int]:
+    """Choose distinct MySQL and HTTP ports for one server startup."""
+    with socket.socket() as mysql, socket.socket() as api:
+        mysql.bind(("", 0))
+        api.bind(("", 0))
+        return mysql.getsockname()[1], api.getsockname()[1]
 
 
 def require_command(command: str) -> None:
@@ -570,10 +572,6 @@ def main() -> int:
         "mariadb_to_mariadb": f"recovery_mariamaria_{run_id}",
         "mariadb_to_memcp": f"recovery_mariamemcp_{run_id}",
     }
-    source_mysql_port = free_port()
-    source_api_port = free_port()
-    restore_mysql_port = free_port()
-    restore_api_port = free_port()
     fixture_sql = FIXTURE_SQL
     expected_columns = FIXTURE_COLUMNS
     if args.application_schema_json is not None:
@@ -597,6 +595,7 @@ def main() -> int:
         mariadb_dump_path = temp / "mariadb-recovery.sql"
         source_log = temp / "memcp-source.log"
         restore_log = temp / "memcp-restore.log"
+        source_mysql_port, source_api_port = memcp_ports()
         client_auth_file(
             source_auth,
             host="127.0.0.1",
@@ -626,16 +625,6 @@ def main() -> int:
             password=destination_password,
             tls=True,
         )
-        client_auth_file(
-            restore_auth,
-            host="127.0.0.1",
-            port=restore_mysql_port,
-            socket_path=None,
-            user="root",
-            password="admin",
-            tls=False,
-        )
-
         source_command = [
             args.memcp_binary,
             "-data",
@@ -789,6 +778,19 @@ def main() -> int:
             )
             print(
                 "PASS: MemCP dump -> MariaDB restore with complete integrity checks"
+            )
+
+            # The source stays live during restore. Select the second pair
+            # here, after the dump clients have finished using ephemeral ports.
+            restore_mysql_port, restore_api_port = memcp_ports()
+            client_auth_file(
+                restore_auth,
+                host="127.0.0.1",
+                port=restore_mysql_port,
+                socket_path=None,
+                user="root",
+                password="admin",
+                tls=False,
             )
 
             with restore_log.open("w") as log:
