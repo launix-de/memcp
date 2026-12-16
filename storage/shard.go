@@ -2296,8 +2296,25 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 					triggerNewRow = schemaRowFromDelta(d2)
 				}
 
+				// Route the completed UPDATE image, including changes made by BEFORE.
+				// A replacement in another partition is one UPDATE, never a pair
+				// of logical INSERT and DELETE operations.
+				var destination *storageShard
+				if topology := t.generation.Load(); topology != nil && topology.mode == ShardModePartition {
+					bucket := 0
+					for _, dim := range topology.dimensions {
+						position, ok := t.deltaColumns[dim.Column]
+						if !ok || position >= len(d2) {
+							panic("partition column missing from native UPDATE image")
+						}
+						bucket = bucket*dim.NumPartitions + computeShardDimensionIndex(dim, d2[position])
+					}
+					if target := topology.shards[bucket]; target != t && target.uuid != t.uuid {
+						destination = target
+					}
+				}
 				acidMode := currentTx != nil && currentTx.Mode == TxACID
-				uniqueCheckNeeded := keys != nil && uniqueColsChanged
+				uniqueCheckNeeded := keys != nil && uniqueColsChanged || destination != nil && t.t.uniqueUsesMOSI()
 				acquireUpdateKeys := func(needed uniqueWriteGuard) {
 					if !exactUpdate || uniqueGuard != nil && (uniqueGuard.mutation == nil || uniqueGuard.held) {
 						// Borrowed collision ownership keeps its existing nonblocking
@@ -2358,41 +2375,49 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 					func() {
 						t.mu.Unlock()
 						defer t.mu.Lock()
+						var targets []*storageShard
+						if destination != nil {
+							targets = []*storageShard{destination}
+						}
 						t.t.ProcessUniqueCollision(payloadCols, [][]scm.Scmer{payloadRow}, false, func(values [][]scm.Scmer, validate *uniqueWriteGuard) {
 							if !validate.validReads() {
 								panic(uniqueReadRetry{})
 							}
 						}, nil, func(errmsg string, data []scm.Scmer) {
 							panic(sqldb.NewSQLError1(1062, "23000", "Duplicate entry in table %s: %s", t.t.Name, errmsg))
-						}, 0, currentTx, uniqueGuard, nil, input, exclude)
+						}, 0, currentTx, uniqueGuard, targets, input, exclude)
 					}()
 				} else {
 					// Keep old row visible until after we inserted the replacement in
 					// non-ACID mode. This avoids transient "row disappears" gaps that
 					// make concurrent UPDATE scans miss rows.
-					if acidMode && !attestReplacement {
+					if acidMode && !attestReplacement && destination == nil {
 						t.deletions.Set(uint(targetIdx), true) // staged delete in ACID overlay flow
 					}
 				}
 
 				payloadCols, payloadRow := buildPayload()
-				var locked []*storageShard
-				if attestReplacement {
-					locked = t.lockReplacementSuccessors(targetIdx, currentTx)
-					defer unlockReplacementSuccessors(locked)
-				}
-				newRecid = t.replacePreparedRowLocked(targetIdx, payloadCols, payloadRow, currentTx, false, false, &successorBarriers, locked, nil, repeatDistance)
-				if exactUpdate {
-					idx = newRecid
-				}
-				// Capture for dual-write forwarding (cols/d2 are closure-local).
-				// Use repartitionDualWriteActive (set after Phase B snapshot)
-				// so rows already in the snapshot are not dual-written again.
-				if t.t.repartitionDualWriteActive.Load() && t.t.isRepartitionSource(t) {
-					dualWriteCols = payloadCols
-					dualWriteRow = [][]scm.Scmer{payloadRow}
-				}
+				if destination != nil {
+					t.movePreparedUpdateLocked(targetIdx, destination, payloadCols, payloadRow, currentTx, uniqueGuard)
+				} else {
+					var locked []*storageShard
+					if attestReplacement {
+						locked = t.lockReplacementSuccessors(targetIdx, currentTx)
+						defer unlockReplacementSuccessors(locked)
+					}
+					newRecid = t.replacePreparedRowLocked(targetIdx, payloadCols, payloadRow, currentTx, false, false, &successorBarriers, locked, nil, repeatDistance)
+					if exactUpdate {
+						idx = newRecid
+					}
+					// Capture for dual-write forwarding (cols/d2 are closure-local).
+					// Use repartitionDualWriteActive (set after Phase B snapshot)
+					// so rows already in the snapshot are not dual-written again.
+					if t.t.repartitionDualWriteActive.Load() && t.t.isRepartitionSource(t) {
+						dualWriteCols = payloadCols
+						dualWriteRow = [][]scm.Scmer{payloadRow}
+					}
 
+				}
 				if eventWriter != nil {
 					eventChunk = eventWriter.capture(nativeMutationUpdate, eventOldRow, schemaRowFromDelta(d2))
 				}
@@ -5971,5 +5996,99 @@ func (s *storageShard) ensureMutationLog() {
 		// syncing only the tenant's decision log cannot preserve this entry.
 		s.home().persistence.SyncNamespace()
 		s.catalogNamespaceReady.Store(true)
+	}
+}
+
+// Revalidate the two physical endpoints under their own writers. A concurrent
+// topology replacement must retry before using a stale row coordinate.
+func (s *storageShard) checkPartitionUpdate() {
+	topo := s.generation.Load()
+	if topo == nil || topo != s.t.topology.Load() || topo.mode != ShardModePartition || s.loadNext() != nil || s.t.repartitionDualWriteActive.Load() {
+		panic(sqldb.NewSQLError1(1213, "40001", "Partition changed during UPDATE; retry transaction"))
+	}
+}
+
+// A remote target retains the same ACID decision through its reserved writer.
+// It receives a complete stored image after assignment and constraint checks.
+// The source alone owns logical effects. The normal append records the hidden
+// insert, transaction participant and recovery entry before returning.
+func (s *storageShard) appendPartitionUpdate(columns []string, row []scm.Scmer, tx *TxContext, guard *uniqueWriteGuard) {
+	s.lockForMutation(tx, guard)
+	defer s.mu.Unlock()
+	s.checkPartitionUpdate()
+	topology := s.generation.Load()
+	bucket := 0
+	for _, dim := range topology.dimensions {
+		i := slices.Index(columns, dim.Column)
+		if i < 0 {
+			panic("missing partition UPDATE column")
+		}
+		bucket = bucket*dim.NumPartitions + computeShardDimensionIndex(dim, row[i])
+	}
+	if topology.shards[bucket] != s {
+		panic("partition UPDATE reached a different destination")
+	}
+	s.insertPreparedLocked(columns, [][]scm.Scmer{row}, nil, false, true, nil, tx, guard, nil)
+}
+
+// The caller holds the source lock. Never block on another owner while
+// holding it. Local moves publish under both locks, while remote ACID moves
+// remain hidden on both sides until their common transaction decision.
+func (s *storageShard) movePreparedUpdateLocked(id uint32, target *storageShard, columns []string, row []scm.Scmer, tx *TxContext, guard *uniqueWriteGuard) {
+	s.checkPartitionUpdate()
+	acid := tx != nil && tx.Mode == TxACID
+	remote := false
+	if guard != nil && guard.reservations != nil {
+		set := guard.reservations
+		if part := set.nativeShard(target); part != nil {
+			target = part.shard
+		} else {
+			if !acid {
+				panic(sqldb.NewSQLError1(1213, "40001", "Remote partition UPDATE requires an ACID transaction"))
+			}
+			s.runWithWriteLockReleased(tx, func() {
+				set.call(target, "update_destination", uniqueStringArray(columns), uniqueRowArray([][]scm.Scmer{row}))
+			})
+			remote = true
+		}
+	} else {
+		var access WriteAccess
+		s.runWithWriteLockReleased(tx, func() {
+			var ok bool
+			access, ok = target.getWrite(tx, false, nil)
+			if !ok {
+				panic(sqldb.NewSQLError1(1213, "40001", "Partition UPDATE destination is busy; retry transaction"))
+			}
+		})
+		defer access.Release()
+		target = access.shard
+	}
+	s.checkPartitionUpdate()
+	if tx != nil && !tx.IsVisible(s, id) || tx == nil && s.deletions.Get(uint(id)) {
+		panic(sqldb.NewSQLError1(1213, "40001", "Concurrent row replacement; retry transaction"))
+	}
+	if !remote {
+		if !target.mu.TryLock() {
+			panic(sqldb.NewSQLError1(1213, "40001", "Concurrent partition UPDATE; retry transaction"))
+		}
+		defer target.mu.Unlock()
+		target.checkPartitionUpdate()
+		target.insertPreparedLocked(columns, [][]scm.Scmer{row}, nil, false, true, nil, tx, guard, nil)
+	}
+	if acid {
+		if !tx.UnstageRow(s, id) {
+			tx.AddToDeleteMask(s, id)
+		}
+		return
+	}
+	s.deletions.Set(uint(id), true)
+	var txID string
+	if tx != nil {
+		s.rollbackProtected.Set(uint(id), true)
+		tx.LogDelete(s, id)
+		txID = tx.durableID()
+	}
+	if (s.t.PersistencyMode == Safe || s.t.PersistencyMode == Logged) && s.logfile != nil {
+		s.writeRecoveryEntry(LogEntryDelete{idx: id, txID: txID})
 	}
 }

@@ -1102,7 +1102,7 @@ func (set *uniqueReservationSet) dispatchUniqueCommand(_ context.Context, comman
 			return update(), nil
 		}
 		return update(command[2]), nil
-	case "insert":
+	case "insert", "update_destination":
 		if len(command) != 3 {
 			return scm.NewNil(), fmt.Errorf("invalid UNIQUE insert command")
 		}
@@ -1113,6 +1113,13 @@ func (set *uniqueReservationSet) dispatchUniqueCommand(_ context.Context, comman
 		insertRows, err := uniqueRows(command[2], len(insertColumns))
 		if err != nil {
 			return scm.NewNil(), err
+		}
+		if scm.String(command[0]) == "update_destination" {
+			if len(insertRows) != 1 || part.tx == nil || part.tx.Mode != TxACID {
+				return scm.NewNil(), fmt.Errorf("invalid partition UPDATE delivery")
+			}
+			s.appendPartitionUpdate(insertColumns, insertRows[0], part.tx, part.guard)
+			return scm.NewBool(true), nil
 		}
 		firstID := scm.NewNil()
 		s.Insert(insertColumns, insertRows, false, s.t.columnNamesSnapshot.Load(), func(id int64) { firstID = scm.NewInt(id) }, false, part.tx, part.guard)

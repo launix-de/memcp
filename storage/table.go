@@ -5770,7 +5770,7 @@ func (t *table) ProcessUniqueCollision(columns []string, values [][]scm.Scmer, m
 			panic("UNIQUE check lost its actual declaration input")
 		}
 		if t.uniqueUsesMOSI() && borrowed.ownedShard != nil && borrowed.reservations == nil {
-			t.processReservedUniqueCollision(columns, values, mergeNull, success, onCollisionCols, failure, idx, currentTx, borrowed, []*storageShard{borrowed.ownedShard}, exclude)
+			t.processReservedUniqueCollision(columns, values, mergeNull, success, onCollisionCols, failure, idx, currentTx, borrowed, append(targets, borrowed.ownedShard), exclude)
 			return
 		}
 		borrowed.extend(guard.mask)
