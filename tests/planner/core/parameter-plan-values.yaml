@@ -251,16 +251,19 @@ test_cases:
         (lambda (read) (list (string (car read)) (cadr read)))))
   expect:
     result: [[session, owner], [session_globalvar, binding], [session, true]]
-- name: Guard dependencies exclude quoted data while declaration domains retain their inputs
+- name: Guards and group domains ignore quoted reads and retain later executable uses
   scm: |
     (begin
       (define key (list (quote session) "owner"))
       (define expr (list (quote list) (list (quote quote) key)
         (list (quote session) true) (list (quote session) "another")))
+      (define with_read (append expr key))
       (list (map (query_expr_session_reads expr) cadr)
-        (map (planner_guard_runtime_session_reads expr) cadr)))
+        (map (planner_guard_runtime_session_reads expr) cadr)
+        (map (query_expr_session_reads with_read) cadr)
+        (map (planner_guard_runtime_session_reads with_read) cadr)))
   expect:
-    result: [[owner, true, another], [true, another]]
+    result: [[true, another], [true, another], [true, another, owner], [true, another, owner]]
 - name: Session keys retain their distinct coordinates through correlation and group lookup
   scm: |
     (begin

@@ -284,22 +284,21 @@ an override intended for a sibling edge. */
 	(merge (list explicit_keys (filter session_keys (lambda (expr)
 		(nil? (group_key_expr_index explicit_keys expr))))))))
 
-/* Guard formulas do not execute quoted values. Logical declarations may
-	contain quoted dependencies. Only unary applications can be reads. */
-(define collect_session_reads (lambda (expr executable)
+/* Quoted data never reads a session, even when it contains a complete
+read expression. Visit the operator as well as arguments of executable calls. */
+(define collect_session_reads (lambda (expr)
 	(match expr
+		((symbol quote) _datum) '()
+		((quote quote) _datum) '()
 		(cons head tail) (begin
-			(define unary (equal? (count tail) 1))
-			(if (and executable unary (expression_equal? head 'quote)) '() (begin
-				(define read (if unary (query_session_read_expr expr) nil))
-				(if (nil? read)
-					(merge (cons (collect_session_reads head executable)
-						(map tail (lambda (child) (collect_session_reads child executable)))))
-					(list read)))))
+			(define read (if (equal? (count tail) 1) (query_session_read_expr expr) nil))
+			(if (nil? read)
+				(merge (cons (collect_session_reads head) (map tail collect_session_reads)))
+				(list read)))
 		_ '())))
 
 (define planner_guard_runtime_session_reads (lambda (expr)
-	(distinct_binding_expressions (collect_session_reads expr true))))
+	(distinct_binding_expressions (collect_session_reads expr))))
 
 /* Runtime statistic expressions recur throughout dynamic-programming costs.
 Bind each unique expression once in the final guard instead of rereading the
@@ -1921,7 +1920,7 @@ expression: ordinary unary calls are not session reads. */
 		_ nil)))
 
 (define query_expr_session_reads (lambda (expr)
-	(distinct_binding_expressions (collect_session_reads expr false))))
+	(distinct_binding_expressions (collect_session_reads expr))))
 
 (define query_session_read? (lambda (expr)
 	(not (nil? (query_session_read_expr expr)))))
