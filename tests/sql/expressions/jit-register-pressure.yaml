@@ -21,6 +21,10 @@ test_cases:
     scm: |
       (if (equal? (jit? parse_sql) (jit-enabled?))
         true (error "parse_sql fell back to the interpreter during import"))
+  - name: "Scan plan compiler accepts its fixed prefix and variable arguments natively"
+    scm: |
+      (if (equal? (jit? compile_scan_plan) (jit-enabled?))
+        true (error "compile_scan_plan fell back to the interpreter during import"))
   - name: "Query cache dispatcher compiles natively"
     scm: |
       (if (equal? (jit? (jit cached_parse)) (jit-enabled?))

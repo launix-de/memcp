@@ -556,7 +556,9 @@ ordinary feedback and the exact predicate, even if a callable is shadowed. */
 
 (define compile_scan_plan (lambda arguments
 	(if (< (count arguments) 5) (error "compile_scan_plan expects an operator, transaction, source, filter columns, and filter callback")
-		(match arguments (merge '(operator tx source columns filter) rest)
+		/* The arity check proves the entire fixed prefix. Bind its tail
+		as a list view using the native cons pattern, without copying it. */
+		(match arguments (cons operator (cons tx (cons source (cons columns (cons filter rest)))))
 			(begin
 				(define source (scan_plan_source_with_tx source tx))
 				(define static (scan_plan_list columns))
