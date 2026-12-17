@@ -159,9 +159,9 @@ func (m *definitionMutex) acquireCatalogRead(tx *TxContext, db *database) {
 		if !m.statementWriter || !tx.schemaWriteWaitableLocked(db, tx.schemas.leases.Load()) {
 			panic("catalog read conflicts with an unversioned schema writer; retry transaction")
 		}
-		ctx := scanQueryContext(tx, context.Background())
 		wait := m.waitLocked()
 		m.mu.Unlock()
+		ctx := scanQueryContext(tx, context.Background())
 		select {
 		case <-wait:
 		case <-ctx.Done():

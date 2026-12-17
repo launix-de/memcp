@@ -117,3 +117,54 @@ func TestCancelledDefinitionWriterCannotAcquireFreeLock(t *testing.T) {
 		mutex.Unlock()
 	}
 }
+
+// Exercise the same wait notification as the definition tests without
+// timing the race between a catalog SELECT and an independent declaration.
+func TestCatalogStatementReadAdmission(t *testing.T) {
+	for _, outcome := range []string{"release", "cancel"} {
+		t.Run(outcome, func(t *testing.T) {
+			db := &database{}
+			m := &db.definitionMu
+			if !m.tryWrite(false, true) {
+				t.Fatal("fresh statement writer was not admitted")
+			}
+			reader := NewTxContext(TxCursorStability)
+			defer reader.Rollback()
+			reader.autoCommit = true
+			base, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			waiting := &localSchemaMaintenanceWaitContext{Context: base, waits: make(chan struct{}, 1)}
+			reader.invocationContext = waiting
+			done := make(chan any, 1)
+			go func() {
+				reader.schemas.mu.Lock()
+				defer reader.schemas.mu.Unlock()
+				done <- schemaSourceCaught(func() { m.acquireCatalogRead(reader, db) })
+			}()
+			awaitLocalSchemaMaintenanceWait(t, waiting.waits)
+			if outcome == "cancel" {
+				cancel()
+				if failure := awaitDeclarationResult(t, done); failure != context.Canceled {
+					t.Fatalf("cancelled catalog wait returned %v", failure)
+				}
+				if m.TryRLock() {
+					t.Fatal("cancellation retired the writer")
+				}
+				m.Unlock()
+			} else {
+				m.Unlock()
+				if failure := awaitDeclarationResult(t, done); failure != nil {
+					t.Fatalf("catalog reader failed after release: %v", failure)
+				}
+				if m.TryLock() {
+					t.Fatal("unversioned writer crossed the retained catalog read")
+				}
+				m.releaseCatalogRead()
+			}
+			if !m.TryLock() {
+				t.Fatal("catalog wait leaked a reader")
+			}
+			m.Unlock()
+		})
+	}
+}
