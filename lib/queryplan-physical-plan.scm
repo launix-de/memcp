@@ -7950,14 +7950,19 @@ move the window to the wrong tree level. */
 			(split_and_terms (coalesceNil (source_join_expr src) true)))))
 		(map (join_optimizer_tree_predicates plan) join_order_pred_expr)))))
 
-(define scan_join_order_local_terms (lambda (sources default_alias src index terms)
-	(filter terms (lambda (term)
-		(begin
-			(define aliases (join_hypergraph_expr_aliases
-				default_alias (source_aliases sources) term))
-			(or (and (empty_list? aliases) (equal? index 0))
-				(and (single_source? aliases)
-					(equal? (car aliases) (source_alias src)))))))))
+/* Resolve the aliases of each predicate once for this join order.
+Predicates without aliases belong to the driver. Multi-source predicates
+remain available to the join and residual checks below. */
+(define scan_join_order_local_terms (lambda (sources default_alias terms) (begin
+	(define aliases (join_hypergraph_alias_index (source_aliases sources)))
+	(define owners (map terms (lambda (term)
+		(list term (join_hypergraph_expr_aliases_using default_alias aliases term)))))
+	(mapIndex sources (lambda (index src)
+		(map (filter owners (lambda (pair) (begin
+			(define refs (cadr pair))
+			(or (and (empty_list? refs) (equal? index 0))
+				(and (single_source? refs) (equal? (car refs) (source_alias src)))))))
+			car))))))
 
 (define scan_join_order_refs_for_exprs (lambda (sources default_alias exprs)
 	(merge (map (produceN (count sources)) (lambda (index)
@@ -8107,19 +8112,15 @@ until the caller has selected this physical alternative. */
 		(define limit_partition_columns
 			(qassoc_get facts (quote limit_partition_columns) 0))
 		(define terms (scan_join_order_terms sources plan final_condition))
-		(define joins (map (produceN (- (count sources) 1)) (lambda (raw_index)
-			(begin
-				(define index (+ raw_index 1))
-				(filter (map terms (lambda (term)
-					(scan_join_order_join_clause sources index term)))
-					(lambda (clause) (not (nil? clause))))))))
-		(define consumed_join_terms (filter terms (lambda (term)
-			(reduce (produceN (- (count sources) 1)) (lambda (found raw_index)
-				(or found (not (nil? (scan_join_order_join_clause
-					sources (+ raw_index 1) term))))) false))))
-		(define local_terms (map (produceN (count sources)) (lambda (index)
-			(scan_join_order_local_terms sources default_alias
-				(nth sources index) index terms))))
+		/* Keep the original predicate beside each recognized clause. The
+		residual proof must use the exact same matches as the scan. */
+		(define matches (map (produceN (- (count sources) 1)) (lambda (raw_index)
+			(filter (map terms (lambda (term)
+				(list term (scan_join_order_join_clause sources (+ raw_index 1) term))))
+				(lambda (pair) (not (nil? (cadr pair))))))))
+		(define joins (map matches (lambda (group) (map group cadr))))
+		(define consumed_join_terms (map (merge matches) car))
+		(define local_terms (scan_join_order_local_terms sources default_alias terms))
 		(define all_local_terms (merge local_terms))
 		(define residual_terms (filter terms (lambda (term)
 			(and (not (contains? consumed_join_terms term))
