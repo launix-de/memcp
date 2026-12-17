@@ -389,6 +389,12 @@ func NewProc(p *Proc) Scmer {
 	ptr := new(Proc)
 	*ptr = p.Snapshot()
 	ptr.lambdaMeta = p.copyLambdaMetadata()
+	return wrapOwnedProc(ptr)
+}
+
+// wrapOwnedProc takes ownership of a fresh heap header. Shared procedures
+// must go through NewProc to snapshot their native code and metadata.
+func wrapOwnedProc(ptr *Proc) Scmer {
 	return Scmer{(*byte)(unsafe.Pointer(ptr)), makeAux(tagProc, 0)}
 }
 
