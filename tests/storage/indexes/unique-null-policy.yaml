@@ -150,7 +150,12 @@ test_cases:
   syntax: psql
   sql: INSERT INTO nkd_batch VALUES (1,NULL),(2,NULL)
   expect: *id001
-  noncritical: true
+- name: Rejected NULLS NOT DISTINCT batch leaves neither input row
+  syntax: psql
+  sql: SELECT id,v FROM nkd_batch ORDER BY id
+  expect:
+    rows: 0
+    data: []
 - name: Declare nkd_existing
   syntax: psql
   sql: CREATE TABLE nkd_existing (id INT PRIMARY KEY, v INT)
