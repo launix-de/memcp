@@ -367,6 +367,11 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 
 /* Trigger validation and invocation share the same parsed body. Construct
 their row transforms only after the grammar has selected CREATE TRIGGER. */
+/* Result rows alternate output titles and values. INSERT consumes the
+values by ordinal because a SELECT may project the same title twice. */
+(define mysql_insert_row_values (lambda (item width)
+	(map (produceN width) (lambda (i) (list (quote nth) item (+ (* i 2) 1))))))
+
 (define mysql_trigger_plan (lambda (schema policy planning_session tx name timing tbl body) (begin
 	/* The native callback remains OLD/NEW/session/tx. Guarded source variants
 	compile the two row operands as explicit execution inputs, never session data. */
@@ -540,7 +545,7 @@ their row transforms only after the grammar has selected CREATE TRIGGER. */
 							((symbol union_distinct) (cons first _) _ _ _) (trigger_select_fields first)
 							_ (error "trigger INSERT SELECT has no output fields"))))
 						(define select_fields (trigger_select_fields inner_t))
-						(define select_names (extract_assoc select_fields (lambda (k v) k)))
+						(define select_width (intdiv (count select_fields) 2))
 						/* Use the relational plan for every SELECT shape, including
 						SELECT literals without FROM. It alone owns whether zero, one,
 						or many rows are emitted. */
@@ -551,7 +556,7 @@ their row transforms only after the grammar has selected CREATE TRIGGER. */
 										(cons (symbol "list") cols)
 										(list (symbol "list")
 											(cons (symbol "list")
-												(map select_names (lambda (name) (list (symbol "get_assoc") (symbol "item") name)))))
+												(mysql_insert_row_values (symbol "item") select_width)))
 										(list (symbol "list"))
 										(if ignore (list (symbol "lambda") '() 0) nil)
 										false nil (symbol "tx"))))
@@ -741,7 +746,7 @@ assignments. The conflict callback always uses the same physical names. */
 	(physical_mutation_producer (list (list (quote table) schema2 false tbl false (quote tx))) (list "insert" (list)) (begin
 		(define count_var (symbol "__insert_select_count"))
 		(define inserted_var (symbol "__insert_select_inserted"))
-		(define insert_expr '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (cons list '((cons list (map (produceN (count coldesc)) (lambda (i) '('nth 'item (+ (* i 2) 1))))))) (cons list updatecols) conflict
+		(define insert_expr '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (cons list '((cons list (mysql_insert_row_values (quote item) (count coldesc))))) (cons list updatecols) conflict
 			nil '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))
 		(define plan (build_mutation_source_plan (sql_expand_views inner policy tx) planning_session tx))
 		(define ordered (or
