@@ -270,35 +270,34 @@ func (a scanAccess) len() int {
 // boundaryParts resolves one Scheme boundary item and the adjacent value
 // segment addressed by its slots. Runtime order/RecSet segments use exactly
 // the same representation as the planner-owned prefix.
-func (a scanAccess) boundaryParts(index int) (*scanBoundaryBox, []scm.Scmer) {
+func (a *scanAccess) boundaryParts(index int) (*scanBoundaryBox, []scm.Scmer) {
 	compiled := int(a.compiledCount)
-	insertAt := compiled
-	var inserted, suffix, extra scanAccessSegment
-	if a.runtime != nil {
-		insertAt = a.runtime.insertAt
-		inserted = a.runtime.inserted
-		suffix = a.runtime.suffix
-		extra = a.runtime.extra
+	// The compiled prefix is directly addressable unless an insertion
+	// precedes this slot. Read only the segment owning the requested slot.
+	r := a.runtime
+	if r == nil || index < compiled && len(r.inserted.items) == 0 {
+		return a.compiledBoundary(index), a.values
 	}
+	insertAt := r.insertAt
 	if insertAt < 0 || insertAt > compiled {
 		insertAt = compiled
 	}
-	if index >= insertAt && index < insertAt+len(inserted.items) {
-		box := (*scanBoundaryBox)(inserted.items[index-insertAt].Custom(TagScanBoundary))
-		return box, inserted.values
+	if index >= insertAt && index < insertAt+len(r.inserted.items) {
+		box := (*scanBoundaryBox)(r.inserted.items[index-insertAt].Custom(TagScanBoundary))
+		return box, r.inserted.values
 	}
-	if index >= insertAt+len(inserted.items) {
-		index -= len(inserted.items)
+	if index >= insertAt+len(r.inserted.items) {
+		index -= len(r.inserted.items)
 	}
 	if index >= compiled {
 		index -= compiled
-		if index < len(suffix.items) {
-			box := (*scanBoundaryBox)(suffix.items[index].Custom(TagScanBoundary))
-			return box, suffix.values
+		if index < len(r.suffix.items) {
+			box := (*scanBoundaryBox)(r.suffix.items[index].Custom(TagScanBoundary))
+			return box, r.suffix.values
 		}
-		index -= len(suffix.items)
-		box := (*scanBoundaryBox)(extra.items[index].Custom(TagScanBoundary))
-		return box, extra.values
+		index -= len(r.suffix.items)
+		box := (*scanBoundaryBox)(r.extra.items[index].Custom(TagScanBoundary))
+		return box, r.extra.values
 	}
 	return a.compiledBoundary(index), a.values
 }
