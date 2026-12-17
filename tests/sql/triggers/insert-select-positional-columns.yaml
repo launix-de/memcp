@@ -31,7 +31,8 @@ test_cases:
   syntax: tsql
   session_id: positional_rollback
   cleanup:
-  - sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+  - syntax: tsql
+    sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
   sql: |
     BEGIN TRANSACTION;
     INSERT INTO positional_event VALUES(44,2);
