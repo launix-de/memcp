@@ -667,7 +667,10 @@ func TestClusterLiveCatalogInstalledCurrentNextAndRetiredUseActualMOSI(t *testin
 	sender.ctx, sender.cancel = context.WithCancel(context.Background())
 	sender.service = owner
 	owner.cluster = sender
-	t.Cleanup(func() { owner.cluster = nil; sender.cancel() })
+	// setupRemoteScanConnection owns both services and joins their peer
+	// workers during cleanup. Keep the identities readable until then,
+	// including for a final object release still in flight.
+	t.Cleanup(sender.cancel)
 	oldMounts := sharedClusterMounts.Swap(nil)
 	t.Cleanup(func() { sharedClusterMounts.Store(oldMounts) })
 	if err := prepareSharedClusterMounts(target.schema.Name); err != nil {
@@ -701,7 +704,7 @@ func TestClusterLiveCatalogInstalledCurrentNextAndRetiredUseActualMOSI(t *testin
 	receiver.ctx, receiver.cancel = context.WithCancel(context.Background())
 	receiver.service = client
 	client.cluster = receiver
-	t.Cleanup(func() { client.cluster = nil; receiver.cancel() })
+	t.Cleanup(receiver.cancel)
 	remote := peer.objectPeer.ID
 	receiver.view.Store(&clusterView{links: []*clusterLink{{member: clusterMember{ID: remote, Boot: peer.objectPeer.Boot}, peer: peer}}})
 	oldService := nodeScans.Swap(client)
