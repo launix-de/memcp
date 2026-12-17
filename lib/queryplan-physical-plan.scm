@@ -4043,7 +4043,7 @@ outer CASE/short-circuit expression must keep its existing row-bound probe. */
 				(quoted_runtime_list (nth candidate 9)) (nth candidate 8))
 			(source_table_expr middle)))
 		(define right_expr (compile_scan_plan (quote scan_recmap)
-			(physical_query_tx_symbol) (list (quote recmap_image) (physical_query_tx_symbol) left_var)
+			(physical_query_tx_symbol) (list (quote recmap_image) left_var)
 			(quoted_runtime_list '()) (list (quote lambda) '() true)
 			(quoted_runtime_list (nth candidate 10))
 			(list (quote recmap_equi_first_mapper)
@@ -5469,7 +5469,7 @@ stage requested-column. The recursive result is ordered driver -> final. */
 							(source_table_expr (nth edge 0)))
 						(list (quote recmap_compose) prev_var
 							(compile_scan_plan (quote scan_recmap)
-								(physical_query_tx_symbol) (list (quote recmap_image) (physical_query_tx_symbol) prev_var)
+								(physical_query_tx_symbol) (list (quote recmap_image) prev_var)
 								(quoted_runtime_list '()) (list (quote lambda) '() true)
 								(quoted_runtime_list (nth edge 1))
 								(list (quote recmap_equi_first_mapper) (physical_query_tx_symbol)

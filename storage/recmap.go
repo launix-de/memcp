@@ -1391,12 +1391,10 @@ func recMapKeyHasNull(key []scm.Scmer) bool {
 	return false
 }
 
-func (r *recMap) image(currentTx *TxContext) *recSet {
+func (r *recMap) image() *recSet {
 	if r == nil || r.target == nil {
 		return &recSet{}
 	}
-	currentTx, _, finishData := r.target.readDataContext(currentTx, scanAccess{})
-	defer finishData.release()
 	result := &recSet{table: r.target}
 	byShard := make(map[*storageShard][]uint32)
 	for _, part := range r.shards {
@@ -1416,11 +1414,11 @@ func (r *recMap) image(currentTx *TxContext) *recSet {
 			}
 		}
 		ids = ids[:write]
-		release := shard.acquireSnapshotRead(currentTx)
-		shard.mu.RLock()
-		universe := shard.main_count + uint32(len(shard.deltaRows()))
-		shard.mu.RUnlock()
-		release.Release()
+		// Each bucket contains at least one mapped record. Its last ID
+		// bounds this immutable image, including a dense prefix. RecSet
+		// algebra extends shorter parts with zeroes. Reading the current
+		// target extent here would mix generations after a rebuild.
+		universe := ids[len(ids)-1] + 1
 		part := newRecSetShardFromSortedIDs(shard, universe, ids)
 		result.count += part.count
 		result.shards = append(result.shards, part)

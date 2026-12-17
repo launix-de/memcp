@@ -173,7 +173,7 @@ test_cases:
         (define mapper (recmap_range_first_mapper nil target '("account_id") "changed_at" "<="
           (lambda (id) (list id 95))))
         (define total (reduce (produceN 64) (lambda (total request)
-          (+ total (recset_count (recmap_image nil
+          (+ total (recset_count (recmap_image
             (scan_recmap nil (table "memcp-tests" false "rfa_deep_account" false nil) '() '() '()
               (lambda () true) '("id") mapper target))))) 0))
         (if (equal? total 32768) true (error "range-first batches lost source matches")))

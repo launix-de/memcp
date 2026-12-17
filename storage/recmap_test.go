@@ -177,7 +177,7 @@ func TestRecMapPrunedDomainImageAndComposition(t *testing.T) {
 	if first.count != 4 {
 		t.Fatalf("first RecMap domain rows = %d, want 4", first.count)
 	}
-	middleDomain := first.image(nil)
+	middleDomain := first.image()
 	if middleDomain.count != 2 {
 		t.Fatalf("first RecMap image rows = %d, want 2", middleDomain.count)
 	}
@@ -190,7 +190,7 @@ func TestRecMapPrunedDomainImageAndComposition(t *testing.T) {
 	if !operatorMap.IsCustom(TagRecMap) {
 		t.Fatalf("scan_recmap returned %s, want RecMap", scm.String(operatorMap))
 	}
-	operatorImage := scm.Apply(scm.Globalenv.Vars[scm.Symbol("recmap_image")], scm.NewNil(), operatorMap)
+	operatorImage := scm.Apply(scm.Globalenv.Vars[scm.Symbol("recmap_image")], operatorMap)
 	if !operatorImage.IsCustom(TagRecSet) || RecSetFromScmer(operatorImage).count != 2 {
 		t.Fatalf("recmap_image returned %s, want two-row RecSet", scm.String(operatorImage))
 	}
@@ -901,6 +901,30 @@ func BenchmarkRecMapPreparedValueProbe(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		if got := probe(args...); got.Int() != 100 {
 			b.Fatal("prepared value probe lost its source row")
+		}
+	}
+}
+
+func TestRecMapImagePreservesMappedExtent(t *testing.T) {
+	// Neither the image nor set operations need to load the target.
+	target := &table{}
+	shard := &storageShard{t: target}
+	mapping := &recMap{target: target, shards: []recMapShard{
+		{targets: []recMapTarget{{shard: shard, recid: 1}, {}, {shard: shard, recid: 0}}},
+		{targets: []recMapTarget{{shard: shard, recid: 1}}},
+	}}
+	image := mapping.image()
+	if image.table != target || len(image.shards) != 1 || image.count != 2 {
+		t.Fatal("duplicate or absent target changed the image")
+	}
+	part := &image.shards[0]
+	wider := newRecSetShardFromSortedIDs(shard, 130, []uint32{1, 2, 64, 129})
+	union := unionRecSetShards(shard, []*recSetShard{part, &wider})
+	common := intersectRecSetShards(shard, []*recSetShard{part, &wider})
+	for id := uint32(0); id < 130; id++ {
+		want := id <= 2 || id == 64 || id == 129
+		if part.contains(id) != (id < 2) || union.contains(id) != want || common.contains(id) != (id == 1) {
+			t.Fatalf("incorrect set membership at record %d", id)
 		}
 	}
 }

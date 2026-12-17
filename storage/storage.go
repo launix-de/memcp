@@ -2155,10 +2155,10 @@ func Init(en scm.Env) {
 		Name: "recmap_image",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
-			return NewRecSetScmer(RecMapFromScmer(a[1]).image(scmerToTxContext(a[0])))
+			return NewRecSetScmer(RecMapFromScmer(a[0]).image())
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "returns the distinct non-NULL target rows reached by a query-local RecMap",
-			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "tx"}, {Kind: "recmap", Label: "recmap"}},
+			Params: []*scm.TypeDescriptor{{Kind: "recmap", Label: "recmap"}},
 			Return: &scm.TypeDescriptor{Kind: "recset"},
 		},
 	})
