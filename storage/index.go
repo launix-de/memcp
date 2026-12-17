@@ -678,10 +678,10 @@ func (s *StorageIndex) rowWithinBounds(bounds scanAccess, indexBounds *scanIndex
 			}
 			if hasUpper {
 				if upperInclusive {
-					if s.compareAt(i, upperLast, v) < 0 {
+					if s.lessAt(i, upperLast, v) {
 						return false, true
 					}
-				} else if s.compareAt(i, v, upperLast) >= 0 {
+				} else if !s.lessAt(i, v, upperLast) {
 					return false, true
 				}
 			}
@@ -2508,10 +2508,10 @@ start_scan:
 	if hint := int(s.lastHit.Load()); hint > 0 && hint < searchN && firstSorted >= 0 && scanAccessBoundaryHasLowerBound(bounds, firstSorted) {
 		hintVal := cols[firstSorted].get(getRecid(hint))
 		if !hintVal.IsNil() {
-			if s.compareAt(firstSorted, hintVal, indexBounds.lower(bounds, firstSorted)) < 0 {
+			if s.lessAt(firstSorted, hintVal, indexBounds.lower(bounds, firstSorted)) {
 				searchLo = hint
 				searchN -= hint
-			} else if s.compareAt(firstSorted, indexBounds.lower(bounds, firstSorted), hintVal) < 0 {
+			} else if s.lessAt(firstSorted, indexBounds.lower(bounds, firstSorted), hintVal) {
 				searchN = hint + 1
 			}
 		}
@@ -2535,7 +2535,7 @@ start_scan:
 		} else {
 			mainIdx = searchLo + sort.Search(searchN, func(idx int) bool {
 				value := cols[firstSorted].get(getRecid(searchLo + idx))
-				return s.compareAt(firstSorted, value, indexBounds.lower(bounds, firstSorted)) >= 0
+				return !s.lessAt(firstSorted, value, indexBounds.lower(bounds, firstSorted))
 			})
 		}
 	}
@@ -2567,12 +2567,18 @@ start_scan:
 				!bounds.boundValue(i, false).IsNil() || !bounds.boundValue(i, true).IsNil()
 		}
 	}
+	lowerFloor := mainIdx
 	if hasUpperBound && mainIdx < mainEnd {
 		mainEnd = mainIdx + sort.Search(mainEnd-mainIdx, func(offset int) bool {
 			recid := getRecid(mainIdx + offset)
-			_, beyond := s.rowWithinBounds(bounds, indexBounds, cmpCols, lastSorted, sortedMask, unboundedMask, lowerInclusive, upperInclusive, func(col int) scm.Scmer {
+			inRange, beyond := s.rowWithinBounds(bounds, indexBounds, cmpCols, lastSorted, sortedMask, unboundedMask, lowerInclusive, upperInclusive, func(col int) scm.Scmer {
 				return cols[col].get(recid)
 			})
+			// Every comparison also evaluates the exact lower seek predicate
+			// below. Reuse its negative answers only for that same seek.
+			if !inRange && !beyond {
+				lowerFloor = mainIdx + offset + 1
+			}
 			return beyond
 		})
 	}
@@ -2621,8 +2627,8 @@ start_scan:
 	// only a composite range or the upper-only range's NULL prefix here.
 	if completePointPrefix || completeRangePrefix &&
 		(firstSorted != lastSorted || !scanAccessBoundaryHasLowerBound(bounds, firstSorted)) {
-		mainIdx += sort.Search(mainEnd-mainIdx, func(offset int) bool {
-			recid := getRecid(mainIdx + offset)
+		mainIdx = lowerFloor + sort.Search(mainEnd-lowerFloor, func(offset int) bool {
+			recid := getRecid(lowerFloor + offset)
 			inRange, beyond := s.rowWithinBounds(bounds, indexBounds, cmpCols, lastSorted, sortedMask, unboundedMask, lowerInclusive, upperInclusive, func(col int) scm.Scmer {
 				return cols[col].get(recid)
 			})
