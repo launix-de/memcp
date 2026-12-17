@@ -16,7 +16,9 @@ quote data stays opaque. No projected expression is evaluated or emitted. */
 	(define project_source (lambda (walk source)
 		(project_values walk (list (source_relation source) (source_join_expr source)))))
 	(define walk (lambda (walk node)
-		(match node
+		/* expression_syntax has removed source wrappers. Only lists can
+		match a declaration or call shape. Keep every scalar binding intact. */
+		(if (list? node) (match node
 			((symbol quote) _datum) node
 			((symbol get_column) _owner _ci _name _cci) (list 'quote node)
 			((symbol literal-rows) _columns _data) (list 'quote node)
@@ -75,7 +77,7 @@ quote data stays opaque. No projected expression is evaluated or emitted. */
 				execution formal is a dependency too, even with no other arguments. */
 				(cons 'list (cons (walk walk head)
 					(map tail (lambda (child) (walk walk child))))))
-			_ node)))
+			_ node) node)))
 	(walk walk (expression_syntax node)))))
 
 (define query_expr_execution_input? (lambda (expression)
@@ -129,7 +131,7 @@ AST equality preserves the distinction between symbols, strings and callables. *
 	(declarations)))
 
 (define fresh_invocation_intrinsic? (lambda (head)
-	(not (nil? (fresh_invocation_intrinsics head)))))
+	(and (not (list? head)) (not (nil? (fresh_invocation_intrinsics head))))))
 
 (define query_requires_fresh_invocation? (lambda (node resolve_stage _include_transaction_sources) (begin
 	(define complete (not (nil? resolve_stage)))
