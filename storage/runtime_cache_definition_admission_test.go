@@ -12,8 +12,6 @@ import (
 	"github.com/launix-de/memcp/scm"
 )
 
-// SOURCE PROPOSAL ONLY: not compiled or executed. Intended destination:
-// storage/runtime_cache_definition_admission_test.go after Root review.
 func TestCanonicalRuntimeCacheAdmissionIgnoresUnrelatedUserDDL(t *testing.T) {
 	for _, mode := range []TxMode{TxCursorStability, TxACID} {
 		t.Run(fmt.Sprint(mode), func(t *testing.T) {
@@ -187,5 +185,38 @@ func TestRuntimeCacheInputRejectsInPlaceDatabaseIncarnationReplacement(t *testin
 	db.incarnation.Store(previous)
 	if db.sharedRuntimeCache(scm.NewString(cache.Name), nil) != cache {
 		t.Fatal("restored native incarnation did not retain the same cache owner")
+	}
+}
+
+// The first caller may be a peer preparing a schema while SQL readers open
+// ordinary tables. Even rejecting the runtime-cache path reads the directory
+// that the cold loader replaces. Exercise that actual publication under -race.
+func TestTableBuiltinJoinsColdDirectoryPublication(t *testing.T) {
+	_, cold, _, _ := canonicalBootLegacyFixture(t)
+	resolve := scm.Globalenv.Vars["table"]
+	start := make(chan struct{})
+	const readers = 8
+	results := make(chan *table, readers)
+	loaded := make(chan struct{})
+	go func() {
+		<-start
+		cold.ensureLoaded()
+		close(loaded)
+	}()
+	for range readers {
+		go func() {
+			<-start
+			value := scm.Apply(resolve, scm.NewString(cold.Name), scm.NewBool(false),
+				scm.NewString("items"), scm.NewBool(false), scm.NewNil())
+			results <- TableFromScmer(value)
+		}()
+	}
+	close(start)
+	<-loaded
+	want := cold.tables.Get("items")
+	for range readers {
+		if got := <-results; got == nil || got != want || got.schema != cold {
+			t.Error("table lookup did not observe the installed cold generation")
+		}
 	}
 }

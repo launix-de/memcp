@@ -1252,6 +1252,10 @@ func Init(en scm.Env) {
 			if db == nil {
 				return scm.NewNil()
 			}
+			// Even a cache miss reads the installed table directory. Join the
+			// same cold-load barrier as GetTableForTx before probing by name
+			// or native address, without taking a user definition lease.
+			db.ensureLoaded()
 			// Only a factory-stamped registered global cache can take this
 			// runtime lookup. Its inert address still uses the existing strict
 			// generation decoder; private/user sources keep full admission.
