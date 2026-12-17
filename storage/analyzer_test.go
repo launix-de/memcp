@@ -1276,6 +1276,9 @@ func TestRowWithinBoundsUnboundedDoesNotRead(t *testing.T) {
 			access := runtimeScanAccess(boundaries)
 			indexBounds := newScanIndexBounds(access)
 			_, last, sorted, unbounded := idx.boundKernel(access, width)
+			if last != -1 {
+				t.Fatalf("ordering-only index has a constrained slot %d", last)
+			}
 			inRange, beyond := idx.rowWithinBounds(access, &indexBounds, width, last, sorted, unbounded, true, true, func(i int) scm.Scmer {
 				t.Errorf("unbounded column %d was read", i)
 				return scm.NewNil()
@@ -1284,6 +1287,39 @@ func TestRowWithinBoundsUnboundedDoesNotRead(t *testing.T) {
 				t.Fatalf("unbounded row = (%v,%v), want (true,false)", inRange, beyond)
 			}
 		})
+	}
+}
+
+// A real constraint past the mask width must still prevent a full-range scan.
+func TestSortedConstraintBeyondMask(t *testing.T) {
+	const width = 65
+	cols := make([]string, width)
+	boundaries := make(analyzedBoundaries, width)
+	for i := range cols {
+		cols[i] = fmt.Sprint(i)
+		boundaries[i] = analyzedBoundary{col: cols[i], matcher: EqualMatcher, lower: scm.NewInt(1), upper: scm.NewInt(1)}
+	}
+	boundaries[width-1] = analyzedBoundary{col: cols[width-1], matcher: RangeMatcher, lower: scm.NewInt(5)}
+	idx := &StorageIndex{Cols: cols}
+	access := runtimeScanAccess(boundaries)
+	limits := newScanIndexBounds(access)
+	if limits.len() != width {
+		t.Fatalf("usable index width = %d, want %d", limits.len(), width)
+	}
+	_, last, sorted, unbounded := idx.boundKernel(access, limits.len())
+	if last != width-1 {
+		t.Fatalf("last constrained slot = %d, want %d", last, width-1)
+	}
+	for _, value := range []int64{4, 5, 6} {
+		inRange, beyond := idx.rowWithinBounds(access, &limits, width, last, sorted, unbounded, true, true, func(i int) scm.Scmer {
+			if i != width-1 {
+				return scm.NewInt(1)
+			}
+			return scm.NewInt(value)
+		})
+		if inRange != (value >= 5) || beyond {
+			t.Errorf("value %d: inRange=%v, beyond=%v", value, inRange, beyond)
+		}
 	}
 }
 
