@@ -899,8 +899,8 @@ column has selectivity feedback, retain an explicit half-domain prior. */
 		(planner_cost_clear_winner? (cadr costs) (car costs)))))
 
 (define invariant_property_cover_selected? (lambda (stages stage proof)
-	(and (not (nil? proof))
-		(if (not (query_result_reusable_using_stages? stages stage)) false
+	(if (nil? proof) false
+		(and (query_result_reusable_using_stages? stages stage)
 			(begin
 				(define rows (coalesceNil (planner_source_row_count (car proof)) 0))
 				(define width (max 1 (- (count (stage_dependency_closure_using_graph
