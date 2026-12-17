@@ -4,7 +4,6 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 package storage
 
 import (
-	"fmt"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -109,11 +108,25 @@ func nativeTableAddressVisible(schema string, address scm.Scmer, tx *TxContext) 
 	return t != nil && !t.retired.Load() && t.RuntimeIdentity == fields[2].String() && t.visibleIn(tx, view.version)
 }
 
-func (t *table) nativeAddressCode() string {
+// String emits a table constructor. Build the complete expression in one
+// buffer, checking the current publication on every call. AppendQuote grows
+// the buffer as needed for escaped identifiers and long physical names.
+func (t *table) String() string {
+	var scratch [256]byte
+	buf := append(scratch[:0], "(table "...)
+	buf = strconv.AppendQuote(buf, t.schema.Name)
+	buf = append(buf, " false "...)
 	if t.RuntimeIdentity == "" || t.ScopedSchema || t.schema.tables.Get(t.Name) != t {
-		return strconv.Quote(t.clusterPublishedName())
+		buf = strconv.AppendQuote(buf, t.clusterPublishedName())
+	} else {
+		buf = append(buf, "(list "...)
+		buf = strconv.AppendQuote(buf, nativeTableAddressVersion)
+		buf = strconv.AppendQuote(append(buf, ' '), t.schema.incarnationID())
+		buf = strconv.AppendQuote(append(buf, ' '), t.RuntimeIdentity)
+		buf = strconv.AppendQuote(append(buf, ' '), t.Name)
+		buf = append(buf, ')')
 	}
-	return fmt.Sprintf("(list %s %s %s %s)", strconv.Quote(nativeTableAddressVersion), strconv.Quote(t.schema.incarnationID()), strconv.Quote(t.RuntimeIdentity), strconv.Quote(t.Name))
+	return string(append(buf, " false nil)"...))
 }
 
 // Code-only cold dependency discovery accepts constant list/quote constructors.

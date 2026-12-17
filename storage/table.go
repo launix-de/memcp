@@ -59,11 +59,6 @@ func TableFromScmer(s scm.Scmer) *table {
 	return (*table)(s.Custom(TagTable))
 }
 
-// String implements serialization for table pointers: (table "schema" false "name" false nil)
-func (t *table) String() string {
-	return "(table " + strconv.Quote(t.schema.Name) + " false " + t.nativeAddressCode() + " false nil)"
-}
-
 type dataset []scm.Scmer
 
 // columnPlannerStatistics is an immutable rebuild-generation snapshot. The
