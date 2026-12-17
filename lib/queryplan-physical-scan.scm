@@ -430,7 +430,16 @@ index-enforced predicate must stay a dependency without being evaluated twice. *
 				(begin
 					(define bounds (sort (coalesceNil (scan_plan_collect body params columns '()) '()) scan_plan_boundary_order))
 					(define residual (scan_plan_prune body params columns (scan_plan_exact_prefix bounds)))
-					(define used (filter (produceN (count params)) (lambda (idx) (scan_plan_uses residual (list (nth params idx))))))
+					/* No bounds means the original callback survives unchanged. Otherwise
+					index its unquoted symbols once, preserving input order and repeated slots. */
+					(define used (if (equal? bounds '()) '()
+						(begin
+							(define slots (produceN (count params)))
+							(if (and (> (count params) 1) (reduce params (lambda (ok param) (and ok (symbol? param))) true))
+								(begin
+									(define referenced (make_structural_index (queryplan_code_symbols residual) '()))
+									(filter slots (lambda (idx) (not (nil? (referenced (nth params idx)))))))
+								(filter slots (lambda (idx) (scan_plan_uses residual (list (nth params idx)))))))))
 					(define remaining_columns (if (equal? bounds '()) column_expr
 						(list (quote quote) (map used (lambda (idx) (nth columns idx))))))
 					(define remaining_filter (if (equal? bounds '()) filter_expr
