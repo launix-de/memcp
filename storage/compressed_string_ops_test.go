@@ -178,3 +178,31 @@ func TestCompressedStringGenericCompatibility(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestBinaryProjectedKeysAcrossConcatPools(t *testing.T) {
+	prefix := strings.Repeat("part-ä-", 32)
+	texts := []string{prefix + "tail", prefix + "other", prefix, "", "A", "a", prefix + "\x00", prefix + "\xff"}
+	pool, offsets := scm.BuildStringConcatBuffer(texts)
+	if _, direct := pool.Direct(offsets[1]); direct {
+		t.Fatal("expected a fragmented key")
+	}
+	second, other := scm.BuildStringConcatBuffer(append([]string{"other pool"}, texts...))
+	input := &scanJoinOrderInput{targetKeySlots: []int{1, 0}}
+	for i, x := range texts {
+		left := scm.NewBufferString(pool, offsets[i])
+		for j, y := range texts {
+			want := strings.Compare(x, y)
+			for _, right := range []scm.Scmer{scm.NewBufferString(pool, offsets[j]), scm.NewBufferString(second, other[j+1]), scm.NewString(y)} {
+				first := scm.NewInt(4)
+				key := []scm.Scmer{first, right}
+				if got := compareProjectKey([]scm.Scmer{first, left}, key); got != want {
+					t.Fatalf("project (%d, %d) = %d, want %d", i, j, got, want)
+				}
+				record := &scanJoinOrderRecord{values: []scm.Scmer{left, first}}
+				if got := compareScanJoinOrderRecordKey(input, record, key); got != want {
+					t.Fatalf("ordered join (%d, %d) = %d, want %d", i, j, got, want)
+				}
+			}
+		}
+	}
+}
