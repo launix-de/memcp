@@ -8098,7 +8098,9 @@ has selected a lowerer. */
 /* Enumerate metadata only. No scan, RecSet, keytable or callback AST is built
 until the caller has selected this physical alternative. */
 (define scan_join_order_spec (lambda (all_sources plan default_alias consumer_exprs final_condition order_items offset_value limit_value stages facts unordered_reduce)
-	(begin
+	/* A retained stage or a non-left-deep plan excludes this operator
+	before costing. Do not sample filters for an ineligible join tree. */
+	(if (or (not (empty_list? stages)) (not (scan_join_order_tree_compatible? plan))) nil (begin
 		(define sources (join_optimizer_sources_for_order all_sources
 			(join_optimizer_tree_aliases plan)))
 		(define planning_session (planner_context_session facts))
@@ -8198,30 +8200,23 @@ until the caller has selected this physical alternative. */
 		/* Local filters, join keys and order expressions are consumed inside
 		scan_join_order. Keep only values read by the downstream mapper live in its
 		tuples; carrying the complete scan recipe defeats late materialization. */
-		(define map_width (count (scan_join_order_refs_for_exprs
-			sources default_alias consumer_exprs)))
+		(define map_refs (scan_join_order_refs_for_exprs sources default_alias consumer_exprs))
+		(define map_width (count map_refs))
 		(define window_supported (and ordered_window
 			(and (number? limit_partition_columns)
 				(and (>= limit_partition_columns 0)
 					(<= limit_partition_columns (count order_entries))))))
 		(define reduce_supported (and unordered_reduce
 			(and (equal? offset 0) (and (equal? limit -1) (empty_list? order_items)))))
-		(define supported (and (scan_join_order_tree_compatible? plan)
-			(and (>= (count sources) 2)
-				(and (empty_list? stages)
-					(and (number? input_rows)
-						(and (number? joined_rows)
-							(and (number? probe_rows)
-								(and (number? offset)
-									(and (or window_supported reduce_supported)
-										(and (or reduce_supported (not (empty_list? order_items)))
-											(and (reduce sources (lambda (ok src)
-												(and ok (and (source_is_base_table? src)
-													(not (source_outer? src))))) true)
-												(and (reduce joins (lambda (ok clauses)
-													(and ok (not (empty_list? clauses)))) true)
-													(reduce order_entries (lambda (ok entry)
-														(and ok (not (nil? entry)))) true)))))))))))))
+		(define supported (and (>= (count sources) 2)
+			(number? input_rows) (number? joined_rows) (number? probe_rows) (number? offset)
+			(or window_supported reduce_supported)
+			(reduce sources (lambda (ok src)
+				(and ok (source_is_base_table? src) (not (source_outer? src)))) true)
+			(reduce joins (lambda (ok clauses)
+				(and ok (not (empty_list? clauses)))) true)
+			(reduce order_entries (lambda (ok entry)
+				(and ok (not (nil? entry)))) true)))
 		(if (not supported)
 			nil
 			(list
@@ -8230,8 +8225,7 @@ until the caller has selected this physical alternative. */
 				(list (quote local_terms) local_terms)
 				(list (quote residual) (combine_where_terms residual_terms true))
 				(list (quote order_entries) order_entries)
-				(list (quote map_refs) (scan_join_order_refs_for_exprs
-					sources default_alias consumer_exprs))
+				(list (quote map_refs) map_refs)
 				(list (quote input_rows) input_rows)
 				(list (quote driver_rows) driver_rows)
 				(list (quote inner_rows) inner_rows)
@@ -8248,7 +8242,8 @@ until the caller has selected this physical alternative. */
 					output_rows map_width))
 				(list (quote batched_probe_cost) (if (number? driver_rows)
 					(planner_scan_join_order_batched_probe_cost driver_rows
-						(count sources) (+ offset limit) map_width) nil)))))))
+						(count sources) (+ offset limit) map_width) nil))))))))
+
 
 (define join_ordered_streaming_limit_legacy_plan (lambda (schema all_sources plan default_alias output_exprs needed_exprs final_condition order_items offset_value limit_value stages facts value_builder reduce_expr neutral_expr)
 	(begin
