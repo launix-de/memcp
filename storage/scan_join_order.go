@@ -589,13 +589,9 @@ func compareScanJoinOrderRecordKey(input *scanJoinOrderInput, record *scanJoinOr
 			}
 			continue
 		}
-		if scm.Equal(value, key[i]) {
-			continue
+		if c := compareProjectValue(value, key[i]); c != 0 {
+			return c
 		}
-		if scm.Less(value, key[i]) {
-			return -1
-		}
-		return 1
 	}
 	return 0
 }

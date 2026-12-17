@@ -1035,15 +1035,30 @@ func projectJoinNumericColumn(column ColumnStorage) bool {
 	}
 }
 
+// A binary comparison of two concat values determines both equality and
+// ordering in one pass over the borrowed spans. Mixed types still need the
+// scalar coercion rules. Explicit key orders are handled by the caller.
+func compareProjectValue(a, b scm.Scmer) int {
+	if a.IsBufferString() && b.IsBufferString() {
+		if a == b {
+			return 0
+		}
+		return scm.CompareTextCursors(a, b, false, nil, nil)
+	}
+	if scm.Equal(a, b) {
+		return 0
+	}
+	if scm.Less(a, b) {
+		return -1
+	}
+	return 1
+}
+
 func compareProjectKey(left, right []scm.Scmer) int {
 	for i := range left {
-		if scm.Equal(left[i], right[i]) {
-			continue
+		if c := compareProjectValue(left[i], right[i]); c != 0 {
+			return c
 		}
-		if scm.Less(left[i], right[i]) {
-			return -1
-		}
-		return 1
 	}
 	return 0
 }
