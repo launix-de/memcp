@@ -52,3 +52,41 @@ test_cases:
     JOIN (SELECT a.id,RAND() AS r FROM meta_owner_keys a JOIN meta_owner_keys b ON a.id=b.id) d
       ON k.id=d.id ORDER BY k.id
   expect: {rows: 2, data: [{id: 1,same_value: true},{id: 2,same_value: true}]}
+- name: Grouped declaration counts respect caller text comparison and missing keys
+  setup:
+  - sql: INSERT INTO meta_owner_keys VALUES (3,'META_OWNER_NEXT'),(4,'meta_owner_next'),(5,NULL)
+  sql: |
+    SELECT k.id, COUNT(c.column_name) AS n FROM meta_owner_keys k
+    JOIN information_schema.columns c ON c.table_name=k.tab AND c.table_schema='memcp-tests'
+    GROUP BY k.id ORDER BY k.id
+  expect: {rows: 2, data: [{id: 3,n: 2},{id: 4,n: 2}]}
+- name: Exact key comparison retains NULL pairs only when both sides allow them
+  scm: |
+    (begin
+      (define decl (list "columns" (list
+        (list "Field" "id" "RawType" "INT" "Null" false)
+        (list "Field" "tab" "RawType" "VARCHAR" "Null" true))))
+      (define driver (list "d" "memcp-tests" "meta_owner_keys" false nil decl))
+      (define lookup (list "l" "memcp-tests" "meta_owner_keys" false nil decl))
+      (define exact (lambda (a b)
+        (not (nil? (scan_join_order_equal_parts driver lookup
+          (list 'equal? (list 'get_column "d" false a false)
+            (list 'get_column "l" false b false)))))))
+      (list (exact "tab" "tab") (exact "id" "tab") (exact "tab" "id") (exact "id" "id")))
+  expect: {result: [false, true, true, true]}
+- name: Duplicate spellings and disjoint probes preserve all groups across folded joins
+  setup:
+  - sql: INSERT INTO meta_owner_keys VALUES (6,'meta_owner_Keys'),(7,'meta_owner_keys'),(8,'META_OWNER_KEYS'),(9,'META_OWNER_NEXT')
+  sql: |
+    SELECT k.id,COUNT(c.column_name) AS n FROM meta_owner_keys k
+    JOIN information_schema.columns c ON c.table_name=k.tab AND c.table_schema='memcp-tests'
+    GROUP BY k.id ORDER BY k.id
+  expect:
+    rows: 6
+    data:
+    - {id: 3, n: 2}
+    - {id: 4, n: 2}
+    - {id: 6, n: 2}
+    - {id: 7, n: 2}
+    - {id: 8, n: 2}
+    - {id: 9, n: 2}

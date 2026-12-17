@@ -67,6 +67,22 @@ func CaseFoldKey(name string) string {
 	return strings.ToLower(name)
 }
 
+// Compare in CaseFoldKey order without constructing two keys on every
+// index comparison. Only the unconsumed suffix needs Unicode SimpleFold.
+// A non-ASCII rune may fold to ASCII, so check both sides before comparing.
+func simpleFoldLess(left, right string) bool {
+	for i := 0; i < len(left) && i < len(right); i++ {
+		if left[i] >= utf8.RuneSelf || right[i] >= utf8.RuneSelf {
+			return CaseFoldKey(left[i:]) < CaseFoldKey(right[i:])
+		}
+		a, b := asciiFoldByte(left[i]), asciiFoldByte(right[i])
+		if a != b {
+			return a < b
+		}
+	}
+	return len(left) < len(right)
+}
+
 // Collation metadata registry for stable serialization of comparator closures.
 // Keyed by function pointer.
 var collateRegistry sync.Map // map[uintptr]struct{Collation string; Reverse bool}
@@ -263,6 +279,9 @@ func Collate(a ...Scmer) Scmer {
 			}
 			if left.IsNil() || right.IsNil() {
 				return left.IsNil() && !right.IsNil()
+			}
+			if collationName == "unicode-simple-fold" {
+				return simpleFoldLess(String(left), String(right))
 			}
 			return keyOf(left) < keyOf(right)
 		}

@@ -1011,10 +1011,17 @@ with per-binding lookup work charged by the join below. */
 						(nth shape 1)
 						(nth shape 2))))))))
 
+/* With identical cost and driver work, prefer a leaf probe over a
+repeated subtree. Such an orientation also preserves the option of a
+single native pipeline once the logical presence requirements are bound. */
 (define join_order_candidate_better? (lambda (current candidate)
 	(or (< (join_order_plan_cost candidate) (join_order_plan_cost current))
 		(and (equal? (join_order_plan_cost candidate) (join_order_plan_cost current))
-			(< (join_order_driver_cardinality candidate) (join_order_driver_cardinality current))))))
+			(or (< (join_order_driver_cardinality candidate) (join_order_driver_cardinality current))
+				(and (equal? (join_order_driver_cardinality candidate) (join_order_driver_cardinality current))
+					(> (join_order_plan_size candidate) 2)
+					(equal? (join_order_plan_size (join_order_plan_right candidate)) 1)
+					(> (join_order_plan_size (join_order_plan_right current)) 1)))))))
 
 (define join_order_plan_driver_alias (lambda (plan)
 	(if (nil? plan) nil (join_optimizer_tree_first_alias (join_order_plan_tree plan)))))

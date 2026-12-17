@@ -133,7 +133,10 @@ func systemSchema() *database {
 			t.Name = relation.name
 			t.PersistencyMode = Safe
 			for _, field := range relation.columns() {
-				c := &column{Name: field.column, Typ: field.kind.sqlType(), AllowNull: true}
+				// The schema and relation identity precede the record fields.
+				// They are mandatory on every row, including historical shards
+				// and replicated input (validateCatalogRowCells).
+				c := &column{Name: field.column, Typ: field.kind.sqlType(), AllowNull: field.key != ""}
 				c.UpdateSanitizer()
 				t.Columns = append(t.Columns, c)
 			}

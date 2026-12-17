@@ -7942,10 +7942,12 @@ move the window to the wrong tree level. */
 			(if (not (nil? found))
 				found
 				(begin
-					(define parts (union_semijoin_equal_parts
+					(define parts (scan_join_order_equal_parts
 						(nth sources previous_index) current term))
 					(if (nil? parts) nil
-						(list previous_index (cadr parts) (car parts)))))) nil))))
+						(if (equal? (count parts) 3)
+							(list previous_index (cadr parts) (car parts) (nth parts 2))
+							(list previous_index (cadr parts) (car parts))))))) nil))))
 
 (define scan_join_order_terms (lambda (sources plan final_condition)
 	(merge_unique (list
@@ -8125,6 +8127,11 @@ until the caller has selected this physical alternative. */
 				(list term (scan_join_order_join_clause sources (+ raw_index 1) term))))
 				(lambda (pair) (not (nil? (cadr pair))))))))
 		(define joins (map matches (lambda (group) (map group cadr))))
+		/* Batch projections compare raw keys. A compiled key order must
+		stay on the sorted stream, including during calibration. */
+		(define raw_keys (reduce joins (lambda (raw group)
+			(and raw (reduce group (lambda (ok clause)
+				(and ok (equal? (count clause) 3))) true))) true))
 		(define consumed_join_terms (map (merge matches) car))
 		(define local_terms (scan_join_order_local_terms sources default_alias terms))
 		(define all_local_terms (merge local_terms))
@@ -8244,7 +8251,7 @@ until the caller has selected this physical alternative. */
 				(list (quote cost) (planner_scan_join_order_cost
 					input_rows probe_rows joined_rows (count sources)
 					output_rows map_width))
-				(list (quote batched_probe_cost) (if (number? driver_rows)
+				(list (quote batched_probe_cost) (if (and raw_keys (number? driver_rows))
 					(planner_scan_join_order_batched_probe_cost driver_rows
 						(count sources) (+ offset limit) map_width) nil))))))))
 
@@ -8655,7 +8662,8 @@ until the caller has selected this physical alternative. */
 					(stable_structural_hash (join_optimizer_tree_aliases plan) true)))
 				(define alternatives (merge (list
 					(if legacy_order_supported (list "nested_scan_tree") '())
-					(list "scan_join_order" "scan_join_order_batched_probe"))))
+					(if (nil? batched_probe_cost) (list "scan_join_order")
+						(list "scan_join_order" "scan_join_order_batched_probe")))))
 				(define physical_planning_session
 					(qassoc_get facts (quote physical_planning_session) nil))
 				(define chosen (planner_physical_choice decision_id normal_choice alternatives
@@ -8689,7 +8697,7 @@ until the caller has selected this physical alternative. */
 						(list (list "plan" "scan_join_order")
 							(list "cost" (planner_cost_explain scan_cost)))
 						(list (list "plan" "scan_join_order_batched_probe")
-							(list "cost" (planner_cost_explain batched_probe_cost))))))
+							(list "cost" (if (nil? batched_probe_cost) nil (planner_cost_explain batched_probe_cost)))))))
 					physical_planning_session)
 				(if (or (equal? chosen "scan_join_order")
 					(equal? chosen "scan_join_order_batched_probe"))
@@ -12874,22 +12882,51 @@ stars through the same catalog-aware path used by physical lowering. */
 					(list (list (lower_group_stage_prepare_using (list stage) (list stage) stage true nil)) final_block nil)
 					nil))))))
 
+(define join_direct_column_pair (lambda (driver lookup left right)
+	(begin
+		(define lookup_left (direct_column_name_for_alias lookup left))
+		(define driver_right (direct_column_name_for_alias driver right))
+		(if (and (not (nil? lookup_left)) (not (nil? driver_right)))
+			(list lookup_left driver_right)
+			(begin
+				(define lookup_right (direct_column_name_for_alias lookup right))
+				(define driver_left (direct_column_name_for_alias driver left))
+				(if (and (not (nil? lookup_right)) (not (nil? driver_left)))
+					(list lookup_right driver_left)
+					nil))))))
+
 (define union_semijoin_equal_parts (lambda (driver lookup expr)
 	(match expr
-		((symbol equal??) left right) (begin
-			(define lookup_left (direct_column_name_for_alias lookup left))
-			(define driver_right (direct_column_name_for_alias driver right))
-			(if (and (not (nil? lookup_left)) (not (nil? driver_right)))
-				(list lookup_left driver_right)
-				(begin
-					(define lookup_right (direct_column_name_for_alias lookup right))
-					(define driver_left (direct_column_name_for_alias driver left))
-					(if (and (not (nil? lookup_right)) (not (nil? driver_left)))
-						(list lookup_right driver_left)
-						nil))))
-		((quote equal??) left right) (union_semijoin_equal_parts driver lookup
-			(list (symbol "equal??") left right))
+		((symbol equal??) left right) (join_direct_column_pair driver lookup left right)
+		((quote equal??) left right) (join_direct_column_pair driver lookup left right)
 		_ nil)))
+
+(define scan_join_order_text_key? (lambda (src col)
+	(begin
+		(define declaration (source_storage_column_declaration src col))
+		(if (nil? declaration) false
+			(sql_text_type? (toUpper (coalesceNil (declaration "RawType") "")))))))
+
+/* Native tuple lookup uses exact equality and rejects NULL keys. For
+null-safe equality, a single non-null side excludes the only extra match,
+NULL against NULL. Both operands must be direct storage columns. */
+(define scan_join_order_equal_parts (lambda (driver lookup expr)
+	(match expr
+		((symbol equal?) left right)
+		(begin
+			(define pair (join_direct_column_pair driver lookup left right))
+			(if (nil? pair) nil
+				(if (or (source_storage_column_guaranteed_nonnull? lookup (car pair))
+					(source_storage_column_guaranteed_nonnull? driver (cadr pair)))
+					pair nil)))
+		((quote equal?) left right) (scan_join_order_equal_parts driver lookup
+			(list (symbol "equal?") left right))
+		_ (begin
+			(define pair (union_semijoin_equal_parts driver lookup expr))
+			(if (nil? pair) nil
+				(if (and (scan_join_order_text_key? driver (cadr pair))
+					(scan_join_order_text_key? lookup (car pair)))
+					(append pair "unicode-simple-fold") pair))))))
 
 (define union_semijoin_join_entry (lambda (driver lookup branch)
 	(reduce (merge (list
