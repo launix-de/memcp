@@ -365,93 +365,9 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 				_ (list (car state) (cons definition (cadr state))))) (list 1 '())))
 			(reverse (cadr result))))))
 
-(define parse_sql (lambda (schema s policy planning_session tx) (begin
-	(define parse_started_ns (nanotime))
-	/* mysqldump wraps CREATE TRIGGER in a versioned executable comment. MariaDB
-	splits CREATE, DEFINER, and TRIGGER across three comments; discard the
-	account-specific DEFINER while reconstructing executable trigger DDL. SET
-	comments carry session state such as FOREIGN_KEY_CHECKS during restores. Other
-	versioned comments remain compatibility no-ops unless their SQL form is
-	explicitly supported; trigger DDL must execute for a lossless restore. */
-	(set s (if (and (>= (strlen s) 3) (equal? (substr s 0 3) "/*!"))
-		(match s
-			(regex "^/\\*![0-9]+[\\r\\n\\t ]+((?is:SET[\\r\\n\\t ]+.*))[\\r\\n\\t ]*\\*/$" _ body) body
-			(regex "^/\\*![0-9]+[\\r\\n\\t ]+((?is:CREATE[\\r\\n\\t ]+TRIGGER.*))[\\r\\n\\t ]*\\*/$" _ body) body
-			(regex "^/\\*![0-9]+[\\r\\n\\t ]+CREATE[\\r\\n\\t ]*\\*/[\\r\\n\\t ]*/\\*![0-9]+[\\r\\n\\t ]+DEFINER=(?is:.*?)[\\r\\n\\t ]*\\*/[\\r\\n\\t ]*/\\*![0-9]+[\\r\\n\\t ]+((?is:TRIGGER.*))[\\r\\n\\t ]*\\*/$" _ body) (concat "CREATE " body)
-			s)
-		s))
-	/* MemCP has no MySQL tablespaces or undo logs. Match the two exact
-	mysqldump projection prefixes before constructing the general SELECT
-	parser; both INFORMATION_SCHEMA.FILES relations are proven empty. */
-	(set s (if (or
-		(and (>= (strlen s) 25) (equal? (toUpper (substr s 0 25)) "SELECT LOGFILE_GROUP_NAME"))
-		(and (>= (strlen s) 31) (equal? (toUpper (substr s 0 31)) "SELECT DISTINCT TABLESPACE_NAME")))
-		(match s
-			(regex "^(?is:SELECT[\\r\\n\\t ]+LOGFILE_GROUP_NAME.*FROM[\\r\\n\\t ]+INFORMATION_SCHEMA\\.FILES.*FILE_TYPE[\\r\\n\\t ]*=[\\r\\n\\t ]*'UNDO LOG'.*)\\z" _) ""
-			(regex "^(?is:SELECT[\\r\\n\\t ]+DISTINCT[\\r\\n\\t ]+TABLESPACE_NAME.*FROM[\\r\\n\\t ]+INFORMATION_SCHEMA\\.FILES.*FILE_TYPE[\\r\\n\\t ]*=[\\r\\n\\t ]*'DATAFILE'.*)\\z" _) ""
-			s)
-		s))
-
-	/* counter for positional ? placeholders: each ? compiles to (session "vN") */
-	(define placeholder_counter (newsession))
-	(placeholder_counter "n" 0)
-
-	/* derive the description of a column from its expression */
-	/* For single column: use raw column name (most apps rely on this) */
-	/* For complex expressions: use captured SQL text */
-	/* captured_result is (raw_sql expr) from capture wrapper */
-	(define extract_title_or_sql (lambda (captured_result)
-		(match (car (cdr captured_result))
-			'((symbol get_column) nil _ col _) col
-			'((symbol get_column) tblvar _ col _) col /* x.y -> col */
-			_ (begin
-				(define raw_sql (car captured_result))
-				/* hash overly long auto-generated column names to avoid
-				exceeding MySQL protocol packet limits */
-				(if (> (strlen raw_sql) 256)
-					(concat (substr raw_sql 0 200) "..." (fnv_hash raw_sql))
-					raw_sql))
-		)
-	))
-
-	/* merge two arrays into a dict */
-	(define zip_cols (lambda(cols tuple) (match cols
-		(cons col cols) (cons col (cons (car tuple) (zip_cols cols (cdr tuple))))
-		'()
-	)))
-
-	/* helper function for triggers and ON DUPLICATE: every column is just a symbol */
-	(define replace_stupid (lambda (expr) (match expr
-		'('get_column "VALUES" _ col _) (symbol (concat "NEW." col))
-		'('get_column _ _ col _) (symbol col) /* TODO: case matching */
-		(cons head tail) (cons head (map tail replace_stupid))
-		expr
-	)))
-	/* helper function for triggers and ON DUPLICATE: extract all used columns */
-	(define extract_stupid (lambda (expr) (match expr
-		'('get_column "VALUES" _ col _) '((concat "NEW." col))
-		'('get_column _ _ col _) '(col)
-		(cons head tail) (merge_unique (map tail extract_stupid))
-		'()
-	)))
-
-	/* SHOW INDEX rows are associations produced by storage metadata rather than
-	query-table columns. Compile an optional WHERE against that row without
-	leaking the metadata representation into the general SELECT planner. */
-	(define show_index_where_expr (lambda (expr)
-		(match expr
-			'('get_column _ _ col _) (list (quote get_assoc) (quote row) col)
-			(cons head tail) (cons head (map tail show_index_where_expr))
-			_ expr)))
-	(define show_index_plan (lambda (target_schema target_table where)
-		(list (quote map)
-			(list (quote show) target_schema target_table "indexes")
-			(list (quote lambda) (list (quote row))
-				(if (nil? where)
-					(list (quote resultrow) (quote row))
-					(list (quote if) (show_index_where_expr where)
-						(list (quote resultrow) (quote row)) nil))))))
-
+/* Trigger validation and invocation share the same parsed body. Construct
+their row transforms only after the grammar has selected CREATE TRIGGER. */
+(define mysql_trigger_plan (lambda (schema policy planning_session tx name timing tbl body) (begin
 	/* The native callback remains OLD/NEW/session/tx. Guarded source variants
 	compile the two row operands as explicit execution inputs, never session data. */
 	(define trigger_runtime_inputs (if (nil? planning_session) false (planning_session "__compile_trigger_source")))
@@ -536,7 +452,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 	(define compile_trigger_body (lambda (schema timing body) (begin
 		/* The callback outlives CREATE TRIGGER's cached plan. Its DML guards
 		belong inside the callback, rather than the creator's guard dispatcher. */
-		(define planning_session (if trigger_runtime_inputs planning_session (newsession)))
+		(define trigger_planning (if trigger_runtime_inputs planning_session (newsession)))
 		(define params (list (symbol "OLD") (symbol "NEW") (symbol "session") (symbol "tx")))
 		(define is_after (or (equal? timing "after_insert") (equal? timing "after_update") (equal? timing "after_delete")))
 		(define changed_rows_sym (symbol "changed_rows"))
@@ -639,7 +555,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 										(list (symbol "list"))
 										(if ignore (list (symbol "lambda") '() 0) nil)
 										false nil (symbol "tx"))))
-							(build_mutation_source_plan (sql_expand_views inner_t policy tx) planning_session tx))))
+							(build_mutation_source_plan (sql_expand_views inner_t policy tx) trigger_planning tx))))
 
 					/* UPDATE table SET ... WHERE ... - stmt is (!update tbl assignments where) */
 					'!update
@@ -657,7 +573,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 						(define t_cols (map_assoc assignments (lambda (col expr) (fix_expr expr))))
 						(list (build_dml_plan tbl nil
 							(make_query_block schema (list (list tbl schema tbl false nil nil)) t_cols t_cond
-								nil nil nil nil nil nil nil nil) planning_session tx)))
+								nil nil nil nil nil nil nil nil) trigger_planning tx)))
 
 					/* DELETE FROM table WHERE ... - stmt is (!delete tbl where) */
 					'!delete
@@ -672,7 +588,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 						(define t_cond (if (nil? where_raw) true (fix_expr where_raw)))
 						(list (build_dml_plan tbl nil
 							(make_query_block schema (list (list tbl schema tbl false nil nil)) nil t_cond
-								nil nil nil nil nil nil nil nil) planning_session tx)))
+								nil nil nil nil nil nil nil nil) trigger_planning tx)))
 
 					/* DELETE FROM target USING target, other [AS alias] WHERE condition */
 					/* stmt is (!delete_using target tabledefs where) */
@@ -696,7 +612,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 						(define t_where (if (nil? where_raw) true (transform_dml where_raw)))
 						(list (build_dml_plan target_tbl target_alias
 							(make_query_block schema all_defs nil t_where
-								nil nil nil nil nil nil nil nil) planning_session tx)))
+								nil nil nil nil nil nil nil nil) trigger_planning tx)))
 
 					/* UPDATE tbl1, tbl2 [AS alias], ... SET tbl1.col = expr WHERE condition; */
 					/* stmt is (!update_multi tbls assignments where) */
@@ -719,7 +635,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 						(define t_cols (map_assoc assignments_raw (lambda (col expr) (transform_dml expr))))
 						(list (build_dml_plan target_tbl target_alias
 							(make_query_block schema all_defs t_cols t_where
-								nil nil nil nil nil nil nil nil) planning_session tx)))
+								nil nil nil nil nil nil nil nil) trigger_planning tx)))
 
 					/* No-op statement (e.g. SET @var) - return empty list */
 					'!nop
@@ -770,6 +686,109 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			_ (list (symbol "lambda") params nil)
 		)
 	)))
+
+	/* CREATE keeps cold validation. Physical code is not its durable
+	callback; current source variants are selected when the trigger fires. */
+	(define compiled (try (lambda () (compile_trigger_body schema timing (car (cdr body))))
+		(lambda (err) (if (and (not trigger_runtime_inputs)
+			(or (equal? err "table does not exist")
+				(match err (regex "^bind_query_names: (unknown relation alias:|Column does not exist:)" _ _) true _ false)))
+			nil (error err)))))
+	(if trigger_runtime_inputs
+		compiled
+		(list (quote createtrigger) (list (quote table) schema false tbl false) name timing (car body) "sql"
+			(list (quote sql_trigger_source_compile) (car body)
+				(list (quote list) "schema" schema "table" tbl "name" name "timing" timing "schema_only" false
+					"columns" (list (quote sql_trigger_semantic_columns)
+						(list (quote show) (list (quote table) schema false tbl false (quote tx)) "columns" (quote tx))))) true nil))
+)))
+
+(define parse_sql (lambda (schema s policy planning_session tx) (begin
+	(define parse_started_ns (nanotime))
+	/* mysqldump wraps CREATE TRIGGER in a versioned executable comment. MariaDB
+	splits CREATE, DEFINER, and TRIGGER across three comments; discard the
+	account-specific DEFINER while reconstructing executable trigger DDL. SET
+	comments carry session state such as FOREIGN_KEY_CHECKS during restores. Other
+	versioned comments remain compatibility no-ops unless their SQL form is
+	explicitly supported; trigger DDL must execute for a lossless restore. */
+	(set s (if (and (>= (strlen s) 3) (equal? (substr s 0 3) "/*!"))
+		(match s
+			(regex "^/\\*![0-9]+[\\r\\n\\t ]+((?is:SET[\\r\\n\\t ]+.*))[\\r\\n\\t ]*\\*/$" _ body) body
+			(regex "^/\\*![0-9]+[\\r\\n\\t ]+((?is:CREATE[\\r\\n\\t ]+TRIGGER.*))[\\r\\n\\t ]*\\*/$" _ body) body
+			(regex "^/\\*![0-9]+[\\r\\n\\t ]+CREATE[\\r\\n\\t ]*\\*/[\\r\\n\\t ]*/\\*![0-9]+[\\r\\n\\t ]+DEFINER=(?is:.*?)[\\r\\n\\t ]*\\*/[\\r\\n\\t ]*/\\*![0-9]+[\\r\\n\\t ]+((?is:TRIGGER.*))[\\r\\n\\t ]*\\*/$" _ body) (concat "CREATE " body)
+			s)
+		s))
+	/* MemCP has no MySQL tablespaces or undo logs. Match the two exact
+	mysqldump projection prefixes before constructing the general SELECT
+	parser; both INFORMATION_SCHEMA.FILES relations are proven empty. */
+	(set s (if (or
+		(and (>= (strlen s) 25) (equal? (toUpper (substr s 0 25)) "SELECT LOGFILE_GROUP_NAME"))
+		(and (>= (strlen s) 31) (equal? (toUpper (substr s 0 31)) "SELECT DISTINCT TABLESPACE_NAME")))
+		(match s
+			(regex "^(?is:SELECT[\\r\\n\\t ]+LOGFILE_GROUP_NAME.*FROM[\\r\\n\\t ]+INFORMATION_SCHEMA\\.FILES.*FILE_TYPE[\\r\\n\\t ]*=[\\r\\n\\t ]*'UNDO LOG'.*)\\z" _) ""
+			(regex "^(?is:SELECT[\\r\\n\\t ]+DISTINCT[\\r\\n\\t ]+TABLESPACE_NAME.*FROM[\\r\\n\\t ]+INFORMATION_SCHEMA\\.FILES.*FILE_TYPE[\\r\\n\\t ]*=[\\r\\n\\t ]*'DATAFILE'.*)\\z" _) ""
+			s)
+		s))
+
+	/* counter for positional ? placeholders: each ? compiles to (session "vN") */
+	(define placeholder_counter (newsession))
+	(placeholder_counter "n" 0)
+
+	/* derive the description of a column from its expression */
+	/* For single column: use raw column name (most apps rely on this) */
+	/* For complex expressions: use captured SQL text */
+	/* captured_result is (raw_sql expr) from capture wrapper */
+	(define extract_title_or_sql (lambda (captured_result)
+		(match (car (cdr captured_result))
+			'((symbol get_column) nil _ col _) col
+			'((symbol get_column) tblvar _ col _) col /* x.y -> col */
+			_ (begin
+				(define raw_sql (car captured_result))
+				/* hash overly long auto-generated column names to avoid
+				exceeding MySQL protocol packet limits */
+				(if (> (strlen raw_sql) 256)
+					(concat (substr raw_sql 0 200) "..." (fnv_hash raw_sql))
+					raw_sql))
+		)
+	))
+
+	/* merge two arrays into a dict */
+	(define zip_cols (lambda(cols tuple) (match cols
+		(cons col cols) (cons col (cons (car tuple) (zip_cols cols (cdr tuple))))
+		'()
+	)))
+
+	/* helper function for triggers and ON DUPLICATE: every column is just a symbol */
+	(define replace_stupid (lambda (expr) (match expr
+		'('get_column "VALUES" _ col _) (symbol (concat "NEW." col))
+		'('get_column _ _ col _) (symbol col) /* TODO: case matching */
+		(cons head tail) (cons head (map tail replace_stupid))
+		expr
+	)))
+	/* helper function for triggers and ON DUPLICATE: extract all used columns */
+	(define extract_stupid (lambda (expr) (match expr
+		'('get_column "VALUES" _ col _) '((concat "NEW." col))
+		'('get_column _ _ col _) '(col)
+		(cons head tail) (merge_unique (map tail extract_stupid))
+		'()
+	)))
+
+	/* SHOW INDEX rows are associations produced by storage metadata rather than
+	query-table columns. Compile an optional WHERE against that row without
+	leaking the metadata representation into the general SELECT planner. */
+	(define show_index_where_expr (lambda (expr)
+		(match expr
+			'('get_column _ _ col _) (list (quote get_assoc) (quote row) col)
+			(cons head tail) (cons head (map tail show_index_where_expr))
+			_ expr)))
+	(define show_index_plan (lambda (target_schema target_table where)
+		(list (quote map)
+			(list (quote show) target_schema target_table "indexes")
+			(list (quote lambda) (list (quote row))
+				(if (nil? where)
+					(list (quote resultrow) (quote row))
+					(list (quote if) (show_index_where_expr where)
+						(list (quote resultrow) (quote row)) nil))))))
 
 	/* Simple trigger statements (non-IF) */
 	(define sql_trigger_simple_stmt (parser (or
@@ -2465,22 +2484,7 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html */
 			(define tbl sql_identifier)
 			(atom "FOR" true) (atom "EACH" true) (atom "ROW" true)
 			(define body sql_trigger_body)
-		) (begin
-				/* CREATE keeps cold validation. Physical code is not its durable
-				callback; current source variants are selected when the trigger fires. */
-				(define compiled (try (lambda () (compile_trigger_body schema timing (car (cdr body))))
-					(lambda (err) (if (and (not trigger_runtime_inputs)
-						(or (equal? err "table does not exist")
-							(match err (regex "^bind_query_names: (unknown relation alias:|Column does not exist:)" _ _) true _ false)))
-						nil (error err)))))
-				(if trigger_runtime_inputs
-					compiled
-					(list (quote createtrigger) (list (quote table) schema false tbl false) name timing (car body) "sql"
-						(list (quote sql_trigger_source_compile) (car body)
-							(list (quote list) "schema" schema "table" tbl "name" name "timing" timing "schema_only" false
-								"columns" (list (quote sql_trigger_semantic_columns)
-									(list (quote show) (list (quote table) schema false tbl false (quote tx)) "columns" (quote tx))))) true nil))
-		))
+		) (mysql_trigger_plan schema policy planning_session tx name timing tbl body))
 		/* DROP TRIGGER syntax */
 		(parser '((atom "DROP" true) (atom "TRIGGER" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define name sql_identifier))
 			'((quote droptrigger) schema name (if if_exists true false)))
