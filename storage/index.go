@@ -2743,7 +2743,10 @@ start_scan:
 		constrainedSorted := sortedMask &^ unboundedMask
 		mainRangeCovered = mainRangeCovered || constrainedSorted == uint64(1)<<firstSorted
 	}
-	mainRangeCovered = mainRangeCovered && rangeNullsExcluded
+	// boundKernel visits every column, even beyond the mask width. Without
+	// a constrained sorted key, rowWithinBounds skips every column. Keep
+	// block skips, row matchers and the scan's residual predicate intact.
+	mainRangeCovered = lastSorted < 0 || (mainRangeCovered && rangeNullsExcluded)
 	adaptiveSwitchRows := int64(0)
 	if options != nil && hasRecSetBoundary && maxInsertIndex == 0 {
 		adaptiveSwitchRows = orderedRecSetSwitchRows(recsetPart.count)
