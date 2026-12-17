@@ -899,8 +899,8 @@ column has selectivity feedback, retain an explicit half-domain prior. */
 		(planner_cost_clear_winner? (cadr costs) (car costs)))))
 
 (define invariant_property_cover_selected? (lambda (stages stage proof)
-	(and (query_result_reusable_using_stages? stages stage)
-		(if (nil? proof) false
+	(and (not (nil? proof))
+		(if (not (query_result_reusable_using_stages? stages stage)) false
 			(begin
 				(define rows (coalesceNil (planner_source_row_count (car proof)) 0))
 				(define width (max 1 (- (count (stage_dependency_closure_using_graph
@@ -10486,6 +10486,13 @@ old snapshot cells intact; only the new disjoint children need new state. */
 					(lambda (name) (symbol (concat "__group_cell_" name))))))))))
 		(define sources (list (quote lambda) '() (cons (quote list)
 			(map (nth proof 5) (lambda (source) (source_table_expr source))))))
+		/* The cell fallback and the admission fallback compile the same
+		expression unless a range introduces additional cell boundaries.
+		Share only the syntax. Both callbacks execute in their own scope. */
+		(define direct (lambda (target)
+			(lower_scalar_aggregate_query_probe_expr
+				all_stages target value_expr keys lookup_keys reduce_expr neutral_expr (quote direct))))
+		(define cell_direct (direct cell_stage))
 		(define probe (list (quote snapshot_group_cache) (list (quote quote) cache)
 			payload cell_fixed (physical_query_tx_symbol) axis
 			(list (quote scan_estimate) (source_table_expr driver))
@@ -10495,8 +10502,7 @@ old snapshot cells intact; only the new disjoint children need new state. */
 			changes
 			(list (quote lambda) (list (quote __contribution_keys)) (lower_scalar_aggregate_query_probe_expr
 				all_stages cell_stage value_expr keys lookup_keys reduce_expr neutral_expr (quote delta)))
-			(list (quote lambda) '() (lower_scalar_aggregate_query_probe_expr
-				all_stages cell_stage value_expr keys lookup_keys reduce_expr neutral_expr (quote direct)))))
+			(list (quote lambda) '() cell_direct)))
 		(list (quote group_cache_execute) (list (quote quote) cache)
 			/* Direct and full lowering share relational evaluation. Admission
 			pays for the additional key/value state, not the same scans twice. */
@@ -10504,8 +10510,7 @@ old snapshot cells intact; only the new disjoint children need new state. */
 				(list (quote *) (list (quote scan_estimate) (source_table_expr driver))
 					(+ (* 2 planner_membership_map_column_row_ns) planner_membership_recset_aggregate_row_ns)))
 			(physical_query_tx_symbol)
-			(list (quote lambda) '() (lower_scalar_aggregate_query_probe_expr
-				all_stages stage value_expr keys lookup_keys reduce_expr neutral_expr (quote direct)))
+			(list (quote lambda) '() (if (identical? cell_stage stage) cell_direct (direct stage)))
 			(list (quote lambda) '() (lower_snapshot_group_cells stage cache payload fixed sources probe)) nil))))
 
 /* Fixed ordered bounds select the same kind of state projection as moving
