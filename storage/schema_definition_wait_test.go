@@ -108,7 +108,7 @@ func TestCancelledDefinitionWriterCannotAcquireFreeLock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	for _, versioned := range []bool{false, true} {
-		if err := mutex.writeContext(ctx, versioned); !errors.Is(err, context.Canceled) {
+		if err := mutex.writeContext(ctx, versioned, false); !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelled writer (versioned=%t) returned %v", versioned, err)
 		}
 		if !mutex.TryLock() {

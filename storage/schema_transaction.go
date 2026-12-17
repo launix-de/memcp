@@ -23,6 +23,7 @@ type definitionMutex struct {
 	readers         int
 	writer          bool
 	versionedWriter bool
+	statementWriter bool
 	catalogReaders  int
 	changed         chan struct{}
 }
@@ -91,10 +92,10 @@ func (m *definitionMutex) RUnlock() {
 }
 
 func (m *definitionMutex) TryLock() bool {
-	return m.tryWrite(false)
+	return m.tryWrite(false, false)
 }
 
-func (m *definitionMutex) tryWrite(versioned bool) bool {
+func (m *definitionMutex) tryWrite(versioned, statement bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.writer || m.readers != 0 || (!versioned && m.catalogReaders != 0) {
@@ -102,14 +103,15 @@ func (m *definitionMutex) tryWrite(versioned bool) bool {
 	}
 	m.writer = true
 	m.versionedWriter = versioned
+	m.statementWriter = statement
 	return true
 }
 
 func (m *definitionMutex) LockContext(ctx context.Context) error {
-	return m.writeContext(ctx, false)
+	return m.writeContext(ctx, false, false)
 }
 
-func (m *definitionMutex) writeContext(ctx context.Context, versioned bool) error {
+func (m *definitionMutex) writeContext(ctx context.Context, versioned, statement bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for m.writer || m.readers != 0 || (!versioned && m.catalogReaders != 0) {
@@ -128,6 +130,7 @@ func (m *definitionMutex) writeContext(ctx context.Context, versioned bool) erro
 	}
 	m.writer = true
 	m.versionedWriter = versioned
+	m.statementWriter = statement
 	return nil
 }
 
@@ -139,20 +142,36 @@ func (m *definitionMutex) Unlock() {
 	}
 	m.writer = false
 	m.versionedWriter = false
+	m.statementWriter = false
 	m.notifyLocked()
 }
 
 // Only ACID catalog rows have private versions. Keep cursor-stability
 // writers and physical maintenance out for the whole reader lifetime,
 // including writers that arrive after a scan has selected its partition.
-func (m *definitionMutex) tryCatalogRead() bool {
+// A fresh statement can finish independently of another fresh statement.
+// Never wait for explicit transactions, maintenance or mixed row/schema work.
+// The caller holds tx.schemas.mu, so repeat the admission check on each wake.
+func (m *definitionMutex) acquireCatalogRead(tx *TxContext, db *database) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.writer && !m.versionedWriter {
-		return false
+	for m.writer && !m.versionedWriter {
+		if !m.statementWriter || !tx.schemaWriteWaitableLocked(db, tx.schemas.leases.Load()) {
+			panic("catalog read conflicts with an unversioned schema writer; retry transaction")
+		}
+		ctx := scanQueryContext(tx, context.Background())
+		wait := m.waitLocked()
+		m.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+		}
+		m.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			panic(err)
+		}
 	}
 	m.catalogReaders++
-	return true
 }
 
 func (m *definitionMutex) releaseCatalogRead() {
@@ -792,13 +811,13 @@ func (tx *TxContext) writeSchema(db *database) {
 	// Keep a retained shared proof until admission succeeds or rollback ends.
 	// Another DDL must not validate this transaction's uncommitted CS values.
 	versioned := tx.Mode == TxACID && tx.canDescribeLocally(db)
-	acquired := db.definitionMu.tryWrite(versioned)
+	acquired := db.definitionMu.tryWrite(versioned, waitable)
 	var waitError error
 	// A fresh autocommit declaration holds no data/generation rights which
 	// another reader or maintenance operation might need before it can finish.
 	// Wait there; a mixed script or explicit transaction must instead retry.
 	if !acquired && waitable {
-		waitError = db.definitionMu.writeContext(scanQueryContext(tx, context.Background()), versioned)
+		waitError = db.definitionMu.writeContext(scanQueryContext(tx, context.Background()), versioned, waitable)
 		acquired = waitError == nil
 	}
 	if !acquired {

@@ -2010,9 +2010,7 @@ func (tx *TxContext) admitCatalogRows(db *database) {
 		panic("catalog input lost its native schema admission")
 	}
 	if !lease.write && !lease.readLocked.Load() && !lease.catalogRead {
-		if !db.definitionMu.tryCatalogRead() {
-			panic("catalog read conflicts with an unversioned schema writer; retry transaction")
-		}
+		db.definitionMu.acquireCatalogRead(tx, db)
 		lease.catalogRead = true
 	}
 	// A writer may have released its lease with an uncertain decision
