@@ -86,6 +86,21 @@ test_cases:
         (if (not (equal? (get_assoc report "covered") 1)) (fail "generator node not covered by parse"))
         true)
 
+  - name: "SCM source retains literal null and booleans alongside homonymous symbols"
+    scm: |
+      (begin
+        (define source_lists (lambda (node)
+          (match node '() '() (cons head tail) (cons (source_lists head) (source_lists tail)) _ node)))
+        (define restore (lambda (item)
+          (eval (source_lists (scheme (serialize (list 'quote item)))))))
+        (define symbols (list (symbol "nil") (symbol "true") (symbol "false")))
+        (define data (list nil true false symbols (list 'error "inert" nil)))
+        (list (nil? (restore nil)) (restore true) (restore false)
+          (expression_equal? (restore data) data)
+          (map (nth (restore data) 3) symbol?)))
+    expect:
+      result: [true, true, false, true, [true, true, true]]
+
   - name: "Drop roundtrip table"
     sql: "DROP TABLE IF EXISTS ser_test"
     expect:

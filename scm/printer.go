@@ -1022,5 +1022,7 @@ func quotedLiteralNeedsConstructor(value Scmer) bool {
 		}
 		return false
 	}
-	return !value.IsNil() && !value.IsBool() && !value.IsInt() && !value.IsFloat() && !value.IsString() && !value.IsSymbol()
+	// The reader produces symbols for nil, true and false. Only evaluation
+	// resolves those spellings to values. Inside quote they would stay symbols.
+	return !value.IsInt() && !value.IsFloat() && !value.IsString() && !value.IsSymbol()
 }
