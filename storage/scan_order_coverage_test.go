@@ -18,6 +18,7 @@ package storage
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -713,4 +714,36 @@ func TestLocalSourceBoundaryRejectsLostPrivateOrder(t *testing.T) {
 		}
 	}()
 	scm.SerializeToString(boundary, &scm.Globalenv)
+}
+
+func TestOrderedLimitMatchesFullSortAcrossRunBoundaries(t *testing.T) {
+	// Equal scores require the physical row identity as the final tie key.
+	scores := [...]int{3, 5, 3, 4, 5, 6}
+	less := func(a, b uint32) bool {
+		if scores[a] == scores[b] {
+			return a < b
+		}
+		return scores[a] > scores[b]
+	}
+	want := []uint32{5, 1, 4, 3, 0, 2}
+	input := slices.Clone(want)
+	var check func(int)
+	check = func(start int) {
+		if start < len(input) {
+			for i := start; i < len(input); i++ {
+				input[start], input[i] = input[i], input[start]
+				check(start + 1)
+				input[start], input[i] = input[i], input[start]
+			}
+			return
+		}
+		original := slices.Clone(input)
+		for keep := 0; keep <= len(input)+1; keep++ {
+			got := topKByOrder(input, keep, less)
+			if !slices.Equal(got, want[:min(keep, len(want))]) || !slices.Equal(input, original) {
+				t.Fatalf("rows %v keep %d returned %v and left %v", original, keep, got, input)
+			}
+		}
+	}
+	check(0)
 }
