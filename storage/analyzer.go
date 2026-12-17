@@ -449,14 +449,29 @@ func (a scanAccess) resolveBatchValue(value scm.Scmer, batched bool, subindex in
 	return *(*scm.Scmer)(unsafe.Add(unsafe.Pointer(a.batchValues), uintptr(subindex)*unsafe.Sizeof(value)))
 }
 
-// impossible reports non-null-safe SQL comparison probes whose runtime operand is NULL.
-// NULL is otherwise also the unbounded-range sentinel, so this check must use
-// the schema slot rather than the materialized boundary value. Only equality
-// can compare a bound NULL. A range never inherits that exception.
+// A native inclusive ASC seek starts at the first key when its cursor is
+// NULL. Only the explicit order relation can establish that contract. A
+// legacy range with a stray nullSafe flag still rejects NULL, as does a
+// strict comparison even when it happens to use the same collation.
+func (b *scanBoundaryBox) rejectsNullOperand() bool {
+	switch b.analyzer {
+	case EqualMatcher:
+		return !b.nullSafe
+	case RangeMatcher:
+		if b.strictComparison || !b.nullSafe || !b.lowerInclusive || b.upperSlot != -1 || b.order == nil {
+			return true
+		}
+		name, reverse, ok := scm.LookupCollate(b.order)
+		return !ok || reverse || name != b.collation || b.orderMetadata != name+":asc"
+	}
+	return false
+}
+
+// Use slots to distinguish a bound NULL operand from an absent bound.
 func (a scanAccess) impossible() bool {
 	for i := 0; i < a.len(); i++ {
 		boundary, values := a.boundaryParts(i)
-		if boundary.lowerSlot >= 0 && values[boundary.lowerSlot].IsNil() && (boundary.analyzer == RangeMatcher || (boundary.analyzer == EqualMatcher && !boundary.nullSafe)) {
+		if boundary.lowerSlot >= 0 && values[boundary.lowerSlot].IsNil() && boundary.rejectsNullOperand() {
 			return true
 		}
 		if boundary.upperSlot >= 0 && values[boundary.upperSlot].IsNil() && boundary.analyzer == RangeMatcher {
@@ -476,7 +491,7 @@ func (a scanAccess) impossibleBatch(stride int, batchdata []scm.Scmer, batchid i
 			if slot <= -2 && (boundary.analyzer == RangeMatcher || boundary.analyzer == EqualMatcher) {
 				subindex := -slot - 2
 				position := batchid*stride + subindex
-				if position < 0 || position >= len(batchdata) || ((boundary.analyzer == RangeMatcher || !boundary.nullSafe) && batchdata[position].IsNil()) {
+				if position < 0 || position >= len(batchdata) || (batchdata[position].IsNil() && boundary.rejectsNullOperand()) {
 					return true
 				}
 			}

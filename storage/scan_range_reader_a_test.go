@@ -419,3 +419,29 @@ func TestReaderALegacyAndStrictAccessReuseNativeIndexWithoutMixingDomains(t *tes
 		}
 	}
 }
+
+func TestNativeOrderNullCursorRequiresInclusiveAscendingRelation(t *testing.T) {
+	asc := scm.Collate(scm.NewString("bin"), scm.NewBool(false)).Func()
+	desc := scm.Collate(scm.NewString("bin"), scm.NewBool(true)).Func()
+	start := scanBoundaryBox{analyzer: RangeMatcher, lowerSlot: 0, upperSlot: -1,
+		lowerInclusive: true, nullSafe: true, collation: "bin", order: asc, orderMetadata: "bin:asc"}
+	if start.rejectsNullOperand() {
+		t.Fatal("inclusive ascending cursor rejected its initial key")
+	}
+	for name, change := range map[string]func(*scanBoundaryBox){
+		"strict":     func(b *scanBoundaryBox) { b.strictComparison = true },
+		"ordinary":   func(b *scanBoundaryBox) { b.nullSafe = false },
+		"exclusive":  func(b *scanBoundaryBox) { b.lowerInclusive = false },
+		"bounded":    func(b *scanBoundaryBox) { b.upperSlot = 1 },
+		"missing":    func(b *scanBoundaryBox) { b.order = nil },
+		"descending": func(b *scanBoundaryBox) { b.order = desc },
+		"collation":  func(b *scanBoundaryBox) { b.collation = "unicode-string" },
+		"metadata":   func(b *scanBoundaryBox) { b.orderMetadata = "bin:desc" },
+	} {
+		b := start
+		change(&b)
+		if !b.rejectsNullOperand() {
+			t.Errorf("%s range accepted a NULL operand", name)
+		}
+	}
+}
