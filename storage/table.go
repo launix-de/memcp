@@ -5005,7 +5005,8 @@ func (t *table) Insert(columns []string, values [][]scm.Scmer, onCollisionCols [
 			}
 		}()
 	}
-	if input := tx.mutationInputFor(t); input != nil {
+	input := tx.mutationInputFor(t)
+	if input != nil {
 		if input.event != nativeMutationInsert || !onCollision.IsNil() {
 			panic("private declaration input requires its checked INSERT producer without collision callbacks")
 		}
@@ -5031,6 +5032,12 @@ func (t *table) Insert(columns []string, values [][]scm.Scmer, onCollisionCols [
 		panic("checked statement does not support INSERT collision handlers")
 	}
 	replicationCheckWriteTable(t, tx)
+	// Without a placement boundary this invocation already owns admission
+	// through the end of Insert. A cluster handoff or a replication writer
+	// still revalidates locally after placement, just as a receiving peer does.
+	if !sharedClusterSource(t) && activeReplication(t.schema) == nil {
+		return t.insertAdmitted(columns, values, onCollisionCols, onCollision, mergeNull, onFirstInsertId, tx, input)
+	}
 	if count, handled := t.placeInsert(columns, values, onCollisionCols, onCollision, mergeNull, onFirstInsertId, tx); handled {
 		return count
 	}
@@ -5046,7 +5053,6 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 	if input != nil && (input.event != nativeMutationInsert || !onCollision.IsNil()) {
 		panic("private declaration input requires its checked INSERT producer without collision callbacks")
 	}
-	keys := mutationUniqueKeys(t, input)
 	// Insert has already resolved and borrowed its exact writer invocation.
 	// Remote callers supply their public invocation; private data views are
 	// nonserializable. Resolving again here adds a lease to every streaming row.
@@ -5063,6 +5069,11 @@ func (t *table) insertLocal(columns []string, values [][]scm.Scmer, onCollisionC
 	}
 	defer releaseAdmission()
 	replicationCheckWriteTable(t, currentTx)
+	return t.insertAdmitted(columns, values, onCollisionCols, onCollision, mergeNull, onFirstInsertId, currentTx, input)
+}
+
+func (t *table) insertAdmitted(columns []string, values [][]scm.Scmer, onCollisionCols []string, onCollision scm.Scmer, mergeNull bool, onFirstInsertId func(int64), currentTx *TxContext, input *nativeMutationInput) int {
+	keys := mutationUniqueKeys(t, input)
 	// A blocked request must not retain UNIQUE guards or routing reservations
 	// needed by the SQL LOCK TABLES owner. Shard mutation still rechecks races.
 	if t.hasTableLock() {
