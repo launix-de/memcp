@@ -4509,3 +4509,31 @@ func TestCatalogBufferedKeyMatchesLiteralText(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogListPreservesSnapshotAndKeyBytes(t *testing.T) {
+	for _, items := range [][]scm.Scmer{
+		{},
+		{scm.NewInt(256)},
+		{scm.NewInt(-1 << 63), scm.NewInt(0), scm.NewInt(1<<63 - 1)},
+		{scm.NewString("<&>Größe"), scm.NewInt(-5), scm.NewNil(), scm.NewFloat(2.5), scm.NewSlice([]scm.Scmer{scm.NewInt(1)})},
+	} {
+		raw := make([]json.RawMessage, len(items))
+		for i, item := range items {
+			encoded, err := item.MarshalJSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw[i] = encoded
+		}
+		want := string(marshalCatalogRecords(raw))
+		cell := scm.NewSlice(items)
+		if got := string(catalogRaw(catalogList, cell)); got != want {
+			t.Fatalf("snapshot %q, want %q", got, want)
+		}
+		got := catalogRowKey([]catalogField{{kind: catalogList}}, []scm.Scmer{cell})
+		reference := catalogRowKey([]catalogField{{kind: catalogJSON}}, []scm.Scmer{scm.NewString(want)})
+		if got != reference {
+			t.Fatalf("catalog key differs for %q", want)
+		}
+	}
+}

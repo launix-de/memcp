@@ -465,7 +465,7 @@ func appendCatalogRowKey(dst []byte, fields []catalogField, row []scm.Scmer) []b
 		case catalogFloat:
 			dst = strconv.AppendFloat(dst, cell.Float(), 'g', -1, 64)
 		case catalogList:
-			dst = append(dst, catalogRaw(field.kind, cell)...)
+			dst = appendCatalogList(dst, cell.Slice())
 		}
 		binary.LittleEndian.PutUint64(dst[length:], uint64(len(dst)-length-8))
 	}

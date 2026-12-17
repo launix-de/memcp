@@ -313,6 +313,27 @@ func catalogCell(kind catalogKind, raw json.RawMessage) scm.Scmer {
 	return scm.NewString(string(raw))
 }
 
+// Append the same JSON array to snapshot cells and canonical row keys.
+// Integer dimensions use the decimal encoding of Scmer.MarshalJSON directly.
+func appendCatalogList(dst []byte, items []scm.Scmer) []byte {
+	dst = append(dst, '[')
+	for i, item := range items {
+		if i != 0 {
+			dst = append(dst, ',')
+		}
+		if item.IsInt() {
+			dst = strconv.AppendInt(dst, item.Int(), 10)
+			continue
+		}
+		encoded, err := item.MarshalJSON()
+		if err != nil {
+			panic(err)
+		}
+		dst = append(dst, encoded...)
+	}
+	return append(dst, ']')
+}
+
 // catalogRaw is the inverse of catalogCell. It encodes by the field kind, not
 // by the storage representation a column happened to compress into.
 func catalogRaw(kind catalogKind, cell scm.Scmer) json.RawMessage {
@@ -333,16 +354,7 @@ func catalogRaw(kind catalogKind, cell scm.Scmer) json.RawMessage {
 	case catalogFloat:
 		value = cell.Float()
 	case catalogList:
-		items := cell.Slice()
-		raw := make([]json.RawMessage, len(items))
-		for i, item := range items {
-			encoded, err := item.MarshalJSON()
-			if err != nil {
-				panic(err)
-			}
-			raw[i] = encoded
-		}
-		return marshalCatalogRecords(raw)
+		return appendCatalogList(nil, cell.Slice())
 	default:
 		return json.RawMessage(cell.String())
 	}
