@@ -115,6 +115,12 @@ func closeTransactionResource(value scm.Scmer) error {
 	return nil
 }
 func (tx *TxContext) getOrComputeResource(key string, producer scm.Scmer) scm.Scmer {
+	return tx.getOrCreateResource(key, func() scm.Scmer { return scm.Apply(producer) })
+}
+
+// Native producers share the same single-flight scope without boxing a
+// Scheme callback for every row that reuses an existing resource.
+func (tx *TxContext) getOrCreateResource(key string, producer func() scm.Scmer) scm.Scmer {
 	if tx == nil || tx.transactionState == nil {
 		panic("transaction resource requires an active native transaction")
 	}
@@ -149,7 +155,7 @@ func (tx *TxContext) getOrComputeResource(key string, producer scm.Scmer) scm.Sc
 	scope.entries[key] = entry
 	scope.constructing++
 	scope.mu.Unlock()
-	func() { defer func() { entry.failure = recover() }(); entry.value = scm.Apply(producer) }()
+	func() { defer func() { entry.failure = recover() }(); entry.value = producer() }()
 	scope.mu.Lock()
 	scope.constructing--
 	if entry.failure != nil {

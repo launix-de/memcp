@@ -3,7 +3,6 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 
 package storage
 
-import "fmt"
 import "maps"
 
 // A completed lexical MEMORY scope cannot escape or be resurrected by the
@@ -128,7 +127,7 @@ func (scope *relationScope) detachCallerData(caller *TxContext, tables []*table)
 		// Validate every constructor and retained writer before detaching any
 		// original journal. The formatted key alone is not an owner proof.
 		for target := range owned {
-			entry := resources.entries[fmt.Sprintf("native-table-write/%p", target)]
+			entry := resources.entries[target.nativeWriteResourceKey()]
 			if entry != nil {
 				select {
 				case <-entry.done:
@@ -177,7 +176,7 @@ func (scope *relationScope) detachCallerData(caller *TxContext, tables []*table)
 		clear(caller.queryReaderReleases[len(keptReaders):])
 		caller.queryReaderReleases = keptReaders
 		for target := range owned {
-			key := fmt.Sprintf("native-table-write/%p", target)
+			key := target.nativeWriteResourceKey()
 			if resource := resources.entries[key]; resource != nil {
 				retiredResources = append(retiredResources, resource.value.Any().(*tableWriteLease))
 				delete(resources.entries, key)

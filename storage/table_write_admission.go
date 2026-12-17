@@ -14,6 +14,7 @@ import "github.com/launix-de/memcp/scm"
 // Ordinary readers never register. Serializable observations and prepared
 // read-publication reservations join this existing table-local owner.
 type tableWriteAdmission struct {
+	resourceKey             atomic.Pointer[string]
 	mu                      sync.Mutex
 	revision                atomic.Uint64
 	serializableReaders     map[*transactionState]struct{}
@@ -32,6 +33,18 @@ type tableWriteAdmission struct {
 	retainedMemory        *publicCatalogMemory
 	changed               chan struct{}
 	compatibleInput       *tableWriteLease // same actual lease, protected by mu
+}
+
+// Only the key follows the stable table address. Each transaction still owns
+// its own resource entry and lease, including during caller retirement.
+func (t *table) nativeWriteResourceKey() string {
+	if key := t.writeAdmission.resourceKey.Load(); key != nil {
+		return *key
+	}
+	// Concurrent first writers publish identical immutable keys.
+	key := fmt.Sprintf("native-table-write/%p", t)
+	t.writeAdmission.resourceKey.Store(&key)
+	return key
 }
 
 // This is the existing retained writer directory entry, not a row counter.
@@ -631,14 +644,14 @@ func (t *table) admitNativeWrite(tx *TxContext, kind tableAdmissionKind) func() 
 			}
 			return func() {}
 		}
-		key := fmt.Sprintf("native-table-write/%p", t)
-		value := tx.getOrComputeResource(key, scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+		key := t.nativeWriteResourceKey()
+		value := tx.getOrCreateResource(key, func() scm.Scmer {
 			lease, err := t.writeAdmission.admit(ctx, tx.transactionState, kind, true, t)
 			if err != nil {
 				panic(err)
 			}
 			return scm.NewAny(lease)
-		}))
+		})
 		lease, ok := value.Any().(*tableWriteLease)
 		if !ok || lease == nil {
 			panic("native writer resource belongs to another native target")
@@ -674,14 +687,14 @@ func (t *table) admitNativeMutationCallbacks(tx *TxContext) (release func()) {
 		// An own DEFAULT declaration normally lends its lease without another
 		// resource. Raw callback authority instead retains THIS ordinary writer
 		// resource through the original Tx, including an empty-phase savepoint.
-		key := fmt.Sprintf("native-table-write/%p", t)
-		tx.getOrComputeResource(key, scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+		key := t.nativeWriteResourceKey()
+		tx.getOrCreateResource(key, func() scm.Scmer {
 			lease, err := t.writeAdmission.admit(scanQueryContext(tx, context.Background()), tx.transactionState, tableUnframedCallbackAdmission, false, t)
 			if err != nil {
 				panic(err)
 			}
 			return scm.NewAny(lease)
-		}))
+		})
 		owner := &t.writeAdmission
 		func() {
 			owner.mu.Lock()

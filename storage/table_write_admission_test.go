@@ -962,3 +962,24 @@ func TestCompletedScopeCloseBorrowsOriginalSchemaPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeWriteResourceKeyConcurrentIdentity(t *testing.T) {
+	first, second := new(table), new(table)
+	var wg sync.WaitGroup
+	for _, target := range []*table{first, second} {
+		want := fmt.Sprintf("native-table-write/%p", target)
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func(target *table, want string) {
+				defer wg.Done()
+				if got := target.nativeWriteResourceKey(); got != want {
+					t.Errorf("writer key %q, want %q", got, want)
+				}
+			}(target, want)
+		}
+	}
+	wg.Wait()
+	if first.nativeWriteResourceKey() == second.nativeWriteResourceKey() {
+		t.Fatal("distinct tables share a writer resource")
+	}
+}
