@@ -2742,9 +2742,12 @@ logic for an empty input, NULL probes and NULL right-hand values. */
 
 /* An ungrouped aggregate produces at most one row, even on empty input.
 Apply the window after aggregation and HAVING. Keep parameter reads in
-the caller expression so the same plan can serve different bounds. */
+the caller expression so the same plan can serve different bounds.
+A literal one-row window starting at zero preserves the scalar exactly.
+Leave it exposed for canonical sharing of equivalent closed aggregates. */
 (define scalar_aggregate_output (lambda (inner value)
-	(if (and (nil? (qb_limit inner)) (nil? (qb_offset inner)))
+	(if (and (or (nil? (qb_limit inner)) (equal? (logical_window_literal_value (qb_limit inner)) 1))
+			(or (nil? (qb_offset inner)) (equal? (logical_window_literal_value (qb_offset inner)) 0)))
 		value
 		(list 'if (list 'and
 			(if (nil? (qb_limit inner)) true (list '> (qb_limit inner) 0))

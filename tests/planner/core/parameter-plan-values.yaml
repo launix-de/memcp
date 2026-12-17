@@ -44,6 +44,25 @@ test_cases:
         (answer "rows")))))
   expect:
     result: [[], [[id, 0, value, 7]], [[id, 1, value, 11]], [[id, 0, value, 7], [id, 1, value, 11], [id, 2, value, null]]]
+- name: Literal and parameterized windows distinguish the same scalar aggregate
+  scm: |
+    (begin
+      (define session (newsession)) (session "take" 1) (session "skip" 0)
+      (define variant (sql_compile_queryplan_variant (list parse_sql) "memcp-tests"
+        "SELECT (SELECT SUM(a.value) FROM parameter_values_base a LIMIT 1 OFFSET 0) AS fixed_sum, (SELECT SUM(b.value) FROM parameter_values_base b LIMIT @take OFFSET @skip) AS bound_sum"
+        nil session nil "generic"))
+      (map (list (list 0 0) (list 1 0) (list 1 1) (list 3 0)) (lambda (window) (begin
+        (session "take" (car window)) (session "skip" (cadr window))
+        (define answer (newsession)) (answer "rows" '())
+        (sql_execute_formula session nil (sql_queryplan_bind_policy (cadr variant) nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
+        (answer "rows")))))
+  expect:
+    result:
+      - [[fixed_sum, 18, bound_sum, null]]
+      - [[fixed_sum, 18, bound_sum, 18]]
+      - [[fixed_sum, 18, bound_sum, null]]
+      - [[fixed_sum, 18, bound_sum, 18]]
 - name: Symbolic IN inputs do not claim a negative numeric regime
   scm: |
     (begin
