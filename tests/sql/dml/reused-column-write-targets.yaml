@@ -150,6 +150,40 @@ test_cases:
       payload: null
     - id: 7
       payload: null
+- name: sql insert from SELECT combines current and incoming values after column reuse
+  syntax: sql
+  sql: INSERT INTO reused_write_sql(id,payload) SELECT 3, 5
+    ON DUPLICATE KEY UPDATE payload=payload+VALUES(payload)
+- name: sql complete current rows after collision from SELECT
+  syntax: sql
+  sql: SELECT id,payload FROM reused_write_sql ORDER BY id
+  expect:
+    rows: 7
+    data:
+    - {id: 1, payload: 12}
+    - {id: 2, payload: 7}
+    - {id: 3, payload: 14}
+    - {id: 4, payload: 12}
+    - {id: 5, payload: null}
+    - {id: 6, payload: null}
+    - {id: 7, payload: null}
+- name: sql insert from scalar expression combines current and incoming values after column reuse
+  syntax: sql
+  sql: INSERT INTO reused_write_sql(id,payload) VALUES (3, (SELECT 2))
+    ON DUPLICATE KEY UPDATE payload=payload+VALUES(payload)
+- name: sql complete current rows after collision from scalar expression
+  syntax: sql
+  sql: SELECT id,payload FROM reused_write_sql ORDER BY id
+  expect:
+    rows: 7
+    data:
+    - {id: 1, payload: 12}
+    - {id: 2, payload: 7}
+    - {id: 3, payload: 16}
+    - {id: 4, payload: 12}
+    - {id: 5, payload: null}
+    - {id: 6, payload: null}
+    - {id: 7, payload: null}
 - name: psql retire previous column
   syntax: psql
   sql: ALTER TABLE reused_write_psql DROP COLUMN payload
