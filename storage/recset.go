@@ -1462,7 +1462,7 @@ func (t *storageShard) projectJoinKeysPart(currentTx *TxContext, targetKeyCols [
 			case *StorageInt:
 				if !column.hasNull {
 					for ; idx < t.main_count; idx++ {
-						builder.add(idx, visible(idx) && keys.containsInteger(column.GetValue(idx).Int()))
+						builder.add(idx, visible(idx) && keys.containsInteger(int64(column.GetValueUInt(idx))+column.offset))
 					}
 				}
 			}
