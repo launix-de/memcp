@@ -24,7 +24,7 @@ test_cases:
         (define late (planner_guard_runtime_binding (list 'error "late binding ran") planning '()))
         (planner_record_guard_condition (list 'equal? late 1) planning "semantic")
         (planner_record_guard_condition (list 'error "late condition ran") planning "semantic")
-        (define guard (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression planning "semantic") (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))
+        (define guard (sql_queryplan_compile_formula tx ((sql_queryplan_guard_phases planning) "semantic") (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))
         (equal? (guard session tx nil nil nil '()) false)))))
   expect:
     result: true
@@ -39,7 +39,7 @@ test_cases:
           (list state "calls" (list '+ (list state "calls") 1)) planning '()))
         (planner_record_guard_condition (list 'equal? value 1) planning "semantic")
         (planner_record_guard_condition (list '< value 2) planning "semantic")
-        (define guard (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression planning "semantic") (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))
+        (define guard (sql_queryplan_compile_formula tx ((sql_queryplan_guard_phases planning) "semantic") (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))
         (and (guard session tx nil nil nil '()) (equal? (state "calls") 1))))))
   expect:
     result: true
@@ -54,8 +54,9 @@ test_cases:
         (planner_record_guard_condition condition planning "semantic")
         (planner_record_guard_condition condition planning "cost")
         (session "allow" false)
-        (define semantic (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression planning "semantic") (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))
-        (define cost (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression planning "cost") (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))
+        (define phase (sql_queryplan_guard_phases planning))
+        (define semantic (sql_queryplan_compile_formula tx (phase "semantic") (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))
+        (define cost (sql_queryplan_compile_formula tx (phase "cost") (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))
         (and (equal? (semantic session tx nil nil nil '()) false) (cost session tx nil nil nil '()))))))
   expect:
     result: true
@@ -204,8 +205,9 @@ test_cases:
       (planning "__memcp_queryplan_guard_condition_catalog" nil)
       (planner_record_guard_condition false planning "cost")
       (define formals (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs))
-      (define semantic (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression planning "semantic") formals))
-      (define cost (sql_queryplan_compile_formula tx (sql_queryplan_guard_expression planning "cost") formals))
+      (define phase (sql_queryplan_guard_phases planning))
+      (define semantic (sql_queryplan_compile_formula tx (phase "semantic") formals))
+      (define cost (sql_queryplan_compile_formula tx (phase "cost") formals))
       (list (semantic session tx nil nil nil '()) (cost session tx nil nil nil '()))))))
   expect:
     result:

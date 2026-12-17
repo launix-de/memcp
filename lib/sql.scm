@@ -334,7 +334,9 @@ adding a raw value equality would needlessly partition the cache per user. */
 					(list body))))))
 		_ true)))
 
-(define sql_queryplan_guard_expression (lambda (planning_session phase)
+/* Analyze the completed planning session once. The complete guard and
+both execution phases share dependency coverage, never evaluated values. */
+(define sql_queryplan_guard_phases (lambda (planning_session)
 	(begin
 		(define condition_accumulator (planning_session "__memcp_queryplan_guard_conditions"))
 		(define condition_catalog (planning_session "__memcp_queryplan_guard_condition_catalog"))
@@ -360,36 +362,38 @@ adding a raw value equality would needlessly partition the cache per user. */
 			(reduce (nth binding 2) (lambda (_ expr)
 				(covered (if (nil? condition_catalog) (string expr) expr) true)) nil)) nil)
 		(define uncovered (sql_queryplan_uncovered_binding_conditions planning_session))
-		(define selected_conditions (if (nil? phase) conditions
-			(filter conditions (lambda (condition) (begin
-				(define cost (if (nil? condition_catalog) false
-					(expression_equal? (condition_catalog condition) "cost")))
-				(if (expression_equal? phase "cost") cost (not cost)))))))
-		(define selected_statistics (if (or (nil? phase) (expression_equal? phase "cost")) statistics_guard true))
-		(define selected_uncovered (if (expression_equal? phase "cost") '() uncovered))
-		(define selected_raw (sql_queryplan_conjoin_guards
-			(merge (list selected_conditions (list selected_statistics)))))
-		(define bindings (if (nil? phase) complete_bindings
-			(sql_queryplan_guard_live_bindings selected_raw all_bindings)))
-		(define complete_guard (sql_queryplan_conjoin_guards (cons selected_raw selected_uncovered)))
-		/* Bind producers in dependency order inside one lexical scope. A lambda
-		per binding duplicates the remaining guard through nested compilation;
-		sequential definitions preserve dependencies without that nesting. */
-		(sql_queryplan_runtime_guard_expr
-			(if (expression_equal? phase "semantic")
-				(sql_queryplan_ordered_eligibility
-					(merge (list selected_conditions (list true) selected_uncovered)) all_bindings '())
-				(if (empty_list? bindings) complete_guard
-					(list (list (quote lambda) '()
-						(cons (quote !begin) (merge (list
-							(map bindings (lambda (binding)
-								(list (quote define) (car binding) (cadr binding))))
-							(list complete_guard))))))))
-			(map (sql_queryplan_preparations_from_session planning_session)
-				(lambda (preparation) (planner_queryplan_observation_metric_key (car preparation))))))))
+		(define metrics (map (sql_queryplan_preparations_from_session planning_session)
+			(lambda (preparation) (planner_queryplan_observation_metric_key (car preparation)))))
+		(lambda (phase) (begin
+			(define selected_conditions (if (nil? phase) conditions
+				(filter conditions (lambda (condition) (begin
+					(define cost (if (nil? condition_catalog) false
+						(expression_equal? (condition_catalog condition) "cost")))
+					(if (expression_equal? phase "cost") cost (not cost)))))))
+			(define selected_statistics (if (or (nil? phase) (expression_equal? phase "cost")) statistics_guard true))
+			(define selected_uncovered (if (expression_equal? phase "cost") '() uncovered))
+			(define selected_raw (if (nil? phase) raw_guard
+				(sql_queryplan_conjoin_guards (merge (list selected_conditions (list selected_statistics))))))
+			(define bindings (if (nil? phase) complete_bindings
+				(sql_queryplan_guard_live_bindings selected_raw all_bindings)))
+			(define complete_guard (sql_queryplan_conjoin_guards (cons selected_raw selected_uncovered)))
+			/* Bind producers in dependency order inside one lexical scope. A lambda
+			per binding duplicates the remaining guard through nested compilation;
+			sequential definitions preserve dependencies without that nesting. */
+			(sql_queryplan_runtime_guard_expr
+				(if (expression_equal? phase "semantic")
+					(sql_queryplan_ordered_eligibility
+						(merge (list selected_conditions (list true) selected_uncovered)) all_bindings '())
+					(if (empty_list? bindings) complete_guard
+						(list (list (quote lambda) '()
+							(cons (quote !begin) (merge (list
+								(map bindings (lambda (binding)
+									(list (quote define) (car binding) (cadr binding))))
+								(list complete_guard))))))))
+				metrics))))))
 
 (define sql_queryplan_guard_from_session (lambda (planning_session)
-	(sql_queryplan_guard_expression planning_session nil)))
+	((sql_queryplan_guard_phases planning_session) nil)))
 
 /* A parser envelope is (parser [options]). The optional exact_guards flag
 collects generic compile-time dependencies on an exact-cache miss. Guard-free
@@ -500,6 +504,8 @@ SQL value type or captured request object enters the resulting plan. */
 		parameters
 		(source "SQL Query" 1 1 (sql_queryplan_prepare_search formula)))))) compile_tx)))
 
+(define sql_queryplan_unconditional_guard (lambda (_session _tx _row _fields _policy _inputs) true))
+
 (define sql_compile_queryplan_variant (lambda (parse_fn schema parse_query policy source_session tx parameter_mode)
 	(begin
 		(tx_check tx)
@@ -528,22 +534,25 @@ SQL value type or captured request object enters the resulting plan. */
 		(tx_check tx)
 		/* Diagnostics must refresh their captured estimates when table statistics
 		change, but checking their cache must never execute candidate preparations. */
+		(define guard_phase (sql_queryplan_guard_phases planning_session))
 		(define guard (if statistics_diagnostic
 			(sql_queryplan_statistics_guard_from_session planning_session)
-			(sql_queryplan_guard_from_session planning_session)))
+			(guard_phase nil)))
 		/* Compile each guard and preparation once. Both the dispatcher and its
 		locked miss recheck call these procedures with the executing request;
 		installing another variant must not compile old guards again. */
 		(define preparations (if statistics_diagnostic '()
 			(sql_queryplan_preparations_from_session planning_session)))
-		(define eligibility (sql_queryplan_guard_expression planning_session "semantic"))
+		(define eligibility (guard_phase "semantic"))
 		(define post_guard (if statistics_diagnostic guard
-			(sql_queryplan_guard_expression planning_session "cost")))
+			(guard_phase "cost")))
 		(define eligibility_formula (if (expression_equal? eligibility true) true
 			(sql_queryplan_compile_formula tx (clone_optimizer_expression eligibility)
 				(list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs)))))
-		(define guard_formula (sql_queryplan_compile_formula tx
-			(clone_optimizer_expression post_guard) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs))))
+		(define guard_formula (if (expression_equal? post_guard true)
+			sql_queryplan_unconditional_guard
+			(sql_queryplan_compile_formula tx
+				(clone_optimizer_expression post_guard) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs)))))
 		(define preparation_formulas (map preparations (lambda (preparation)
 			(list (car preparation) (sql_queryplan_compile_formula tx
 				(sql_queryplan_preparation_expr preparation) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs)))))))
