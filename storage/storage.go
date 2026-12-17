@@ -3711,29 +3711,45 @@ func Init(en scm.Env) {
 			}
 			baseTable.ddlMu.RUnlock()
 
-			// A maintained key compares NULL presence separately, while retaining
-			// ordinary non-NULL SCM equality. Bind each coordinate once: computed
-			// NEW keys may call their actual recipe and must not be re-evaluated.
-			buildAndEquals := func(xs, ys []scm.Scmer) scm.Scmer {
-				keyEquals := func(x, y scm.Scmer) scm.Scmer {
+			// A maintained key owns its comparison even if the source column
+			// declares a different order. Use it for both point lookups and
+			// residuals, including the last-row test after UPDATE or DELETE.
+			keys := ktTable.bindColumnInput(nil)
+			folded := false
+			orders := make([]scm.Scmer, len(ktCols))
+			for i, col := range ktCols {
+				name := columnInputCollation(keys, col)
+				if strings.Contains(name, "_ci") {
+					folded = true
+					orders[i], _ = uniqueTextOrder(name)
+				}
+			}
+			buildAndEquals := func(xs, ys []scm.Scmer, membership bool) scm.Scmer {
+				keyEquals := func(i int, x, y scm.Scmer) scm.Scmer {
 					left, right := scm.NewSymbol("__kt_left"), scm.NewSymbol("__kt_right")
+					same := scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), left, right})
+					if order := orders[i]; membership && !order.IsNil() {
+						same = scm.NewSlice([]scm.Scmer{scm.NewSymbol("not"), scm.NewSlice([]scm.Scmer{
+							scm.NewSymbol("or"), scm.NewSlice([]scm.Scmer{order, left, right}), scm.NewSlice([]scm.Scmer{order, right, left}),
+						})})
+					}
 					return scm.NewSlice([]scm.Scmer{
 						scm.NewSlice([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice([]scm.Scmer{left, right}),
 							scm.NewSlice([]scm.Scmer{scm.NewSymbol("and"),
 								scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"),
 									scm.NewSlice([]scm.Scmer{scm.NewSymbol("nil?"), left}),
 									scm.NewSlice([]scm.Scmer{scm.NewSymbol("nil?"), right})}),
-								scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), left, right})})}),
+								same})}),
 						x, y,
 					})
 				}
 				if len(xs) == 1 {
-					return keyEquals(xs[0], ys[0])
+					return keyEquals(0, xs[0], ys[0])
 				}
 				parts := make([]scm.Scmer, 1+len(xs))
 				parts[0] = scm.NewSymbol("and")
 				for i := range xs {
-					parts[1+i] = keyEquals(xs[i], ys[i])
+					parts[1+i] = keyEquals(i, xs[i], ys[i])
 				}
 				return scm.NewSlice(parts)
 			}
@@ -3803,19 +3819,43 @@ func Init(en scm.Env) {
 				schema := make([]scm.Scmer, scanAccessSchemaHeaderSize+len(columns))
 				schema[0] = newScanAccessHeader(len(columns), scanAccessConsumerScan, 0, -1)
 				for i, column := range columns {
+					var order func(...scm.Scmer) scm.Scmer
+					var meta string
+					if !orders[i].IsNil() {
+						order = orders[i].Func()
+						meta = orderRelationMeta(order)
+					}
 					schema[scanAccessSchemaHeaderSize+i] = newScanBoundarySpec(
-						column, EqualMatcher, i, i, true, true, "", true, -1, nil, nil, "", false)
+						column, EqualMatcher, i, i, true, true, "", true, -1, nil, order, meta, false)
 				}
 				return scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), scm.NewSlice(schema)}),
 					scanAccessValuesExpr(getAssocs(dictSym, baseCols))
 			}
 
-			// Build a fused count scan over matching base rows.
-			buildCountScan := func(dictSym string) scm.Scmer {
+			// Exact keys need only their remaining count. A folded key also
+			// exposes its original spelling, so retain one actual surviving
+			// tuple instead. Both paths use the same point lookup.
+			buildSurvivors := func(dictSym string) scm.Scmer {
 				filterCols := scanFilterCols(baseCols)
 				filter := scm.NewSlice(append([]scm.Scmer{scm.NewSymbol("lambda"), scanFilterParams(tblvar, baseCols)},
-					buildAndEquals(scanParamSyms(tblvar, baseCols), getAssocs(dictSym, baseCols))))
+					buildAndEquals(scanParamSyms(tblvar, baseCols), getAssocs(dictSym, baseCols), true)))
 				accessSchema, accessValues := keyScanAccess(baseCols, dictSym)
+				acc := scm.NewSymbol("acc")
+				mapCols := scm.NewSlice([]scm.Scmer{scm.NewSymbol("list")})
+				step := scm.NewSlice([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice([]scm.Scmer{acc}),
+					scm.NewSlice([]scm.Scmer{scm.NewSymbol("+"), acc, scm.NewInt(1)})})
+				initial, combine := scm.NewInt(0), scm.NewSymbol("+")
+				if folded {
+					values := scanParamSyms(tblvar, baseCols)
+					row := scm.NewSlice(append([]scm.Scmer{scm.NewSymbol("list")}, values...))
+					mapCols = filterCols
+					initial = scm.NewNil()
+					step = scm.NewSlice([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice(append([]scm.Scmer{acc}, values...)),
+						scm.NewSlice([]scm.Scmer{scm.NewSymbol("coalesceNil"), acc, row})})
+					next := scm.NewSymbol("next")
+					combine = scm.NewSlice([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice([]scm.Scmer{acc, next}),
+						scm.NewSlice([]scm.Scmer{scm.NewSymbol("coalesceNil"), acc, next})})
+				}
 				return scm.NewSlice([]scm.Scmer{
 					scm.NewSymbol("scan"),
 					scm.NewSymbol("tx"),
@@ -3824,10 +3864,7 @@ func Init(en scm.Env) {
 					accessValues,
 					filterCols,
 					filter,
-					scm.NewSlice([]scm.Scmer{scm.NewSymbol("list")}),
-					scm.NewSlice([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice([]scm.Scmer{scm.NewSymbol("acc")}),
-						scm.NewSlice([]scm.Scmer{scm.NewSymbol("+"), scm.NewSymbol("acc"), scm.NewInt(1)})}),
-					scm.NewInt(0), scm.NewSymbol("+"),
+					mapCols, step, initial, combine,
 				})
 			}
 
@@ -3835,7 +3872,7 @@ func Init(en scm.Env) {
 			buildDeleteScan := func(dictSym string) scm.Scmer {
 				filterCols := scanFilterCols(ktCols)
 				filter := scm.NewSlice(append([]scm.Scmer{scm.NewSymbol("lambda"), scanFilterParams(ktName, ktCols)},
-					buildAndEquals(scanParamSyms(ktName, ktCols), getAssocs(dictSym, baseCols))))
+					buildAndEquals(scanParamSyms(ktName, ktCols), getAssocs(dictSym, baseCols), false)))
 				accessSchema, accessValues := keyScanAccess(ktCols, dictSym)
 				return scm.NewSlice([]scm.Scmer{
 					scm.NewSymbol("scan"),
@@ -3854,14 +3891,13 @@ func Init(en scm.Env) {
 			}
 
 			// Build insert: (insert kt_schema kt_name (list kt_cols...) (list (list vals...)) (list) (lambda () true) true)
-			buildInsert := func(dictSym string) scm.Scmer {
-				values := append([]scm.Scmer{scm.NewSymbol("list")}, getAssocs(dictSym, baseCols)...)
+			buildInsert := func(values scm.Scmer) scm.Scmer {
 				return scm.NewSlice([]scm.Scmer{
 					scm.NewSymbol("insert"),
 					scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(ktSchema), scm.NewBool(false), scm.NewString(ktName), scm.NewBool(false), scm.NewNil()}),
 					scanFilterCols(ktCols),
 					scm.NewSlice([]scm.Scmer{scm.NewSymbol("list"),
-						scm.NewSlice(values)}),
+						values}),
 					scm.NewSlice([]scm.Scmer{scm.NewSymbol("list")}),
 					scm.NewSlice([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice([]scm.Scmer{}), scm.NewBool(true)}),
 					scm.NewBool(true),
@@ -3875,35 +3911,33 @@ func Init(en scm.Env) {
 			// trigger may insert multiple base rows of the same group in one batch,
 			// so all rows are already visible when the first AFTER INSERT trigger
 			// fires. COUNT==1 would then miss the new group entirely.
-			buildInsertIfMissing := func(dictSym string) scm.Scmer {
-				return buildInsert(dictSym)
-			}
-
-			// AfterDelete body: if count=0 then delete from keytable
+			insertBody := buildInsert(scm.NewSlice(append([]scm.Scmer{scm.NewSymbol("list")}, getAssocs("NEW", baseCols)...)))
+			removeOld := buildDeleteScan("OLD")
+			survivors := buildSurvivors("OLD")
 			deleteBody := scm.NewSlice([]scm.Scmer{
 				scm.NewSymbol("if"),
-				scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), scm.NewInt(0), buildCountScan("OLD")}),
-				buildDeleteScan("OLD"),
+				scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), scm.NewInt(0), survivors}),
+				removeOld,
 			})
+			if folded {
+				// Retire only the exact old representative. INSERT IGNORE
+				// leaves a different live spelling untouched.
+				row := scm.NewSymbol("__kt_survivor")
+				deleteBody = scm.NewSlice([]scm.Scmer{
+					scm.NewSlice([]scm.Scmer{scm.NewSymbol("lambda"), scm.NewSlice([]scm.Scmer{row}),
+						scm.NewSlice([]scm.Scmer{scm.NewSymbol("begin"), removeOld,
+							scm.NewSlice([]scm.Scmer{scm.NewSymbol("if"), scm.NewSlice([]scm.Scmer{scm.NewSymbol("nil?"), row}),
+								scm.NewBool(true), buildInsert(row)})})}),
+					survivors,
+				})
+			}
 
-			// AfterInsert body: only add a key when this INSERT created the first
-			// row for the group. Existing groups already have their keytable row.
-			insertBody := buildInsertIfMissing("NEW")
-
-			// AfterUpdate body: if key changed, clean up old + insert new
-			keyChangedCheck := buildAndEquals(getAssocs("OLD", baseCols), getAssocs("NEW", baseCols))
+			// Compare actual values here: a case-only update changes the representative.
+			keyChangedCheck := buildAndEquals(getAssocs("OLD", baseCols), getAssocs("NEW", baseCols), false)
 			updateBody := scm.NewSlice([]scm.Scmer{
 				scm.NewSymbol("if"),
 				scm.NewSlice([]scm.Scmer{scm.NewSymbol("not"), keyChangedCheck}),
-				scm.NewSlice([]scm.Scmer{
-					scm.NewSymbol("begin"),
-					scm.NewSlice([]scm.Scmer{
-						scm.NewSymbol("if"),
-						scm.NewSlice([]scm.Scmer{scm.NewSymbol("equal?"), scm.NewInt(0), buildCountScan("OLD")}),
-						buildDeleteScan("OLD"),
-					}),
-					buildInsertIfMissing("NEW"),
-				}),
+				scm.NewSlice([]scm.Scmer{scm.NewSymbol("begin"), deleteBody, insertBody}),
 			})
 
 			// Register DML triggers with idempotency
