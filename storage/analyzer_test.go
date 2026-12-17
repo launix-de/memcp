@@ -1574,3 +1574,38 @@ func TestPreparedCoveredPredicateStillChecksMutationsAndNulls(t *testing.T) {
 		}
 	}
 }
+
+func TestScanAccessKeepsValuesWithTheirBoundarySegments(t *testing.T) {
+	schema, values := testEqualScanAccess("base", scm.NewInt(1))
+	access, ok := scanAccessFromScheme(schema, values, nil)
+	if !ok {
+		t.Fatal("invalid compiled access")
+	}
+	segment := func(name string, value int64) scanAccessSegment {
+		item, slots := testEqualScanAccess(name, scm.NewInt(value))
+		return scanAccessSegment{items: item.Slice()[scanAccessSchemaHeaderSize:], values: slots}
+	}
+	// Every segment addresses its own slot zero.
+	wantValue := map[string]int64{"base": 1, "inserted": 2, "suffix": 3, "extra": 4}
+	check := func(want ...string) {
+		t.Helper()
+		if access.len() != len(want) {
+			t.Fatalf("got %d boundaries for %q", access.len(), want)
+		}
+		for i, name := range want {
+			box, slots := access.boundaryParts(i)
+			if box.column != name || slots[box.lowerSlot].Int() != wantValue[name] {
+				t.Fatalf("wrong column or operand at position %d in %q", i, want)
+			}
+		}
+	}
+	check("base")
+	r := access.ensureRuntime()
+	r.suffix = segment("suffix", 3)
+	r.extra = segment("extra", 4)
+	check("base", "suffix", "extra")
+	r.inserted = segment("inserted", 2)
+	check("inserted", "base", "suffix", "extra")
+	r.insertAt = 1
+	check("base", "inserted", "suffix", "extra")
+}

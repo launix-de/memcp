@@ -228,7 +228,7 @@ type scanAccess struct {
 	exactAdjacent        bool
 }
 
-func (a scanAccess) compiledBoundary(index int) *scanBoundaryBox {
+func (a *scanAccess) compiledBoundary(index int) *scanBoundaryBox {
 	if index == 0 && a.firstBoundary != nil {
 		return a.firstBoundary
 	}
