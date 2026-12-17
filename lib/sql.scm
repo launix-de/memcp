@@ -625,7 +625,10 @@ otherwise side-effect-free guard. */
 						(quote session) (quote tx) (quote resultrow) (quote resultfields)
 						(quote __sql_runtime_policy) (quote __sql_runtime_inputs)))
 				(list (quote apply) (cadr variant) (operands))))
-			(define post_guard (if (expression_equal? (car variant) true) true
+			/* Eligibility has its own check below. Only the remaining cost
+			predicate belongs after the preparations. */
+			(define post_guard (if (expression_equal?
+				(qassoc_get (nth variant 3) (quote post_guard) (car variant)) true) true
 				(list (quote apply) (nth variant 4) (operands))))
 			(define prepared_guard (if (empty_list? new_preparations) post_guard
 				(cons (quote !begin) (merge (list
