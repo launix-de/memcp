@@ -321,26 +321,33 @@ type bigramPostingBuilder struct {
 	bitmap   bool
 }
 
-func (b *bigramPostingBuilder) add(recid, wordCount uint32) {
-	if b.haveLast && b.last == recid {
+// Each bigram occurs at most once per posting run, even when the text
+// contains the same pair repeatedly. Runs arrive in increasing row order.
+func (b *bigramPostingBuilder) add(begin, end, wordCount uint32) {
+	if b.haveLast && b.last == begin {
 		return
 	}
-	b.last, b.haveLast = recid, true
-	if b.bitmap {
-		b.data[recid>>5] |= uint32(1) << (recid & 31)
-		return
+	b.last, b.haveLast = begin, true
+	if !b.bitmap {
+		// Promote at the same density as individual RecIDs, without first
+		// expanding a dense run into an intermediate slice.
+		if uint32(len(b.data))+(end-begin) < wordCount {
+			for id := begin; id < end; id++ {
+				b.data = append(b.data, id)
+			}
+			return
+		}
+		bitmap := make([]uint32, wordCount)
+		for _, value := range b.data {
+			bitmap[value>>5] |= uint32(1) << (value & 31)
+		}
+		b.data, b.bitmap = bitmap, true
 	}
-	b.data = append(b.data, recid)
-	// A uint32 RecID list and a uint32 bitmap break even at one hit per
-	// bitmap word. Promote once; dense postings then stop growing entirely.
-	if uint32(len(b.data)) < wordCount {
-		return
+	if end == begin+1 {
+		b.data[begin>>5] |= uint32(1) << (begin & 31)
+	} else {
+		setBitmapRange(b.data, begin, end)
 	}
-	bitmap := make([]uint32, wordCount)
-	for _, value := range b.data {
-		bitmap[value>>5] |= uint32(1) << (value & 31)
-	}
-	b.data, b.bitmap = bitmap, true
 }
 
 func (b *bigramPostingBuilder) finish(universe uint32) compressedRecSet {
@@ -384,9 +391,20 @@ func buildBigramIndex(count uint32, reader ColumnReader) *bigramIndex {
 			batchCount = remaining
 		}
 		reader.GetValueRange(base, batchCount, values[:batchCount], 1)
-		for offset := uint32(0); offset < batchCount; offset++ {
+		for offset := uint32(0); offset < batchCount; {
 			value := values[offset]
+			end := offset + 1
 			if value.IsString() {
+				// Decode equal adjacent handles once. Plain strings may also
+				// have equal bytes in distinct regions of the batch arena.
+				// Never materialize compressed text to compare two handles.
+				for end < batchCount {
+					next := values[end]
+					if next != value && (value.GetTag() != scm.TagString || next.GetTag() != scm.TagString || value.String() != next.String()) {
+						break
+					}
+					end++
+				}
 				var previous rune
 				havePrevious := false
 				addKey := func(previous, current rune) {
@@ -410,7 +428,7 @@ func buildBigramIndex(count uint32, reader ColumnReader) *bigramIndex {
 							postings = append(postings, bigramPostingBuilder{key: key})
 						}
 					}
-					postings[postingIndex].add(base+offset, wordCount)
+					postings[postingIndex].add(base+offset, base+end, wordCount)
 				}
 				addRune := func(current rune) {
 					current = normalizeBigramRune(current)
@@ -434,7 +452,8 @@ func buildBigramIndex(count uint32, reader ColumnReader) *bigramIndex {
 					}
 				}
 			}
-			values[offset] = scm.NewNil()
+			clear(values[offset:end])
+			offset = end
 		}
 	}
 	// The lookup structures are build-only. Make them unreachable before
