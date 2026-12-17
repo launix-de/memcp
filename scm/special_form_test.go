@@ -302,3 +302,16 @@ func TestSpecialFormTailRestart(t *testing.T) {
 		t.Fatalf("tail-recursive special form returned %s", String(result))
 	}
 }
+
+func TestFreshLambdaOwnsOneHeaderPerEvaluation(t *testing.T) {
+	code := []Scmer{NewSlice([]Scmer{}), NewSymbol("captured")}
+	first := specialLambda(code, &Env{Vars: Vars{Symbol("captured"): NewInt(7)}, Outer: &Globalenv})
+	other := &Env{Vars: Vars{Symbol("captured"): NewInt(11)}, Outer: &Globalenv}
+	var second Scmer
+	if n := testing.AllocsPerRun(100, func() { second = specialLambda(code, other) }); n > 1 {
+		t.Fatalf("fresh lambda allocated %.1f objects, want at most one", n)
+	}
+	if first.Proc() == second.Proc() || Apply(first).Int() != 7 || Apply(second).Int() != 11 {
+		t.Fatal("fresh lambda lost its own execution environment")
+	}
+}
