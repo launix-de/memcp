@@ -751,3 +751,40 @@ test_cases:
       result: [[[2, 3, 4, 9, 10], [1, 2, 5, 10], [2, 3, 9, 10]], [[2, 3, 4, 9], [1, 2, 5], [2, 3, 9]]]
     cleanup:
       - sql: DROP TABLE IF EXISTS recset_signed
+
+  - name: "Projected integer sequences preserve NULLs, deleted rows and private inserts across ascending and descending runs"
+    setup:
+      - sql: DROP TABLE IF EXISTS recset_sequence
+      - sql: CREATE TABLE recset_sequence (id INT PRIMARY KEY, k INT, probe INT)
+      - scm: |
+          (begin
+            (insert (table "memcp-tests" false "recset_sequence" false nil) '("id" "k" "probe")
+              (map (produceN 1031) (lambda (i)
+                (list i (if (equal? i 257) nil (< i 512) (- i 255) (- 768 i))
+                  (if (< i 8) (nth (list -255 -2 0 1 2 256 -262 1) i) nil)))))
+            (rebuild))
+      - sql: DELETE FROM recset_sequence WHERE id IN (253,769)
+      - sql: INSERT INTO recset_sequence VALUES (1031,1,NULL),(1032,NULL,NULL),(1033,12,NULL)
+    scm: |
+      (begin
+        (define tbl (table "memcp-tests" false "recset_sequence" false nil))
+        (define access (eval (compile_scan_access '() (scheme "(lambda () true)"))))
+        (define visible_ids (lambda (tx)
+          (begin
+            (define src (scan_recset tx tbl (car access) (cadr access) '() (lambda () true)))
+            (scan_order tx (recset_project_join tx src '("probe") tbl '("k"))
+              (car access) (cadr access) '() (lambda () true)
+              '("id") '(<) 0 0 1035 '("id")
+              (lambda (acc id) (append acc id)) '() false))))
+        (define session (newsession))
+        (tx_begin_acid session)
+        (define tx (session "__memcp_tx"))
+        (insert tbl '("id" "k") (list (list 1034 -2)) '() nil false nil tx)
+        (define own (visible_ids tx))
+        (tx_rollback session)
+        (list own (visible_ids nil)))
+    expect:
+      result: [[0, 255, 256, 511, 512, 766, 767, 768, 770, 1030, 1031, 1034],
+               [0, 255, 256, 511, 512, 766, 767, 768, 770, 1030, 1031]]
+    cleanup:
+      - sql: DROP TABLE IF EXISTS recset_sequence

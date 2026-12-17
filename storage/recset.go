@@ -1438,28 +1438,39 @@ func (t *storageShard) projectJoinKeysPart(currentTx *TxContext, targetKeyCols [
 	acidMode := currentTx != nil && currentTx.Mode == TxACID
 	if dense {
 		builder := newRecSetShardBuilder(t, visibleUpper, true, t.main_count)
-		// A numeric lookup over one non-null packed integer column can
-		// compare the decoded payload directly. The visibility checks below
-		// still apply to every row. Delta rows have their own representation.
-		var packed *StorageInt
+		visible := func(idx uint32) bool {
+			if acidMode {
+				return currentTx.IsVisible(t, idx)
+			}
+			return !t.deletions.Get(uint(idx))
+		}
+		// Dense projections consume main rows in order. Decode each arithmetic
+		// segment once, advancing even over hidden rows. Delta rows below use
+		// the transaction's ordinary input regardless of main storage.
+		var idx uint32
 		if numericDense {
-			if column, ok := targetCols[0].(*StorageInt); ok && !column.hasNull {
-				packed = column
+			switch column := targetCols[0].(type) {
+			case *StorageSeq:
+				for seg := uint32(0); idx < t.main_count; seg++ {
+					_, null, value, stride := column.segmentAt(seg)
+					end := min(t.main_count, uint32(column.segmentEnd(seg)))
+					for ; idx < end; idx++ {
+						builder.add(idx, visible(idx) && !null && keys.containsInteger(value))
+						value += stride
+					}
+				}
+			case *StorageInt:
+				if !column.hasNull {
+					for ; idx < t.main_count; idx++ {
+						builder.add(idx, visible(idx) && keys.containsInteger(column.GetValue(idx).Int()))
+					}
+				}
 			}
 		}
 		actual := make([]scm.Scmer, len(targetKeyCols))
 		evaluate := func(idx uint32) bool {
-			visible := true
-			if acidMode {
-				visible = currentTx.IsVisible(t, idx)
-			} else if t.deletions.Get(uint(idx)) {
-				visible = false
-			}
-			if !visible {
+			if !visible(idx) {
 				return false
-			}
-			if packed != nil && idx < t.main_count {
-				return keys.containsInteger(packed.GetValue(idx).Int())
 			}
 			for col := range targetKeyCols {
 				if idx < t.main_count {
@@ -1472,7 +1483,7 @@ func (t *storageShard) projectJoinKeysPart(currentTx *TxContext, targetKeyCols [
 			}
 			return keys.contains(actual)
 		}
-		for idx := uint32(0); idx < visibleUpper; idx++ {
+		for ; idx < visibleUpper; idx++ {
 			builder.add(idx, evaluate(idx))
 		}
 		return builder.finish()
