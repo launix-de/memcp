@@ -703,6 +703,68 @@ their row transforms only after the grammar has selected CREATE TRIGGER. */
 						(list (quote show) (list (quote table) schema false tbl false (quote tx)) "columns" (quote tx))))) true nil))
 )))
 
+(define mysql_update_column_symbols (lambda (expr) (match expr
+	'('get_column "VALUES" _ col _) (symbol (concat "NEW." col))
+	'('get_column _ _ col _) (symbol col) /* TODO: case matching */
+	(cons head tail) (cons head (map tail mysql_update_column_symbols))
+	expr
+)))
+
+(define mysql_expression_columns (lambda (expr) (match expr
+	'('get_column "VALUES" _ col _) '((concat "NEW." col))
+	'('get_column _ _ col _) '(col)
+	(cons head tail) (merge_unique (map tail mysql_expression_columns))
+	'()
+)))
+
+/* Resolve one target declaration for the insert list and duplicate-key
+assignments. The conflict callback always uses the same physical names. */
+(define mysql_insert_target (lambda (database tbl columns ignoreexists updaterows policy planning_session tx) (begin
+	(if policy (policy database tbl true) true)
+	(define updates (if (nil? updaterows) nil
+		(map_assoc (merge updaterows) (lambda (_col value)
+			(sql_duplicate_update_value database tbl value nil tx planning_session)))))
+	(define declarations (sql_write_column_declarations database tbl planning_session tx))
+	(define assignments (sql_storage_assignments declarations updates true))
+	(define updatecols (if (nil? updaterows) '()
+		(cons "$update" (merge_unique (extract_assoc assignments (lambda (_k v) (mysql_expression_columns v)))))))
+	(define coldesc (sql_storage_column_names declarations
+		(coalesce columns (table_insertable_columns database tbl tx)) true))
+	(define conflict (if (and ignoreexists (nil? updaterows))
+		'((quote lambda) '() 0)
+		(if ignoreexists '('lambda '() true) (if (nil? updaterows) nil
+			'('lambda (map updatecols (lambda (c) (symbol c)))
+				'('$update (cons 'list (map_assoc assignments (lambda (_k v) (mysql_update_column_symbols v))))))))))
+	(list coldesc updatecols conflict))))
+
+(define mysql_insert_select_plan (lambda (schema2 tbl coldesc inner updatecols conflict policy planning_session tx)
+	(physical_mutation_producer (list (list (quote table) schema2 false tbl false (quote tx))) (list "insert" (list)) (begin
+		(define count_var (symbol "__insert_select_count"))
+		(define inserted_var (symbol "__insert_select_inserted"))
+		(define insert_expr '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (cons list '((cons list (map (produceN (count coldesc)) (lambda (i) '('nth 'item (+ (* i 2) 1))))))) (cons list updatecols) conflict
+			nil '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))
+		(define plan (build_mutation_source_plan (sql_expand_views inner policy tx) planning_session tx))
+		(define ordered (or
+			(and (query_block? inner) (not (empty_list? (coalesceNil (qb_order inner) '()))))
+			(and (union_block? inner) (not (empty_list? (coalesceNil (union_order inner) '()))))))
+		(if ordered
+			(list (quote begin)
+				(list (quote set) count_var (list (quote newsession)))
+				(list count_var "count" 0)
+				(list (quote set) (quote resultrow)
+					(list (quote lambda) (list (quote item))
+						(list (quote begin)
+							(list (quote set) inserted_var insert_expr)
+							(list count_var "count" (list (quote +) (list count_var "count") inserted_var))
+							inserted_var)))
+				plan
+				(list count_var "count"))
+			(list (quote begin)
+				(list (quote set) (quote resultrow)
+					(list (quote lambda) (list (quote item)) insert_expr))
+				plan))
+))))
+
 (define parse_sql (lambda (schema s policy planning_session tx) (begin
 	(define parse_started_ns (nanotime))
 	/* mysqldump wraps CREATE TRIGGER in a versioned executable comment. MariaDB
@@ -751,27 +813,6 @@ their row transforms only after the grammar has selected CREATE TRIGGER. */
 					raw_sql))
 		)
 	))
-
-	/* merge two arrays into a dict */
-	(define zip_cols (lambda(cols tuple) (match cols
-		(cons col cols) (cons col (cons (car tuple) (zip_cols cols (cdr tuple))))
-		'()
-	)))
-
-	/* helper function for triggers and ON DUPLICATE: every column is just a symbol */
-	(define replace_stupid (lambda (expr) (match expr
-		'('get_column "VALUES" _ col _) (symbol (concat "NEW." col))
-		'('get_column _ _ col _) (symbol col) /* TODO: case matching */
-		(cons head tail) (cons head (map tail replace_stupid))
-		expr
-	)))
-	/* helper function for triggers and ON DUPLICATE: extract all used columns */
-	(define extract_stupid (lambda (expr) (match expr
-		'('get_column "VALUES" _ col _) '((concat "NEW." col))
-		'('get_column _ _ col _) '(col)
-		(cons head tail) (merge_unique (map tail extract_stupid))
-		'()
-	)))
 
 	/* SHOW INDEX rows are associations produced by storage metadata rather than
 	query-table columns. Compile an optional WHERE against that row without
@@ -1057,7 +1098,7 @@ their row transforms only after the grammar has selected CREATE TRIGGER. */
 				(parser '((atom "IN" true) (atom "BOOLEAN" true) (atom "MODE" true)) "boolean")
 				(parser '((? (atom "IN" true) (atom "NATURAL" true) (atom "LANGUAGE" true) (atom "MODE" true))) "natural"))) ")")
 			(if (equal? mode "boolean")
-				(if (equal? (count (extract_stupid needle)) 0)
+				(if (equal? (count (mysql_expression_columns needle)) 0)
 					(list (quote text_search_score) (cons (quote list) cols)
 						(list sql_text_search_prepare needle))
 					(error "AGAINST requires a row-independent search expression"))
@@ -1187,8 +1228,8 @@ their row transforms only after the grammar has selected CREATE TRIGGER. */
 		(parser '((atom "VERSION" true) "(" ")") "5.7.44-MemCP")
 		/* MySQL IF(condition, true_expr, false_expr) with short-circuit semantics */
 		(parser '((atom "IF" true) "(" (define cond sql_expression) "," (define t sql_expression) "," (define f sql_expression) ")") '((quote if) cond t f))
-		(parser '((atom "VALUES" true) "(" (define e sql_identifier_unquoted) ")") '('get_column "VALUES" true e true)) /* passthrough VALUES for now, the extract_stupid and replace_stupid will do their job for now */
-		(parser '((atom "VALUES" true) "(" (define e sql_identifier_quoted) ")") '('get_column "VALUES" true e true)) /* passthrough VALUES for now, the extract_stupid and replace_stupid will do their job for now */
+		(parser '((atom "VALUES" true) "(" (define e sql_identifier_unquoted) ")") '('get_column "VALUES" true e true)) /* passthrough VALUES for now, the mysql_expression_columns and mysql_update_column_symbols will do their job for now */
+		(parser '((atom "VALUES" true) "(" (define e sql_identifier_quoted) ")") '('get_column "VALUES" true e true)) /* passthrough VALUES for now, the mysql_expression_columns and mysql_update_column_symbols will do their job for now */
 		(parser '((atom "pg_catalog" true) "." (atom "set_config" true) "(" sql_expression "," sql_expression "," sql_expression ")") nil) /* ignore */
 		(parser '((atom "pg_catalog" true) "." (atom "setval" true) "(" "'" sql_identifier "." (define key sql_identifier) "'" "," (define val sql_expression) "," sql_expression ")") (match key (regex "(.*)_(.*?)_seq" _ tbl col) '('altercolumn '('table schema false tbl false) col "auto_increment" val) (error "unknown pg_catalog key: " key)))
 
@@ -1455,35 +1496,6 @@ their row transforms only after the grammar has selected CREATE TRIGGER. */
 			_ (error "INSERT VALUES requires at least one row")
 		)
 	))
-	(define sql_insert_select_plan (lambda (schema2 tbl coldesc inner ignoreexists updaterows updaterows2 updatecols) (physical_mutation_producer (list (list (quote table) schema2 false tbl false (quote tx))) (list "insert" (list)) (begin
-		(define count_var (symbol "__insert_select_count"))
-		(define inserted_var (symbol "__insert_select_inserted"))
-		(define insert_expr '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (cons list '((cons list (map (produceN (count coldesc)) (lambda (i) '('nth 'item (+ (* i 2) 1))))))) (cons list updatecols)
-			(if (and ignoreexists (nil? updaterows))
-				'((quote lambda) '() 0)
-				(if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))
-			nil '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))
-		(define plan (build_mutation_source_plan (sql_expand_views inner policy tx) planning_session tx))
-		(define ordered (or
-			(and (query_block? inner) (not (empty_list? (coalesceNil (qb_order inner) '()))))
-			(and (union_block? inner) (not (empty_list? (coalesceNil (union_order inner) '()))))))
-		(if ordered
-			(list (quote begin)
-				(list (quote set) count_var (list (quote newsession)))
-				(list count_var "count" 0)
-				(list (quote set) (quote resultrow)
-					(list (quote lambda) (list (quote item))
-						(list (quote begin)
-							(list (quote set) inserted_var insert_expr)
-							(list count_var "count" (list (quote +) (list count_var "count") inserted_var))
-							inserted_var)))
-				plan
-				(list count_var "count"))
-			(list (quote begin)
-				(list (quote set) (quote resultrow)
-					(list (quote lambda) (list (quote item)) insert_expr))
-				plan))
-	))))
 	(define sql_select_core (parser '(
 		(atom "SELECT" true)
 		(define calc_found_rows (? (atom "SQL_CALC_FOUND_ROWS" true)))
@@ -1806,30 +1818,20 @@ their row transforms only after the grammar has selected CREATE TRIGGER. */
 			/* TODO: ignorecase */
 			(define updaterows (+ (parser '((define col sql_identifier) (atom "=" false) (define value sql_expression)) '(col value)) ","))
 		) updaterows)))
-	) (begin
-			/* policy: write access check */
-			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(set updaterows2 (if (nil? updaterows) nil
-				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_duplicate_update_value (coalesce schema2 schema) tbl value nil tx planning_session)))))
-			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 true))
-			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
-			/* Validate the complete statement before evaluating or inserting rows.
-			Both literal templates and general expression rows obey SQL arity. */
-			(if (reduce datasets (lambda (valid row)
-				(and valid (equal? (count row) (count coldesc)))) true)
-				true
-				(error "INSERT column count does not match value count"))
-			(if (reduce datasets (lambda (a b) (or a (sql_dataset_contains_inner_select b))) false)
-				(begin
-					(define inner (sql_values_to_select_query (coalesce schema2 schema) coldesc datasets))
-					(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner ignoreexists updaterows updaterows2 updatecols))
-				(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (sql_insert_values_expr datasets) (cons list updatecols)
-					(if (and ignoreexists (nil? updaterows))
-						'((quote lambda) '() 0)
-						(if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))
-					false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx))))
+	) (match (mysql_insert_target (coalesce schema2 schema) tbl coldesc ignoreexists updaterows policy planning_session tx)
+			'(columns updatecols conflict) (begin
+				/* Validate the complete statement before evaluating or inserting rows.
+				Both literal templates and general expression rows obey SQL arity. */
+				(if (reduce datasets (lambda (valid row)
+					(and valid (equal? (count row) (count columns)))) true)
+					true
+					(error "INSERT column count does not match value count"))
+				(if (reduce datasets (lambda (a b) (or a (sql_dataset_contains_inner_select b))) false)
+					(begin
+						(define inner (sql_values_to_select_query (coalesce schema2 schema) columns datasets))
+						(mysql_insert_select_plan (coalesce schema2 schema) tbl columns inner updatecols conflict policy planning_session tx))
+					(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list columns) (sql_insert_values_expr datasets) (cons list updatecols) conflict
+						false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))))
 	)))
 
 	/* MySQL REPLACE has INSERT syntax and overwrites every supplied column when
@@ -1854,7 +1856,7 @@ their row transforms only after the grammar has selected CREATE TRIGGER. */
 				(cons list (map datasets (lambda (dataset) (cons list dataset))))
 				(cons list updatecols)
 				'('lambda (map updatecols (lambda (c) (symbol c)))
-					'('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v))))))
+					'('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (mysql_update_column_symbols v))))))
 				false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)
 	)))))
 
@@ -1878,15 +1880,9 @@ their row transforms only after the grammar has selected CREATE TRIGGER. */
 			(atom "UPDATE" true)
 			(define updaterows (+ (parser '((define col sql_identifier) (atom "=" false) (define value sql_expression)) '(col value)) ","))
 		) updaterows)))
-	) (begin
-			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(set updaterows2 (if (nil? updaterows) nil
-				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_duplicate_update_value (coalesce schema2 schema) tbl value nil tx planning_session)))))
-			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 true))
-			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
-			(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner ignoreexists updaterows updaterows2 updatecols)
+	) (match (mysql_insert_target (coalesce schema2 schema) tbl coldesc ignoreexists updaterows policy planning_session tx)
+			'(columns updatecols conflict)
+			(mysql_insert_select_plan (coalesce schema2 schema) tbl columns inner updatecols conflict policy planning_session tx)
 	)))
 
 	(define sql_insert_select (parser '(
@@ -1914,16 +1910,9 @@ their row transforms only after the grammar has selected CREATE TRIGGER. */
 			/* TODO: ignorecase */
 			(define updaterows (+ (parser '((define col sql_identifier) (atom "=" false) (define value sql_expression)) '(col value)) ","))
 		) updaterows)))
-	) (begin
-			/* policy: write access check */
-			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(set updaterows2 (if (nil? updaterows) nil
-				(map_assoc (merge updaterows) (lambda (col value)
-					(sql_duplicate_update_value (coalesce schema2 schema) tbl value nil tx planning_session)))))
-			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 true))
-			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) true))
-			(sql_insert_select_plan (coalesce schema2 schema) tbl coldesc inner ignoreexists updaterows updaterows2 updatecols)
+	) (match (mysql_insert_target (coalesce schema2 schema) tbl coldesc ignoreexists updaterows policy planning_session tx)
+			'(columns updatecols conflict)
+			(mysql_insert_select_plan (coalesce schema2 schema) tbl columns inner updatecols conflict policy planning_session tx)
 	)))
 
 	/* INSERT [IGNORE] INTO table SET col=expr, col=expr, ...[;] (MySQL SET syntax) */
