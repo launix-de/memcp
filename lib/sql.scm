@@ -370,26 +370,29 @@ both execution phases share dependency coverage, never evaluated values. */
 					(define cost (if (nil? condition_catalog) false
 						(expression_equal? (condition_catalog condition) "cost")))
 					(if (expression_equal? phase "cost") cost (not cost)))))))
-			(define selected_statistics (if (or (nil? phase) (expression_equal? phase "cost")) statistics_guard true))
-			(define selected_uncovered (if (expression_equal? phase "cost") '() uncovered))
-			(define selected_raw (if (nil? phase) raw_guard
-				(sql_queryplan_conjoin_guards (merge (list selected_conditions (list selected_statistics))))))
-			(define bindings (if (nil? phase) complete_bindings
-				(sql_queryplan_guard_live_bindings selected_raw all_bindings)))
-			(define complete_guard (sql_queryplan_conjoin_guards (cons selected_raw selected_uncovered)))
-			/* Bind producers in dependency order inside one lexical scope. A lambda
-			per binding duplicates the remaining guard through nested compilation;
-			sequential definitions preserve dependencies without that nesting. */
 			(sql_queryplan_runtime_guard_expr
 				(if (expression_equal? phase "semantic")
-					(sql_queryplan_ordered_eligibility
-						(merge (list selected_conditions (list true) selected_uncovered)) all_bindings '())
-					(if (empty_list? bindings) complete_guard
-						(list (list (quote lambda) '()
-							(cons (quote !begin) (merge (list
-								(map bindings (lambda (binding)
-									(list (quote define) (car binding) (cadr binding))))
-								(list complete_guard))))))))
+					/* Preserve source order and introduce each producer only
+					after the earlier predicates succeeded. No statistics or
+					cost producers run in this phase. */
+					(begin
+						(define checks (merge (list selected_conditions uncovered)))
+						(if (empty_list? all_bindings) (sql_queryplan_conjoin_guards checks)
+							(sql_queryplan_ordered_eligibility checks all_bindings '())))
+					(begin
+						(define selected_raw (if (nil? phase) raw_guard
+							(sql_queryplan_conjoin_guards (merge (list selected_conditions (list statistics_guard))))))
+						(define bindings (if (nil? phase) complete_bindings
+							(sql_queryplan_guard_live_bindings selected_raw all_bindings)))
+						(define complete_guard (if (nil? phase)
+							(sql_queryplan_conjoin_guards (cons selected_raw uncovered)) selected_raw))
+						/* Sequential bindings keep the remaining guard in one lexical scope. */
+						(if (empty_list? bindings) complete_guard
+							(list (list (quote lambda) '()
+								(cons (quote !begin) (merge (list
+									(map bindings (lambda (binding)
+										(list (quote define) (car binding) (cadr binding))))
+									(list complete_guard)))))))))
 				metrics))))))
 
 (define sql_queryplan_guard_from_session (lambda (planning_session)
