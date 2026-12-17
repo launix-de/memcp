@@ -611,18 +611,27 @@ func topKByOrder(items []uint32, keep int, less func(a, b uint32) bool) []uint32
 		})
 		return out
 	}
-	h := &topKHeap{less: less}
-	for _, item := range items {
-		if h.Len() < keep {
-			heap.Push(h, item)
-			continue
-		}
+	// Every row in a strictly improving run beats all its predecessors.
+	// Only its last keep rows can survive. Use the complete comparator,
+	// including tie keys, and resume the heap at the first inversion.
+	end := 1
+	for end < len(items) && less(items[end], items[end-1]) {
+		end++
+	}
+	end = max(end, keep)
+	out := slices.Clone(items[end-keep : end])
+	if end == len(items) {
+		slices.Reverse(out)
+		return out
+	}
+	h := &topKHeap{items: out, less: less}
+	heap.Init(h)
+	for _, item := range items[end:] {
 		if less(item, h.items[0]) {
 			h.items[0] = item
 			heap.Fix(h, 0)
 		}
 	}
-	out := append([]uint32(nil), h.items...)
 	hybridsort.Slice(out, func(i, j int) bool {
 		return less(out[i], out[j])
 	})
