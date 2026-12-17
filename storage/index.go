@@ -2569,7 +2569,7 @@ start_scan:
 	}
 	lowerFloor := mainIdx
 	if hasUpperBound && mainIdx < mainEnd {
-		mainEnd = mainIdx + sort.Search(mainEnd-mainIdx, func(offset int) bool {
+		beyondUpper := func(offset int) bool {
 			recid := getRecid(mainIdx + offset)
 			inRange, beyond := s.rowWithinBounds(bounds, indexBounds, cmpCols, lastSorted, sortedMask, unboundedMask, lowerInclusive, upperInclusive, func(col int) scm.Scmer {
 				return cols[col].get(recid)
@@ -2580,7 +2580,14 @@ start_scan:
 				lowerFloor = mainIdx + offset + 1
 			}
 			return beyond
-		})
+		}
+		// A single point seek already starts at the lower bound. If its
+		// successor is beyond the key, only the first row can match. Still
+		// compare that row to distinguish an absent key from a singleton.
+		if firstSorted == lastSorted && mainEnd-mainIdx > 1 && scanAccessBoundaryIsPoint(bounds, firstSorted) && beyondUpper(1) {
+			mainEnd = mainIdx + 1
+		}
+		mainEnd = mainIdx + sort.Search(mainEnd-mainIdx, beyondUpper)
 	}
 	// Complete a multi-column equality or native ascending range seek before
 	// entering the row loop. The range seek excludes its leading NULL run.
