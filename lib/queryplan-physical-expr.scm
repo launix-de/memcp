@@ -6330,26 +6330,25 @@ mapping uses the native unary callback selected here. */
 				(cons (quote __scan_acc) params)
 				(list reduce_expr (quote __scan_acc) mapped_expr))))))
 
-(define count_distinct_reduce (lambda ()
+/* Only a local accumulator is known to have passed through the mapper.
+Combining two independent partial states must discard NULL on both sides.
+Keep that extra traversal out of the per-row reduction. */
+(define count_distinct_merge (lambda (combine) (begin
+	(define values (lambda (arg clean)
+		(list (quote if) (list (quote list?) arg)
+			(if clean arg
+				(list (quote filter) arg
+					(list (quote lambda) (list (quote value)) (list (quote not) (list (quote nil?) (quote value))))))
+			(list (quote if) (list (quote nil?) arg) (list (quote list)) (list (quote list) arg)))))
 	(list (quote lambda) (list (quote a) (quote b))
-		(list (quote begin)
-			(list (quote define) (quote aa) (list (quote if)
-				(list (quote list?) (quote a))
-				(quote a)
-				(list (quote if) (list (quote nil?) (quote a)) (list (quote list)) (list (quote cons) (quote a) (list (quote list))))))
-			(list (quote define) (quote bb) (list (quote if)
-				(list (quote list?) (quote b))
-				/* Batch input may contain NULL; discard it while accumulating,
-				not on every read of the cached distinct cardinality. */
-				(list (quote filter) (quote b)
-					(list (quote lambda) (list (quote value)) (list (quote not) (list (quote nil?) (quote value)))))
-				(list (quote if) (list (quote nil?) (quote b)) (list (quote list)) (list (quote cons) (quote b) (list (quote list))))))
-			(list (quote merge_unique)
-				(list (quote cons) (quote aa)
-					(list (quote cons) (quote bb) (list (quote list)))))))))
+		(list (quote merge_unique)
+			(list (quote list) (values (quote a) (not combine)) (values (quote b) false)))))))
+
+(define count_distinct_reduce (lambda ()
+	(count_distinct_merge false)))
 
 (define count_distinct_combine (lambda ()
-	(count_distinct_reduce)))
+	(count_distinct_merge true)))
 
 (define count_distinct_descriptor (lambda (expr)
 	(list expr (count_distinct_reduce) (list (quote list)))))
@@ -6366,7 +6365,12 @@ mapping uses the native unary callback selected here. */
 
 (define aggregate_map_value_expr (lambda (ag expr)
 	(if (count_distinct_descriptor? ag)
-		(list (quote cons) expr (list (quote list)))
+		/* A one-row group can publish its first mapped value without
+		calling the reducer. Seed NULL with the empty set and evaluate
+		the operand only once. */
+		(list (list (quote lambda) (list (quote value))
+			(list (quote if) (list (quote nil?) (quote value))
+				(list (quote list)) (list (quote list) (quote value)))) expr)
 		expr)))
 
 (define extract_aggregates (lambda (expr)

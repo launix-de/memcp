@@ -328,6 +328,10 @@ arithmetic; leave expressions containing columns or functions untouched. */
 		(parser '("(" (define sub psql_select) ")") '('inner_select sub))
 		(parser '("(" (define a psql_expression) ")") a)
 
+		/* Recognize the quantifier before a speculative COUNT argument
+		can interpret DISTINCT (expr) as a function call. */
+		(parser '((atom "COUNT" true) "(" (atom "DISTINCT" true) (define e psql_expression) ")") '('count_distinct e))
+
 		/* aggregate-as-window: KEYWORD(expr) OVER (...) → window_func node (must precede plain aggregate rules) */
 		(parser '((atom "COUNT" true) "(" "*" ")" (atom "OVER" true) "(" (define _over psql_window_spec) ")") (psql_window "COUNT" '() _over))
 		(parser '((atom "COUNT" true) "(" (define e psql_expression) ")" (atom "OVER" true) "(" (define _over psql_window_spec) ")") (psql_window "COUNT" (list e) _over))
@@ -344,8 +348,6 @@ arithmetic; leave expressions containing columns or functions untouched. */
 		(parser '((atom "CASE" true) (define conditions (+ (parser '((atom "WHEN" true) (define a psql_expression) (atom "THEN" true) (define b psql_expression)) '(a b)))) (? (atom "ELSE" true) (define elsebranch psql_expression)) (atom "END" true)) (merge '((quote if)) (merge conditions) '(elsebranch)))
 
 		(parser '((atom "COUNT" true) "(" "*" ")") '((quote aggregate) 1 (quote +) 0))
-		/* COUNT(DISTINCT expr): unique counting */
-		(parser '((atom "COUNT" true) "(" (atom "DISTINCT" true) (define e psql_expression) ")") '('count_distinct e))
 		/* COUNT(expr): count non-NULL values -> map to (if (nil? expr) 0 1), reduce +, neutral 0 */
 		(parser '((atom "COUNT" true) "(" (define e psql_expression) ")") '('aggregate '((quote if) '((quote nil?) e) 0 1) (quote +) 0))
 		(parser '((atom "SUM" true) "(" (define s psql_expression) ")")

@@ -3842,8 +3842,12 @@ without separately proving two-valued semantics. */
 		(define presence_expr (list (quote get_column) stage_alias false (aggregate_col_name aggregate_count_descriptor) false))
 		(define scalar_value_expr (replace_group_expr stage_input inner_default stage_alias keys key_names ags local_value_expr))
 		(list
-			(if (equal? local_having true)
-				scalar_value_expr
+			/* A retained domain cell may have no SQL group. The presence
+			count distinguishes that case from a group of all NULLs. */
+			(if (not (empty_list? explicit_group_keys))
+				(list (quote if) (list (quote >) (list (quote coalesceNil) presence_expr 0) 0)
+					scalar_value_expr nil)
+				(equal? local_having true) scalar_value_expr
 				(list (quote if) (list (quote nil?) presence_expr) nil scalar_value_expr))
 			(list stage)
 			(list source)))))

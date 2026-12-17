@@ -1,0 +1,112 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Count distinct parenthesized expressions with duplicate and null inputs
+  requires_tds: true
+setup:
+  - sql: DROP TABLE IF EXISTS counted_inputs
+  - sql: CREATE TABLE counted_inputs (g INT, v INT)
+  - sql: INSERT INTO counted_inputs VALUES (1,2),(1,2),(1,4),(1,NULL),(2,NULL),(3,2)
+test_cases:
+  - name: Grouped expression counts in sql
+    syntax: sql
+    sql: |
+      SELECT g, COUNT(DISTINCT (v + 1)) AS n FROM counted_inputs GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
+  - name: Distinct applies to the whole expression in sql
+    syntax: sql
+    sql: SELECT COUNT(DISTINCT (v + 1) * 0) AS n FROM counted_inputs
+    expect:
+      rows: 1
+      data:
+        - {n: 1}
+  - name: Ordinary count still includes duplicate values in sql
+    syntax: sql
+    sql: SELECT COUNT((v + 1)) AS n FROM counted_inputs
+    expect:
+      rows: 1
+      data:
+        - {n: 4}
+  - name: Grouped expression counts in psql
+    syntax: psql
+    sql: |
+      SELECT g, COUNT(DISTINCT (v + 1)) AS n FROM counted_inputs GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
+  - name: Distinct applies to the whole expression in psql
+    syntax: psql
+    sql: SELECT COUNT(DISTINCT (v + 1) * 0) AS n FROM counted_inputs
+    expect:
+      rows: 1
+      data:
+        - {n: 1}
+  - name: Ordinary count still includes duplicate values in psql
+    syntax: psql
+    sql: SELECT COUNT((v + 1)) AS n FROM counted_inputs
+    expect:
+      rows: 1
+      data:
+        - {n: 4}
+  - name: Grouped expression counts in tsql
+    syntax: tsql
+    sql: |
+      SELECT g, COUNT(DISTINCT (v + 1)) AS n FROM counted_inputs GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
+  - name: Distinct applies to the whole expression in tsql
+    syntax: tsql
+    sql: SELECT COUNT(DISTINCT (v + 1) * 0) AS n FROM counted_inputs
+    expect:
+      rows: 1
+      data:
+        - {n: 1}
+  - name: Ordinary count still includes duplicate values in tsql
+    syntax: tsql
+    sql: SELECT COUNT((v + 1)) AS n FROM counted_inputs
+    expect:
+      rows: 1
+      data:
+        - {n: 4}
+  - name: A singleton NULL contributes no distinct value in sql
+    syntax: sql
+    sql: SELECT g, COUNT(DISTINCT v) AS n FROM counted_inputs GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
+  - name: A singleton NULL contributes no distinct value in psql
+    syntax: psql
+    sql: SELECT g, COUNT(DISTINCT v) AS n FROM counted_inputs GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
+  - name: A singleton NULL contributes no distinct value in tsql
+    syntax: tsql
+    sql: SELECT g, COUNT(DISTINCT v) AS n FROM counted_inputs GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
+cleanup:
+  - sql: DROP TABLE IF EXISTS counted_inputs
