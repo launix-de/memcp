@@ -250,15 +250,9 @@ restart:
 				return procedure.SpecialForm()(operands, en)
 			}
 		case tagFunc:
-			// Native funcs
+			// Native calls may retain their arguments. Allocate only the
+			// slots supplied by the caller, including for small arities.
 			fn := procedure.Func()
-			if n := len(operands); n <= 4 {
-				var buf [4]Scmer
-				for i := 0; i < n; i++ {
-					buf[i] = Eval(operands[i], en)
-				}
-				return fn(buf[:n]...)
-			}
 			args := make([]Scmer, len(operands))
 			for i, x := range operands {
 				args[i] = Eval(x, en)
@@ -278,13 +272,6 @@ restart:
 		case tagFuncEnv:
 			// Native funcs with env
 			fn := procedure.FuncEnv()
-			if n := len(operands); n <= 4 {
-				var buf [4]Scmer
-				for i := 0; i < n; i++ {
-					buf[i] = Eval(operands[i], en)
-				}
-				return fn(en, buf[:n]...)
-			}
 			args := make([]Scmer, len(operands))
 			for i, x := range operands {
 				args[i] = Eval(x, en)
@@ -293,26 +280,12 @@ restart:
 		case tagClosure:
 			fn := *(*func(uint32, ...Scmer) Scmer)(unsafe.Pointer(procedure.ptr))
 			id := uint32(auxVal(procedure.aux))
-			if n := len(operands); n <= 4 {
-				var buf [4]Scmer
-				for i := 0; i < n; i++ {
-					buf[i] = Eval(operands[i], en)
-				}
-				return fn(id, buf[:n]...)
-			}
 			args := make([]Scmer, len(operands))
 			for i, x := range operands {
 				args[i] = Eval(x, en)
 			}
 			return fn(id, args...)
 		case tagPromise:
-			if n := len(operands); n <= 4 {
-				var buf [4]Scmer
-				for i := 0; i < n; i++ {
-					buf[i] = Eval(operands[i], en)
-				}
-				return ApplyPromise(procedure, buf[:n])
-			}
 			args := make([]Scmer, len(operands))
 			for i, x := range operands {
 				args[i] = Eval(x, en)
@@ -353,13 +326,6 @@ restart:
 			return NewNil()
 		case tagJIT:
 			jep := procedure.JIT()
-			if n := len(operands); n <= 4 {
-				var buf [4]Scmer
-				for i := 0; i < n; i++ {
-					buf[i] = Eval(operands[i], en)
-				}
-				return jep.Call(buf[:n]...)
-			}
 			args := make([]Scmer, len(operands))
 			for i, x := range operands {
 				args[i] = Eval(x, en)
