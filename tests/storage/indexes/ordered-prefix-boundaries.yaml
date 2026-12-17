@@ -335,6 +335,30 @@ test_cases:
   expect:
     rows: 7
     data: [{id: 6}, {id: 4}, {id: 3}, {id: 7}, {id: 5}, {id: 2}, {id: 1}]
+- name: Single key lookup retains the first non-null singleton after the null partition
+  warmup: 10
+  sql: SELECT id FROM ordered_prefix_wide WHERE bucket = -9007199254740993
+  expect:
+    rows: 1
+    data: [{id: 4}]
+- name: Missing key between populated ranges does not return the next row
+  warmup: 10
+  sql: SELECT id FROM ordered_prefix_wide WHERE bucket = -1
+  expect:
+    rows: 0
+    data: []
+- name: Single key lookup retains both adjacent duplicates and excludes the next integer
+  warmup: 10
+  sql: SELECT id FROM ordered_prefix_wide WHERE bucket = 9007199254740992 ORDER BY id
+  expect:
+    rows: 2
+    data: [{id: 2}, {id: 5}]
+- name: Last populated key has no following row
+  warmup: 10
+  sql: SELECT id FROM ordered_prefix_wide WHERE bucket = 9007199254740993
+  expect:
+    rows: 1
+    data: [{id: 1}]
 cleanup:
 - sql: DROP TABLE IF EXISTS ordered_prefix_posts
 - sql: DROP TABLE IF EXISTS ordered_prefix_wide
