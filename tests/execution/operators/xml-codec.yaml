@@ -1,0 +1,59 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Native XML fragment decoding and ordered child iteration
+test_cases:
+- name: Unicode content retains siblings and decodes each entity once
+  scm: |
+    (xml_string_value (xml_parse "<a x='ignore'>Grüße<b>7</b></a><c>&amp;lt;</c>" false nil) nil)
+  expect: {result: "Grüße7&lt;"}
+- name: Whitespace is scoped to the declaring element
+  scm: |
+    (list
+      (xml_string_value (xml_parse "<a> <b xml:space='preserve'>  </b> </a>" false nil) nil)
+      (xml_string_value (xml_parse "<a> <b>  </b> </a>" true nil) nil))
+  expect: {result: ["  ", "    "]}
+- name: A declaration labels existing Unicode text without reinterpreting bytes
+  scm: |
+    (begin
+      (define text "<?xml version='1.0' encoding='UTF-16'?><v>Ω</v>")
+      (list (xml_declared_encoding text nil) (xml_string_value text nil)))
+  expect: {result: ["UTF-16", "Ω"]}
+- name: Expanded child names retain inherited namespaces duplicates and sibling order
+  scm: |
+    (begin
+      (define results (newsession))
+      (results "values" (list))
+      (define n (xml_children_each
+        "<r xmlns:p='urn:a'><p:i>one</p:i><p:i xmlns:p='urn:b'>skip</p:i><p:i>one</p:i><p:i>two</p:i></r>"
+        (list (list "" "r") (list "urn:a" "i"))
+        (lambda (item) (results "values" (append (results "values") (xml_string_value item nil)))) nil))
+      (list n (results "values")))
+  expect: {result: [3, ["one", "one", "two"]]}
+- name: An emitter error stops iteration before the next sibling
+  scm: |
+    (begin
+      (define calls (newsession))
+      (calls "n" 0)
+      (define failed (try (lambda () (xml_children_each "<i/><i/>" (list (list "" "i"))
+        (lambda (item) (begin (calls "n" (+ (calls "n") 1)) (error "stop"))) nil))
+        (lambda (cause) true)))
+      (list failed (calls "n")))
+  expect: {result: [true, 1]}
+- name: Incomplete mismatched and namespace-invalid fragments are rejected
+  scm: |
+    (map (list "<r>" "<r></s>" "<p:r/>" "<r xmlns:p='a' xmlns:q='a' p:k='1' q:k='2'/>" "<!DOCTYPE r><r/>")
+      (lambda (input) (try (lambda () (begin (xml_parse input false nil) false)) (lambda (cause) true))))
+  expect: {result: [true, true, true, true, true]}
+- name: Encoding labels require a leading letter and valid name characters
+  scm: |
+    (map (list "" "1bad" "a b" "a/b" "a&#45;b" "X-1.label_ok")
+      (lambda (enc) (try (lambda () (xml_declared_encoding
+        (concat "<?xml version='1.0' encoding='" enc "'?><r/>") nil))
+        (lambda (cause) "invalid"))))
+  expect: {result: ["invalid", "invalid", "invalid", "invalid", "invalid", "X-1.label_ok"]}
+- name: Only qualified names with separate valid prefix and local parts are accepted
+  scm: |
+    (map (list "<r xmlns:x='a'><x:1/></r>" "<r xmlns:x='a' x:1='v'/>" "<r xmlns:1='a'/>" "<r xmlns:x='a'><x:Ä1/></r>")
+      (lambda (input) (try (lambda () (begin (xml_parse input false nil) true)) (lambda (cause) false))))
+  expect: {result: [false, false, false, true]}

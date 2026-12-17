@@ -127,12 +127,12 @@ func TestNativeNumericFormattingDeclarationAndOptimizer(t *testing.T) {
 }
 
 func TestNativeNumericFormattingSourceLocationsAreTransparent(t *testing.T) {
-	value := NewSourceInfo(SourceInfo{value: NewInt(9007199254740993)})
-	precision := NewSourceInfo(SourceInfo{value: NewInt(2)})
+	value := NewSourceInfo(SourceInfo{source: t.Name(), line: 1, col: 1, value: NewInt(9007199254740993)})
+	precision := NewSourceInfo(SourceInfo{source: t.Name(), line: 1, col: 2, value: NewInt(2)})
 	if got := numericFormatFixed(value, precision); String(got) != "9007199254740993.00" {
 		t.Fatalf("source-wrapped arguments produced %q", String(got))
 	}
-	if value.SourceInfo().coverage != 0 || precision.SourceInfo().coverage != 0 {
+	if value.SourceInfo().wasInterpreted() || precision.SourceInfo().wasInterpreted() {
 		t.Fatal("inspecting argument representation must not mark source execution")
 	}
 }

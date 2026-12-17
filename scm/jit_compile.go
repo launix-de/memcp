@@ -3995,6 +3995,9 @@ func JITEmitProcInlineWithOuter(ctx *JITContext, proc *Proc, outer *JITEnv, args
 
 // Share lexical binding between value-producing and truth-filtering callbacks.
 func jitProcInlineEnv(ctx *JITContext, proc *Proc, outer *JITEnv, args []JITValueDesc) *JITEnv {
+	if jitLexicalPublicationNeedsRuntime(proc.Params, proc.Body) {
+		panic("jit: named binding publication requires a runtime lexical frame")
+	}
 	localCount, firstAssignment := jitRequiredLocalSlots(proc.Body, proc.NumVars)
 	if localCount < len(args) {
 		localCount = len(args)
@@ -4058,6 +4061,9 @@ func jitProcInlineEnv(ctx *JITContext, proc *Proc, outer *JITEnv, args []JITValu
 // form so explicit outer-depth references see exactly one environment per
 // Scheme scope.
 func JITEmitProcInlineWithEnv(ctx *JITContext, proc *Proc, env *JITEnv, sliceBase Reg, result JITValueDesc) JITValueDesc {
+	if jitLexicalPublicationNeedsRuntime(proc.Params, proc.Body) {
+		panic("jit: named binding publication requires a runtime lexical frame")
+	}
 	oldEnv := ctx.Env
 	ctx.Env = env
 	defer func() { ctx.Env = oldEnv }()
@@ -4131,6 +4137,11 @@ func jitLambdaTemplate(ctx *JITContext, expr Scmer, outer *JITEnv) (*JITLambdaTe
 		JITLambdaTemplate
 		procedure Proc
 	}{procedure: Proc{Params: params, Body: parts[2], NumVars: numVars, NumberedOnly: procCanUseNumberedOnly(params, parts[2], numVars)}}
+	if len(parts) > 4 && parts[4].GetTag() == tagAny {
+		if proof, ok := matchingLambdaBindingProof(params, parts[2], numVars, parts[4]); ok {
+			owned.procedure.syntaxSize = proof.syntaxSize
+		}
+	}
 	owned.Proc, owned.Outer = &owned.procedure, outer
 	return &owned.JITLambdaTemplate, true
 }
