@@ -66,3 +66,38 @@ test_cases:
         expect: &last {data: [{label: ALPHA, bucket: 2}]}
       - sql: *exact
         expect: *last
+  - name: A Unicode fold class keeps both physical spellings in the binary key table
+    steps:
+      - sql: INSERT INTO km_source VALUES (7,'Key',4),(8,'Key',4)
+        expect: {affected_rows: 2}
+      - sql: *folded
+        expect: &initial_folded {data: [{label: ALPHA, bucket: 2}, {label: Key, bucket: 4}]}
+      - sql: *exact
+        expect: &initial_exact {data: [{label: ALPHA, bucket: 2}, {label: Key, bucket: 4}, {label: Key, bucket: 4}]}
+  - name: A replacement spelling belongs to the deleting transaction until rollback
+    steps:
+      - sql: START ACID TRANSACTION
+        session_id: owner
+      - sql: DELETE FROM km_source WHERE id=7
+        session_id: owner
+        expect: {affected_rows: 1}
+      - sql: *folded
+        session_id: owner
+        expect: &private_rows {data: [{label: ALPHA, bucket: 2}, {label: Key, bucket: 4}]}
+      - sql: *exact
+        session_id: owner
+        expect: *private_rows
+      - sql: *folded
+        session_id: observer
+        expect: *initial_folded
+      - sql: *exact
+        session_id: observer
+        expect: *initial_exact
+      - sql: ROLLBACK
+        session_id: owner
+      - sql: *folded
+        session_id: owner
+        expect: *initial_folded
+      - sql: *exact
+        session_id: owner
+        expect: *initial_exact
