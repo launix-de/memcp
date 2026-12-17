@@ -68,6 +68,11 @@ stop_server() {
   MEMCP_PID=
 }
 
+# Pin the writer from the checkout which supplied the running base binary.
+# Only this writer has a distinct, separately checked historical SUM result.
+UPGRADE_BASE_SHA="$(git -C base rev-parse --verify HEAD)"
+export UPGRADE_BASE_SHA
+
 # Only the old binary supplies the original reference. It is stored
 # outside data-dir and never replaced by a candidate's observed data.
 start_server base base-fill
@@ -141,7 +146,7 @@ stop_server
 start_server base base-restart
 python3 "$ACCOUNTS" old-check "$MYSQL_PORT" "$API_PORT" "$ORACLES"
 python3 "$HELPERS" scalar-legacy-check "$MYSQL_PORT" "$API_PORT" "$ORACLES/scalar-storage.json"
-python3 "$HELPERS" check "$MYSQL_PORT" "$ORACLES/queries.json"
+python3 "$HELPERS" old-check "$MYSQL_PORT" "$ORACLES/queries.json"
 bash "$VALIDATOR" "$MYSQL_PORT" compare "$ORACLES/before.json"
 stop_server
 
