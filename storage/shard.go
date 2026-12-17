@@ -3812,37 +3812,22 @@ func (m *ShardMapReducer) processDirectReadBlock(acc scm.Scmer, recids []uint32)
 			return reduced
 		}
 	}
-	if m.mapReduceProgram.Kind == scm.SerialProcNative {
+	if m.mapReduceProgram.Kind == scm.SerialProcNative || m.mapReduceProgram.Kind == scm.SerialProcJIT {
+		// The serial program and its prepared frame are fixed for the block.
+		// Keep the full argument slice, including any prepared trailing slots.
+		reduce, args := m.mapReduceProgram.Function, m.args
 		if recids[0] < m.mainCount && len(m.mainBulkReaders) == 1 {
+			_ = args[1]
 			for _, value := range m.mainBulkValues {
-				m.args[0] = acc
-				m.args[1] = value
-				acc = m.mapReduceProgram.Function(m.args...)
+				args[0], args[1] = acc, value
+				acc = reduce(args...)
 			}
-			return acc
-		}
-		for rowOffset, id := range recids {
-			m.loadDirectReadArgs(id, rowOffset, true)
-			m.args[0] = acc
-			acc = m.mapReduceProgram.Function(m.args...)
-		}
-		return acc
-	}
-	if m.mapReduceProgram.Kind == scm.SerialProcJIT {
-		jitFn := m.mapReduceProgram.Function
-		if recids[0] < m.mainCount && len(m.mainBulkReaders) == 1 {
-			for _, value := range m.mainBulkValues {
-				m.args[0] = acc
-				m.args[1] = value
-				acc = jitFn(m.args...)
+		} else {
+			for rowOffset, id := range recids {
+				m.loadDirectReadArgs(id, rowOffset, true)
+				args[0] = acc
+				acc = reduce(args...)
 			}
-			runtime.KeepAlive(&m.mapReduceProgram)
-			return acc
-		}
-		for rowOffset, id := range recids {
-			m.loadDirectReadArgs(id, rowOffset, true)
-			m.args[0] = acc
-			acc = jitFn(m.args...)
 		}
 		runtime.KeepAlive(&m.mapReduceProgram)
 		return acc
