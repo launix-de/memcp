@@ -1313,6 +1313,24 @@ func TestJITExpressionTransferredMergeStackList(t *testing.T) {
 	}
 }
 
+func TestJITExpressionNestedMergePreservesLengthsAndOuterValues(t *testing.T) {
+	compiled := compileJITExpressionTestProc(t, `(lambda (left groups right)
+		(list (car left) (car right) (merge groups) (car right) (car left)))`)
+	left, right := NewString("left"), NewString("right")
+	for _, size := range []int{0, 1, 17, 256, 2} {
+		items := make([]Scmer, size)
+		for i := range items {
+			items[i] = NewInt(int64(i))
+		}
+		groups := NewSlice([]Scmer{NewSlice(items[:size/2]), NewSlice(nil), NewSlice(items[size/2:])})
+		want := NewSlice([]Scmer{left, right, NewSlice(items), right, left})
+		got := Apply(compiled, NewSlice([]Scmer{left}), groups, NewSlice([]Scmer{right}))
+		if !Equal(got, want) {
+			t.Fatalf("merge of %d elements returned %s, want %s", size, String(got), String(want))
+		}
+	}
+}
+
 func TestJITExpressionMergeInsideReducePreservesLoopHomes(t *testing.T) {
 	// reduce keeps its accumulator and cursor live while its known callback is
 	// emitted. merge has two independently planned loop cursors of its own. This
