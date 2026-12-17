@@ -4,11 +4,33 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 package storage
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/launix-de/memcp/scm"
 )
+
+func TestNativeAddressTextTracksPublicationAndEscapedNames(t *testing.T) {
+	db := newDatabase()
+	db.Name = "address\n\"schema"
+	incarnation := uuid.NewString()
+	db.incarnation.Store(&incarnation)
+	for _, name := range []string{"items", "a\\b\"\n", strings.Repeat("界", 128)} {
+		target := &table{schema: db, Name: name, RuntimeIdentity: uuid.NewString()}
+		db.tables.Set(name, target)
+		want := fmt.Sprintf("(table %q false (list %q %q %q %q) false nil)", db.Name, nativeTableAddressVersion, incarnation, target.RuntimeIdentity, name)
+		if got := target.String(); got != want {
+			t.Fatalf("published address = %q, want %q", got, want)
+		}
+		db.tables.Remove(name)
+		want = fmt.Sprintf("(table %q false %q false nil)", db.Name, name)
+		if got := target.String(); got != want {
+			t.Fatalf("unpublished address = %q, want %q", got, want)
+		}
+	}
+}
 
 func TestNativeAddressGuardDoesNotLoadOrRebind(t *testing.T) {
 	db := newDatabase()
