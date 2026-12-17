@@ -37,10 +37,16 @@ test_cases:
       (list (try (lambda () (begin (tryfold code) false)) (lambda (_cause) true))
         (state "calls")))
   expect: {result: [true, 0]}
-- name: Existing declared String head and list value encodings retain their contract
+- name: Declared symbol and list value encodings retain their contract
   scm: |-
     (list
-      (tryfold (list "toUpper" "x"))
+      (tryfold (list (symbol "toUpper") "x"))
       (tryfold (list 'list (list + 1 2) (list 'list 4 5))))
   expect: {result: [X, [3, [4, 5]]]}
+- name: A native procedure folds independently of its spelling
+  scm: '(tryfold (list toUpper "x"))'
+  expect: {result: X}
+- name: Text matching a native procedure remains data
+  scm: '(tryfold (list "toUpper" "x"))'
+  expect: {error: true, contains: "tryfold: expression is not constant"}
 cleanup: []

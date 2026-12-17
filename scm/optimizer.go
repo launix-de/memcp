@@ -212,14 +212,11 @@ func tryFoldRootCannotFold(expr Scmer, env *Env) bool {
 		if isList(head) {
 			return false
 		}
-		fallthrough
-	case tagString:
-		// Raw string heads retain the optimizer's existing declaration lookup.
 		// Hooks may prove a constant even when native evaluation is non-Const;
 		// this includes hooks using OptimizerContext.OptimizeRewrite.
 		declaration := DeclarationForValue(head)
 		return declaration == nil || !declaration.IsSpecialForm && !declaration.IsFoldable() && declaration.Optimize == nil
-	case tagNil, tagBool, tagInt, tagFloat, tagDate, tagSymbol, tagCString, tagBString, tagConcat:
+	case tagNil, tagBool, tagInt, tagFloat, tagDate, tagSymbol, tagString, tagCString, tagBString, tagConcat:
 		return true
 	default:
 		return false

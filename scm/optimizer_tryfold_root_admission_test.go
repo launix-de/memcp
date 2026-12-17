@@ -44,6 +44,7 @@ func TestTryFoldRootRefusalDoesNotOptimizeOperands(t *testing.T) {
 	})
 	env.Vars["test_tryfold_root_self"] = NewSymbol("test_tryfold_root_self")
 	env.Vars["test_tryfold_root_nil"] = NewNil()
+	env.Vars["test_tryfold_text"] = NewString("toUpper")
 	unregistered := func(...Scmer) Scmer { rootCalls++; return NewInt(123) }
 	pool, offsets := BuildStringConcatBuffer([]string{"toUpper"})
 	for _, tc := range []struct {
@@ -53,6 +54,8 @@ func TestTryFoldRootRefusalDoesNotOptimizeOperands(t *testing.T) {
 		{"declared native", NewFunc(root)},
 		{"declared symbol", NewSymbol("test_tryfold_root_nonconstant")},
 		{"unregistered native", NewFunc(unregistered)},
+		{"native name as data", NewString("toUpper")},
+		{"bound text", NewSymbol("test_tryfold_text")},
 		{"unknown string", NewString("test_tryfold_root_unknown")},
 		{"unknown symbol", NewSymbol("test_tryfold_root_unknown")},
 		{"self symbol", NewSymbol("test_tryfold_root_self")},
@@ -141,12 +144,12 @@ func TestTryFoldRootKeepsActualProcAndBindingShadowing(t *testing.T) {
 			}
 		}
 	}
-	// The raw-string legacy optimizer path uses declaration lookup, not Eval's
-	// symbol environment. A new negative proof must not reinterpret it.
-	env := Env{Vars: Vars{"toUpper": NewInt(99)}, Outer: &Globalenv}
-	if got := TryFold(NewSlice([]Scmer{NewString("toUpper"), NewString("x")}), &env); String(got) != "X" {
-		t.Fatal("existing declared string-head folding changed")
+	for _, head := range []Scmer{NewSymbol("toUpper"), Globalenv.Vars["toUpper"]} {
+		if got := TryFold(NewSlice([]Scmer{head, NewString("x")}), &Globalenv); !got.IsString() || got.String() != "X" {
+			t.Fatal("declared callable did not fold to X")
+		}
 	}
+	env := Env{Vars: Vars{"toUpper": NewInt(99)}, Outer: &Globalenv}
 	if !tryFoldRootCannotFold(NewSlice([]Scmer{NewSymbol("toUpper"), NewString("x")}), &env) {
 		t.Fatal("actual scalar binding must shadow the native spelling")
 	}
