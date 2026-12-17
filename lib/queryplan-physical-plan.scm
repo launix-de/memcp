@@ -6451,11 +6451,15 @@ whole relation. Cost each executable projection at that consumer scope. */
 				(if (not (expr_only_refs_alias? (source_alias src) (source_alias src) branch)) nil
 					(begin
 						(define cols (extract_columns_for_alias src branch))
-						(compile_scan_plan (quote scan_recset)
-							(physical_query_tx_symbol) source_table (cons (quote list) cols)
-							(list (quote lambda)
-								(map cols (lambda (col) (scan_callback_symbol_for_alias (source_alias src) col)))
-								(lower_column_expr_for_alias src branch)))))
+						/* A branch without driver columns cannot discriminate rows.
+						Keep it in the residual instead of materializing an all-or-none
+						set. OR needs every candidate, AND can still use the others. */
+						(if (empty_list? cols) nil
+							(compile_scan_plan (quote scan_recset)
+								(physical_query_tx_symbol) source_table (cons (quote list) cols)
+								(list (quote lambda)
+									(map cols (lambda (col) (scan_callback_symbol_for_alias (source_alias src) col)))
+									(lower_column_expr_for_alias src branch))))))
 				(match branch
 					(cons head terms) (if (or (equal? head (quote and)) (equal? head (quote or)))
 						(begin
