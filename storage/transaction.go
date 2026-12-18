@@ -274,6 +274,7 @@ type TxContext struct {
 	// single relevant shard never reads or writes this cache line.
 	fanoutLimit atomic.Int32
 	fanoutInUse atomic.Int32
+	serialScans atomic.Int32
 
 	// Set once on an unpublished, operation-owned binding. This binding must
 	// never be reused by resetBinding; the producer owns its work/readers.
@@ -431,12 +432,27 @@ func (tx *transactionState) durableID() string {
 	return *tx.walTxID.Load()
 }
 
+// withSerialScans suppresses new shard workers on this execution owner only.
+// Count overlapping scopes so that a nested return or panic cannot reopen the
+// budget. Existing worker reservations and the configured capacity are intact.
+func (tx *TxContext) withSerialScans(fn scm.Scmer) scm.Scmer {
+	if tx == nil {
+		panic("serial scans require a transaction")
+	}
+	if tx.fanoutOwner != nil {
+		return tx.fanoutOwner.withSerialScans(fn)
+	}
+	tx.serialScans.Add(1)
+	defer tx.serialScans.Add(-1)
+	return scm.Apply(fn)
+}
+
 // claimFanoutWorkers reserves at most half of the transaction's remaining
 // fanout capacity. It never blocks: callers run synchronously when fewer than
 // two workers can be claimed, preventing nested scans from waiting on their
 // parents' reservations.
 func (tx *TxContext) claimFanoutWorkers(maxWorkers int) int {
-	if tx == nil || maxWorkers < 2 {
+	if tx == nil || maxWorkers < 2 || tx.serialScans.Load() != 0 {
 		return 0
 	}
 	if tx.fanoutOwner != nil {
@@ -2118,6 +2134,14 @@ func initTransaction(en scm.Env) {
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "restores a savepoint owned by this exact native transaction", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "tx"}, {Kind: "any", Label: "savepoint"}}, Return: &scm.TypeDescriptor{Kind: "bool"}},
+	})
+	scm.Declare(&en, &scm.Declaration{
+		Name: "tx_serial_scans",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			return scmerToTxContext(a[0]).withSerialScans(a[1])
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "runs a callback without additional local shard workers on this execution owner", HasSideEffects: true,
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "tx"}, {Kind: "func", Label: "body"}}, Return: &scm.TypeDescriptor{Kind: "any"}},
 	})
 	scm.Declare(&en, &scm.Declaration{
 		Name: "tx_query",

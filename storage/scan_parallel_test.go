@@ -1561,3 +1561,52 @@ func TestUniqueReservationOwnKeyReplacementCycle(t *testing.T) {
 		t.Fatalf("replacement cycle left %d visible rows, want 2", got)
 	}
 }
+
+func TestScopedSerialScansRestoreOwnerBudget(t *testing.T) {
+	owner := &TxContext{}
+	owner.fanoutLimit.Store(16)
+	bound := &TxContext{fanoutOwner: owner}
+	other := &TxContext{}
+	other.fanoutLimit.Store(8)
+	reserved := owner.claimFanoutWorkers(4)
+	if reserved != 4 {
+		t.Fatal("expected a preexisting reservation")
+	}
+	check := func() {
+		t.Helper()
+		if owner.claimFanoutWorkers(4) != 0 || bound.claimFanoutWorkers(4) != 0 {
+			t.Fatal("scope admitted parallel workers")
+		}
+		if n := other.claimFanoutWorkers(4); n != 4 {
+			t.Fatal("another invocation lost its budget")
+		} else {
+			other.releaseFanoutWorkers(n)
+		}
+	}
+	failure := fmt.Errorf("stop scan")
+	fail := scm.NewFunc(func(...scm.Scmer) scm.Scmer { check(); panic(failure) })
+	catch := func() {
+		defer func() {
+			if recover() != failure {
+				t.Fatal("original failure was lost")
+			}
+		}()
+		owner.withSerialScans(fail)
+	}
+	result := bound.withSerialScans(scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+		check()
+		catch()
+		check()
+		return scm.NewInt(42)
+	}))
+	catch()
+	if result.Int() != 42 || owner.fanoutInUse.Load() != int32(reserved) {
+		t.Fatal("callback result or preexisting reservation changed")
+	}
+	owner.releaseFanoutWorkers(reserved)
+	if got := bound.claimFanoutWorkers(16); got != 8 {
+		t.Fatalf("restored worker claim = %d, want 8", got)
+	} else {
+		bound.releaseFanoutWorkers(got)
+	}
+}
