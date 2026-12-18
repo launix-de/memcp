@@ -154,3 +154,43 @@ func TestLogicalIndexTerminalCallerStillHasNoMutationAuthority(t *testing.T) {
 	}
 	assertSchemaCompositionRows(t, target, nil, []string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("row-00000001")}})
 }
+
+func TestStoredColumnForeignConstructorRefusesBeforeSchemaWait(t *testing.T) {
+	public, _ := createDurabilityTestTable(t, "column-foreign-prewait", 1)
+	db := public.schema
+	owner := statementAdmissionTransaction(false)
+	defer rollbackStatementAdmissionTransaction(owner)
+	target := schemaMemoryCreate(t, owner, db, "private_column_target", scm.NewString("original"))
+	foreign := statementAdmissionTransaction(false)
+	defer rollbackStatementAdmissionTransaction(foreign)
+	header := target.showColumnsSnapshot.Load()
+	for _, caller := range []*TxContext{nil, foreign} {
+		done := make(chan any, 1)
+		go func() {
+			done <- schemaSourceCaught(func() {
+				caller.alterPublicStoredColumn(target, "payload", "default", scm.NewString("foreign"))
+			})
+		}()
+		select {
+		case cause := <-done:
+			if fmt.Sprint(cause) != "declaration amendment requires its active native catalog owner" {
+				t.Fatalf("unexpected constructor refusal: %v", cause)
+			}
+		case <-time.After(2 * time.Second):
+			owner.Rollback()
+			t.Fatalf("column amendment waited on another constructor: %v", awaitDeclarationResult(t, done))
+		}
+		if !owner.ownsSchemaCreatedTable(target) || target.showColumnsSnapshot.Load() != header ||
+			foreign.schemaLease(db) != nil || foreign.schemas.nativeInputs.Load() != nil || foreign.rowAccessed.Load() {
+			t.Fatal("foreign amendment changed ownership, header or native access")
+		}
+	}
+	owner.alterPublicStoredColumn(target, "payload", "default", scm.NewString("owned"))
+	if got := target.columnDeclarationsForTx(owner)[1].Default.String(); got != "owned" {
+		t.Fatalf("creator default = %q", got)
+	}
+	owner.Rollback()
+	if db.tables.Get(target.Name) != nil || target.creator.Load() != nil {
+		t.Fatal("constructor survived rollback")
+	}
+}
