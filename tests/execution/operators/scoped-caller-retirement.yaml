@@ -238,3 +238,34 @@ test_cases:
       (list refused staged published existing observed (nil? (table "memcp-tests" false name false nil))))
   expect:
     result: [true, true, true, false, 15, true]
+- name: Conditional index removal identifies and preserves public and scoped constraint keys
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root")
+      (define scope (new_relation_scope owner nil "transactional"))
+      (define name (concat ".constraint-key:" (uuid)))
+      (define public (table "memcp-tests" false "scope_retirement_public" false nil))
+      (tx_begin_acid owner)
+      (createtable "memcp-tests" name (list (list "column" "value" "INT" (list) (list)))
+        (list "engine" "memory" "ephemeral" true "scope" scope "scope_key" "local")
+        false (owner "__memcp_tx"))
+      (define local (table "memcp-tests" false name false (owner "__memcp_tx")))
+      (tx_commit owner)
+      (tx_begin_acid owner)
+      (createkey local "by_value" true (list "value") (owner "__memcp_tx"))
+      (tx_commit owner)
+      (define check_key (lambda (relation key field) (begin
+        (tx_begin_acid owner)
+        (define refused (try (lambda () (begin (drop_index relation key (owner "__memcp_tx") true) false))
+          (lambda (cause) (strlike (string (failure_value cause)) (concat "%cannot remove constraint or unclassified legacy key: " key "%")))))
+        (tx_rollback owner)
+        (tx_begin_acid owner)
+        (define recreated (createkey relation key true (list field) (owner "__memcp_tx")))
+        (tx_rollback owner)
+        (list refused recreated))))
+      (define shared (check_key public "PRIMARY" "id"))
+      (define scoped (check_key local "by_value" "value"))
+      (close_relation_scope scope)
+      (list shared scoped))
+  expect:
+    result: [[true, false], [true, false]]

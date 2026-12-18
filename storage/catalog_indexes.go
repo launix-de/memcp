@@ -336,7 +336,7 @@ func mutateLogicalIndex(t *table, index logicalIndexDeclaration, op string, tx *
 				if at < 0 {
 					for _, key := range t.Unique {
 						if key.matchesName(index.Name) {
-							panic(newCatalogDeclarationProfileConflict("standalone-index-ownership", "DROP INDEX cannot remove constraint or unclassified legacy key"))
+							panic(newCatalogDeclarationProfileConflict("standalone-index-ownership", "DROP INDEX cannot remove constraint or unclassified legacy key: "+index.Name))
 						}
 					}
 					return false
@@ -397,7 +397,7 @@ func (tx *TxContext) mutateScopedIndexOrKey(t *table, index *logicalIndexDeclara
 			if at < 0 {
 				for _, existing := range before.keys {
 					if existing.matchesName(index.Name) {
-						panic(newCatalogDeclarationProfileConflict("standalone-index-ownership", "DROP INDEX cannot remove constraint or unclassified legacy key"))
+						panic(newCatalogDeclarationProfileConflict("standalone-index-ownership", "DROP INDEX cannot remove constraint or unclassified legacy key: "+index.Name))
 					}
 				}
 				return false
