@@ -41,7 +41,7 @@ test_cases:
           (sess "clock" i)
           (sql_execute_formula sess nil
             (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
-            (lambda (row) (rows "n" (+ (rows "n") (cadr row)))) (lambda (_fields) nil) '()))) nil)
+            (lambda (row) (rows "n" (+ (rows "n") (cadr row)))) (lambda (_fields) nil) (list)))) nil)
         (if (equal? (rows "n") 1) true (error "changing named ACL bindings changed counts")))
     expect:
       rows: 1
@@ -62,7 +62,7 @@ test_cases:
         (reduce (produceN 16) (lambda (_ i)
           (sql_execute_formula sess nil
             (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
-            (lambda (row) (rows "n" (+ (rows "n") (cadr row)))) (lambda (_fields) nil) '())) nil)
+            (lambda (row) (rows "n" (+ (rows "n") (cadr row)))) (lambda (_fields) nil) (list))) nil)
         (if (equal? (rows "n") 16) true (error "named session ACL count changed results")))
     expect:
       rows: 1
@@ -85,7 +85,7 @@ test_cases:
             (sql_execute_formula sess nil
               (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
               (lambda (_row) (rows "n" (+ (rows "n") 1)))
-              (lambda (_fields) nil) '()))) nil)
+              (lambda (_fields) nil) (list)))) nil)
         (if (equal? (rows "n") 1) true (error "runtime cutoff changed query results")))
     expect:
       rows: 1
@@ -110,7 +110,7 @@ test_cases:
             (sql_execute_formula sess nil
               (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
               (lambda (row) (rows "n" (+ (rows "n") (cadr row))))
-              (lambda (_fields) nil) '()))) nil)
+              (lambda (_fields) nil) (list)))) nil)
         (if (equal? (rows "n") 1) true (error "runtime cutoff changed ACL count results")))
     expect:
       rows: 1
@@ -131,7 +131,7 @@ test_cases:
         (define run (lambda ()
           (sql_execute_formula sess nil
             (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
-            emit (lambda (_fields) nil) '())))
+            emit (lambda (_fields) nil) (list))))
         (run)
         (define start (globalvars "qfc_sequence"))
         (globalvars "qfc_sequence" (+ start 16))

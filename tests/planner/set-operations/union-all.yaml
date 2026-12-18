@@ -1180,9 +1180,7 @@ test_cases:
   - name: Derived UNION DISTINCT rejects unsupported computed output order
     sql: |
       SELECT d.n+1 AS next_n FROM (SELECT 2 AS n UNION SELECT 1 AS n UNION SELECT 2 AS n) d ORDER BY next_n
-    # Valid SQL implementation gap: check behavior, warn until implemented.
     expect: {"rows": 2, "data": [{"next_n": 2}, {"next_n": 3}]}
-    noncritical: true
   - name: Derived UNION DISTINCT must preserve computed output ordering
     sql: SELECT d.n+1 AS next_n FROM (SELECT 2 AS n UNION SELECT 1 AS n UNION SELECT 2 AS n) d ORDER BY next_n
     expect:
@@ -1190,7 +1188,6 @@ test_cases:
       data:
       - next_n: 2
       - next_n: 3
-    noncritical: true
 
   - name: Derived UNION ALL retains an unselected sort column
     sql: SELECT d.name FROM (SELECT ID AS rank, name FROM ua_fop_files WHERE ID=2 UNION ALL SELECT ID AS rank, name FROM ua_fop_files WHERE ID=1) d ORDER BY d.rank

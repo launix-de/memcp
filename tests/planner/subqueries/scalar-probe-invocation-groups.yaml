@@ -1,0 +1,441 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Scalar probes retain nested invocation group capabilities in the complete consumer scope
+test_cases:
+  - name: A scalar count consumes every distinct local source group
+    sql: DECLARE @items TABLE(id INT); INSERT @items VALUES(1),(1),(2); SELECT (SELECT COUNT(id) FROM (SELECT id FROM @items GROUP BY id) grouped) AS n
+    expect: {rows: 1, data: [{n: 2}]}
+  - name: A scalar sum consumes one value per local source group
+    sql: DECLARE @items TABLE(id INT); INSERT @items VALUES(1),(1),(2); SELECT (SELECT SUM(id) FROM (SELECT id FROM @items GROUP BY id) grouped) AS n
+    expect: {rows: 1, data: [{n: 3}]}
+  - name: Empty grouped input retains the outer scalar count and sum defaults
+    sql: DECLARE @items TABLE(id INT); SELECT (SELECT COUNT(id) FROM (SELECT id FROM @items GROUP BY id) grouped) AS count_value,(SELECT SUM(id) FROM (SELECT id FROM @items GROUP BY id) grouped) AS sum_value
+    expect: {rows: 1, data: [{count_value: 0,sum_value: null}]}
+  - name: A real NULL group contributes no operand to count or sum
+    sql: DECLARE @items TABLE(id INT); INSERT @items VALUES(NULL),(NULL),(1),(1); SELECT (SELECT COUNT(id) FROM (SELECT id FROM @items GROUP BY id) grouped) AS count_value,(SELECT SUM(id) FROM (SELECT id FROM @items GROUP BY id) grouped) AS sum_value
+    expect: {rows: 1, data: [{count_value: 1,sum_value: 1}]}
+  - name: Outer correlation filters the completed local groups independently for each caller
+    sql: DECLARE @items TABLE(id INT); INSERT @items VALUES(1),(1),(2); SELECT target.id,(SELECT COUNT(id) FROM (SELECT id FROM @items GROUP BY id) grouped WHERE grouped.id<=target.id) AS n FROM @items target ORDER BY target.id
+    expect: {rows: 3, data: [{id: 1,n: 1},{id: 1,n: 1},{id: 2,n: 2}]}
+  - name: Scalar first-row consumers retain their existing nested group lifetime
+    sql: DECLARE @items TABLE(id INT); INSERT @items VALUES(1),(1),(2); SELECT (SELECT id FROM (SELECT id FROM @items GROUP BY id) grouped WHERE id=2) AS value
+    expect: {rows: 1, data: [{value: 2}]}
+  - name: Independent probes retain separate local sources and payloads
+    sql: DECLARE @left_items TABLE(id INT); DECLARE @right_items TABLE(id INT); INSERT @left_items VALUES(1),(1),(2); INSERT @right_items VALUES(7),(7),(9); SELECT (SELECT SUM(id) FROM (SELECT id FROM @left_items GROUP BY id) grouped) AS left_value,(SELECT SUM(id) FROM (SELECT id FROM @right_items GROUP BY id) grouped) AS right_value
+    expect: {rows: 1, data: [{left_value: 3,right_value: 16}]}
+  - name: COUNT star retains multiplicity of completed local groups
+    sql: DECLARE @items TABLE(id INT); INSERT @items VALUES(1),(1),(2); SELECT (SELECT COUNT(*) FROM (SELECT id FROM @items GROUP BY id) grouped) AS n
+    expect: {rows: 1, data: [{n: 2}]}
+  - name: Direct driver membership heads preserve mode admission and original native profile
+    scm: |-
+      (begin
+        (define source (list "leaf" "memcp-tests" "collector_inspection_only" false true nil))
+        (define leaf (lambda (id) (make_group_stage id source (list) (list)
+          (list aggregate_count_descriptor) nil (list) (list) nil nil
+          (list (list 'condition true)))))
+        (define actual (leaf "actual-driver"))
+        (define other (leaf "directory-only-driver"))
+        (define catalog (lowering_catalog_with_input_profile (make_lowering_catalog (list actual other)) 'caller))
+        (define marker (lambda (stage) (list 'dml_driver_membership_probe "memcp-tests" stage 1)))
+        (define payload (group_stage_with_facts (leaf "payload")
+          (list (list 'condition true)
+            (list 'stage_catalog (list (group_stage_with_facts other (list (list 'condition (marker other))))))
+            (list 'lowering_catalog (lowering_catalog_with_input_profile (make_lowering_catalog (list other)) 'caller))
+            (list 'probe_catalog (list (group_stage_with_facts other (list (list 'condition (marker other)))))))))
+        (define first (invocation_membership_stages (list 'driver_membership_probe actual 1) true catalog))
+        (define sub (invocation_membership_stages (list 'driver_membership_subscan_probe actual 1) true catalog))
+        (define dml (invocation_membership_stages (marker actual) false catalog))
+        (and (equal? (count first) 1) (identical? (car first) actual)
+          (equal? (count sub) 1) (identical? (car sub) actual)
+          (equal? (count dml) 1) (identical? (car dml) actual)
+          (empty_list? (invocation_membership_stages (list 'driver_membership_probe actual 1) false catalog))
+          (empty_list? (invocation_membership_stages (list 'driver_membership_subscan_probe actual 1) false catalog)))
+      )
+    expect:
+      result: true
+  - name: Scalar first cardinality and aggregate discovery excludes unrelated directory-only producers
+    scm: |-
+      (begin
+        (define source (list "leaf" "memcp-tests" "collector_inspection_only" false true nil))
+        (define leaf (lambda (id) (make_group_stage id source (list) (list)
+          (list aggregate_count_descriptor) nil (list) (list) nil nil
+          (list (list 'condition true)))))
+        (define actual (leaf "actual-driver"))
+        (define other (leaf "directory-only-driver"))
+        (define catalog (lowering_catalog_with_input_profile (make_lowering_catalog (list actual other)) 'caller))
+        (define marker (lambda (stage) (list 'dml_driver_membership_probe "memcp-tests" stage 1)))
+        (define payload (group_stage_with_facts (leaf "payload")
+          (list (list 'condition true)
+            (list 'stage_catalog (list (group_stage_with_facts other (list (list 'condition (marker other))))))
+            (list 'lowering_catalog (lowering_catalog_with_input_profile (make_lowering_catalog (list other)) 'caller))
+            (list 'probe_catalog (list (group_stage_with_facts other (list (list 'condition (marker other)))))))))
+        (define before (gs_facts payload))
+        (and (empty_list? (invocation_membership_stages (list 'scalar_first_probe payload "result" (list)) true catalog))
+          (empty_list? (invocation_membership_stages (list 'scalar_cardinality_probe payload "result") true catalog))
+          (empty_list? (invocation_membership_stages (list 'scalar_aggregate_probe payload "result") true catalog))
+          (identical? before (gs_facts payload))
+          (not (nil? (qassoc_get (gs_facts payload) 'stage_catalog nil)))
+          (not (nil? (qassoc_get (gs_facts payload) 'lowering_catalog nil)))
+          (not (nil? (qassoc_get (gs_facts payload) 'probe_catalog nil))))
+      )
+    expect:
+      result: true
+  - name: A real membership in a scalar caller lookup remains discoverable with its complete descriptor
+    scm: |-
+      (begin
+        (define source (list "leaf" "memcp-tests" "collector_inspection_only" false true nil))
+        (define leaf (lambda (id) (make_group_stage id source (list) (list)
+          (list aggregate_count_descriptor) nil (list) (list) nil nil
+          (list (list 'condition true)))))
+        (define actual (leaf "actual-driver"))
+        (define other (leaf "directory-only-driver"))
+        (define catalog (lowering_catalog_with_input_profile (make_lowering_catalog (list actual other)) 'caller))
+        (define marker (lambda (stage) (list 'dml_driver_membership_probe "memcp-tests" stage 1)))
+        (define payload (group_stage_with_facts (leaf "payload")
+          (list (list 'condition true)
+            (list 'stage_catalog (list (group_stage_with_facts other (list (list 'condition (marker other))))))
+            (list 'lowering_catalog (lowering_catalog_with_input_profile (make_lowering_catalog (list other)) 'caller))
+            (list 'probe_catalog (list (group_stage_with_facts other (list (list 'condition (marker other)))))))))
+        (define published (group_stage_with_facts actual
+          (qassoc_set (gs_facts payload) 'physical_planning_session (newsession))))
+        (define carrier (group_stage_with_facts payload
+          (qassoc_set (gs_facts payload) 'lookup-keys (list (marker published)))))
+        (define found (invocation_membership_stages (list 'scalar_first_probe carrier "value" (list)) true catalog))
+        (and (equal? (count found) 1) (identical? (car found) published)
+          (identical? (gs_facts (car found)) (gs_facts published))
+          (identical? (qassoc_get (gs_facts (car found)) 'lowering_catalog nil)
+            (qassoc_get (gs_facts published) 'lowering_catalog nil)))
+      )
+    expect:
+      result: true
+  - name: Base condition value order and range operands retain live memberships without directory hoisting
+    scm: |-
+      (begin
+        (define source (list "leaf" "memcp-tests" "collector_inspection_only" false true nil))
+        (define leaf (lambda (id) (make_group_stage id source (list) (list)
+          (list aggregate_count_descriptor) nil (list) (list) nil nil
+          (list (list 'condition true)))))
+        (define actual (leaf "actual-driver"))
+        (define other (leaf "directory-only-driver"))
+        (define catalog (lowering_catalog_with_input_profile (make_lowering_catalog (list actual other)) 'caller))
+        (define marker (lambda (stage) (list 'dml_driver_membership_probe "memcp-tests" stage 1)))
+        (define payload (group_stage_with_facts (leaf "payload")
+          (list (list 'condition true)
+            (list 'stage_catalog (list (group_stage_with_facts other (list (list 'condition (marker other))))))
+            (list 'lowering_catalog (lowering_catalog_with_input_profile (make_lowering_catalog (list other)) 'caller))
+            (list 'probe_catalog (list (group_stage_with_facts other (list (list 'condition (marker other)))))))))
+        (define ids (list "condition" "value" "order" "lookup" "from" "to" "stable" "contribution"))
+        (define live (map ids leaf))
+        (define refs (map live marker))
+        (define carrier (make_group_stage "live-payload" source (list) (list)
+          (list (list (nth refs 1) '+ 0)) nil (list)
+          (list (list (nth refs 2) '<)) nil nil
+          (qassoc_set (qassoc_set (qassoc_set (qassoc_set (qassoc_set (gs_facts payload)
+            'condition (nth refs 0)) 'lookup-keys (list (nth refs 3)))
+            'range-domains (list (list 'range 1 (nth refs 4) -1 (nth refs 5) 2)))
+            'stable-aggregate-domain (list source (list (nth refs 6)) (list source) (list)))
+            'contribution-domain (list source "id" (nth refs 7) nil (list)))))
+        (define found (invocation_membership_stages (list 'scalar_aggregate_probe carrier "value") true catalog))
+        (and (equal? (count found) 8)
+          (reduce live (lambda (ok stage)
+            (and ok (not (nil? (find found (lambda (value) (identical? value stage)) nil))))) true))
+      )
+    expect:
+      result: true
+  - name: Quote and nested query scope boundaries still isolate their membership producers
+    scm: |-
+      (begin
+        (define source (list "leaf" "memcp-tests" "collector_inspection_only" false true nil))
+        (define leaf (lambda (id) (make_group_stage id source (list) (list)
+          (list aggregate_count_descriptor) nil (list) (list) nil nil
+          (list (list 'condition true)))))
+        (define actual (leaf "actual-driver"))
+        (define other (leaf "directory-only-driver"))
+        (define catalog (lowering_catalog_with_input_profile (make_lowering_catalog (list actual other)) 'caller))
+        (define marker (lambda (stage) (list 'dml_driver_membership_probe "memcp-tests" stage 1)))
+        (define payload (group_stage_with_facts (leaf "payload")
+          (list (list 'condition true)
+            (list 'stage_catalog (list (group_stage_with_facts other (list (list 'condition (marker other))))))
+            (list 'lowering_catalog (lowering_catalog_with_input_profile (make_lowering_catalog (list other)) 'caller))
+            (list 'probe_catalog (list (group_stage_with_facts other (list (list 'condition (marker other)))))))))
+        (define q (make_query_block "memcp-tests" (list source) (list "value" (marker other))
+          (marker other) (list) nil (list) nil nil (list) (list) (list)))
+        (define u (make_union_block 'all (list q q) (list) nil nil (list)))
+        (define found (invocation_membership_stages
+          (list 'and (marker actual) (list 'quote (marker other)) q u) true catalog))
+        (and (equal? (count found) 1) (identical? (car found) actual))
+      )
+    expect:
+      result: true
+  - name: Ordinary predicates keep distinct real driver stages and deduplicate repeated occurrences
+    scm: |-
+      (begin
+        (define source (list "leaf" "memcp-tests" "collector_inspection_only" false true nil))
+        (define leaf (lambda (id) (make_group_stage id source (list) (list)
+          (list aggregate_count_descriptor) nil (list) (list) nil nil
+          (list (list 'condition true)))))
+        (define actual (leaf "actual-driver"))
+        (define other (leaf "directory-only-driver"))
+        (define catalog (lowering_catalog_with_input_profile (make_lowering_catalog (list actual other)) 'caller))
+        (define marker (lambda (stage) (list 'dml_driver_membership_probe "memcp-tests" stage 1)))
+        (define payload (group_stage_with_facts (leaf "payload")
+          (list (list 'condition true)
+            (list 'stage_catalog (list (group_stage_with_facts other (list (list 'condition (marker other))))))
+            (list 'lowering_catalog (lowering_catalog_with_input_profile (make_lowering_catalog (list other)) 'caller))
+            (list 'probe_catalog (list (group_stage_with_facts other (list (list 'condition (marker other)))))))))
+        (define found (invocation_membership_stages
+          (list 'and (marker actual) (list 'or (marker other) (marker actual))) true catalog))
+        (and (equal? (count found) 2)
+          (not (nil? (find found (lambda (value) (identical? value actual)) nil)))
+          (not (nil? (find found (lambda (value) (identical? value other)) nil))))
+      )
+    expect:
+      result: true
+  - name: Nested first cardinality and aggregate conditions read their own complete invocation input
+    sql: |-
+      DECLARE @items TABLE(id INT,tag INT);
+      INSERT @items VALUES(1,1),(1,1),(2,NULL),(3,3);
+      SELECT d.id,
+       (SELECT TOP(1) v.id FROM @items v WHERE v.id IN(SELECT m.id FROM @items m WHERE m.tag=1) AND v.id<=d.id ORDER BY v.id DESC) AS first_value,
+       (SELECT v.tag FROM @items v WHERE v.id=3 AND v.id IN(SELECT m.id FROM @items m WHERE m.tag IS NOT NULL)) AS scalar_value,
+       (SELECT SUM(v.id) FROM @items v WHERE v.id IN(SELECT m.id FROM @items m WHERE m.tag IS NOT NULL) AND v.id<=d.id) AS sum_value
+      FROM (SELECT id FROM @items GROUP BY id) d ORDER BY d.id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        first_value: 1
+        scalar_value: 3
+        sum_value: 2
+      - id: 2
+        first_value: 1
+        scalar_value: 3
+        sum_value: 2
+      - id: 3
+        first_value: 1
+        scalar_value: 3
+        sum_value: 5
+  - name: Membership values inside base scalar operands retain their actual producer readiness
+    sql: |-
+      DECLARE @items TABLE(id INT,tag INT);
+      INSERT @items VALUES(1,1),(1,1),(2,NULL),(3,3);
+      SELECT
+       (SELECT TOP(1) CASE WHEN v.id IN(SELECT m.id FROM @items m WHERE m.tag=1) THEN 10 ELSE 20 END FROM @items v ORDER BY v.id) AS first_value,
+       (SELECT CASE WHEN v.id IN(SELECT m.id FROM @items m WHERE m.tag=1) THEN 10 ELSE 20 END FROM @items v WHERE v.id=2) AS scalar_value,
+       (SELECT SUM(CASE WHEN v.id IN(SELECT m.id FROM @items m WHERE m.tag IS NOT NULL) THEN v.id ELSE 0 END) FROM @items v) AS sum_value
+    expect:
+      rows: 1
+      data:
+      - first_value: 10
+        scalar_value: 20
+        sum_value: 5
+  - name: Nested membership preserves missing NULL and duplicate scalar overflow with complete source rows
+    sql: |-
+      DECLARE @items TABLE(id INT,tag INT);
+      INSERT @items VALUES(1,1),(1,1),(2,NULL),(3,3);
+      DECLARE @value INT=77,@number INT=0,@empty INT=77,@null_value INT=77;
+      SELECT @empty=(SELECT v.tag FROM @items v WHERE v.id=99 AND v.id IN(SELECT m.id FROM @items m));
+      SELECT @null_value=(SELECT v.tag FROM @items v WHERE v.id=2 AND v.id IN(SELECT m.id FROM @items m WHERE m.tag IS NULL));
+      BEGIN TRY SELECT @value=(SELECT v.tag FROM @items v WHERE v.id IN(SELECT m.id FROM @items m WHERE m.id=1)); END TRY
+      BEGIN CATCH SET @number=ERROR_NUMBER(); END CATCH;
+      SELECT id,tag,@value AS preserved_value,@number AS error_number,@empty AS empty_value,@null_value AS null_value FROM @items ORDER BY id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        tag: 1
+        preserved_value: 77
+        error_number: 512
+        empty_value: null
+        null_value: null
+      - id: 1
+        tag: 1
+        preserved_value: 77
+        error_number: 512
+        empty_value: null
+        null_value: null
+      - id: 2
+        tag: null
+        preserved_value: 77
+        error_number: 512
+        empty_value: null
+        null_value: null
+      - id: 3
+        tag: 3
+        preserved_value: 77
+        error_number: 512
+        empty_value: null
+        null_value: null
+  - name: Discarded scalar branches do not execute nested duplicate membership producers
+    sql: |-
+      DECLARE @items TABLE(id INT); INSERT @items VALUES(1),(1),(2);
+      SELECT CASE WHEN 1=1 THEN 7 ELSE (SELECT v.id FROM @items v WHERE v.id IN(SELECT m.id FROM @items m WHERE m.id=1)) END AS case_value,
+       COALESCE(9,(SELECT v.id FROM @items v WHERE v.id IN(SELECT m.id FROM @items m WHERE m.id=1))) AS coalesce_value
+    expect:
+      rows: 1
+      data:
+      - case_value: 7
+        coalesce_value: 9
+  - name: Unit FIRST uses the full binding contract and rejects a real unknown caller despite stale empty facts
+    scm: |-
+      (begin
+       (define src (list "v" "memcp-tests" "ordered_unit_inspection_only" false true nil))
+       (define value (list 'get_column "v" false "id" false))
+       (define unknown (list 'get_column "missing_caller" false "id" false))
+       (define input (make_query_block "memcp-tests" (list src) (list) true (list) nil (list) nil nil (list) (list) (list)))
+       (define facts (list (list 'condition true) (list 'lookup-keys (list))
+         (list 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)
+         (list 'partition_limit 1) (list 'on_overflow 'ignore)
+         (list 'partition_by (list 1)) (list 'partition_order (list (list value '<)))
+         (list 'partition_offset 0) (list 'btw2025_accessing_after_simple (list))
+         (list 'btw2025_domain (list))))
+       (define first (scalar_once_descriptor value (list (list value '<)) 0))
+       (define make (lambda (domain keys aggregate having)
+         (make_group_stage "ordered-unit-control" input domain keys (list aggregate) having
+           (list) (list) nil nil facts)))
+       (define unit (make (list) (list 1) first nil))
+       (define bad (make (list) (list 1)
+         (scalar_once_descriptor unknown (list (list value '<)) 0) nil))
+       (and (scalar_first_probe_contract? unit)
+         (not (scalar_first_physical_probe_stage? unit))
+         (scalar_first_probe_bindings_complete? unit (list))
+         (not (scalar_first_physical_probe_stage? bad))
+         (not (scalar_first_probe_bindings_complete? bad (list)))))
+    expect:
+      result: true
+  - name: Unit FIRST cannot bypass domain grouping having neutral finalizer or cardinality contracts
+    scm: |-
+      (begin
+       (define src (list "v" "memcp-tests" "ordered_unit_inspection_only" false true nil))
+       (define value (list 'get_column "v" false "id" false))
+       (define unknown (list 'get_column "missing_caller" false "id" false))
+       (define input (make_query_block "memcp-tests" (list src) (list) true (list) nil (list) nil nil (list) (list) (list)))
+       (define facts (list (list 'condition true) (list 'lookup-keys (list))
+         (list 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)
+         (list 'partition_limit 1) (list 'on_overflow 'ignore)
+         (list 'partition_by (list 1)) (list 'partition_order (list (list value '<)))
+         (list 'partition_offset 0) (list 'btw2025_accessing_after_simple (list))
+         (list 'btw2025_domain (list))))
+       (define first (scalar_once_descriptor value (list (list value '<)) 0))
+       (define make (lambda (domain keys aggregate having)
+         (make_group_stage "ordered-unit-control" input domain keys (list aggregate) having
+           (list) (list) nil nil facts)))
+       (define unit (make (list) (list 1) first nil))
+       (define with_domain (make (list unknown) (list 1) first nil))
+       (define keyed (make (list) (list value) first nil))
+       (define having (make (list) (list 1) first false))
+       (define finalized (make (list) (list 1) (merge (list first (list 'sql_int_convert))) nil))
+       (define neutral (make (list) (list 1) (list (car first) (cadr first) 7) nil))
+       (define wrong_reducer (make (list) (list 1) (list (car first) '+ nil) nil))
+       (define overflow (group_stage_with_facts unit (qassoc_set (qassoc_set facts 'partition_limit 2) 'on_overflow 'error)))
+       (and (not (scalar_first_probe_contract? with_domain))
+         (not (scalar_first_probe_contract? keyed)) (not (scalar_first_probe_contract? having))
+         (not (scalar_first_probe_contract? finalized)) (not (scalar_first_probe_contract? neutral))
+         (not (scalar_first_probe_contract? wrong_reducer)) (not (scalar_first_probe_contract? overflow))))
+    expect:
+      result: true
+  - name: Closed unit ordered membership values retain descending order and complete tie breaking with OFFSET
+    sql: |-
+      DECLARE @items TABLE(id INT,score INT,flag INT);
+      INSERT @items VALUES(1,7,1),(2,9,NULL),(3,9,1),(4,NULL,1);
+      SELECT
+       (SELECT TOP(1) CASE WHEN v.id IN(SELECT m.id FROM @items m WHERE m.flag=1) THEN v.id*10 ELSE -v.id END FROM @items v ORDER BY v.score DESC,v.id DESC) AS first_value,
+       (SELECT CASE WHEN v.id IN(SELECT m.id FROM @items m WHERE m.flag=1) THEN v.id*10 ELSE -v.id END FROM @items v ORDER BY v.score DESC,v.id DESC OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY) AS second_value
+    expect:
+      rows: 1
+      data:
+      - first_value: 30
+        second_value: -2
+  - name: Closed unit ordered probes retain two leading NULL rows separate OFFSET positions and empty input
+    sql: |-
+      DECLARE @items TABLE(id INT,score INT,flag INT);
+      INSERT @items VALUES(1,NULL,1),(2,NULL,1),(3,7,1);
+      SELECT
+       (SELECT TOP(1) CASE WHEN v.id IN(SELECT m.id FROM @items m WHERE m.flag=1) THEN v.score ELSE -1 END FROM @items v ORDER BY v.score,v.id) AS first_null,
+       (SELECT CASE WHEN v.id IN(SELECT m.id FROM @items m WHERE m.flag=1) THEN v.score ELSE -1 END FROM @items v ORDER BY v.score,v.id OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY) AS second_null,
+       (SELECT CASE WHEN v.id IN(SELECT m.id FROM @items m WHERE m.flag=1) THEN v.score ELSE -1 END FROM @items v ORDER BY v.score,v.id OFFSET 2 ROWS FETCH NEXT 1 ROWS ONLY) AS third_value,
+       (SELECT TOP(1) CASE WHEN v.id IN(SELECT m.id FROM @items m WHERE m.flag=1) THEN v.score ELSE -1 END FROM @items v WHERE v.id=99 ORDER BY v.score,v.id) AS missing_value
+    expect:
+      rows: 1
+      data:
+      - first_null: null
+        second_null: null
+        third_value: 7
+        missing_value: null
+  - name: Correlated ordered probes keep each complete caller domain and duplicate callers after OFFSET
+    sql: |-
+      DECLARE @items TABLE(owner_id INT,seq INT,amount INT,flag INT);
+      DECLARE @callers TABLE(id INT);
+      INSERT @items VALUES(1,1,NULL,1),(1,2,20,1),(1,3,20,NULL),(2,1,5,1);
+      INSERT @callers VALUES(NULL),(1),(1),(2);
+      SELECT c.id,(SELECT CASE WHEN v.seq IN(SELECT m.seq FROM @items m WHERE m.owner_id=v.owner_id AND m.flag=1) THEN v.seq ELSE -v.seq END
+       FROM @items v WHERE v.owner_id=c.id ORDER BY v.amount DESC,v.seq DESC OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY) AS selected_seq
+      FROM @callers c ORDER BY c.id
+    expect:
+      rows: 4
+      data:
+      - id: null
+        selected_seq: null
+      - id: 1
+        selected_seq: 2
+      - id: 1
+        selected_seq: 2
+      - id: 2
+        selected_seq: null
+  - name: Ordered local relation probes read fresh rows in the actual original transaction
+    sql: |-
+      BEGIN TRANSACTION;
+      DECLARE @items TABLE(id INT,flag INT);
+      INSERT @items VALUES(1,1),(2,NULL);
+      SAVE TRANSACTION ordered_unit_prior;
+      INSERT @items VALUES(3,1);
+      DECLARE @selected INT=77,@depth INT=0,@state INT=0;
+      SELECT @selected=(SELECT TOP(1) CASE WHEN v.id IN(SELECT m.id FROM @items m WHERE m.flag=1) THEN v.id*10 ELSE -v.id END FROM @items v ORDER BY v.id DESC);
+      SELECT @depth=@@TRANCOUNT,@state=XACT_STATE();
+      ROLLBACK TRANSACTION;
+      SELECT @selected AS selected_value,@depth AS captured_depth,@state AS captured_state
+    expect:
+      rows: 1
+      data:
+      - selected_value: 30
+        captured_depth: 1
+        captured_state: 1
+  - name: Unit admission does not replace a genuine multiple-row scalar error with FIRST
+    sql: |-
+      DECLARE @items TABLE(id INT,flag INT); INSERT @items VALUES(1,1),(1,1),(2,NULL);
+      DECLARE @selected INT=77,@number INT=0;
+      BEGIN TRY SELECT @selected=(SELECT CASE WHEN v.id IN(SELECT m.id FROM @items m WHERE m.flag=1) THEN v.id ELSE 0 END FROM @items v); END TRY
+      BEGIN CATCH SET @number=ERROR_NUMBER(); END CATCH;
+      SELECT id,flag,@selected AS preserved_value,@number AS error_number FROM @items ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        flag: 1
+        preserved_value: 77
+        error_number: 512
+      - id: 1
+        flag: 1
+        preserved_value: 77
+        error_number: 512
+      - id: 2
+        flag: null
+        preserved_value: 77
+        error_number: 512
+  - name: A row-dependent lazy branch does not execute an unrelated duplicate scalar producer
+    sql: |-
+      DECLARE @items TABLE(id INT,flag INT); DECLARE @callers TABLE(id INT);
+      INSERT @items VALUES(1,1),(1,1),(2,NULL); INSERT @callers VALUES(1);
+      SELECT c.id,
+       CASE WHEN c.id=1 THEN 7 ELSE (SELECT v.id FROM @items v WHERE v.id IN(SELECT m.id FROM @items m WHERE m.flag=1)) END AS lazy_value,
+       (SELECT TOP(1) CASE WHEN v.id IN(SELECT m.id FROM @items m WHERE m.flag=1) THEN 10 ELSE 20 END FROM @items v ORDER BY v.id DESC) AS ordered_value
+      FROM @callers c ORDER BY c.id
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        lazy_value: 7
+        ordered_value: 20

@@ -63,7 +63,8 @@ test_cases:
     - sql: CREATE TABLE union_completion_counts(v INT)
     sql: INSERT INTO union_completion_counts(v) SELECT 1 AS v UNION ALL SELECT 2 AS v
     expect:
-      affected_rows: 2
+      rows: 1
+      data: [{affected_rows: 2}]
     cleanup:
     - sql: DROP TABLE IF EXISTS union_completion_counts
   - name: Native UNION insertion completion includes empty first branch
@@ -72,7 +73,8 @@ test_cases:
     - sql: CREATE TABLE union_completion_counts(v INT)
     sql: INSERT INTO union_completion_counts(v) SELECT 1 AS v WHERE 1=0 UNION ALL SELECT 2 AS v
     expect:
-      affected_rows: 1
+      rows: 1
+      data: [{affected_rows: 1}]
     cleanup:
     - sql: DROP TABLE IF EXISTS union_completion_counts
   - name: Native UNION insertion completion includes empty final branch
@@ -81,7 +83,8 @@ test_cases:
     - sql: CREATE TABLE union_completion_counts(v INT)
     sql: INSERT INTO union_completion_counts(v) SELECT 1 AS v UNION ALL SELECT 2 AS v WHERE 1=0
     expect:
-      affected_rows: 1
+      rows: 1
+      data: [{affected_rows: 1}]
     cleanup:
     - sql: DROP TABLE IF EXISTS union_completion_counts
   - name: Native UNION insertion rejects unequal branch widths
@@ -93,3 +96,38 @@ test_cases:
       error: true
     cleanup:
     - sql: DROP TABLE IF EXISTS union_completion_counts
+  - name: Joined UNION ALL estimates agree at planning and recheck including unknown inputs
+    scm: |
+      (begin
+        (define branch (lambda (relation)
+          (make_query_block "memcp-tests" (list (list "d" "memcp-tests" relation false nil nil))
+            (list "id" (list 'get_column "d" false "id" false)) true nil nil nil nil nil '() '() '())))
+        (define known (branch (list 'literal-rows (list "id") (list (list 1) (list 1)))))
+        (define missing (branch (make_local_relation_reference 'missing (list))))
+        (map (list (make_union_block 'all (list known known) nil nil nil '())
+                   (make_union_block 'all (list known missing) nil nil nil '())
+                   (make_union_block 'all (list known known) nil 1 nil '())
+                   (make_union_block 'distinct (list known known) nil nil nil '()))
+          (lambda (relation)
+            (list (join_union_input_estimate (join_union_input_rows relation planner_source_row_count))
+              (eval (list 'join_union_input_estimate
+                (cons 'list (join_union_input_rows relation planner_source_row_count_expr))))))))
+    expect:
+      result: [[4, 4], [null, null], [null, null], [null, null]]
+  - name: Joined UNION ALL preserves both branches and unmatched keys after a write
+    setup:
+    - sql: DROP TABLE IF EXISTS union_join_slots
+    - sql: CREATE TABLE union_join_slots (id INT PRIMARY KEY, bucket INT)
+    - sql: INSERT INTO union_join_slots VALUES (1,5),(2,5),(3,NULL)
+    steps:
+    - sql: &union_join |
+        SELECT s.id, COUNT(u.k) AS n FROM union_join_slots s
+        LEFT JOIN (SELECT bucket AS k FROM union_join_slots WHERE id=1
+                   UNION ALL SELECT bucket FROM union_join_slots WHERE id=2) u
+          ON u.k=s.bucket GROUP BY s.id ORDER BY s.id
+      expect: {rows: 3, data: [{id: 1, n: 2}, {id: 2, n: 2}, {id: 3, n: 0}]}
+    - sql: UPDATE union_join_slots SET bucket=6 WHERE id=2
+    - sql: *union_join
+      expect: {rows: 3, data: [{id: 1, n: 1}, {id: 2, n: 1}, {id: 3, n: 0}]}
+    cleanup:
+    - sql: DROP TABLE IF EXISTS union_join_slots

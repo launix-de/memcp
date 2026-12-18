@@ -1,0 +1,140 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Generated callable sources retain invocation and binding scope, typed collation and fresh row values
+  isolated: true
+setup:
+- sql: CREATE TABLE runtime_source_outer(id INT PRIMARY KEY)
+- sql: INSERT INTO runtime_source_outer VALUES(1),(2),(3)
+cleanup:
+- sql: DROP TABLE IF EXISTS runtime_source_outer
+test_cases:
+- name: One volatile generated source is stable across native outer rows
+  scm: "(begin\n  (define runtime (newsession)) (runtime \"username\" \"root\") (runtime \"schema\" \"memcp-tests\")\n  (define\
+    \ planning (newsession))\n  (define producer (lambda () (list (list (uuid)))))\n  (define declaration (list \"columns\"\
+    \ (list (list \"Field\" \"token\" \"RawType\" \"VARCHAR\" \"Dimensions\" (list 36) \"Null\" false \"Collation\" \"utf8mb4_general_ci\"\
+    )) \"constraints\" '(\"Unique\" () \"ForeignKeys\" ())))\n  (define source (lambda (alias) (list alias \"memcp-tests\"\
+    \ (list 'table-function producer '() (list \"token\")) false nil declaration)))\n  (define column (lambda (alias name)\
+    \ (list 'get_column alias false name false)))\n  (define query (lambda (sources fields) (make_query_block \"memcp-tests\"\
+    \ sources fields true nil nil nil nil nil nil nil nil)))\n  (define combine (lambda (left right) (merge (list left right))))\n\
+    \  (define consumer (make_result_reduction combine (lambda () '()) combine))\n  (define execute (lambda (statement) (sql_with_statement\
+    \ runtime nil 0 \"runtime table source control\"\n    (lambda (tx) (begin\n      (define code (build_reducing_queryplan_term\
+    \ statement consumer planning tx nil))\n      (sql_execute_formula runtime tx (sql_queryplan_compile_formula tx code (list\
+    \ 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n        (lambda (row) (list row)) (lambda (_fields) true)\
+    \ (list)))))))\n  (define rows (execute (query (list (list \"n\" \"memcp-tests\" \"runtime_source_outer\" false nil nil)\
+    \ (source \"j\"))\n    (list \"id\" (column \"n\" \"id\") \"token\" (column \"j\" \"token\")))))\n  (and (equal? (count\
+    \ rows) 3)\n    (reduce rows (lambda (same row) (and same (equal? (row \"token\") ((car rows) \"token\")))) true))\n)"
+  expect:
+    result: true
+- name: Two source aliases preserve independent volatile row values
+  scm: "(begin\n  (define runtime (newsession)) (runtime \"username\" \"root\") (runtime \"schema\" \"memcp-tests\")\n  (define\
+    \ planning (newsession))\n  (define producer (lambda () (list (list (uuid)))))\n  (define declaration (list \"columns\"\
+    \ (list (list \"Field\" \"token\" \"RawType\" \"VARCHAR\" \"Dimensions\" (list 36) \"Null\" false \"Collation\" \"utf8mb4_general_ci\"\
+    )) \"constraints\" '(\"Unique\" () \"ForeignKeys\" ())))\n  (define source (lambda (alias) (list alias \"memcp-tests\"\
+    \ (list 'table-function producer '() (list \"token\")) false nil declaration)))\n  (define column (lambda (alias name)\
+    \ (list 'get_column alias false name false)))\n  (define query (lambda (sources fields) (make_query_block \"memcp-tests\"\
+    \ sources fields true nil nil nil nil nil nil nil nil)))\n  (define combine (lambda (left right) (merge (list left right))))\n\
+    \  (define consumer (make_result_reduction combine (lambda () '()) combine))\n  (define execute (lambda (statement) (sql_with_statement\
+    \ runtime nil 0 \"runtime table source control\"\n    (lambda (tx) (begin\n      (define code (build_reducing_queryplan_term\
+    \ statement consumer planning tx nil))\n      (sql_execute_formula runtime tx (sql_queryplan_compile_formula tx code (list\
+    \ 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n        (lambda (row) (list row)) (lambda (_fields) true)\
+    \ (list)))))))\n  (define rows (execute (query (list (source \"a\") (source \"b\"))\n    (list \"a\" (column \"a\" \"\
+    token\") \"b\" (column \"b\" \"token\")))))\n  (and (equal? (count rows) 1) (not (equal? ((car rows) \"a\") ((car rows)\
+    \ \"b\"))))\n)"
+  expect:
+    result: true
+- name: UNION branches with the same alias preserve independent source instances
+  scm: "(begin\n  (define runtime (newsession)) (runtime \"username\" \"root\") (runtime \"schema\" \"memcp-tests\")\n  (define\
+    \ planning (newsession))\n  (define producer (lambda () (list (list (uuid)))))\n  (define declaration (list \"columns\"\
+    \ (list (list \"Field\" \"token\" \"RawType\" \"VARCHAR\" \"Dimensions\" (list 36) \"Null\" false \"Collation\" \"utf8mb4_general_ci\"\
+    )) \"constraints\" '(\"Unique\" () \"ForeignKeys\" ())))\n  (define source (lambda (alias) (list alias \"memcp-tests\"\
+    \ (list 'table-function producer '() (list \"token\")) false nil declaration)))\n  (define column (lambda (alias name)\
+    \ (list 'get_column alias false name false)))\n  (define query (lambda (sources fields) (make_query_block \"memcp-tests\"\
+    \ sources fields true nil nil nil nil nil nil nil nil)))\n  (define combine (lambda (left right) (merge (list left right))))\n\
+    \  (define consumer (make_result_reduction combine (lambda () '()) combine))\n  (define execute (lambda (statement) (sql_with_statement\
+    \ runtime nil 0 \"runtime table source control\"\n    (lambda (tx) (begin\n      (define code (build_reducing_queryplan_term\
+    \ statement consumer planning tx nil))\n      (sql_execute_formula runtime tx (sql_queryplan_compile_formula tx code (list\
+    \ 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n        (lambda (row) (list row)) (lambda (_fields) true)\
+    \ (list)))))))\n  (define branch (query (list (source \"j\")) (list \"token\" (column \"j\" \"token\"))))\n  (define rows\
+    \ (execute (make_union_block 'all (list branch branch) nil nil nil '())))\n  (and (equal? (count rows) 2) (not (equal?\
+    \ ((car rows) \"token\") ((cadr rows) \"token\"))))\n)"
+  expect:
+    result: true
+- name: Rebound stored producer trees do not share an invocation token
+  scm: "(begin\n  (define runtime (newsession)) (runtime \"username\" \"root\") (runtime \"schema\" \"memcp-tests\")\n  (define\
+    \ planning (newsession))\n  (define producer (lambda () (list (list (uuid)))))\n  (define declaration (list \"columns\"\
+    \ (list (list \"Field\" \"token\" \"RawType\" \"VARCHAR\" \"Dimensions\" (list 36) \"Null\" false \"Collation\" \"utf8mb4_general_ci\"\
+    )) \"constraints\" '(\"Unique\" () \"ForeignKeys\" ())))\n  (define source (lambda (alias) (list alias \"memcp-tests\"\
+    \ (list 'table-function producer '() (list \"token\")) false nil declaration)))\n  (define column (lambda (alias name)\
+    \ (list 'get_column alias false name false)))\n  (define query (lambda (sources fields) (make_query_block \"memcp-tests\"\
+    \ sources fields true nil nil nil nil nil nil nil nil)))\n  (define combine (lambda (left right) (merge (list left right))))\n\
+    \  (define consumer (make_result_reduction combine (lambda () '()) combine))\n  (define execute (lambda (statement) (sql_with_statement\
+    \ runtime nil 0 \"runtime table source control\"\n    (lambda (tx) (begin\n      (define code (build_reducing_queryplan_term\
+    \ statement consumer planning tx nil))\n      (sql_execute_formula runtime tx (sql_queryplan_compile_formula tx code (list\
+    \ 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n        (lambda (row) (list row)) (lambda (_fields) true)\
+    \ (list)))))))\n  (define bound (bind_query_names (query (list (source \"j\")) (list \"token\" (column \"j\" \"token\"\
+    ))) '()))\n  (define rows (execute (query\n    (list (list \"a\" \"memcp-tests\" bound false nil nil) (list \"b\" \"memcp-tests\"\
+    \ bound false nil nil))\n    (list \"a\" (column \"a\" \"token\") \"b\" (column \"b\" \"token\")))))\n  (and (equal? (count\
+    \ rows) 1) (not (equal? ((car rows) \"a\") ((car rows) \"b\"))))\n)"
+  expect:
+    result: true
+- name: A compiled generated source creates fresh values on its next invocation
+  scm: "(begin\n  (define runtime (newsession)) (runtime \"username\" \"root\") (runtime \"schema\" \"memcp-tests\")\n  (define\
+    \ planning (newsession))\n  (define producer (lambda () (list (list (uuid)))))\n  (define declaration (list \"columns\"\
+    \ (list (list \"Field\" \"token\" \"RawType\" \"VARCHAR\" \"Dimensions\" (list 36) \"Null\" false \"Collation\" \"utf8mb4_general_ci\"\
+    )) \"constraints\" '(\"Unique\" () \"ForeignKeys\" ())))\n  (define source (lambda (alias) (list alias \"memcp-tests\"\
+    \ (list 'table-function producer '() (list \"token\")) false nil declaration)))\n  (define column (lambda (alias name)\
+    \ (list 'get_column alias false name false)))\n  (define query (lambda (sources fields) (make_query_block \"memcp-tests\"\
+    \ sources fields true nil nil nil nil nil nil nil nil)))\n  (define combine (lambda (left right) (merge (list left right))))\n\
+    \  (define consumer (make_result_reduction combine (lambda () '()) combine))\n  (define execute (lambda (statement) (sql_with_statement\
+    \ runtime nil 0 \"runtime table source control\"\n    (lambda (tx) (begin\n      (define code (build_reducing_queryplan_term\
+    \ statement consumer planning tx nil))\n      (sql_execute_formula runtime tx (sql_queryplan_compile_formula tx code (list\
+    \ 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n        (lambda (row) (list row)) (lambda (_fields) true)\
+    \ (list)))))))\n  (define statement (query (list (source \"j\")) (list \"token\" (column \"j\" \"token\"))))\n  (define\
+    \ plan (sql_with_statement runtime nil 0 \"compile runtime source\"\n    (lambda (tx) (sql_queryplan_compile_formula tx\
+    \ (build_reducing_queryplan_term statement consumer planning tx nil) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs)))))\n\
+    \  (define run (lambda () (sql_with_statement runtime nil 0 \"invoke compiled runtime source\"\n    (lambda (tx) (sql_execute_formula\
+    \ runtime tx plan (lambda (row) (list row)) (lambda (_fields) true) (list))))))\n  (define first (run)) (define second\
+    \ (run))\n  (and (equal? (count first) 1) (equal? (count second) 1)\n    (not (equal? ((car first) \"token\") ((car second)\
+    \ \"token\"))))\n)"
+  expect:
+    result: true
+- name: Declared generated source collation controls mixedcase ordering
+  scm: "(begin\n  (define runtime (newsession)) (runtime \"username\" \"root\") (runtime \"schema\" \"memcp-tests\")\n  (define\
+    \ planning (newsession))\n  (define producer (lambda () (list (list (uuid)))))\n  (define declaration (list \"columns\"\
+    \ (list (list \"Field\" \"token\" \"RawType\" \"VARCHAR\" \"Dimensions\" (list 36) \"Null\" false \"Collation\" \"utf8mb4_general_ci\"\
+    )) \"constraints\" '(\"Unique\" () \"ForeignKeys\" ())))\n  (define source (lambda (alias) (list alias \"memcp-tests\"\
+    \ (list 'table-function producer '() (list \"token\")) false nil declaration)))\n  (define column (lambda (alias name)\
+    \ (list 'get_column alias false name false)))\n  (define query (lambda (sources fields) (make_query_block \"memcp-tests\"\
+    \ sources fields true nil nil nil nil nil nil nil nil)))\n  (define combine (lambda (left right) (merge (list left right))))\n\
+    \  (define consumer (make_result_reduction combine (lambda () '()) combine))\n  (define execute (lambda (statement) (sql_with_statement\
+    \ runtime nil 0 \"runtime table source control\"\n    (lambda (tx) (begin\n      (define code (build_reducing_queryplan_term\
+    \ statement consumer planning tx nil))\n      (sql_execute_formula runtime tx (sql_queryplan_compile_formula tx code (list\
+    \ 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n        (lambda (row) (list row)) (lambda (_fields) true)\
+    \ (list)))))))\n  (define sorted_producer (lambda () (map '(\"Z\" \"ANU\" \"abr\" \"d\" \"A\") (lambda (value) (list value)))))\n\
+    \  (define src (list \"j\" \"memcp-tests\" (list 'table-function sorted_producer '() (list \"token\")) false nil declaration))\n\
+    \  (define statement (make_query_block \"memcp-tests\" (list src) (list \"token\" (column \"j\" \"token\")) true nil nil\n\
+    \    (list (list (column \"j\" \"token\") <)) nil nil nil nil nil))\n  (define rows (execute statement))\n  (expression_equal?\
+    \ (map rows (lambda (row) (row \"token\"))) '(\"A\" \"abr\" \"ANU\" \"d\" \"Z\")))\n)"
+  expect:
+    result: true
+- name: Joined generated source collation controls mixedcase ordering
+  scm: "(begin\n  (define runtime (newsession)) (runtime \"username\" \"root\") (runtime \"schema\" \"memcp-tests\")\n  (define\
+    \ planning (newsession))\n  (define producer (lambda () (list (list (uuid)))))\n  (define declaration (list \"columns\"\
+    \ (list (list \"Field\" \"token\" \"RawType\" \"VARCHAR\" \"Dimensions\" (list 36) \"Null\" false \"Collation\" \"utf8mb4_general_ci\"\
+    )) \"constraints\" '(\"Unique\" () \"ForeignKeys\" ())))\n  (define source (lambda (alias) (list alias \"memcp-tests\"\
+    \ (list 'table-function producer '() (list \"token\")) false nil declaration)))\n  (define column (lambda (alias name)\
+    \ (list 'get_column alias false name false)))\n  (define query (lambda (sources fields) (make_query_block \"memcp-tests\"\
+    \ sources fields true nil nil nil nil nil nil nil nil)))\n  (define combine (lambda (left right) (merge (list left right))))\n\
+    \  (define consumer (make_result_reduction combine (lambda () '()) combine))\n  (define execute (lambda (statement) (sql_with_statement\
+    \ runtime nil 0 \"runtime table source control\"\n    (lambda (tx) (begin\n      (define code (build_reducing_queryplan_term\
+    \ statement consumer planning tx nil))\n      (sql_execute_formula runtime tx (sql_queryplan_compile_formula tx code (list\
+    \ 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n        (lambda (row) (list row)) (lambda (_fields) true)\
+    \ (list)))))))\n  (define sorted_producer (lambda () (map '(\"Z\" \"ANU\" \"abr\" \"d\" \"A\") (lambda (value) (list value)))))\n\
+    \  (define src (list \"j\" \"memcp-tests\" (list 'table-function sorted_producer '() (list \"token\")) false nil declaration))\n\
+    \  (define statement (make_query_block \"memcp-tests\" (list src (list \"n\" \"memcp-tests\" \"runtime_source_outer\"\
+    \ false nil nil))\n    (list \"token\" (column \"j\" \"token\")) (list 'equal? (column \"n\" \"id\") 1) nil nil\n    (list\
+    \ (list (column \"j\" \"token\") <)) nil nil nil nil nil))\n  (define rows (execute statement))\n  (expression_equal?\
+    \ (map rows (lambda (row) (row \"token\"))) '(\"A\" \"abr\" \"ANU\" \"d\" \"Z\")))\n)"
+  expect:
+    result: true

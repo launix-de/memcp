@@ -1,0 +1,291 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Shared prepare eligibility preserves real stage scope and complete current SQL aggregate values
+setup:
+- syntax: mysql
+  sql: CREATE TABLE eligibility_rows(id INT PRIMARY KEY,k INT,v INT)
+- syntax: mysql
+  sql: CREATE TABLE eligibility_callers(id INT PRIMARY KEY,k INT)
+- syntax: mysql
+  sql: INSERT INTO eligibility_rows VALUES(1,1,7),(2,1,NULL),(3,2,7),(4,2,9),(5,3,NULL),(6,3,3)
+- syntax: mysql
+  sql: INSERT INTO eligibility_callers VALUES(1,1),(2,2),(3,3),(4,4),(5,NULL)
+- syntax: mysql
+  sql: CREATE VIEW eligibility_aggregate_view AS SELECT k,SUM(v) AS total,SUM(v) AS again,COUNT(v) AS known_n FROM eligibility_rows
+    GROUP BY k
+test_cases:
+- name: Real closed stages sharing one backbone retain complete flags in original order
+  scm: "(begin\n (define source (list \"e\" \"memcp-tests\" \"eligibility_rows\" false nil nil))\n (define make_stage (lambda\
+    \ (id facts operand)\n  (make_group_stage id source (list) (list) (list (list operand '+ 0)) nil (list) (list) nil nil\n\
+    \   (qassoc_set facts 'group_cache (list \"memcp-tests\" \".eligibility:shared\")))))\n (define shared (lambda (stages)\
+    \ (map (stages_with_shared_prepare_facts stages) stage_shared_prepare?)))\n (define left (make_stage \"left\" (list) 1))\n\
+    \ (define right (make_stage \"right\" (list) 2))\n (list (shared (list left right))\n  (map (stages_with_shared_prepare_facts\
+    \ (list left right)) gs_id))\n)"
+  expect:
+    result:
+    - - true
+      - true
+    - - left
+      - right
+- name: Equal stage identifiers do not merge closed and fresh whole variants
+  scm: "(begin\n (define source (list \"e\" \"memcp-tests\" \"eligibility_rows\" false nil nil))\n (define make_stage (lambda\
+    \ (id facts operand)\n  (make_group_stage id source (list) (list) (list (list operand '+ 0)) nil (list) (list) nil nil\n\
+    \   (qassoc_set facts 'group_cache (list \"memcp-tests\" \".eligibility:shared\")))))\n (define shared (lambda (stages)\
+    \ (map (stages_with_shared_prepare_facts stages) stage_shared_prepare?)))\n (define left (make_stage \"same\" (list) 1))\n\
+    \ (define right (make_stage \"other\" (list) 2))\n (define fresh (make_stage \"same\" (list (list 'fresh_invocation true))\
+    \ 3))\n (define normal (stages_with_shared_prepare_facts (list left right fresh)))\n (define reordered (stages_with_shared_prepare_facts\
+    \ (list fresh left right)))\n (list (map normal stage_shared_prepare?) (map reordered stage_shared_prepare?)\n  (identical?\
+    \ (nth normal 2) fresh) (identical? (car reordered) fresh))\n)"
+  expect:
+    result:
+    - - true
+      - true
+      - false
+    - - false
+      - true
+      - true
+    - true
+    - true
+- name: Caller and public declaration scopes stay separate across repeated preparation
+  scm: "(begin\n (define source (list \"e\" \"memcp-tests\" \"eligibility_rows\" false nil nil))\n (define make_stage (lambda\
+    \ (id facts operand)\n  (make_group_stage id source (list) (list) (list (list operand '+ 0)) nil (list) (list) nil nil\n\
+    \   (qassoc_set facts 'group_cache (list \"memcp-tests\" \".eligibility:shared\")))))\n (define shared (lambda (stages)\
+    \ (map (stages_with_shared_prepare_facts stages) stage_shared_prepare?)))\n (define left (make_stage \"scope:left\" (list)\
+    \ 1))\n (define right (make_stage \"scope:right\" (list) 2))\n (define pub (lowering_catalog_with_input_profile (make_lowering_catalog\
+    \ (list left right)) 'public))\n (define caller (lowering_catalog_with_input_profile (make_lowering_catalog (list left\
+    \ right)) 'caller))\n (define in_scope (lambda (catalog)\n  (shared (map (list left right) (lambda (stage) (group_stage_with_lowering_catalog\
+    \ stage catalog))))))\n (list (in_scope pub) (in_scope caller) (in_scope pub))\n)"
+  expect:
+    result:
+    - - true
+      - true
+    - - false
+      - false
+    - - true
+      - true
+- name: Transaction-visible native declarations remain invocation private
+  scm: "(begin\n (define source (list \"e\" \"memcp-tests\" \"eligibility_rows\" false nil nil))\n (define make_stage (lambda\
+    \ (id facts operand)\n  (make_group_stage id source (list) (list) (list (list operand '+ 0)) nil (list) (list) nil nil\n\
+    \   (qassoc_set facts 'group_cache (list \"memcp-tests\" \".eligibility:shared\")))))\n (define shared (lambda (stages)\
+    \ (map (stages_with_shared_prepare_facts stages) stage_shared_prepare?)))\n (define declarations (list \"visibility\"\
+    \ \"transaction\"))\n (define private_source (list \"e\" \"memcp-tests\" \"eligibility_rows\" false nil declarations))\n\
+    \ (define left (make_stage \"private:left\" (list) 1))\n (define right (make_stage \"private:right\" (list) 2))\n (define\
+    \ private_stage (make_group_stage (gs_id left) private_source (gs_domain left) (gs_keys left)\n  (gs_aggregates left)\
+    \ (gs_having left) (gs_output left) (gs_order left) (gs_limit left) (gs_offset left) (gs_facts left)))\n (list (shared\
+    \ (list private_stage right))\n  (query_result_reusable_using_stages? (list private_stage right) private_stage))\n)"
+  expect:
+    result:
+    - - false
+      - false
+    - false
+- name: Volatile operands and unknown complete stage references are not reusable
+  scm: "(begin\n (define source (list \"e\" \"memcp-tests\" \"eligibility_rows\" false nil nil))\n (define make_stage (lambda\
+    \ (id facts operand)\n  (make_group_stage id source (list) (list) (list (list operand '+ 0)) nil (list) (list) nil nil\n\
+    \   (qassoc_set facts 'group_cache (list \"memcp-tests\" \".eligibility:shared\")))))\n (define shared (lambda (stages)\
+    \ (map (stages_with_shared_prepare_facts stages) stage_shared_prepare?)))\n (define stable (make_stage \"stable\" (list)\
+    \ 1))\n (define volatile (make_stage \"volatile\" (list) (list 'uuid)))\n (list (shared (list stable volatile))\n  (query_result_reusable_using_stages?\
+    \ (list stable) (make_stage_output_relation \"missing\")))\n)"
+  expect:
+    result:
+    - - false
+      - false
+    - false
+- name: Opaque aggregate callbacks are inspected without executing their effects
+  scm: "(begin\n (define source (list \"e\" \"memcp-tests\" \"eligibility_rows\" false nil nil))\n (define make_stage (lambda\
+    \ (id facts operand)\n  (make_group_stage id source (list) (list) (list (list operand '+ 0)) nil (list) (list) nil nil\n\
+    \   (qassoc_set facts 'group_cache (list \"memcp-tests\" \".eligibility:shared\")))))\n (define shared (lambda (stages)\
+    \ (map (stages_with_shared_prepare_facts stages) stage_shared_prepare?)))\n (define calls (newsession))\n (calls \"n\"\
+    \ 0)\n (define operand (lambda () (begin (calls \"n\" (+ 1 (calls \"n\"))) 7)))\n (define left (make_stage \"opaque:left\"\
+    \ (list) (list operand)))\n (define right (make_stage \"opaque:right\" (list) (list operand)))\n (list (shared (list left\
+    \ right)) (calls \"n\"))\n)"
+  expect:
+    result:
+    - - true
+      - true
+    - 0
+- name: Shared aggregate consumers preserve duplicate rows and NULL operands
+  syntax: mysql
+  sql: SELECT k,COUNT(*) AS all_n,COUNT(v) AS known_n,SUM(v) AS total,MAX(v) AS highest FROM eligibility_rows GROUP BY k ORDER
+    BY k
+  expect:
+    rows: 3
+    data:
+    - k: 1
+      all_n: 2
+      known_n: 1
+      total: 7
+      highest: 7
+    - k: 2
+      all_n: 2
+      known_n: 2
+      total: 16
+      highest: 9
+    - k: 3
+      all_n: 2
+      known_n: 1
+      total: 3
+      highest: 3
+- name: Current caller NULL and missing keys preserve every aggregate value in mysql
+  syntax: mysql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM eligibility_rows
+    e WHERE e.k=c.k) AS known_n,(SELECT MAX(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS highest FROM eligibility_callers
+    c ORDER BY c.id
+  expect:
+    rows: 5
+    data: &id001
+    - id: 1
+      total: 7
+      known_n: 1
+      highest: 7
+    - &id002
+      id: 2
+      total: 16
+      known_n: 2
+      highest: 9
+    - &id003
+      id: 3
+      total: 3
+      known_n: 1
+      highest: 3
+    - &id004
+      id: 4
+      total: null
+      known_n: 0
+      highest: null
+    - &id005
+      id: 5
+      total: null
+      known_n: 0
+      highest: null
+- name: Current caller NULL and missing keys preserve every aggregate value in psql
+  syntax: psql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM eligibility_rows
+    e WHERE e.k=c.k) AS known_n,(SELECT MAX(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS highest FROM eligibility_callers
+    c ORDER BY c.id
+  expect:
+    rows: 5
+    data: *id001
+- name: Current caller NULL and missing keys preserve every aggregate value in tsql
+  syntax: tsql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM eligibility_rows
+    e WHERE e.k=c.k) AS known_n,(SELECT MAX(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS highest FROM eligibility_callers
+    c ORDER BY c.id
+  expect:
+    rows: 5
+    data: *id001
+- name: A stored view retains all repeated aggregate outputs
+  syntax: mysql
+  sql: SELECT k,total,again,known_n FROM eligibility_aggregate_view ORDER BY k
+  expect:
+    rows: 3
+    data:
+    - k: 1
+      total: 7
+      again: 7
+      known_n: 1
+    - k: 2
+      total: 16
+      again: 16
+      known_n: 2
+    - k: 3
+      total: 3
+      again: 3
+      known_n: 1
+- name: Source growth is a real later statement
+  syntax: mysql
+  sql: INSERT INTO eligibility_rows VALUES(7,1,5)
+  expect:
+    affected_rows: 1
+- name: Current reusable aggregate sees later source growth
+  syntax: mysql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM eligibility_rows
+    e WHERE e.k=c.k) AS known_n,(SELECT MAX(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS highest FROM eligibility_callers
+    c ORDER BY c.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      total: 12
+      known_n: 2
+      highest: 7
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+- name: Original transaction begins through the existing TSQL ACID owner
+  syntax: tsql
+  sql: BEGIN TRANSACTION
+  expect:
+    affected_rows: 0
+  session_id: eligibility_original_t
+- name: A private update changes one admitted group value
+  syntax: tsql
+  sql: UPDATE eligibility_rows SET v=11 WHERE id=7
+  expect:
+    affected_rows: 1
+  session_id: eligibility_original_t
+- name: Same original transaction sees complete current private aggregate values
+  syntax: tsql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM eligibility_rows
+    e WHERE e.k=c.k) AS known_n,(SELECT MAX(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS highest FROM eligibility_callers
+    c ORDER BY c.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      total: 18
+      known_n: 2
+      highest: 11
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+  session_id: eligibility_original_t
+- name: An independent observer cannot read the private original-transaction aggregate
+  syntax: mysql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM eligibility_rows
+    e WHERE e.k=c.k) AS known_n,(SELECT MAX(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS highest FROM eligibility_callers
+    c ORDER BY c.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      total: 12
+      known_n: 2
+      highest: 7
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+- name: Rollback uses the existing transaction owner
+  syntax: tsql
+  sql: ROLLBACK TRANSACTION
+  expect:
+    affected_rows: 0
+  session_id: eligibility_original_t
+- name: After rollback aggregates recover every committed source value
+  syntax: tsql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM eligibility_rows
+    e WHERE e.k=c.k) AS known_n,(SELECT MAX(e.v) FROM eligibility_rows e WHERE e.k=c.k) AS highest FROM eligibility_callers
+    c ORDER BY c.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      total: 12
+      known_n: 2
+      highest: 7
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+  session_id: eligibility_original_t
+cleanup:
+- syntax: mysql
+  sql: DROP VIEW IF EXISTS eligibility_aggregate_view
+- syntax: mysql
+  sql: DROP TABLE IF EXISTS eligibility_callers
+- syntax: mysql
+  sql: DROP TABLE IF EXISTS eligibility_rows

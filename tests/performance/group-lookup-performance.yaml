@@ -296,11 +296,11 @@ test_cases:
         (define elapsed
           (with_session session (lambda ()
             (with_autocommit session nil 0 "group lookup setup" (lambda (tx) (begin
-              (sql_execute_formula session tx formula resultrow (lambda (_fields) nil) '())
+              (sql_execute_formula session tx formula resultrow (lambda (_fields) nil) (list))
               (define started (nanotime))
               (reduce (produceN iterations)
                 (lambda (count _index) (begin
-                  (sql_execute_formula session tx formula resultrow (lambda (_fields) nil) '())
+                  (sql_execute_formula session tx formula resultrow (lambda (_fields) nil) (list))
                   (+ count 1))) 0)
               (- (nanotime) started)))))))
         (define average_ns (/ elapsed iterations))
@@ -344,7 +344,7 @@ test_cases:
     scm: |
       (begin
         (define plan (serialize (optimize
-          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false)
+          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false nil)
             (list "id") (list 'lambda (list 'id) true)
             (list "id") (list 'lambda (list 'acc 'id)
               (list 'set_assoc 'acc 'id
@@ -358,7 +358,7 @@ test_cases:
     scm: |
       (begin
         (define plan (serialize (optimize
-          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false)
+          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false nil)
             (list "id") (list 'lambda (list 'id) true)
             (list "id") (list 'lambda (list 'acc 'id)
               (list 'begin
@@ -373,7 +373,7 @@ test_cases:
     scm: |
       (begin
         (define plan (serialize (optimize
-          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false)
+          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false nil)
             (list "id") (list 'lambda (list 'id) true)
             (list "id") (list 'lambda (list 'acc 'id)
               (list 'set_assoc 'acc 'id true))
@@ -386,7 +386,7 @@ test_cases:
     scm: |
       (begin
         (define plan (serialize (optimize
-          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false)
+          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false nil)
             (list "id") (list 'lambda (list 'id) true)
             (list "id") (list 'lambda (list 'acc 'id)
               (list 'begin (list 'set_assoc 'acc 'id true) 'id))
@@ -407,7 +407,7 @@ test_cases:
             'acc
             (list merge 'acc 'value))))
         (define plan (serialize (optimize
-          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false)
+          (compile_scan_plan 'scan nil (list 'table "memcp-tests" false "lookup_group_items" false nil)
             (list "id") (list 'lambda (list 'id) true)
             (list "id") (list 'lambda (list 'acc 'id)
               (list wrapped 'acc
