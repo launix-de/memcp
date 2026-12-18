@@ -189,7 +189,7 @@ test_cases:
                 (sql_execute_formula session tx formula
                   (lambda (row) (if (equal? (row "n") 2) true
                     (error "cache cleanup changed persisted rows")))
-                  (lambda (_fields) nil) '()))))))))
+                  (lambda (_fields) nil) (list)))))))))
         (reduce (produceN 40) (lambda (_ i) (execute i)) true)
         (sleep 1.1)
         (settings "MaxRamBytes" 1024)
