@@ -3086,7 +3086,7 @@ values, including NULL, as its input. Keep HAVING and bounded or correlated
 groups on the grouped path. The plain membership stage owns three-valued
 logic for an empty input, NULL probes and NULL right-hand values. */
 (define membership_key_only_group? (lambda (inner outer_sources)
-	(and (equal? (count (qb_group inner)) 1)
+	(and (equal? (count (coalesceNil (qb_group inner) '())) 1)
 		(equal? (count (qb_fields inner)) 2)
 		(nil? (qb_having inner))
 		(direct_column_ref? (query_block_first_expr inner))
