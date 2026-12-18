@@ -681,7 +681,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		(parser '((atom "JSON_TABLE" true) "(" (define doc psql_expression) "," (define row_path psql_expression)
 			(atom "COLUMNS" true) "(" (define definitions (+ (parser (or
 				(parser '((define name psql_identifier) (atom "FOR" true) (atom "ORDINALITY" true)) (list name "ordinality" nil))
-				(parser '((define name psql_identifier) (define typ psql_type) (atom "PATH" true) (define path psql_expression)) (list name "path" path typ)))) ",")) ")" ")"
+				(parser '((define name psql_identifier) (define typ psql_type) (atom "PATH" true) (define path psql_string)) (list name "path" path typ)))) ",")) ")" ")"
 			(atom "AS" true) (define id psql_identifier))
 			(begin
 				(define columns (map definitions (lambda (definition) (car definition))))
