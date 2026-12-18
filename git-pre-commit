@@ -502,9 +502,13 @@ if [ "$max_jobs" -gt 16 ]; then max_jobs=16; fi
 
 # Each selected suite owns its output and outcome, even when basenames match.
 declare -A suite_artifact_paths=()
-for suite_index in "${!test_files_arr[@]}"; do
-  suite_artifact_paths["${test_files_arr[$suite_index]}"]="$tmpdir/suite-$suite_index"
-done
+{
+  for suite_index in "${!test_files_arr[@]}"; do
+    suite_path="${test_files_arr[$suite_index]}"
+    suite_artifact_paths["$suite_path"]="$tmpdir/suite-$suite_index"
+    printf 'suite-%s\t%s\n' "$suite_index" "$suite_path"
+  done
+} > "$tmpdir/suite-index.tsv"
 
 suite_artifact_base() {
   printf '%s' "${suite_artifact_paths[$1]:?suite was not selected}"

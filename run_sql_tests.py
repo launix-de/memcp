@@ -450,6 +450,20 @@ def performance_case_key(spec_file: str, name: str) -> str:
     return f"{normalized}::{name}"
 
 
+def performance_uses_row_template(test_case: Dict[str, Any]) -> bool:
+    """Only executable case/setup templates can scale the measured fixture."""
+    return any(
+        isinstance(operation, dict)
+        and isinstance(operation.get(language), str)
+        and "{rows}" in operation[language]
+        for operation, languages in (
+            (test_case, ("sql", "scm", "sparql")),
+            *((step, ("sql", "scm")) for step in test_case.get("setup", [])),
+        )
+        for language in languages
+    )
+
+
 # A commit that knowingly trades performance for something else (a correctness
 # fix, a necessary architectural change) can say so explicitly instead of
 # forcing a maintainer to bypass CI by hand. One line per accepted case, using
@@ -615,12 +629,23 @@ def scm_abi_fixture_sources(spec_file: str, spec: Dict[str, Any]) -> Dict[str, s
         for i in ends:
             if parts[i:i+3] == ["(", "lambda", "("]:
                 formals.update(range(i + 2, ends[i + 2]))
+        # Recognize the same table head in direct and constructed calls.
+        # Quoting the entire expression still makes it data.
+        table_calls, table_heads = {}, set()
+        for i in ends:
+            if i in quoted:
+                continue
+            for prefix in (["(", "table"], ["(", "list", "'", "table"],
+                           ["(", "list", "(", "quote", "table", ")"]):
+                if parts[i:i+len(prefix)] == prefix:
+                    table_calls[i] = len(prefix)
+                    table_heads.add(i + prefix.index("table"))
+                    break
         apis = {"cached_parse", "sql_execute_formula", "table"}
         unshadowed = {api: all(
             i not in formals and (
                 (i > 0 and parts[i - 1] == "(" and i - 1 not in quoted)
-                or (api == "table" and i >= 3
-                    and parts[i-3:i+1] == ["(", "list", "'", "table"] and i - 3 not in quoted)
+                or (api == "table" and i in table_heads)
             ) for i, part in enumerate(parts) if part == api
         ) for api in apis}
         markers = set()
@@ -635,16 +660,17 @@ def scm_abi_fixture_sources(spec_file: str, spec: Dict[str, Any]) -> Dict[str, s
                 continue
             head = parts[i + 1] if i + 1 < end - 1 else ""
             if ((cache_domain or cache_context) and head == "cached_parse"
-                    and unshadowed[head] and len(arguments) == 10):
+                    and unshadowed[head] and len(arguments) in (9, 10)):
                 domain, tx = arguments[1], arguments[-1]
-                # The historical call has no cache-domain operand. Match only
-                # a literal domain with explicit nil transaction, then execute
-                # that historical source; do not infer general cache neutrality.
-                if (parts[domain].startswith('"') and argument_end(domain) == domain + 1
-                        and parts[tx:end-1] == ["nil"]):
+                # A domain names a cache owner, independently of the parser.
+                # Only omit known literal namespaces without a transaction.
+                # The entire parser expression must still match the old file.
+                domains = {'"sql"', '"psql"', '"tsql"', '"sparql"', '"parameter-plan-runtime"'}
+                implicit = len(arguments) == 9
+                if parts[domain] in domains and (implicit or parts[tx:end-1] == ["nil"]):
                     if cache_domain:
                         markers.add(domain)
-                    if cache_context:
+                    if cache_context and not implicit:
                         markers.add(tx)
             if (runtime_inputs and head == "sql_execute_formula"
                     and unshadowed[head] and len(arguments) == 6):
@@ -653,8 +679,7 @@ def scm_abi_fixture_sources(spec_file: str, spec: Dict[str, Any]) -> Dict[str, s
                     markers.update(range(inputs, end - 1))
             if not (table_flags or table_context) or not unshadowed["table"]:
                 continue
-            prefix = 2 if head == "table" else (
-                4 if parts[i:i+4] == ["(", "list", "'", "table"] else 0)
+            prefix = table_calls.get(i)
             if prefix:
                 arguments, cursor = [], i + prefix
                 while cursor < end - 1:
@@ -734,7 +759,16 @@ def planner_time_limit_with_tolerance_ms(
 
 def is_error_response(response: Optional[requests.Response]) -> bool:
     """Return whether the server returned an explicit SQL/SCM error."""
-    return response is not None and (response.status_code != 200 or "Error" in response.text)
+    # JSON row names and values may contain arbitrary error text. A legacy
+    # HTTP-200 error is an unquoted protocol line, including one emitted after
+    # already-streamed rows; it is never a substring of a successful JSON value.
+    return response is not None and (
+        response.status_code != 200
+        or re.search(
+            r"(?m)^[ \t]*(?:(?:(?:SQL|SCM) )?Error(?:[: \t\r]|$)|500 Internal Server Error:)",
+            response.text,
+        ) is not None
+    )
 
 
 def sql_request_is_retry_safe(query: str) -> bool:
@@ -912,6 +946,7 @@ class SQLTestRunner:
         self._test_context = threading.local()
         self.perf_baselines = {}  # test_name -> {"time_ms": float, "rows": int}
         self.perf_results = {}  # test_name -> {"time_ms": float, "rows": int}
+        self.fixed_perf_row_cases = set()
         self.perf_seen = set()
         self.perf_regression_waivers: Dict[str, str] = load_perf_regression_waivers()  # case_key -> reason
         self.waived_regressions = []  # [(name, case_key, reason, elapsed_ms, threshold_ms)]
@@ -985,8 +1020,7 @@ class SQLTestRunner:
     def save_perf_baselines(self):
         """Save updated performance baselines to config file.
 
-        All tests in a suite share the same row count (based on slowest test)
-        to avoid issues with DELETE operations.
+        Calibrate only fixtures whose executable templates use {rows}.
         """
         if not self.perf_results:
             return
@@ -1007,7 +1041,10 @@ class SQLTestRunner:
                     if not isinstance(entry, dict):
                         entry = {"time_ms": entry} if isinstance(entry, (int, float)) else {}
                     entry["time_ms"] = round(result["time_ms"], 1)
-                    entry.setdefault("rows", current_rows)
+                    if name in self.fixed_perf_row_cases:
+                        entry["rows"] = current_rows
+                    else:
+                        entry.setdefault("rows", current_rows)
                     config[name] = entry
                 return
 
@@ -1017,7 +1054,9 @@ class SQLTestRunner:
                 test_time = result["time_ms"]
                 target_ms = (PERF_TARGET_MIN_MS + PERF_TARGET_MAX_MS) / 2  # aim for middle of range
 
-                if test_time < 1:
+                if name in self.fixed_perf_row_cases:
+                    new_rows = current_rows
+                elif test_time < 1:
                     # Too fast to measure — double rows
                     new_rows = current_rows * 2
                 elif test_time < PERF_TARGET_MIN_MS:
@@ -1031,7 +1070,8 @@ class SQLTestRunner:
                     new_rows = current_rows
 
                 # Apply RAM limit
-                new_rows = min(new_rows, max_rows)
+                if name not in self.fixed_perf_row_cases:
+                    new_rows = min(new_rows, max_rows)
 
                 entry = config.get(name)
                 if not isinstance(entry, dict):
@@ -1127,11 +1167,13 @@ class SQLTestRunner:
             on_fail = [{"sql": on_fail}]
         elif isinstance(on_fail, dict):
             on_fail = [on_fail]
+        active_syntax = self._operation_syntax(test_case, self.suite_syntax)
         parts = []
         for step in on_fail:
             try:
                 if "sql" in step:
-                    resp = self.execute_sql(database, step["sql"], timeout=5)
+                    resp = self.execute_sql(database, step["sql"],
+                                            syntax=self._operation_syntax(step, active_syntax), timeout=5)
                     if resp and resp.status_code == 200:
                         parts.append(f"[SQL] {step['sql'][:80]}\n       → {resp.text.strip()[:500]}")
                 elif "scm" in step:
@@ -1167,6 +1209,8 @@ class SQLTestRunner:
                 text=True,
                 timeout=int(probe.get("timeout", 30)),
             )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"MySQL probe process failed ({type(exc).__name__}): {exc}"
         finally:
             try:
                 os.unlink(path)
@@ -1195,6 +1239,8 @@ class SQLTestRunner:
                 timeout=int(probe.get("timeout", 120)),
             )
             return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"TDS probe process failed ({type(exc).__name__}): {exc}"
         finally:
             os.unlink(path)
 
@@ -1394,6 +1440,9 @@ class SQLTestRunner:
             return False
         self.test_count += 1
         fixture_trial = bool(os.environ.get("PERF_FIXTURE_TRIAL"))
+        # Measurement trials never run arbitrary case hooks. Only a separate
+        # post-failure diagnostic replay opts in after its own failed request.
+        fixture_failure_diagnostics = fixture_trial and os.environ.get("PERF_FAILURE_DIAGNOSTICS") == "1"
         is_noncritical = bool(test_case.get("noncritical")) and not fixture_trial
         if is_noncritical:
             self.noncritical_count += 1
@@ -1437,7 +1486,7 @@ class SQLTestRunner:
                 port = int(self.base_url.rsplit(':', 1)[1])
             except (ValueError, IndexError):
                 port = 4321
-            data_dir = Path(os.environ.get("MEMCP_TEST_DATA_DIR", os.path.join(tempfile.gettempdir(), f"memcp-sql-tests-{port}")))
+            data_dir = Path(os.environ.get("MEMCP_TEST_DATA_DIR", str(Path(tempfile.gettempdir()) / f"memcp-sql-tests-{port}")))
             duration = float(test_case.get("duration", 1.0))
             reads, error = observe_atomic_json(data_dir / database / "schema.json", duration)
             if error is None:
@@ -1501,6 +1550,10 @@ class SQLTestRunner:
                 if isinstance(workload_config, dict) else PERF_DEFAULT_ROWS
             )
             declared_rows = test_case.get("performance_rows", self.suite_metadata.get("performance_rows", ci_default_rows))
+            fixed_rows = not PERF_AB_MODE and not performance_uses_row_template(test_case)
+            self.fixed_perf_row_cases.discard(name)
+            if fixed_rows:
+                self.fixed_perf_row_cases.add(name)
             baseline = self.perf_baselines.get(
                 perf_key, self.perf_baselines.get(name, {})
             )
@@ -1514,6 +1567,10 @@ class SQLTestRunner:
             else:
                 # Legacy format: just a number
                 baseline_time = baseline
+                baseline_rows = declared_rows
+
+            if fixed_rows:
+                # A legacy calibrated baseline cannot change a fixed fixture.
                 baseline_rows = declared_rows
 
             try:
@@ -1565,7 +1622,7 @@ class SQLTestRunner:
             # silently shrinking only the candidate side.
             perf_rows = (
                 int(baseline_rows)
-                if PERF_AB_MODE == "compare" and baseline_time
+                if fixed_rows or (PERF_AB_MODE == "compare" and baseline_time)
                 else min(int(baseline_rows), max_rows_for_ram())
             )
 
@@ -1576,6 +1633,7 @@ class SQLTestRunner:
 
         # session_id must be resolved before setup steps so setup runs in the same session
         session_id = test_case.get("session_id")
+        active_syntax = self._operation_syntax(test_case, self.suite_syntax)
 
         # A fixture can create a view in one dialect and query it in another.
         # Setup and cleanup inherit the suite dialect unless the step selects one.
@@ -1633,13 +1691,13 @@ class SQLTestRunner:
                     if resp is None:
                         return fail_setup("Setup SQL failed: no response", sql_code)
                     if expect_error:
-                        if resp.status_code == 200 and "Error" not in resp.text:
+                        if not is_error_response(resp):
                             return fail_setup(
                                 "Setup SQL expected error but succeeded",
                                 sql_code, resp, {"error": True},
                             )
                     else:
-                        if resp.status_code != 200 or "Error" in resp.text:
+                        if is_error_response(resp):
                             return fail_setup("Setup SQL failed", sql_code, resp)
                 elif "scm" in step:
                     scm = self._scm_abi_sources.get(step["scm"], step["scm"])
@@ -1663,7 +1721,12 @@ class SQLTestRunner:
                                 self._perf_setup_semaphore.release()
                     except Exception as e:
                         return fail_setup(f"Setup SCM error: {e}", scm)
-                    if resp is None or resp.status_code != 200:
+                    if resp is None:
+                        return fail_setup("Setup SCM failed", scm, resp)
+                    if self._step_expects_error(step):
+                        if not is_error_response(resp):
+                            return fail_setup("Setup SCM expected error but succeeded", scm, resp, {"error": True})
+                    elif is_error_response(resp):
                         return fail_setup("Setup SCM failed", scm, resp)
                     # Extract heap stats from response if available
                     try:
@@ -1691,6 +1754,16 @@ class SQLTestRunner:
                     None, None, None, is_noncritical,
                 )
 
+        # auth: allow per-test overrides, fallback to suite metadata, then runner defaults
+        tc_user = test_case.get("username") or self.suite_metadata.get("username") or self.username
+        tc_pass = test_case.get("password") or self.suite_metadata.get("password") or self.password
+        creds = f"{tc_user}:{tc_pass}".encode()
+        auth_header = {"Authorization": f"Basic {b64encode(creds).decode()}"}
+        if isinstance(test_case.get("headers"), dict):
+            auth_header.update({str(k): str(v) for k, v in test_case["headers"].items()})
+        if session_id:
+            auth_header["X-Session-Id"] = str(session_id)
+
         # Scheme code execution via /scm endpoint
         try:
             scm_code = revision_specific_scm(
@@ -1715,7 +1788,7 @@ class SQLTestRunner:
             ))
             try:
                 url = f"{self.base_url}/scm"
-                resp = requests.post(url, data=scm_code.encode("utf-8"), headers=self.auth_header, timeout=scm_timeout)
+                resp = requests.post(url, data=scm_code.encode("utf-8"), headers=auth_header, timeout=scm_timeout)
             except Exception as e:
                 if self._expect_interrupted_ok(expect):
                     self._record_success(name, is_noncritical)
@@ -1731,6 +1804,9 @@ class SQLTestRunner:
                 return True
             if expect_error:
                 if resp.status_code != 200:
+                    if not self.validate_expectation(test_case, resp, None):
+                        return self._record_fail(name, "SCM error expectation mismatch", scm_code,
+                                                 resp, expect, is_noncritical)
                     self._record_success(name, is_noncritical)
                     return True
                 return self._record_fail(name, f"Expected error but got 200: {resp.text[:200]}", scm_code, None, None, is_noncritical)
@@ -1768,7 +1844,6 @@ class SQLTestRunner:
         # Multi-step test case: steps list with per-step session_id + optional background
         steps = test_case.get("steps")
         if steps:
-            active_syntax = self._operation_syntax(test_case, self.suite_syntax)
             self.before_case_operation(test_case, database)
             bg_results: list = []  # [(step_dict, response_or_exception)]
             bg_threads: list = []
@@ -1877,15 +1952,6 @@ class SQLTestRunner:
         if query and is_perf_test:
             query = query.replace("{rows}", str(perf_rows)).replace("{database}", database)
         is_sparql = "sparql" in test_case
-        # auth: allow per-test overrides, fallback to suite metadata, then runner defaults
-        tc_user = test_case.get("username") or self.suite_metadata.get("username") or self.username
-        tc_pass = test_case.get("password") or self.suite_metadata.get("password") or self.password
-        creds = f"{tc_user}:{tc_pass}".encode()
-        auth_header = {"Authorization": f"Basic {b64encode(creds).decode()}"}
-        if isinstance(test_case.get("headers"), dict):
-            auth_header.update({str(k): str(v) for k, v in test_case["headers"].items()})
-        test_syntax = test_case.get("syntax")
-        active_syntax = self._normalize_syntax(test_syntax) if test_syntax is not None else self.suite_syntax
         sql_timeout = int(test_case.get("timeout", 10))
         sql_params = test_case.get("params")
 
@@ -2026,7 +2092,7 @@ class SQLTestRunner:
                                                             active_syntax, session_id=session_id, timeout=sql_timeout)
                         except Exception:
                             compile_resp = None
-                        if compile_resp is None or compile_resp.status_code != 200 or "Error" in compile_resp.text[:64]:
+                        if compile_resp is None or is_error_response(compile_resp):
                             return self._record_fail(name, "EXPLAIN COMPILE failed", query, compile_resp,
                                                      test_case.get("expect"), is_noncritical)
                         compile_rows = self.parse_jsonl_response(compile_resp)
@@ -2105,7 +2171,7 @@ class SQLTestRunner:
                                                         active_syntax, session_id=session_id, timeout=sql_timeout)
                     except Exception:
                         explain_resp = None
-                    if explain_resp is not None and explain_resp.status_code == 200 and "Error" not in explain_resp.text[:64]:
+                    if explain_resp is not None and not is_error_response(explain_resp):
                         plan_size = len(explain_resp.text)
                         if plan_size > plan_size_limit:
                             diag = self._run_on_fail(test_case, database)
@@ -2134,8 +2200,9 @@ class SQLTestRunner:
                                 test_case, warm_response, self.parse_jsonl_response(warm_response)))):
                         if record_baseline_query_failure(warm_response, "warmup"):
                             return True
+                        diag = self._run_on_fail(test_case, database) if fixture_failure_diagnostics else None
                         return self._record_fail(name, "Warmup failed", query, warm_response,
-                                                 test_case.get("expect"), is_noncritical)
+                                                 test_case.get("expect"), is_noncritical, on_fail_diag=diag)
 
                 # Scans publish telemetry asynchronously after returning the
                 # query result. Let warmup-triggered writes, group-cache hooks,
@@ -2193,7 +2260,8 @@ class SQLTestRunner:
                             return True
                         print(f"    Invalid measured sample: {sample_index + 1}")
                         reason = "Measured sample failed" if fixture_trial else "Expectation mismatch"
-                        diag = None if fixture_trial else self._run_on_fail(test_case, database)
+                        diag = (None if fixture_trial and not fixture_failure_diagnostics
+                                else self._run_on_fail(test_case, database))
                         return self._record_fail(name, reason, query, response,
                                                  test_case.get("expect"), is_noncritical,
                                                  on_fail_diag=diag)
@@ -2345,7 +2413,7 @@ class SQLTestRunner:
                         return False
             return True
 
-        if "Error" in response.text or response.status_code != 200:
+        if is_error_response(response):
             return False
 
         if "content_type" in expect:
@@ -2377,9 +2445,34 @@ class SQLTestRunner:
 
         if "affected_rows" in expect:
             expected = expect["affected_rows"]
-            if results and results and "affected_rows" in results[0]:
-                return results[0]["affected_rows"] == expected
-            return True
+            if type(expected) is not int or expected < 0:
+                return False
+            # Older HTTP SQL versions returned a genuinely empty body for zero
+            # DML. Normalize only that protocol version to the explicit scalar
+            # completion; never infer success from the permissive JSONL parser
+            # discarding malformed text, unrelated rows or missing count fields.
+            text = response.text.strip()
+            if not text:
+                if expected != 0:
+                    return False
+                completion = {"affected_rows": 0}
+            else:
+                def completion_object(fields):
+                    if len(fields) != 1:
+                        raise ValueError("DML completion requires one count field")
+                    return dict(fields)
+                try:
+                    completion = json.loads(text, object_pairs_hook=completion_object)
+                except (TypeError, ValueError):
+                    return False
+            if (not isinstance(completion, dict)
+                    or set(completion) != {"affected_rows"}
+                    or type(completion["affected_rows"]) is not int
+                    or completion["affected_rows"] != expected):
+                return False
+            # Keep cardinality and data assertions effective for both protocol
+            # versions instead of returning early after the count comparison.
+            results = [completion]
 
         if results is None:
             return False
@@ -2458,12 +2551,12 @@ class SQLTestRunner:
                     print(f"    SQL: {step.get('sql','')[:300]}")
                     return False
                 if expect_error:
-                    if resp.status_code == 200 and "Error" not in resp.text:
+                    if not is_error_response(resp):
                         print(f"❌ Setup step {idx} failed: expected error but succeeded")
                         print(f"    SQL: {step.get('sql','')[:300]}")
                         print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
                         return False
-                elif resp.status_code != 200 or "Error" in resp.text:
+                elif is_error_response(resp):
                     print(f"❌ Setup step {idx} failed")
                     print(f"    SQL: {step.get('sql','')[:300]}")
                     print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
@@ -2489,12 +2582,12 @@ class SQLTestRunner:
                     print(f"    SCM: {scm_code[:300]}")
                     return False
                 if expect_error:
-                    if resp.status_code == 200 and "Error" not in resp.text:
+                    if not is_error_response(resp):
                         print(f"❌ Setup step {idx} failed: expected SCM error but succeeded")
                         print(f"    SCM: {scm_code[:300]}")
                         print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
                         return False
-                elif resp.status_code != 200 or "Error" in resp.text:
+                elif is_error_response(resp):
                     print(f"❌ Setup step {idx} failed")
                     print(f"    SCM: {scm_code[:300]}")
                     print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
@@ -2606,7 +2699,10 @@ class SQLTestRunner:
     def run_test_spec(self, spec_file: str, setup_done: bool = False) -> bool:
         with open(spec_file, 'r') as f:
             spec = yaml.safe_load(f)
+        with suite_filesystem_fixture(spec.get("metadata", {}) or {}):
+            return self._run_test_spec(spec_file, spec, setup_done)
 
+    def _run_test_spec(self, spec_file: str, spec: Dict, setup_done: bool) -> bool:
         self.current_spec_file = spec_file
         self._scm_abi_sources = scm_abi_fixture_sources(spec_file, spec)
         metadata = spec.get('metadata', {})
@@ -2797,6 +2893,45 @@ class SQLTestRunner:
         # Suite success is determined solely by critical tests
         return failed_crit == 0
 
+@contextmanager
+def suite_filesystem_fixture(metadata: Dict):
+    """Own a bounded filesystem fixture across a suite, including server restarts."""
+    fixture = metadata.get("filesystem_fixture")
+    if fixture is None or metadata.get("disabled"):
+        yield
+        return
+    if fixture != "root_ancestors" or metadata.get("isolated") is not True:
+        raise ValueError("filesystem_fixture requires the root_ancestors preset and isolated: true")
+    configured = os.environ.get("MEMCP_TEST_DATA_DIR")
+    if not configured:
+        raise ValueError("filesystem_fixture requires a managed MEMCP_TEST_DATA_DIR")
+    data = Path(configured).resolve(strict=True)
+    if not data.is_dir():
+        raise ValueError("filesystem_fixture data path is not a directory")
+    # Names and targets are owned by this preset; YAML cannot select arbitrary
+    # files, shell commands, link destinations or preexisting directories.
+    link = data / "filesystem_ancestry_link"
+    info = data / "filesystem_ancestry_fixture.txt"
+    if link.exists() or link.is_symlink() or info.exists() or info.is_symlink():
+        raise ValueError("filesystem_fixture refuses to replace an existing fixture path")
+    linked = described = False
+    with tempfile.TemporaryDirectory(prefix="memcp-root-ancestors-") as temporary:
+        outside = Path(temporary)
+        (outside / "existing").mkdir()
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+            linked = True
+            with info.open("x", encoding="utf-8") as output:
+                described = True
+                json.dump({"outside": str(outside)}, output)
+            yield
+        finally:
+            if described:
+                info.unlink(missing_ok=True)
+            if linked:
+                link.unlink(missing_ok=True)
+
+
 def wait_for_sql_ready(base_url: str, username: str = "root", password: str = "admin", database: str = "memcp-tests", timeout: int = 30) -> bool:
     auth = b64encode(f"{username}:{password}".encode()).decode()
     headers = {
@@ -2905,15 +3040,15 @@ def start_memcp_process(
         # all suites in this process, so restart/shutdown scenarios keep state
         # without depending on a developer's persistent ./data credentials.
         datadir = data_dir or os.environ.get(
-            "MEMCP_TEST_DATA_DIR", os.path.join(tempfile.gettempdir(), f"memcp-sql-tests-{port}")
+            "MEMCP_TEST_DATA_DIR", str(Path(tempfile.gettempdir()) / f"memcp-sql-tests-{port}")
         )
-        _memcp_log_file = os.path.join(tempfile.gettempdir(), f"memcp-test-{port}.log")
+        _memcp_log_file = str(Path(tempfile.gettempdir()) / f"memcp-test-{port}.log")
         env = os.environ.copy()
         memcp_bin = os.environ.get("MEMCP_BINARY", "./memcp")
         logfile = open(_memcp_log_file, 'w')
         cmd = [
             memcp_bin, "-data", datadir,
-            f"--api-port={port}", f"--mysql-port={port+1000}",
+            f"--api-port={port}", f"--mysql-port={port+1000}", "--mysql-socket=",
         ]
         if not enable_mysql:
             cmd.append("--disable-mysql")
