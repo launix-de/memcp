@@ -12,16 +12,18 @@ identity, wall clock, operating-system information, or filesystem location. */
 		(equal? (old_row "sql_principal_id") (new_row "sql_principal_id")))
 		new_row
 		(set_assoc new_row "sql_login_updated_at" (now))))))
-(define sql_initialize_account_incarnations (lambda () (begin
+(define sql_adopt_account_ids (lambda (accounts) (begin
 	/* Historical rows stay NULL: ordinary ADD freezes one default for history.
 	Publish the future-row generator atomically with the nullable column, then
 	give each historical account its own incarnation through a native mutation
 	scan. Repeating initialization leaves existing incarnations untouched. */
-	(createcolumn (table "system" false "user" false nil) "sql_principal_id" "VARCHAR" '(36)
+	(createcolumn accounts "sql_principal_id" "VARCHAR" '(36)
 		'("default_expression" "UUID_V4" "fill_existing" false))
-	(scan nil (table "system" false "user" false nil) '() '()
+	(scan nil accounts '() '()
 		'("sql_principal_id") (lambda (id) (nil? id)) '("$update")
-		(lambda (count update) (begin (update (list "sql_principal_id" (uuid_v4))) (+ count 1))) 0 +)
+		(lambda (count update) (begin (update (list "sql_principal_id" (uuid_v4))) (+ count 1))) 0 +))))
+(define sql_initialize_account_incarnations (lambda () (begin
+	(sql_adopt_account_ids (table "system" false "user" false nil))
 	/* These are SQL-login catalog registration/change times, not reconstructed
 	historical native-account dates. ADD records the actual adoption instant for
 	existing rows once; future inserts use the same native default owner. Repeated
