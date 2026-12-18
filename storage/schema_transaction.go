@@ -810,7 +810,7 @@ func (tx *TxContext) writeSchema(db *database) {
 	}
 	// Keep a retained shared proof until admission succeeds or rollback ends.
 	// Another DDL must not validate this transaction's uncommitted CS values.
-	versioned := tx.Mode == TxACID && tx.canDescribeLocally(db)
+	versioned := tx.Mode == TxACID && tx.hasLocalCatalog(db)
 	acquired := db.definitionMu.tryWrite(versioned, waitable)
 	var waitError error
 	// A fresh autocommit declaration holds no data/generation rights which

@@ -52,11 +52,10 @@ func (lease *schemaDescriptionLease) Close() error {
 	return nil
 }
 
-// False means retain the existing full read/materialization path. A published
-// directory is only a candidate: the pinned factory separately attests actual
-// initialization completion under its existing owner, never a raw state read.
-func (tx *TxContext) canDescribeLocally(db *database) bool {
-	if db == nil || db == systemSchemaDB || databases.Get(db.Name) != db || tx.remoteObject != nil || tx.remoteInvocation || tx.coordinator != nil || tx.serializable.Load() != nil {
+// The local catalog stores ACID rows privately even when their writer
+// requires serializable validation for its own reads.
+func (tx *TxContext) hasLocalCatalog(db *database) bool {
+	if db == nil || db == systemSchemaDB || databases.Get(db.Name) != db || tx.remoteObject != nil || tx.remoteInvocation || tx.coordinator != nil {
 		return false
 	}
 	if replicationStarting.Load() || replication.Load() != nil || sharedClusterDatabase(db.Name) {
@@ -64,6 +63,13 @@ func (tx *TxContext) canDescribeLocally(db *database) bool {
 	}
 	view := db.legacyCatalog.Load()
 	return view != nil && view.descriptions.Load() != nil
+}
+
+// False means retain the existing full read/materialization path. A published
+// directory is only a candidate: the pinned factory separately attests actual
+// initialization completion under its existing owner, never a raw state read.
+func (tx *TxContext) canDescribeLocally(db *database) bool {
+	return tx.serializable.Load() == nil && tx.hasLocalCatalog(db)
 }
 
 func (tx *TxContext) admitSchemaDescription(db *database) {
