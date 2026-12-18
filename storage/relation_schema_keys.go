@@ -15,7 +15,13 @@ type relationSchemaKeyDeclaration struct {
 }
 
 func (tx *TxContext) createScopedRelationKey(t *table, key uniqueKey) bool {
-	if tx == nil || tx.State != TxActive || tx.decisionStarted || !tx.ownsScopedTable(t) || t.committedAt(t.schema.catalogView().version) {
+	// Only the constructor may change an unpublished key in place. A later
+	// ALTER must validate existing rows and journal a new layout, exactly
+	// like a unique index on the same committed scope generation.
+	if tx != nil && tx.transactionState != nil && t.ScopedSchema && t.committedAt(t.schema.catalogView().version) {
+		return tx.mutateScopedIndexOrKey(t, nil, key, "add")
+	}
+	if tx == nil || tx.transactionState == nil || tx.State != TxActive || tx.decisionStarted || !tx.ownsScopedTable(t) {
 		panic("scoped key declaration requires its active constructor transaction")
 	}
 	if tx.scopedRelationLayout(t) != nil {
