@@ -224,7 +224,7 @@ jobs:
             ${{ runner.temp }}/cluster-placement-capture.txt
 
   cluster-operator-mode:
-    name: Cluster SQL operator contracts (${{ matrix.mode }})
+    name: Cluster SQL operator contracts (${{ matrix.mode }}, ${{ matrix.shard }}/2)
     needs: changes
     if: ${{ needs.changes.outputs.relevant == 'true' }}
     runs-on: ubuntu-latest
@@ -233,6 +233,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: [normal, race]
+        shard: [0, 1]
     outputs:
       normal: ${{ steps.completed.outputs.normal }}
       race: ${{ steps.completed.outputs.race }}
@@ -255,6 +256,7 @@ jobs:
           python3 -u tools/replication_cluster_stress.py
           --binary "$RUNNER_TEMP/memcp-cluster-operators"
           --cluster-suites --seed 20261028
+          --suite-shard-index ${{ matrix.shard }} --suite-shard-count 2
           --artifacts "$RUNNER_TEMP/cluster-operators"
       - name: Build race-instrumented servers
         if: ${{ !cancelled() && matrix.mode == 'race' }}
@@ -268,12 +270,13 @@ jobs:
           --binary "$RUNNER_TEMP/memcp-cluster-operators-race"
           --fixture-binary "$RUNNER_TEMP/memcp-cluster-operators"
           --cluster-suites --seed 20261028
+          --suite-shard-index ${{ matrix.shard }} --suite-shard-count 2
           --artifacts "$RUNNER_TEMP/cluster-operators-race"
       - name: Upload plans, SQL results and node logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: cluster-sql-operator-contracts-${{ matrix.mode }}
+          name: cluster-sql-operator-contracts-${{ matrix.mode }}-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/cluster-operators
             ${{ runner.temp }}/cluster-operators-race
