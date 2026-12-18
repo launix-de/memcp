@@ -50,7 +50,8 @@ test_cases:
   max_time: 5
   sql: ALTER TABLE scoped_fk_parent ADD note VARCHAR(20) DEFAULT 'retained'
 - name: Restart abandons the actual invocation scope without creating durable FK obligations
-  action: restart
+  # The shared supervisor needs an explicit shutdown before waiting for a replacement.
+  sql: SHUTDOWN
   critical: true
   max_time: 5
 - name: Complete permanent rows and amendment survive the real restart
