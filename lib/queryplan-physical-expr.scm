@@ -10501,7 +10501,11 @@ old snapshot cells intact; only the new disjoint children need new state. */
 				all_stages target value_expr keys lookup_keys reduce_expr neutral_expr (quote direct))))
 		(define cell_forms (lower_scalar_aggregate_query_probe_expr
 			all_stages cell_stage value_expr keys lookup_keys reduce_expr neutral_expr (quote direct_and_full)))
-		(define cell_direct (car cell_forms))
+		/* With no extra range bindings the two fallback sites have the
+		same lexical owner. Share the procedure, never a computed value. */
+		(define shared (identical? cell_stage stage))
+		(define fallback (list 'lambda '() (car cell_forms)))
+		(define cell_direct (if shared '__snapshot_direct fallback))
 		(define probe (list (quote snapshot_group_cache) (list (quote quote) cache)
 			payload cell_fixed (physical_query_tx_symbol) axis
 			(list (quote scan_estimate) (source_table_expr driver))
@@ -10510,16 +10514,19 @@ old snapshot cells intact; only the new disjoint children need new state. */
 			changes
 			(list (quote lambda) (list (quote __contribution_keys)) (lower_scalar_aggregate_query_probe_expr
 				all_stages cell_stage value_expr keys lookup_keys reduce_expr neutral_expr (quote delta)))
-			(list (quote lambda) '() cell_direct)))
-		(list (quote group_cache_execute) (list (quote quote) cache)
+			cell_direct))
+		(define execute (list (quote group_cache_execute) (list (quote quote) cache)
 			/* Direct and full lowering share relational evaluation. Admission
 			pays for the additional key/value state, not the same scans twice. */
 			(list (quote +) planner_membership_group_cache_startup_ns
 				(list (quote *) (list (quote scan_estimate) (source_table_expr driver))
 					(+ (* 2 planner_membership_map_column_row_ns) planner_membership_recset_aggregate_row_ns)))
 			(physical_query_tx_symbol)
-			(list (quote lambda) '() (if (identical? cell_stage stage) cell_direct (direct stage)))
-			(list (quote lambda) '() (lower_snapshot_group_cells stage cache payload fixed sources probe)) nil))))
+			(if shared cell_direct (list 'lambda '() (direct stage)))
+			(list (quote lambda) '() (lower_snapshot_group_cells stage cache payload fixed sources probe)) nil))
+		(if shared
+			(list (list 'lambda (list '__snapshot_direct) execute) fallback)
+			execute))))
 
 /* Fixed ordered bounds select the same kind of state projection as moving
 bounds. Expose that access geometry to the common RecMap candidate builder. */
