@@ -37,13 +37,15 @@ test_cases:
   start_delay_ms: 50
   scm: |
     (begin
+      (define apply_ddl (lambda (statement tx)
+        (eval (sql_queryplan_bind_tx_calls (parse_sql "memcp-tests" statement nil nil tx)))))
       (parallel
         (rebuild (table "memcp-tests" false "snapshot_first" false nil) true false)
         (rebuild (table "memcp-tests" false "snapshot_second" false nil) true false)
         (rebuild (table "memcp-tests" false "snapshot_third" false nil) true false)
-        (eval (parse_sql "memcp-tests" "ALTER TABLE snapshot_first ADD COLUMN flag INT DEFAULT 7" nil))
-        (eval (parse_sql "memcp-tests" "ALTER TABLE snapshot_second ADD COLUMN peer_flag INT DEFAULT -3" nil))
-        (eval (parse_sql "memcp-tests" "ALTER TABLE snapshot_third ADD COLUMN peer_flag INT DEFAULT 11" nil))) true)
+        (apply_ddl "ALTER TABLE snapshot_first ADD COLUMN flag INT DEFAULT 7" nil)
+        (apply_ddl "ALTER TABLE snapshot_second ADD COLUMN peer_flag INT DEFAULT -3" nil)
+        (apply_ddl "ALTER TABLE snapshot_third ADD COLUMN peer_flag INT DEFAULT 11" nil)) true)
   expect: {result: true}
 - name: Concurrent maintenance preserves rows and the new column declaration
   sql: SELECT COUNT(*) AS total,SUM(id) AS checksum,SUM(flag) AS flags FROM snapshot_first
