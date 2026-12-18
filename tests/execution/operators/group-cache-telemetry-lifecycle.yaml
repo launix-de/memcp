@@ -1,0 +1,95 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Durable group telemetry is initialized before any query retains its schema
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS up_group_windows
+- sql: DROP TABLE IF EXISTS up_group_events
+- sql: CREATE TABLE up_group_events(id INT PRIMARY KEY,tenant_id INT,happened_at INT,amount INT)
+- sql: CREATE TABLE up_group_windows(id INT PRIMARY KEY,tenant_id INT,range_to INT)
+- scm: (!begin (insert (table "memcp-tests" false "up_group_events" false nil) (list "id" "tenant_id" "happened_at" "amount")
+    (map (produceN 6000) (lambda (i) (list (+ i 1) (+ 1 (mod i 2)) i (+ 1 (mod i 17)))))) (insert (table "memcp-tests"
+    false "up_group_windows" false nil) (list "id" "tenant_id" "range_to") (list (list 1 2 1000) (list 2 2 1500) (list
+    3 1 3000) (list 4 1 3000))) (rebuild (table "memcp-tests" false "up_group_events" false nil)) (rebuild (table "memcp-tests"
+    false "up_group_windows" false nil)) true)
+- sql: DROP TABLE IF EXISTS range_domain_single
+- sql: DROP TABLE IF EXISTS range_domain_callers
+- sql: DROP TABLE IF EXISTS range_domain_events
+- sql: CREATE TABLE range_domain_events(id INT PRIMARY KEY,k INT,position INT,amount INT)
+- sql: CREATE TABLE range_domain_callers(id INT PRIMARY KEY,k INT,upper_bound INT)
+- sql: CREATE TABLE range_domain_single(id INT PRIMARY KEY,k INT,upper_bound INT)
+- scm: "(begin\n (insert (table \"memcp-tests\" false \"range_domain_events\" false nil) (list \"id\" \"k\" \"position\"\
+    \ \"amount\")\n   (map (produceN 6000) (lambda (i) (list (+ i 1) (+ 1 (mod i 2)) i (if (equal? (mod i 5) 0) nil (+\
+    \ 1 (mod i 7)))))))\n (insert (table \"memcp-tests\" false \"range_domain_events\" false nil) (list \"id\" \"k\"\
+    \ \"position\" \"amount\")\n   (list (list 6001 nil 0 999) (list 6002 3 0 0) (list 6003 4 0 nil)))\n (rebuild (table\
+    \ \"memcp-tests\" false \"range_domain_events\" false nil)) true)"
+- sql: INSERT INTO range_domain_callers VALUES (1,1,10),(2,1,10),(3,NULL,10),(4,99,10),(5,2,NULL),(6,1,-1),(7,1,20),(8,2,5999),(9,3,0),(10,4,0)
+- sql: INSERT INTO range_domain_single VALUES(1,1,10)
+- scm: (begin (rebuild (table "memcp-tests" false "range_domain_callers" false nil)) (rebuild (table "memcp-tests" false
+    "range_domain_single" false nil)) true)
+- scm: (begin (group_cache_candidate_delete nil "test:group-telemetry-bootstrap") true)
+test_cases:
+- name: Planner startup already owns the complete telemetry sink
+  scm: (begin (define sink (table "system_statistic" false "group_cache_candidates" false nil)) (and (not (nil? sink))
+    (expression_equal? (map (show sink) (lambda (column) (get_assoc column "Field"))) (list "canonical_name" "accumulated_ns"))))
+  expect:
+    result: true
+- name: Actual retained schema reader can accumulate without nested DDL
+  scm: "(begin\n (define request (newsession))\n (with_autocommit request nil 0 \"group telemetry retained reader\" (lambda\
+    \ (tx)\n   (begin (group_cache_work_paid? tx \"test:group-telemetry-bootstrap\" 10)\n     (and (expression_equal?\
+    \ (group_cache_candidate_accumulate \"test:group-telemetry-bootstrap\" 4 10) false)\n       (expression_equal? (group_cache_candidate_accumulate\
+    \ \"test:group-telemetry-bootstrap\" 5 10) false)\n       (expression_equal? (group_cache_candidate_accumulate \"\
+    test:group-telemetry-bootstrap\" 2 10) true))))))"
+  expect:
+    result: true
+- name: Unique collision and threshold reset preserve exact durable state
+  sql: SELECT COUNT(*) AS n,SUM(accumulated_ns) AS elapsed FROM system_statistic.group_cache_candidates WHERE canonical_name='test:group-telemetry-bootstrap'
+  expect:
+    rows: 1
+    data:
+    - n: 1
+      elapsed: 0
+- name: Single caller nonempty direct bounded range
+  sql: SELECT w.id,(SELECT SUM(e.amount) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS total,(SELECT
+    COUNT(*) FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS matched,(SELECT COUNT(e.amount)
+    FROM range_domain_events e WHERE e.k=w.k AND e.position<=w.upper_bound) AS nonnull FROM range_domain_single w ORDER
+    BY w.id
+  timeout: 30
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      total: 17
+      matched: 6
+      nonnull: 4
+  setup:
+  - sql: UPDATE range_domain_single SET k=1,upper_bound=10 WHERE id=1
+- name: Telemetry DROP remains forbidden by the existing owner
+  sql: DROP TABLE system_statistic.group_cache_candidates
+  expect:
+    error: true
+    contains: does not allow drop
+- name: Rejected DROP preserves accumulator state and monitoring
+  scm: (expression_equal? (group_cache_candidate_accumulate "test:group-telemetry-bootstrap" 3 10) false)
+  expect:
+    result: true
+- name: Planner module reload preserves existing telemetry rows
+  scm: (begin (import (concat __CWD__ "/lib/queryplan-physical-plan.scm")) (not (nil? (table "system_statistic" false
+    "group_cache_candidates" false nil))))
+  expect:
+    result: true
+- name: Reload keeps exact existing counter and unique key
+  sql: SELECT COUNT(*) AS n,SUM(accumulated_ns) AS elapsed FROM system_statistic.group_cache_candidates WHERE canonical_name='test:group-telemetry-bootstrap'
+  expect:
+    rows: 1
+    data:
+    - n: 1
+      elapsed: 3
+cleanup:
+- scm: (begin (group_cache_candidate_delete nil "test:group-telemetry-bootstrap") true)
+- sql: DROP TABLE IF EXISTS range_domain_single
+- sql: DROP TABLE IF EXISTS range_domain_callers
+- sql: DROP TABLE IF EXISTS range_domain_events
+- sql: DROP TABLE IF EXISTS up_group_windows
+- sql: DROP TABLE IF EXISTS up_group_events

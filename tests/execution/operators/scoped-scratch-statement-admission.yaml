@@ -1,0 +1,389 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Parallel caller-scoped MEMORY producers preserve native transaction Undo without claiming public
+    statement ownership
+setup:
+- sql: CREATE TABLE scratch_public_safe(id INT)
+- sql: INSERT INTO scratch_public_safe VALUES(5)
+- sql: CREATE TABLE scratch_public_memory(id INT) ENGINE=MEMORY
+- sql: INSERT INTO scratch_public_memory VALUES(5)
+- scm: "(begin\n  (define __test_scratch_count (lambda (tx source)\n    (scan tx source '() '() '() (lambda () true)\
+    \ '(\"id\") (lambda (n _id) (+ n 1)) 0 +)))\n  (define __test_scratch_pair (lambda (explicit failure) (begin\n\
+    \    (define owner (newsession)) (owner \"username\" \"root\")\n    (define scope (new_relation_scope owner))\n\
+    \    (define make (lambda () (begin\n      (define name (concat \".scratch-admission:\" (uuid)))\n      (createtable\
+    \ \"memcp-tests\" name (list (list \"column\" \"id\" \"INT\" '() '()))\n        (list \"engine\" \"memory\"\
+    \ \"ephemeral\" true \"scope\" scope) false nil)\n      (table \"memcp-tests\" false name false nil))))\n  \
+    \  (define left (make)) (define right (make))\n    (if explicit (tx_begin_acid owner) true)\n    (define outcome\
+    \ (try (lambda ()\n      (list true (with_query_request owner nil 0 \"parallel scoped producers\" \"acid\" (lambda\
+    \ (statement)\n        (statement \"parallel scoped producers\" false (lambda (tx) (begin\n          (define\
+    \ producer (lambda (target number)\n            (lambda (emit)\n              (with_table_mutation (list target)\
+    \ (list \"insert\" '()) tx owner\n                (lambda (bound) (begin\n                  (insert target '(\"\
+    id\") (list (list number)) '() nil false nil bound)\n                  (if (and failure (equal? number 2)) (error\
+    \ \"scratch-producer-failed\") true)\n                  (emit (list number))))))))\n          (scan_order_merge_reduce\
+    \ tx (list (producer left 1) (producer right 2))\n            (list 0) (list <) 0 -1 (lambda (row) (car row))\
+    \ + 0))))))))\n      (lambda (cause) (list false (failure_value cause)))))\n    (define before (if explicit\n\
+    \      (list (__test_scratch_count (owner \"__memcp_tx\") left) (__test_scratch_count (owner \"__memcp_tx\"\
+    ) right))\n      (list (__test_scratch_count nil left) (__test_scratch_count nil right))))\n    (if explicit\
+    \ (tx_rollback owner) true)\n    (define after (list (__test_scratch_count nil left) (__test_scratch_count nil\
+    \ right)))\n    (close_relation_scope scope)\n    (list outcome before after))))\n  (define __test_public_statement_undo\
+    \ (lambda (name) (begin\n    (define owner (newsession)) (owner \"username\" \"root\")\n    (define source (table\
+    \ \"memcp-tests\" false name false nil))\n    (define result (with_query_request owner nil 0 \"public statement\
+    \ undo\" \"acid\" (lambda (statement)\n      (statement \"public statement undo\" false (lambda (tx) (begin\n\
+    \        (define caught (try (lambda () (begin\n          (with_table_mutation (list source) (list \"insert\"\
+    \ '()) tx owner (lambda (bound) (begin\n            (insert source '(\"id\") (list (list 7)) '() nil false nil\
+    \ bound)\n            (error \"public-producer-failed\")))) false))\n          (lambda (cause) (expression_equal?\
+    \ (failure_value cause) \"public-producer-failed\"))))\n        (list caught (scan tx source '() '() '() (lambda\
+    \ () true) '(\"id\") (lambda (sum id) (+ sum id)) 0 +))))))))\n    (and (expression_equal? result (list true\
+    \ 5))\n      (equal? (scan nil source '() '() '() (lambda () true) '(\"id\") (lambda (sum id) (+ sum id)) 0\
+    \ +) 5)))))\n  (globalvars \"__test_scratch_count\" (close_procedure __test_scratch_count))\n  (globalvars \"\
+    __test_scratch_pair\" (close_procedure __test_scratch_pair))\n  (globalvars \"__test_public_statement_undo\"\
+    \ (close_procedure __test_public_statement_undo))\n  true)\n"
+- scm: "(begin\n (define make_scratch (lambda (owner scope) (begin\n   (define name (concat \".nested-scratch:\"\
+    \ (uuid)))\n   (createtable \"memcp-tests\" name (list (list \"column\" \"id\" \"INT\" '() '()))\n     (list\
+    \ \"engine\" \"memory\" \"ephemeral\" true \"scope\" scope) false nil)\n   (table \"memcp-tests\" false name\
+    \ false nil))))\n (define request (lambda (owner body)\n   (with_query_request owner nil 0 \"native pure caller\
+    \ producers\" \"acid\" (lambda (statement)\n     (statement \"native pure caller producers\" false body)))))\n\
+    \ (define nested (lambda (fail) (begin\n   (define owner (newsession)) (owner \"username\" \"root\")\n   (define\
+    \ left_scope (new_relation_scope owner))\n   (define right_scope (new_relation_scope owner))\n   (define left\
+    \ (make_scratch owner left_scope))\n   (define right (make_scratch owner right_scope))\n   (define outcome (try\
+    \ (lambda () (list true\n     (request owner (lambda (tx)\n       (with_table_mutation (list left) (list \"\
+    insert\" '()) tx owner (lambda (outer) (begin\n         (insert left '(\"id\") (list (list 11)) '() nil false\
+    \ nil outer)\n         (define denied (with_table_mutation (list right) (list \"insert\" '()) outer owner (lambda\
+    \ (inner) (begin\n           (define denied (try (lambda () (begin\n             (insert left '(\"id\") (list\
+    \ (list 99)) '() nil false nil inner)\n             \"incorrectly-allowed-outer-target\")) (lambda (cause) (failure_value\
+    \ cause))))\n           (insert right '(\"id\") (list (list 13)) '() nil false nil inner)\n           denied))))\n\
+    \         (if fail (error \"nested-scratch-producer-failed\") denied))))))))\n     (lambda (cause) (list false\
+    \ (failure_value cause)))))\n   (define rows (list ((globalvars \"__test_scratch_count\") nil left)\n     ((globalvars\
+    \ \"__test_scratch_count\") nil right)))\n   (define left_name (show left \"name\")) (define right_name (show\
+    \ right \"name\"))\n   (close_relation_scope right_scope) (close_relation_scope left_scope)\n   (list outcome\
+    \ rows (nil? (table \"memcp-tests\" false left_name false nil))\n     (nil? (table \"memcp-tests\" false right_name\
+    \ false nil))))))\n (define escape (lambda (kind nested) (begin\n   (define owner (newsession)) (owner \"username\"\
+    \ \"root\")\n   (define scope (new_relation_scope owner))\n   (define scratch (make_scratch owner scope))\n\
+    \   (define destination_scope (if (equal? kind \"scoped\") (new_relation_scope owner nil \"transactional\")\
+    \ nil))\n   (define target (if destination_scope\n     (request owner (lambda (tx) (begin\n       (define name\
+    \ (concat \".scoped-escape:\" (uuid)))\n       (createtable \"memcp-tests\" name (list (list \"column\" \"id\"\
+    \ \"INT\" '() '()))\n         (list \"engine\" \"memory\" \"ephemeral\" true \"scope\" destination_scope \"\
+    scope_key\" \"destination\") false tx)\n       (table \"memcp-tests\" false name false tx))))\n     (table \"\
+    memcp-tests\" false (if (equal? kind \"memory\") \"scratch_public_memory\" \"scratch_public_safe\") false nil)))\n\
+    \   (define outcome (request owner (lambda (tx)\n     (with_table_mutation (list scratch) (list \"insert\" '())\
+    \ tx owner (lambda (bound)\n       (try (lambda () (begin\n         (if nested\n           (with_table_mutation\
+    \ (list target) (list \"insert\" '()) bound owner\n             (lambda (inner) (insert target '(\"id\") (list\
+    \ (list 97)) '() nil false nil inner)))\n           (insert target '(\"id\") (list (list 97)) '() nil false\
+    \ nil bound))\n         \"incorrectly-allowed-undeclared-target\"))\n         (lambda (cause) (failure_value\
+    \ cause))))))))\n   (define count ((globalvars \"__test_scratch_count\") nil scratch))\n   (define target_rows\
+    \ (if destination_scope\n     (request owner (lambda (tx) (scan tx target '() '() '() (lambda () true) '(\"\
+    id\")\n     (lambda (acc id) (list (+ (car acc) 1) (+ (cadr acc) id))) (list 0 0)\n     (lambda (a b) (list\
+    \ (+ (car a) (car b)) (+ (cadr a) (cadr b)))))))\n     (scan nil target '() '() '() (lambda () true) '(\"id\"\
+    )\n     (lambda (acc id) (list (+ (car acc) 1) (+ (cadr acc) id))) (list 0 0)\n     (lambda (a b) (list (+ (car\
+    \ a) (car b)) (+ (cadr a) (cadr b)))))))\n   (if destination_scope (close_relation_scope destination_scope)\
+    \ true)\n   (close_relation_scope scope)\n   (list outcome count target_rows))))\n (globalvars \"__test_nested_pure_scratch\"\
+    \ (close_procedure nested))\n (globalvars \"__test_pure_scratch_escape\" (close_procedure escape))\n true)"
+- scm: |-
+    (begin
+     (define make_scratch (lambda (owner scope) (begin
+       (define name (concat ".nested-scratch:" (uuid)))
+       (createtable "memcp-tests" name (list (list "column" "id" "INT" '() '()))
+         (list "engine" "memory" "ephemeral" true "scope" scope) false nil)
+       (table "memcp-tests" false name false nil))))
+     (define request (lambda (owner body)
+       (with_query_request owner nil 0 "native pure caller producers" "acid" (lambda (statement)
+         (statement "native pure caller producers" false body)))))
+     (define nested (lambda (fail) (begin
+       (define owner (newsession)) (owner "username" "root")
+       (define left_scope (new_relation_scope owner))
+       (define right_scope (new_relation_scope owner))
+       (define left (make_scratch owner left_scope))
+       (define right (make_scratch owner right_scope))
+       (define outcome (try (lambda () (list true
+         (request owner (lambda (tx)
+           (with_table_mutation (list left) (list "insert" '()) tx owner (lambda (outer) (begin
+             (insert left '("id") (list (list 11)) '() nil false nil outer)
+             (define denied (with_table_mutation (list right) (list "insert" '()) outer owner (lambda (inner) (begin
+               (define denied (try (lambda () (begin
+                 (insert left '("id") (list (list 99)) '() nil false nil inner)
+                 "incorrectly-allowed-outer-target")) (lambda (cause) (failure_value cause))))
+               (insert right '("id") (list (list 13)) '() nil false nil inner)
+               denied))))
+             (if fail (error "nested-scratch-producer-failed") denied))))))))
+         (lambda (cause) (list false (failure_value cause)))))
+       (define rows (list ((globalvars "__test_scratch_count") nil left)
+         ((globalvars "__test_scratch_count") nil right)))
+       (define left_name (show left "name")) (define right_name (show right "name"))
+       (close_relation_scope right_scope) (close_relation_scope left_scope)
+       (list outcome rows (nil? (table "memcp-tests" false left_name false nil))
+         (nil? (table "memcp-tests" false right_name false nil))))))
+     (define escape (lambda (kind nested) (begin
+       (define owner (newsession)) (owner "username" "root")
+       (define scope (new_relation_scope owner))
+       (define scratch (make_scratch owner scope))
+       (define destination_scope (if (equal? kind "scoped") (new_relation_scope owner nil "transactional") nil))
+       (define target (if destination_scope
+         (request owner (lambda (tx) (begin
+           (define name (concat ".scoped-escape:" (uuid)))
+           (createtable "memcp-tests" name (list (list "column" "id" "INT" '() '()))
+             (list "engine" "memory" "ephemeral" true "scope" destination_scope "scope_key" "destination") false tx)
+           (table "memcp-tests" false name false tx))))
+         (table "memcp-tests" false (if (equal? kind "memory") "scratch_public_memory" "scratch_public_safe") false nil)))
+       (define outcome (request owner (lambda (tx)
+         (with_table_mutation (list scratch) (list "insert" '()) tx owner (lambda (bound) (begin
+           (insert scratch '("id") (list (list 11)) '() nil false nil bound)
+           (try (lambda () (begin
+             (if nested
+               (with_table_mutation (list target) (list "insert" '()) bound owner
+                 (lambda (inner) (insert target '("id") (list (list 97)) '() nil false nil inner)))
+               (insert target '("id") (list (list 97)) '() nil false nil bound))
+             "incorrectly-allowed-undeclared-target"))
+             (lambda (cause) (failure_value cause)))))))))
+       (define count ((globalvars "__test_scratch_count") nil scratch))
+       (define target_rows (if destination_scope
+         (request owner (lambda (tx) (scan tx target '() '() '() (lambda () true) '("id")
+         (lambda (acc id) (list (+ (car acc) 1) (+ (cadr acc) id))) (list 0 0)
+         (lambda (a b) (list (+ (car a) (car b)) (+ (cadr a) (cadr b)))))))
+         (scan nil target '() '() '() (lambda () true) '("id")
+         (lambda (acc id) (list (+ (car acc) 1) (+ (cadr acc) id))) (list 0 0)
+         (lambda (a b) (list (+ (car a) (car b)) (+ (cadr a) (cadr b)))))))
+       (if destination_scope (close_relation_scope destination_scope) true)
+       (close_relation_scope scope)
+       (list outcome count target_rows))))
+     (globalvars "__test_nested_pure_scratch_after_effect" (close_procedure nested))
+     (globalvars "__test_pure_scratch_escape_after_effect" (close_procedure escape))
+     true)
+cleanup:
+- scm: |-
+    (begin (globalvars "__test_nested_pure_scratch_after_effect" nil) (globalvars "__test_pure_scratch_escape_after_effect" nil) true)
+- scm: (begin (globalvars "__test_nested_pure_scratch" nil) (globalvars "__test_pure_scratch_escape" nil) true)
+- scm: "(begin\n  (globalvars \"__test_scratch_count\" nil)\n  (globalvars \"__test_scratch_pair\" nil)\n  (globalvars\
+    \ \"__test_public_statement_undo\" nil)\n  true)\n"
+- sql: DROP TABLE IF EXISTS scratch_public_memory
+- sql: DROP TABLE IF EXISTS scratch_public_safe
+test_cases:
+- name: Two actual caller-scoped MEMORY producers share implicit ACID and retain both complete results
+  scm: (expression_equal? ((globalvars "__test_scratch_pair") false false) (list (list true 3) (list 1 1) (list
+    1 1)))
+  expect:
+    result: true
+- name: Both successful scoped producers retain their parent transaction rollback
+  scm: (expression_equal? ((globalvars "__test_scratch_pair") true false) (list (list true 3) (list 1 1) (list 0
+    0)))
+  expect:
+    result: true
+- name: A genuine producer failure drains parallel siblings before implicit rollback restores both carriers
+  scm: (expression_equal? ((globalvars "__test_scratch_pair") false true) (list (list false "scratch-producer-failed")
+    (list 0 0) (list 0 0)))
+  expect:
+    result: true
+- name: Ordinary public SAFE data retains checked statement Undo after an internally caught failure
+  scm: ((globalvars "__test_public_statement_undo") "scratch_public_safe")
+  expect:
+    result: true
+- name: Ordinary public MEMORY data retains checked statement Undo after an internally caught failure
+  scm: ((globalvars "__test_public_statement_undo") "scratch_public_memory")
+  expect:
+    result: true
+- name: A checked public parent retains ownership of its nested caller-scoped scratch writes
+  scm: "(begin\n  (define owner (newsession)) (owner \"username\" \"root\")\n  (define scope (new_relation_scope\
+    \ owner))\n  (define name (concat \".scratch-parent:\" (uuid)))\n  (createtable \"memcp-tests\" name (list (list\
+    \ \"column\" \"id\" \"INT\" '() '()))\n    (list \"engine\" \"memory\" \"ephemeral\" true \"scope\" scope) false\
+    \ nil)\n  (define scratch (table \"memcp-tests\" false name false nil))\n  (define target (table \"memcp-tests\"\
+    \ false \"scratch_public_safe\" false nil))\n  (define result (with_query_request owner nil 0 \"checked parent\
+    \ and scratch\" \"acid\" (lambda (statement)\n    (statement \"checked parent and scratch\" false (lambda (tx)\
+    \ (begin\n      (define caught (try (lambda () (begin\n        (with_table_mutation (list target) (list \"insert\"\
+    \ '()) tx owner (lambda (bound) (begin\n          (insert target '(\"id\") (list (list 11)) '() nil false nil\
+    \ bound)\n          (with_table_mutation (list scratch) (list \"insert\" '()) bound owner (lambda (nested)\n\
+    \            (insert scratch '(\"id\") (list (list 13)) '() nil false nil nested)))\n          (error \"checked-parent-failed\"\
+    )))) false))\n        (lambda (cause) (expression_equal? (failure_value cause) \"checked-parent-failed\"))))\n\
+    \      (list caught ((globalvars \"__test_scratch_count\") tx scratch)\n        (scan tx target '() '() '()\
+    \ (lambda () true) '(\"id\") (lambda (sum id) (+ sum id)) 0 +))))))))\n  (close_relation_scope scope)\n  (expression_equal?\
+    \ result (list true 0 5)))\n"
+  expect:
+    result: true
+- name: A mixed public and scratch target producer retains the public whole-statement Undo
+  scm: "(begin\n  (define owner (newsession)) (owner \"username\" \"root\")\n  (define scope (new_relation_scope\
+    \ owner))\n  (define name (concat \".scratch-mixed:\" (uuid)))\n  (createtable \"memcp-tests\" name (list (list\
+    \ \"column\" \"id\" \"INT\" '() '()))\n    (list \"engine\" \"memory\" \"ephemeral\" true \"scope\" scope) false\
+    \ nil)\n  (define scratch (table \"memcp-tests\" false name false nil))\n  (define target (table \"memcp-tests\"\
+    \ false \"scratch_public_safe\" false nil))\n  (define result (with_query_request owner nil 0 \"mixed public\
+    \ and scratch\" \"acid\" (lambda (statement)\n    (statement \"mixed public and scratch\" false (lambda (tx)\
+    \ (begin\n      (define caught (try (lambda () (begin\n        (with_table_mutation (list scratch target) (list\
+    \ \"insert\" '()) tx owner (lambda (bound) (begin\n          (insert scratch '(\"id\") (list (list 13)) '()\
+    \ nil false nil bound)\n          (insert target '(\"id\") (list (list 11)) '() nil false nil bound)\n     \
+    \     (error \"mixed-producer-failed\")))) false))\n        (lambda (cause) (expression_equal? (failure_value\
+    \ cause) \"mixed-producer-failed\"))))\n      (list caught ((globalvars \"__test_scratch_count\") tx scratch)\n\
+    \        (scan tx target '() '() '() (lambda () true) '(\"id\") (lambda (sum id) (+ sum id)) 0 +))))))))\n \
+    \ (close_relation_scope scope)\n  (expression_equal? result (list true 0 5)))\n"
+  expect:
+    result: true
+- name: Transactional SQL temporary data retains whole-statement atomicity on a real duplicate
+  syntax: tsql
+  sql: 'DECLARE @caught INT=0;
+
+    CREATE TABLE #scratch_atomic(id INT NOT NULL PRIMARY KEY);
+
+    INSERT #scratch_atomic VALUES(5);
+
+    BEGIN TRY INSERT #scratch_atomic VALUES(7),(5); END TRY
+
+    BEGIN CATCH SET @caught=1; END CATCH;
+
+    SELECT @caught AS caught,COUNT(*) AS total,SUM(id) AS sum FROM #scratch_atomic;
+
+    DROP TABLE #scratch_atomic;
+
+    '
+  expect:
+    rows: 1
+    data:
+    - caught: 1
+      total: 1
+      sum: 5
+- name: Transactional SQL temporary data retains explicit parent rollback
+  syntax: tsql
+  sql: 'DECLARE @before INT;
+
+    CREATE TABLE #scratch_rollback(id INT);
+
+    INSERT #scratch_rollback VALUES(5);
+
+    BEGIN TRANSACTION;
+
+    INSERT #scratch_rollback VALUES(7);
+
+    SELECT @before=COUNT(*) FROM #scratch_rollback;
+
+    ROLLBACK TRANSACTION;
+
+    SELECT @before AS before_count,COUNT(*) AS after_count,SUM(id) AS sum FROM #scratch_rollback;
+
+    DROP TABLE #scratch_rollback;
+
+    '
+  expect:
+    rows: 1
+    data:
+    - before_count: 2
+      after_count: 1
+      sum: 5
+- name: Nested pure caller producer retains its own scope and exact target directory
+  scm: ((globalvars "__test_nested_pure_scratch") false)
+  expect:
+    result:
+    - - true
+      - native statement target is outside its admitted database
+    - - 1
+      - 1
+    - true
+    - true
+- name: Actual nested caller failure drains both real producers before original request rollback
+  scm: ((globalvars "__test_nested_pure_scratch") true)
+  expect:
+    result:
+    - - false
+      - nested-scratch-producer-failed
+    - - 0
+      - 0
+    - true
+    - true
+- name: Pure scratch refuses undeclared public sink through direct native writer
+  scm: ((globalvars "__test_pure_scratch_escape") "public" false)
+  expect:
+    result:
+    - native statement target is outside its admitted database
+    - 0
+    - - 1
+      - 5
+- name: Pure scratch refuses undeclared public sink through nested native producer
+  scm: ((globalvars "__test_pure_scratch_escape") "public" true)
+  expect:
+    result:
+    - native statement target is outside its admitted database
+    - 0
+    - - 1
+      - 5
+- name: Pure scratch refuses undeclared memory sink through direct native writer
+  scm: ((globalvars "__test_pure_scratch_escape") "memory" false)
+  expect:
+    result:
+    - native statement target is outside its admitted database
+    - 0
+    - - 1
+      - 5
+- name: Pure scratch refuses undeclared memory sink through nested native producer
+  scm: ((globalvars "__test_pure_scratch_escape") "memory" true)
+  expect:
+    result:
+    - native statement target is outside its admitted database
+    - 0
+    - - 1
+      - 5
+- name: Pure scratch refuses undeclared scoped sink through direct native writer
+  scm: ((globalvars "__test_pure_scratch_escape") "scoped" false)
+  expect:
+    result:
+    - native statement target is outside its admitted database
+    - 0
+    - - 0
+      - 0
+- name: Pure scratch refuses undeclared scoped sink through nested native producer
+  scm: ((globalvars "__test_pure_scratch_escape") "scoped" true)
+  expect:
+    result:
+    - native statement target is outside its admitted database
+    - 0
+    - - 0
+      - 0
+- name: Pure scratch refuses undeclared public sink through direct native writer after a real prior scratch row
+    effect
+  scm: ((globalvars "__test_pure_scratch_escape_after_effect") "public" false)
+  expect:
+    result:
+    - native statement target is outside its admitted database
+    - 1
+    - - 1
+      - 5
+- name: Pure scratch refuses undeclared public sink through nested native producer after a real prior scratch row
+    effect
+  scm: ((globalvars "__test_pure_scratch_escape_after_effect") "public" true)
+  expect:
+    result:
+    - native statement target is outside its admitted database
+    - 1
+    - - 1
+      - 5
+- name: Pure scratch refuses undeclared memory sink through direct native writer after a real prior scratch row
+    effect
+  scm: ((globalvars "__test_pure_scratch_escape_after_effect") "memory" false)
+  expect:
+    result:
+    - native statement target is outside its admitted database
+    - 1
+    - - 1
+      - 5
+- name: Pure scratch refuses undeclared memory sink through nested native producer after a real prior scratch row
+    effect
+  scm: ((globalvars "__test_pure_scratch_escape_after_effect") "memory" true)
+  expect:
+    result:
+    - native statement target is outside its admitted database
+    - 1
+    - - 1
+      - 5
+- name: Pure scratch refuses undeclared scoped sink through direct native writer after a real prior scratch row
+    effect
+  scm: ((globalvars "__test_pure_scratch_escape_after_effect") "scoped" false)
+  expect:
+    result:
+    - native statement target is outside its admitted database
+    - 1
+    - - 0
+      - 0
+- name: Pure scratch refuses undeclared scoped sink through nested native producer after a real prior scratch row
+    effect
+  scm: ((globalvars "__test_pure_scratch_escape_after_effect") "scoped" true)
+  expect:
+    result:
+    - native statement target is outside its admitted database
+    - 1
+    - - 0
+      - 0

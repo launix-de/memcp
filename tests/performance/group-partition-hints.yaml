@@ -34,11 +34,16 @@ test_cases:
     setup:
       - scm: '(settings "ShardSize" 12000)'
     scm: |
-      ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan "memcp-tests" "partition_hint_source" "s"
-        (sql_capture_source_declarations '("s" "memcp-tests" "partition_hint_source" false true nil) nil nil false nil)
-        "partition_hint_diagonal"
-        (list (list 'get_column "s" false "id" false) (list 'get_column "s" false "event_time" false))
-        '("k0" "k1"))))) nil)
+      (begin
+        /* This consumer only asks whether the source is a base relation.
+        Use the runtime's existing source selector to preserve its tuple ABI;
+        the newer declarations slot is unused, so it honestly remains nil. */
+        (define source '("s" "memcp-tests" "partition_hint_source" false true))
+        (define source (if (source_is_base_table? source) source (merge (list source (list nil)))))
+        ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan "memcp-tests" "partition_hint_source" "s" source
+          "partition_hint_diagonal"
+          (list (list 'get_column "s" false "id" false) (list 'get_column "s" false "event_time" false))
+          '("k0" "k1"))))) nil))
     expect: {data: [true]}
 
   - name: Independent three-dimensional group initialization
@@ -51,11 +56,16 @@ test_cases:
     setup:
       - scm: '(settings "ShardSize" 12000)'
     scm: |
-      ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan "memcp-tests" "partition_hint_source" "s"
-        (sql_capture_source_declarations '("s" "memcp-tests" "partition_hint_source" false true nil) nil nil false nil)
-        "partition_hint_uniform"
-        (list (list 'get_column "s" false "a" false) (list 'get_column "s" false "b" false) (list 'get_column "s" false "c" false))
-        '("k0" "k1" "k2"))))) nil)
+      (begin
+        /* This consumer only asks whether the source is a base relation.
+        Use the runtime's existing source selector to preserve its tuple ABI;
+        the newer declarations slot is unused, so it honestly remains nil. */
+        (define source '("s" "memcp-tests" "partition_hint_source" false true))
+        (define source (if (source_is_base_table? source) source (merge (list source (list nil)))))
+        ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan "memcp-tests" "partition_hint_source" "s" source
+          "partition_hint_uniform"
+          (list (list 'get_column "s" false "a" false) (list 'get_column "s" false "b" false) (list 'get_column "s" false "c" false))
+          '("k0" "k1" "k2"))))) nil))
     expect: {data: [true]}
 
   - name: Oversized three-dimensional group initialization
@@ -68,11 +78,16 @@ test_cases:
     setup:
       - scm: '(settings "ShardSize" 4000)'
     scm: |
-      ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan "memcp-tests" "partition_hint_source" "s"
-        (sql_capture_source_declarations '("s" "memcp-tests" "partition_hint_source" false true nil) nil nil false nil)
-        "partition_hint_oversized"
-        (list (list 'get_column "s" false "a" false) (list 'get_column "s" false "b" false) (list 'get_column "s" false "c" false))
-        '("k0" "k1" "k2"))))) nil)
+      (begin
+        /* This consumer only asks whether the source is a base relation.
+        Use the runtime's existing source selector to preserve its tuple ABI;
+        the newer declarations slot is unused, so it honestly remains nil. */
+        (define source '("s" "memcp-tests" "partition_hint_source" false true))
+        (define source (if (source_is_base_table? source) source (merge (list source (list nil)))))
+        ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan "memcp-tests" "partition_hint_source" "s" source
+          "partition_hint_oversized"
+          (list (list 'get_column "s" false "a" false) (list 'get_column "s" false "b" false) (list 'get_column "s" false "c" false))
+          '("k0" "k1" "k2"))))) nil))
     expect: {data: [true]}
 
 cleanup:

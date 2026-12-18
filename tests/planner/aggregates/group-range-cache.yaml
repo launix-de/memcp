@@ -99,21 +99,7 @@ setup:
   - sql: CREATE TABLE npa_range_rows(id INT PRIMARY KEY,bucket INT) ENGINE=memory
   - sql: CREATE TABLE npa_range_empty(id INT PRIMARY KEY,bucket INT) ENGINE=memory
   - sql: INSERT INTO npa_range_rows VALUES(1,1),(2,NULL),(3,1),(4,7),(5,NULL),(6,0),(7,0)
-  - scm: "(begin\n (define reader (lambda (relation binding deferred)\n  (begin\n  \
-      \ (define point (if deferred (list (quote error) \"range-point-must-stay-deferred\"\
-      ) binding))\n   (define predicate (car (range_cache_point_terms (list (quote bucket))\
-      \ (list point) (quote equal??))))\n   (define plan (compile_scan_plan (quote scan_order)\
-      \ nil\n    (list (quote table) \"memcp-tests\" false relation false nil)\n    (list\
-      \ (quote quote) (list \"bucket\" \"id\"))\n    (list (quote lambda) (list (quote\
-      \ bucket) (quote id)) predicate)\n    (list (quote quote) (list \"id\")) (list\
-      \ (quote quote) (list <)) 0 0 99\n    (list (quote quote) (list \"id\" \"bucket\"\
-      ))\n    (list (quote lambda) (list (quote rows) (quote id) (quote bucket))\n \
-      \    (list (quote append) (quote rows) (list (quote list) (quote id) (quote bucket))))\n\
-      \    (list (quote quote) (list)) false))\n   (eval (list (quote lambda) (list\
-      \ binding) plan)))))\n (globalvars \"__range_point_reader\" (reader \"npa_range_rows\"\
-      \ (quote needle) false))\n (globalvars \"__range_point_shadow\" (reader \"npa_range_rows\"\
-      \ (quote bucket) false))\n (globalvars \"__range_point_empty\" (reader \"npa_range_empty\"\
-      \ (quote needle) true))\n true)"
+  - scm: "(begin\n (define reader (lambda (relation binding deferred)\n  (begin\n   (define point (if deferred (list (quote error) \"range-point-must-stay-deferred\") binding))\n   (define predicate (car (range_cache_point_terms (list (quote bucket)) (list point) (quote equal??))))\n   (define plan (compile_scan_plan (quote scan_order) nil\n    (list (quote table) \"memcp-tests\" false relation false nil)\n    (list (quote quote) (list \"bucket\" \"id\"))\n    (list (quote lambda) (list (quote bucket) (quote id)) predicate)\n    (list (quote quote) (list \"id\")) (list (quote quote) (list <)) 0 0 99\n    (list (quote quote) (list \"id\" \"bucket\"))\n    (list (quote lambda) (list (quote rows) (quote id) (quote bucket))\n     (list (quote append) (quote rows) (list (quote list) (quote id) (quote bucket))))\n    (list (quote quote) (list)) false))\n   (eval (list (quote lambda) (list binding) plan)))))\n (globalvars \"__range_point_reader\" (reader \"npa_range_rows\" (quote needle) false))\n (globalvars \"__range_point_shadow\" (reader \"npa_range_rows\" (quote bucket) false))\n (globalvars \"__range_point_empty\" (reader \"npa_range_empty\" (quote needle) true))\n true)"
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS grc_cache_dependency"
@@ -940,6 +926,24 @@ test_cases:
         - {idx: 1, tenant_id: 2, event_count: 500}
         - {idx: 2, tenant_id: 2, event_count: 500}
 
+  - name: "Adjacent derived intervals keep constant filters and empty cells separate"
+    sql: |
+      SELECT h.idx,
+        (SELECT COUNT(*) FROM grc_events e WHERE e.tenant_id=p.tenant_id
+           AND e.happened_at>=h.lo AND e.happened_at<h.hi) AS hits,
+        (SELECT SUM(e.amount) FROM grc_events e WHERE e.tenant_id=p.tenant_id
+           AND e.happened_at>=h.lo AND e.happened_at<h.hi) AS total
+      FROM (SELECT 1 AS idx, 0 AS lo, 3 AS hi UNION ALL SELECT 2,3,6
+            UNION ALL SELECT 3,6,7 UNION ALL SELECT 4,0,7) h
+      CROSS JOIN (SELECT 2 AS tenant_id) p ORDER BY h.idx
+    expect:
+      rows: 4
+      data:
+        - {idx: 1, hits: 1, total: 2}
+        - {idx: 2, hits: 2, total: 4}
+        - {idx: 3, hits: 0, total: null}
+        - {idx: 4, hits: 3, total: 6}
+
   - name: "derived range drivers lower to the shared cache"
     sql: |
       EXPLAIN PHYSICAL SELECT history.idx,
@@ -1433,6 +1437,76 @@ test_cases:
           (error (concat "unexpected cache result: " (serialize actual)))))
     expect:
       data: [[10, 99]]
+
+  - name: A paid cold point survives rebuild but cannot supply another coordinate's contributions
+    setup:
+      - sql: DROP TABLE IF EXISTS grc_paid_source
+      - sql: DROP TABLE IF EXISTS `.grp:grc-paid-point`
+      - sql: CREATE TABLE grc_paid_source (id INT PRIMARY KEY) ENGINE=memory
+    scm: |
+      (begin
+        (define cache (make_group_cache "memcp-tests" ".grp:grc-paid-point" (list (list 'snapshot 'axis))))
+        (define source (table "memcp-tests" false "grc_paid_source" false nil))
+        (define sources (lambda () (list source)))
+        (define fixed (lambda () (list)))
+        (define unexpected (lambda () (error "redundant evaluation")))
+        (define calls (newsession))
+        (define direct (lambda () (begin (calls "n" (+ 1 (coalesceNil (calls "n") 0))) 17)))
+        (define read (lambda (axis full)
+          (snapshot_group_cache cache "value" fixed nil axis 4 sources full
+            (lambda (lo hi) (error "a scalar was used as a contribution base"))
+            (lambda (keys) (error "unexpected correction")) unexpected)))
+        (define first (group_cache_execute cache 1 nil direct unexpected
+          (list 'snapshot-point "value" fixed 0 4 sources)))
+        (rebuild source)
+        (define warm (read 0 unexpected))
+        (define next (read 1 (lambda () (list 1 4 2 3))))
+        (define again (read 0 unexpected))
+        (insert source (list "id") (list (list 1)))
+        (list first warm next again (read 0 (lambda () (list 1 9))) (calls "n")))
+    expect:
+      result: [17, 17, 7, 17, 9, 1]
+    cleanup:
+      - sql: DROP TABLE IF EXISTS `.grp:grc-paid-point`
+      - sql: DROP TABLE IF EXISTS grc_paid_source
+
+  - name: Paid snapshot scalar retention distinguishes SQL NULL from an absent point
+    setup:
+      - sql: DROP TABLE IF EXISTS `.grp:grc-paid-null`
+    scm: |
+      (begin
+        (define cache (make_group_cache "memcp-tests" ".grp:grc-paid-null" (list (list 'snapshot 'axis))))
+        (define empty (lambda () (list)))
+        (define unexpected (lambda () (error "a retained NULL was recomputed")))
+        (define first (group_cache_execute cache 1 nil (lambda () nil) unexpected
+          (list 'snapshot-point "value" empty 1 4 empty)))
+        (list (nil? first) (nil? (snapshot_group_cache cache "value" empty nil 1 4 empty
+          unexpected (lambda (lo hi) (list)) (lambda (keys) (list)) unexpected))))
+    expect:
+      result: [true, true]
+    cleanup:
+      - sql: DROP TABLE IF EXISTS `.grp:grc-paid-null`
+
+  - name: A private transaction never publishes a paid point into a shared snapshot
+    setup:
+      - sql: DROP TABLE IF EXISTS `.grp:grc-private-point`
+    scm: |
+      (begin
+        (define s (newsession))
+        (tx_begin s)
+        (try (lambda () (begin
+          (define cache (make_group_cache "memcp-tests" ".grp:grc-private-point" (list (list 'snapshot 'axis))))
+          (define empty (lambda () (list)))
+          (define result (group_cache_execute cache 1 (s "__memcp_tx") (lambda () 29)
+            (lambda () (error "private result used a shared producer"))
+            (list 'snapshot-point "value" empty 1 4 (lambda () (error "private result opened shared inputs")))))
+          (tx_rollback s)
+          (list result (nil? (table "memcp-tests" false ".grp:grc-private-point" false nil)))))
+          (lambda (failure) (begin (tx_rollback s) (error failure)))))
+    expect:
+      result: [29, true]
+    cleanup:
+      - sql: DROP TABLE IF EXISTS `.grp:grc-private-point`
 
   - name: "snapshot corrections preserve old values and skip repeated coordinates"
     scm: |
@@ -2063,7 +2137,7 @@ test_cases:
   - name: "deleted rows restore empty aggregate semantics after rebuild"
     setup:
       - sql: "DELETE FROM grc_retention_events WHERE id=6001"
-      - scm: '(rebuild (table "memcp-tests" false "grc_retention_events" false nil))'
+      - scm: "(rebuild (table \"memcp-tests\" false \"grc_retention_events\" false nil))"
     sql: |
       SELECT w.id,
         (SELECT COUNT(*) FROM grc_retention_events e
@@ -2220,7 +2294,7 @@ test_cases:
 
   - name: "retained snapshot values survive physical compaction"
     setup:
-      - scm: '(rebuild (table "memcp-tests" false ".grp:retention-snapshot" false nil))'
+      - scm: "(rebuild (table \"memcp-tests\" false \".grp:retention-snapshot\" false nil))"
     scm: |
       (snapshot_group_cache (make_group_cache "memcp-tests" ".grp:retention-snapshot"
         (list (list 'point 'tenant) (list 'snapshot 'time))) "total" (lambda () '(1)) nil 64 4

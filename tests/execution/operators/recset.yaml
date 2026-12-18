@@ -68,6 +68,7 @@ setup:
         (insert (table "memcp-tests" false "recset_project_target" false nil) '("id" "k1" "k2") rows '() (lambda () true) false))
 
 cleanup:
+  - sql: "DROP TABLE IF EXISTS rs_unbound_target"
   - sql: "DROP TABLE IF EXISTS recset_project_target"
   - sql: "DROP TABLE IF EXISTS recset_project_source"
   - sql: "DROP TABLE IF EXISTS recset_adaptive"
@@ -488,6 +489,7 @@ test_cases:
               (not (lookup 3)))
           "ok"
           (error "recset key index returned wrong membership")))
+
   - name: "recset key index accepts a union and composite keys"
     scm: |
       (begin
@@ -508,7 +510,8 @@ test_cases:
               (not (lookup 2 0)))
           "ok"
           (error "union composite key index returned wrong membership")))
-  - name: "Projected composite membership handles empty and overlapping branches"
+
+  - name: Projected composite membership handles empty and overlapping branches
     scm: |
       (begin
         (define tbl (table "memcp-tests" false "recset_items" false nil))
@@ -521,8 +524,15 @@ test_cases:
         (list (lookup 1 1) (lookup 1 0) (lookup 2 1) (lookup 2 0)
           (lookup nil 1) (lookup 1 nil) (missing 1 1) (missing 2 0)))
     expect:
-      result: [true, true, true, false, false, false, false, false]
-
+      result:
+      - true
+      - true
+      - true
+      - false
+      - false
+      - false
+      - false
+      - false
   - name: "recset key index rejects lookup arity mismatch"
     scm: |
       (begin
@@ -715,17 +725,42 @@ test_cases:
     expect:
       error: true
 
-  - name: "Signed projection preserves gaps, duplicates and transaction visibility after rebuild"
+  - name: A raw RecSet callback has no executor and is refused before any row effect
+    scm: "(begin\n\t(define target (table \"memcp-tests\" false \"rs_unbound_target\"\
+      \ false nil))\n\t(define access (eval (compile_scan_access '(\"id\") (scheme \"\
+      (lambda (id) (equal? id 1))\"))))\n\t(define selected (scan_recset nil target\
+      \ (car access) (cadr access) '(\"id\") (lambda (id) (equal? id 1))))\n\t(define\
+      \ all_access (eval (compile_scan_access '() (scheme \"(lambda () true)\"))))\n\
+      \t(scan nil selected (car all_access) (cadr all_access) '() (lambda () true) '(\"\
+      $update\")\n\t\t(lambda (acc update) (begin (update) acc)) nil))\n"
+    expect:
+      error: true
+      contains:
+      - actual transaction
     setup:
-      - sql: DROP TABLE IF EXISTS recset_signed
-      - sql: CREATE TABLE recset_signed (id INT PRIMARY KEY, k INT NOT NULL, nullable_k INT, interval_key INT, sparse_key INT)
-      - sql: |
-          INSERT INTO recset_signed VALUES
-            (1,-9,-9,-1,-9), (2,1,1,0,1), (3,-1,-1,1,-9), (4,0,NULL,1,NULL),
-            (5,-9,-9,NULL,NULL), (6,2,2,NULL,NULL), (7,1,1,NULL,NULL), (8,-2,-2,NULL,NULL)
-      - scm: '(rebuild (table "memcp-tests" false "recset_signed" false nil) true false)'
-      - sql: DELETE FROM recset_signed WHERE id = 7
-      - sql: INSERT INTO recset_signed VALUES (9,0,0,NULL,NULL)
+    - sql: DROP TABLE IF EXISTS rs_unbound_target
+    - sql: CREATE TABLE rs_unbound_target(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO rs_unbound_target VALUES(1,10),(2,20)
+  - name: Refused raw mutation preserves every original row
+    sql: SELECT id,payload FROM rs_unbound_target ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        payload: 10
+      - id: 2
+        payload: 20
+  - name: Signed projection preserves gaps, duplicates and transaction visibility after rebuild
+    setup:
+    - sql: DROP TABLE IF EXISTS recset_signed
+    - sql: CREATE TABLE recset_signed (id INT PRIMARY KEY, k INT NOT NULL, nullable_k INT, interval_key INT, sparse_key INT)
+    - sql: |
+        INSERT INTO recset_signed VALUES
+          (1,-9,-9,-1,-9), (2,1,1,0,1), (3,-1,-1,1,-9), (4,0,NULL,1,NULL),
+          (5,-9,-9,NULL,NULL), (6,2,2,NULL,NULL), (7,1,1,NULL,NULL), (8,-2,-2,NULL,NULL)
+    - scm: (rebuild (table "memcp-tests" false "recset_signed" false nil) true false)
+    - sql: DELETE FROM recset_signed WHERE id = 7
+    - sql: INSERT INTO recset_signed VALUES (9,0,0,NULL,NULL)
     scm: |
       (begin
         (define tbl (table "memcp-tests" false "recset_signed" false nil))
@@ -748,9 +783,32 @@ test_cases:
         (tx_rollback session)
         (list own (visible_ids nil)))
     expect:
-      result: [[[2, 3, 4, 9, 10], [1, 2, 5, 10], [2, 3, 9, 10]], [[2, 3, 4, 9], [1, 2, 5], [2, 3, 9]]]
+      result:
+      - - - 2
+          - 3
+          - 4
+          - 9
+          - 10
+        - - 1
+          - 2
+          - 5
+          - 10
+        - - 2
+          - 3
+          - 9
+          - 10
+      - - - 2
+          - 3
+          - 4
+          - 9
+        - - 1
+          - 2
+          - 5
+        - - 2
+          - 3
+          - 9
     cleanup:
-      - sql: DROP TABLE IF EXISTS recset_signed
+    - sql: DROP TABLE IF EXISTS recset_signed
 
   - name: "Projected integer sequences preserve NULLs, deleted rows and private inserts across ascending and descending runs"
     setup:

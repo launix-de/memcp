@@ -1,0 +1,438 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Invocation-filtered ranked derived relations preserve their pre- and
+    post-window boundaries through joins
+  requires_tds: true
+setup:
+- sql: DROP PROCEDURE IF EXISTS invocation_rank_refresh
+- sql: DROP TABLE IF EXISTS invocation_rank_output
+- sql: DROP TABLE IF EXISTS invocation_rank_employment
+- sql: DROP TABLE IF EXISTS invocation_rank_driver
+- sql: DROP TABLE IF EXISTS invocation_rank_versions
+- sql: CREATE TABLE invocation_rank_driver(employee INT PRIMARY KEY,organization INT)
+- sql: INSERT invocation_rank_driver VALUES(1,1),(2,1),(3,2),(4,3),(5,4)
+- sql: CREATE TABLE invocation_rank_versions(organization INT,category INT,valid_from
+    DATETIME,valid_until DATETIME NULL,value INT,PRIMARY KEY(organization,category,valid_from))
+- sql: INSERT invocation_rank_versions VALUES(1,1,N'2026-01-01T00:00:00',NULL,99),(1,1,N'2026-05-01T00:00:00',N'2026-07-01T00:00:00',11),(1,1,N'2026-07-01T00:00:00',NULL,12),(1,2,N'2026-01-01T00:00:00',NULL,19),(2,1,N'2026-09-01T00:00:00',NULL,20),(3,1,N'2026-01-01T00:00:00',N'2026-03-01T00:00:00',30),(4,1,N'2026-01-01T00:00:00',N'2026-08-01T00:00:00',40),(4,1,N'2026-02-01T00:00:00',N'2026-05-31T00:00:00',41)
+- sql: CREATE TABLE invocation_rank_output(employee INT PRIMARY KEY,value INT)
+- sql: INSERT invocation_rank_output VALUES(-1,-1)
+- sql: CREATE PROCEDURE invocation_rank_refresh @cutoff DATETIME AS BEGIN DELETE FROM
+    invocation_rank_output; INSERT invocation_rank_output(employee,value) SELECT d.employee,r.value
+    FROM invocation_rank_driver d INNER JOIN (SELECT organization,category,value FROM
+    (SELECT organization,category,value,ROW_NUMBER() OVER(PARTITION BY organization,category
+    ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions WHERE valid_from<=@cutoff
+    AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r ON r.organization=d.organization
+    WHERE r.category=1; SELECT employee,value FROM invocation_rank_output ORDER BY
+    employee; END
+- sql: CREATE TABLE invocation_rank_employment(employee INT,valid_from DATETIME,value
+    INT,PRIMARY KEY(employee,valid_from))
+- sql: INSERT invocation_rank_employment VALUES(1,N'2026-01-01T00:00:00',100),(1,N'2026-05-01T00:00:00',101),(1,N'2026-09-01T00:00:00',102),(3,N'2026-01-01T00:00:00',300)
+test_cases:
+- name: Invocation source filters run before a complete standalone row-number partition
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT organization,category,value
+    FROM (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered
+    WHERE rn=1) r ORDER BY organization,category
+  expect:
+    rows: 3
+    data:
+    - organization: 1
+      category: 1
+      value: 11
+    - organization: 1
+      category: 2
+      value: 19
+    - organization: 4
+      category: 1
+      value: 40
+- name: Joined derived row-number consumes the same invocation-filtered partitions
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT d.employee,r.organization,r.value
+    FROM invocation_rank_driver d INNER JOIN (SELECT organization,category,value FROM
+    (SELECT organization,category,value,ROW_NUMBER() OVER(PARTITION BY organization,category
+    ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions WHERE valid_from<=@cutoff
+    AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r ON r.organization=d.organization
+    WHERE r.category=1 ORDER BY d.employee
+  expect:
+    rows: 3
+    data:
+    - employee: 1
+      organization: 1
+      value: 11
+    - employee: 2
+      organization: 1
+      value: 11
+    - employee: 5
+      organization: 4
+      value: 40
+- name: Nullable joined row-number preserves missing and empty partitions
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT d.employee,r.value
+    FROM invocation_rank_driver d LEFT JOIN (SELECT organization,category,value FROM
+    (SELECT organization,category,value,ROW_NUMBER() OVER(PARTITION BY organization,category
+    ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions WHERE valid_from<=@cutoff
+    AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r ON r.organization=d.organization
+    AND r.category=1 ORDER BY d.employee
+  expect:
+    rows: 5
+    data:
+    - employee: 1
+      value: 11
+    - employee: 2
+      value: 11
+    - employee: 3
+      value: null
+    - employee: 4
+      value: null
+    - employee: 5
+      value: 40
+- name: A consumer value predicate remains after choosing the first eligible version
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT d.employee,r.value
+    FROM invocation_rank_driver d INNER JOIN (SELECT organization,category,value FROM
+    (SELECT organization,category,value,ROW_NUMBER() OVER(PARTITION BY organization,category
+    ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions WHERE valid_from<=@cutoff
+    AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r ON r.organization=d.organization
+    WHERE r.category=1 AND r.value>50 ORDER BY d.employee
+  expect:
+    rows: 0
+    data: []
+- name: A NULL invocation input leaves every nullable driver row unmatched
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=NULL; SELECT d.employee,r.value FROM invocation_rank_driver
+    d LEFT JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered
+    WHERE rn=1) r ON r.organization=d.organization AND r.category=1 ORDER BY d.employee
+  expect:
+    rows: 5
+    data:
+    - employee: 1
+      value: null
+    - employee: 2
+      value: null
+    - employee: 3
+      value: null
+    - employee: 4
+      value: null
+    - employee: 5
+      value: null
+- name: A different invocation boundary selects its own latest eligible rows
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-10-01T00:00:00'; SELECT d.employee,r.organization,r.value
+    FROM invocation_rank_driver d INNER JOIN (SELECT organization,category,value FROM
+    (SELECT organization,category,value,ROW_NUMBER() OVER(PARTITION BY organization,category
+    ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions WHERE valid_from<=@cutoff
+    AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r ON r.organization=d.organization
+    WHERE r.category=1 ORDER BY d.employee
+  expect:
+    rows: 3
+    data:
+    - employee: 1
+      organization: 1
+      value: 12
+    - employee: 2
+      organization: 1
+      value: 12
+    - employee: 3
+      organization: 2
+      value: 20
+- name: A second-rank LEFT operand NULL extends partitions without a second eligible
+    row
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT d.employee,r.value
+    FROM invocation_rank_driver d LEFT JOIN (SELECT organization,category,value FROM
+    (SELECT organization,category,value,ROW_NUMBER() OVER(PARTITION BY organization,category
+    ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions WHERE valid_from<=@cutoff
+    AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=2) r ON r.organization=d.organization
+    AND r.category=1 ORDER BY d.employee
+  expect:
+    rows: 5
+    data:
+    - employee: 1
+      value: 99
+    - employee: 2
+      value: 99
+    - employee: 3
+      value: null
+    - employee: 4
+      value: null
+    - employee: 5
+      value: null
+- name: A post-ranking ON value predicate cannot resurrect an older qualifying version
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT d.employee,r.value
+    FROM invocation_rank_driver d LEFT JOIN (SELECT organization,category,value FROM
+    (SELECT organization,category,value,ROW_NUMBER() OVER(PARTITION BY organization,category
+    ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions WHERE valid_from<=@cutoff
+    AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r ON r.organization=d.organization
+    AND r.category=1 AND r.value>50 ORDER BY d.employee
+  expect:
+    rows: 5
+    data:
+    - employee: 1
+      value: null
+    - employee: 2
+      value: null
+    - employee: 3
+      value: null
+    - employee: 4
+      value: null
+    - employee: 5
+      value: null
+- name: A WHERE rejection of an actual ON match does not synthesize a NULL joined
+    row
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT d.employee,r.value
+    FROM invocation_rank_driver d LEFT JOIN (SELECT organization,category,value FROM
+    (SELECT organization,category,value,ROW_NUMBER() OVER(PARTITION BY organization,category
+    ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions WHERE valid_from<=@cutoff
+    AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r ON r.organization=d.organization
+    AND r.category=1 WHERE r.value IS NULL ORDER BY d.employee
+  expect:
+    rows: 2
+    data:
+    - employee: 3
+      value: null
+    - employee: 4
+      value: null
+- name: A post-ranking disjunction tests the chosen value rather than the window input
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT d.employee,r.value
+    FROM invocation_rank_driver d INNER JOIN (SELECT organization,category,value FROM
+    (SELECT organization,category,value,ROW_NUMBER() OVER(PARTITION BY organization,category
+    ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions WHERE valid_from<=@cutoff
+    AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r ON r.organization=d.organization
+    WHERE r.category=1 AND(r.value>50 OR r.organization=4) ORDER BY d.employee
+  expect:
+    rows: 1
+    data:
+    - employee: 5
+      value: 40
+- name: Remaining rank predicates consume the same row number after one bound is selected
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT d.employee,r.value
+    FROM invocation_rank_driver d INNER JOIN (SELECT organization,category,value FROM
+    (SELECT organization,category,value,ROW_NUMBER() OVER(PARTITION BY organization,category
+    ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions WHERE valid_from<=@cutoff
+    AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1 AND rn<=1)
+    r ON r.organization=d.organization WHERE r.category=1 ORDER BY d.employee
+  expect:
+    rows: 3
+    data:
+    - employee: 1
+      value: 11
+    - employee: 2
+      value: 11
+    - employee: 5
+      value: 40
+- name: Named TDS RPC refreshes ranked INSERT SELECT with fresh invocation inputs
+    and original rollback
+  critical: true
+  max_time: 5
+  tds:
+    statements:
+    - sql: BEGIN TRANSACTION
+    - sql: dbo.invocation_rank_refresh
+      parameters:
+      - name: cutoff
+        value: '2026-06-01T00:00:00'
+      expect:
+        rows: 3
+        data:
+        - employee: 1
+          value: 11
+        - employee: 2
+          value: 11
+        - employee: 5
+          value: 40
+    - sql: dbo.invocation_rank_refresh
+      parameters:
+      - name: cutoff
+        value: '2026-10-01T00:00:00'
+      expect:
+        rows: 3
+        data:
+        - employee: 1
+          value: 12
+        - employee: 2
+          value: 12
+        - employee: 3
+          value: 20
+    - sql: dbo.invocation_rank_refresh
+      parameters:
+      - name: cutoff
+        value: null
+      expect:
+        rows: 0
+        data: []
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT employee,value FROM invocation_rank_output ORDER BY employee
+      expect:
+        rows: 1
+        data:
+        - employee: -1
+          value: -1
+- name: Two invocation-filtered ranked operands keep their independent aliases and
+    nullable results
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT d.employee,r.value
+    AS organization_value,e.value AS employment_value FROM invocation_rank_driver
+    d INNER JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered
+    WHERE rn=1) r ON r.organization=d.organization AND r.category=1 LEFT JOIN (SELECT
+    employee,value FROM (SELECT employee,value,ROW_NUMBER() OVER(PARTITION BY employee
+    ORDER BY valid_from DESC) AS rn FROM invocation_rank_employment WHERE valid_from<=@cutoff)
+    numbered WHERE rn=1) e ON e.employee=d.employee WHERE(r.value=11 OR r.value=40)
+    ORDER BY d.employee
+  expect:
+    rows: 3
+    data: &id001
+    - employee: 1
+      organization_value: 11
+      employment_value: 101
+    - employee: 2
+      organization_value: 11
+      employment_value: null
+    - employee: 5
+      organization_value: 40
+      employment_value: null
+- name: Ranked joins retain a correlated aggregate inside a nullable consumer disjunction
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT d.employee,r.value
+    AS organization_value,e.value AS employment_value FROM invocation_rank_driver
+    d INNER JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered
+    WHERE rn=1) r ON r.organization=d.organization AND r.category=1 LEFT JOIN (SELECT
+    employee,value FROM (SELECT employee,value,ROW_NUMBER() OVER(PARTITION BY employee
+    ORDER BY valid_from DESC) AS rn FROM invocation_rank_employment WHERE valid_from<=@cutoff)
+    numbered WHERE rn=1) e ON e.employee=d.employee WHERE(r.value=11 OR r.value=40)
+    AND(e.value IS NULL OR(SELECT COUNT(*) FROM invocation_rank_versions c WHERE c.organization=d.organization
+    AND c.category=2)=1) ORDER BY d.employee
+  expect:
+    rows: 3
+    data: *id001
+- name: Global count retains duplicate callers of invocation-filtered ranked join
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d INNER JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r
+    ON r.organization=d.organization WHERE r.category=1
+  expect:
+    rows: 1
+    data:
+    - counted: 3
+- name: Global ranked count preserves the empty NULL invocation result
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=NULL; SELECT COUNT(*) AS counted FROM invocation_rank_driver d INNER JOIN
+    (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER() OVER(PARTITION
+    BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions WHERE valid_from<=@cutoff
+    AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r ON r.organization=d.organization
+    WHERE r.category=1
+  expect:
+    rows: 1
+    data:
+    - counted: 0
+- name: Global ranked count binds a different cutoff before ranking
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-02-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d INNER JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r
+    ON r.organization=d.organization WHERE r.category=1
+  expect:
+    rows: 1
+    data:
+    - counted: 4
+- name: Global count includes every nullable joined caller exactly once
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d LEFT JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r
+    ON r.organization=d.organization AND r.category=1
+  expect:
+    rows: 1
+    data:
+    - counted: 5
+- name: Global count cannot resurrect an older row satisfying a post-rank value filter
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d INNER JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r
+    ON r.organization=d.organization WHERE r.category=1 AND r.value>50
+  expect:
+    rows: 1
+    data:
+    - counted: 0
+- name: Global count retains NULL extension when post-ranking ON rejects every version
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d LEFT JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r
+    ON r.organization=d.organization AND r.category=1 AND r.value>50
+  expect:
+    rows: 1
+    data:
+    - counted: 5
+- name: Global count of second-ranked inner matches excludes missing ranks
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d INNER JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=2) r
+    ON r.organization=d.organization AND r.category=1
+  expect:
+    rows: 1
+    data:
+    - counted: 2
+- name: Global count consumes two separately ranked aliases and nullable results
+  critical: true
+  max_time: 5
+  sql: DECLARE @cutoff DATETIME=N'2026-06-01T00:00:00'; SELECT COUNT(*) AS counted FROM invocation_rank_driver
+    d INNER JOIN (SELECT organization,category,value FROM (SELECT organization,category,value,ROW_NUMBER()
+    OVER(PARTITION BY organization,category ORDER BY valid_from DESC) AS rn FROM invocation_rank_versions
+    WHERE valid_from<=@cutoff AND(valid_until IS NULL OR valid_until>=@cutoff)) numbered WHERE rn=1) r
+    ON r.organization=d.organization AND r.category=1 LEFT JOIN (SELECT employee,value FROM (SELECT employee,value,ROW_NUMBER()
+    OVER(PARTITION BY employee ORDER BY valid_from DESC) AS rn FROM invocation_rank_employment WHERE valid_from<=@cutoff)
+    numbered WHERE rn=1) e ON e.employee=d.employee WHERE(r.value=11 OR r.value=40)
+  expect:
+    rows: 1
+    data:
+    - counted: 3
+cleanup:
+- sql: DROP PROCEDURE IF EXISTS invocation_rank_refresh
+- sql: DROP TABLE IF EXISTS invocation_rank_output
+- sql: DROP TABLE IF EXISTS invocation_rank_employment
+- sql: DROP TABLE IF EXISTS invocation_rank_driver
+- sql: DROP TABLE IF EXISTS invocation_rank_versions

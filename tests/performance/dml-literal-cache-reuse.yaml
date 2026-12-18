@@ -31,13 +31,13 @@ test_cases:
         (define cache (newcachemap))
         (define exec (lambda (q) (sql_execute_formula sess nil
           (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
-          (lambda (row) nil) (lambda (_fields) nil) '())))
+          (lambda (row) nil) (lambda (_fields) nil) (list))))
         (map (produceN 500) (lambda (i)
           (exec (concat "INSERT INTO dlc_bench VALUES (" (string i) ", " (string (* i 2)) ")"))))
         (define acc (newsession)) (acc "n" 0)
         (sql_execute_formula sess nil
           (cached_parse cache "sql" (list parse_sql) "memcp-tests" "SELECT COUNT(*) AS n FROM dlc_bench" nil "root" sess true nil)
-          (lambda (row) (acc "n" (get_assoc row "n"))) (lambda (_fields) nil) '())
+          (lambda (row) (acc "n" (get_assoc row "n"))) (lambda (_fields) nil) (list))
         (if (equal? (acc "n") 500)
           true
           (error (concat "rows=" (acc "n")))))
@@ -69,11 +69,11 @@ test_cases:
             (cached_parse cache "sql" (list parse_sql) "memcp-tests"
               (concat "UPDATE dlc_bench SET col = col + 1 WHERE id = " (string i))
               nil "root" sess true nil)
-            (lambda (row) nil) (lambda (_fields) nil) '())))
+            (lambda (row) nil) (lambda (_fields) nil) (list))))
         (define acc (newsession)) (acc "s" 0)
         (sql_execute_formula sess nil
           (cached_parse cache "sql" (list parse_sql) "memcp-tests" "SELECT SUM(col) AS s FROM dlc_bench" nil "root" sess true nil)
-          (lambda (row) (acc "s" (get_assoc row "s"))) (lambda (_fields) nil) '())
+          (lambda (row) (acc "s" (get_assoc row "s"))) (lambda (_fields) nil) (list))
         /* every row's col was 2*id, then incremented by exactly 1 once each:
         sum(2*id for id in [0,500)) + 500 = 2*124750 + 500 = 250000 */
         (if (equal? (acc "s") 250000)
@@ -110,11 +110,11 @@ test_cases:
         (map (produceN 250) (lambda (i)
           (sql_execute_formula sess nil
             (cached_parse cache "sql" (list parse_sql) "memcp-tests" q nil "root" sess true nil)
-            (lambda (row) nil) (lambda (_fields) nil) '())))
+            (lambda (row) nil) (lambda (_fields) nil) (list))))
         (define acc (newsession)) (acc "n" 0)
         (sql_execute_formula sess nil
           (cached_parse cache "sql" (list parse_sql) "memcp-tests" "SELECT COUNT(*) AS n FROM dlc_bench" nil "root" sess true nil)
-          (lambda (row) (acc "n" (get_assoc row "n"))) (lambda (_fields) nil) '())
+          (lambda (row) (acc "n" (get_assoc row "n"))) (lambda (_fields) nil) (list))
         (if (equal? (acc "n") 0)
           true
           (error (concat "remaining=" (acc "n")))))

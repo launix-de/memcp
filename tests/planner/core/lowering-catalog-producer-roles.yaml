@@ -738,3 +738,24 @@ test_cases:
       - true
       - true
     - true
+
+- name: Empty selection retains materializer contracts independently of the caller profile
+  scm: |-
+    (begin
+      (define input (make_query_block "catalog-proof" (list) (list "value" 7) true
+        (list) nil (list) nil nil (list) (list) (list)))
+      (define old (make_group_stage "previous" input (list) (list) (list) nil (list) (list) nil nil (list)))
+      (define contracts (newsession))
+      (define planning (newsession))
+      (define catalog (lowering_catalog_with_input_contracts
+        (lowering_catalog_with_planning_session (make_indexed_lowering_catalog (list old) nil) planning)
+        contracts))
+      (define selected (query_block_with_full_stage_catalog
+        (query_block_with_stage_catalog input (list) catalog)))
+      (define current (query_block_stage_lookup selected))
+      (list (nil? (stage_by_id current "previous")) (identical? (stage_by_id catalog "previous") old)
+        (identical? (lowering_catalog_input_contracts current) contracts)
+        (identical? (lowering_catalog_planning_session current) planning)
+        (nil? (lowering_catalog_input_profile current)) (qb_fields selected)))
+  expect:
+    result: [true, true, true, true, true, ["value", 7]]

@@ -1,0 +1,418 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Projection DISTINCT derives canonical complete visible keys after common wildcard binding; explicit
+    groups and lexical errors remain independent
+setup:
+- sql: DROP TABLE IF EXISTS distinct_visible_rows
+- sql: DROP TABLE IF EXISTS distinct_visible_matches
+- sql: CREATE TABLE distinct_visible_rows(a INT,b INT,c INT)
+- sql: CREATE TABLE distinct_visible_matches(key_a INT,tag INT)
+- sql: INSERT distinct_visible_rows VALUES(1,10,NULL),(1,10,NULL),(1,11,NULL),(2,20,7),(NULL,30,9),(NULL,30,9),(NULL,NULL,NULL)
+- sql: INSERT distinct_visible_matches VALUES(1,100),(1,101),(2,200),(NULL,300)
+cleanup:
+- sql: DROP TABLE IF EXISTS distinct_visible_rows
+- sql: DROP TABLE IF EXISTS distinct_visible_matches
+test_cases:
+- name: TSQL qualified wildcard deduplicates the whole native tuple including repeated NULLs
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p ORDER BY p.a,p.b,p.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: null
+      b: 30
+      c: 9
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+- name: TSQL unqualified wildcard retains all visible native fields
+  sql: SELECT DISTINCT * FROM distinct_visible_rows ORDER BY a,b,c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: null
+      b: 30
+      c: 9
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+- name: TSQL join fanout is removed only for the projected qualified tuple
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p INNER JOIN distinct_visible_matches AS m ON p.a=m.key_a
+    ORDER BY p.a,p.b,p.c
+  expect:
+    rows: 3
+    data:
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+- name: TSQL bare joined wildcard includes right-side values in the distinct tuple
+  sql: SELECT DISTINCT * FROM distinct_visible_rows AS p INNER JOIN distinct_visible_matches AS m ON p.a=m.key_a
+    ORDER BY p.a,p.b,p.c,m.key_a,m.tag
+  expect:
+    rows: 5
+    data:
+    - a: 1
+      b: 10
+      c: null
+      key_a: 1
+      tag: 100
+    - a: 1
+      b: 10
+      c: null
+      key_a: 1
+      tag: 101
+    - a: 1
+      b: 11
+      c: null
+      key_a: 1
+      tag: 100
+    - a: 1
+      b: 11
+      c: null
+      key_a: 1
+      tag: 101
+    - a: 2
+      b: 20
+      c: 7
+      key_a: 2
+      tag: 200
+- name: TSQL derived wildcard retains its own lexical exported tuple
+  sql: SELECT DISTINCT d.* FROM (SELECT a,b,c FROM distinct_visible_rows) AS d ORDER BY d.a,d.b,d.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: null
+      b: 30
+      c: 9
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+- name: TSQL native empty projection produces zero distinct groups
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p WHERE p.a<0
+  expect:
+    rows: 0
+    data: []
+- name: TSQL RIGHT UNION branch retains synthetic DISTINCT provenance
+  sql: SELECT a,b,c FROM distinct_visible_rows WHERE a=2 UNION ALL SELECT DISTINCT * FROM distinct_visible_rows
+    WHERE a=1 ORDER BY a,b,c
+  expect:
+    rows: 3
+    data:
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+- name: TSQL explicit grouped aggregates keep original keys
+  sql: SELECT DISTINCT a,COUNT(*) AS total FROM distinct_visible_rows GROUP BY a ORDER BY a
+  expect:
+    rows: 3
+    data:
+    - a: null
+      total: 3
+    - a: 1
+      total: 3
+    - a: 2
+      total: 1
+- name: TSQL HAVING filters real groups before result dedup
+  sql: SELECT DISTINCT MIN(b) AS low FROM distinct_visible_rows GROUP BY a HAVING COUNT(*)>1 ORDER BY MIN(b)
+  expect:
+    rows: 2
+    data:
+    - low: 10
+    - low: 30
+- name: TSQL empty aggregate still produces one completed row before DISTINCT
+  sql: SELECT DISTINCT COUNT(*) AS total FROM distinct_visible_rows WHERE a<0
+  expect:
+    rows: 1
+    data:
+    - total: 0
+- name: TSQL unbound wildcard owner cannot acquire DISTINCT provenance
+  sql: SELECT DISTINCT absent_owner.* FROM distinct_visible_rows AS p
+  expect:
+    error: true
+- name: TSQL derived wildcard cannot see a nonexported inner alias
+  sql: SELECT DISTINCT p.* FROM (SELECT a,b,c FROM distinct_visible_rows AS p) AS d
+  expect:
+    error: true
+- name: MySQL qualified wildcard deduplicates the whole native tuple including repeated NULLs
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p ORDER BY p.a,p.b,p.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: null
+      b: 30
+      c: 9
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+  syntax: sql
+- name: MySQL unqualified wildcard retains all visible native fields
+  sql: SELECT DISTINCT * FROM distinct_visible_rows ORDER BY a,b,c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: null
+      b: 30
+      c: 9
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+  syntax: sql
+- name: MySQL join fanout is removed only for the projected qualified tuple
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p INNER JOIN distinct_visible_matches AS m ON p.a=m.key_a
+    ORDER BY p.a,p.b,p.c
+  expect:
+    rows: 3
+    data:
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+  syntax: sql
+- name: MySQL bare joined wildcard includes right-side values in the distinct tuple
+  sql: SELECT DISTINCT * FROM distinct_visible_rows AS p INNER JOIN distinct_visible_matches AS m ON p.a=m.key_a
+    ORDER BY p.a,p.b,p.c,m.key_a,m.tag
+  expect:
+    rows: 5
+    data:
+    - a: 1
+      b: 10
+      c: null
+      key_a: 1
+      tag: 100
+    - a: 1
+      b: 10
+      c: null
+      key_a: 1
+      tag: 101
+    - a: 1
+      b: 11
+      c: null
+      key_a: 1
+      tag: 100
+    - a: 1
+      b: 11
+      c: null
+      key_a: 1
+      tag: 101
+    - a: 2
+      b: 20
+      c: 7
+      key_a: 2
+      tag: 200
+  syntax: sql
+- name: MySQL derived wildcard retains its own lexical exported tuple
+  sql: SELECT DISTINCT d.* FROM (SELECT a,b,c FROM distinct_visible_rows) AS d ORDER BY d.a,d.b,d.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: null
+      b: 30
+      c: 9
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+  syntax: sql
+- name: MySQL native empty projection produces zero distinct groups
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p WHERE p.a<0
+  expect:
+    rows: 0
+    data: []
+  syntax: sql
+- name: MySQL RIGHT UNION branch retains synthetic DISTINCT provenance
+  sql: SELECT a,b,c FROM distinct_visible_rows WHERE a=2 UNION ALL SELECT DISTINCT * FROM distinct_visible_rows
+    WHERE a=1 ORDER BY a,b,c
+  expect:
+    rows: 3
+    data:
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+  syntax: sql
+- name: MySQL explicit grouped aggregates keep original keys
+  sql: SELECT DISTINCT a,COUNT(*) AS total FROM distinct_visible_rows GROUP BY a ORDER BY a
+  expect:
+    rows: 3
+    data:
+    - a: null
+      total: 3
+    - a: 1
+      total: 3
+    - a: 2
+      total: 1
+  syntax: sql
+- name: MySQL HAVING filters real groups before result dedup
+  sql: SELECT DISTINCT MIN(b) AS low FROM distinct_visible_rows GROUP BY a HAVING COUNT(*)>1 ORDER BY MIN(b)
+  expect:
+    rows: 2
+    data:
+    - low: 10
+    - low: 30
+  syntax: sql
+- name: MySQL empty aggregate still produces one completed row before DISTINCT
+  sql: SELECT DISTINCT COUNT(*) AS total FROM distinct_visible_rows WHERE a<0
+  expect:
+    rows: 1
+    data:
+    - total: 0
+  syntax: sql
+- name: MySQL unbound wildcard owner cannot acquire DISTINCT provenance
+  sql: SELECT DISTINCT absent_owner.* FROM distinct_visible_rows AS p
+  expect:
+    error: true
+  syntax: sql
+- name: MySQL derived wildcard cannot see a nonexported inner alias
+  sql: SELECT DISTINCT p.* FROM (SELECT a,b,c FROM distinct_visible_rows AS p) AS d
+  expect:
+    error: true
+  syntax: sql
+- name: TSQL case-insensitive alias binding expands the same qualified fields
+  sql: SELECT DISTINCT P.* FROM distinct_visible_rows AS p ORDER BY p.a,p.b,p.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: null
+      b: 30
+      c: 9
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7
+- name: TSQL TOP applies to complete tuple DISTINCT before order window
+  sql: SELECT DISTINCT TOP(2) p.* FROM distinct_visible_rows AS p ORDER BY p.a,p.b,p.c
+  expect:
+    rows: 2
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: null
+      b: 30
+      c: 9
+- name: MySQL offset applies to completed wildcard DISTINCT
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p ORDER BY p.a,p.b,p.c LIMIT 2 OFFSET 1
+  expect:
+    rows: 2
+    data:
+    - a: null
+      b: 30
+      c: 9
+    - a: 1
+      b: 10
+      c: null
+  syntax: sql
+- name: TSQL explicit incomplete GROUP BY is not parser-owned projection grouping
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p GROUP BY p.a
+  expect:
+    error: true
+- name: TSQL explicit nongrouped output still fails without DISTINCT
+  sql: SELECT p.* FROM distinct_visible_rows AS p GROUP BY p.a
+  expect:
+    error: true
+- name: TSQL left nullable operand keeps unmatched NULL-extended projected tuples
+  sql: SELECT DISTINCT p.* FROM distinct_visible_rows AS p LEFT JOIN distinct_visible_matches AS m ON p.a=m.key_a
+    ORDER BY p.a,p.b,p.c
+  expect:
+    rows: 5
+    data:
+    - a: null
+      b: null
+      c: null
+    - a: null
+      b: 30
+      c: 9
+    - a: 1
+      b: 10
+      c: null
+    - a: 1
+      b: 11
+      c: null
+    - a: 2
+      b: 20
+      c: 7

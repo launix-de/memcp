@@ -1,0 +1,550 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: sql
+  isolated: true
+  requires_tds: true
+  description: Guarded physical profile variants retain actual native cache owners and full direct runtime contracts
+setup:
+- sql: DROP TABLE IF EXISTS dispatch_profile_marker
+- sql: CREATE TABLE dispatch_profile_marker(id INT PRIMARY KEY,value INT NULL)
+- sql: INSERT INTO dispatch_profile_marker VALUES(1,0),(2,NULL)
+cleanup:
+- syntax: tsql
+  sql: DROP FUNCTION IF EXISTS dbo.dispatch_profile_local
+- sql: DROP TABLE IF EXISTS dispatch_profile_marker
+test_cases:
+- name: Retained public and private dispatchers admit the actual map before all old guards and preserve current parameters
+  scm: "(begin\n  (define schema \"memcp-tests\") (define session (newsession))\n  /* Execute through the ordinary compiled\
+    \ SQL interface: planning arguments\n  do not bind the emitted runtime session/tx symbols for a later raw EVAL. */\n \
+    \ (define execute_fixture_write (lambda (actual_session actual_tx database command)\n    (sql_execute_formula actual_session\
+    \ actual_tx\n      (cached_parse (newcachemap) \"sql\" (list parse_sql) database command nil \"root\" actual_session false\
+    \ actual_tx)\n      (lambda (_row) (error \"fixture write unexpectedly emitted a row\"))\n      (lambda args true) (list))))\n\
+    \  (session \"username\" \"root\") (session \"schema\" schema)\n  (define base_cache (newcachemap))\n  (define query \"\
+    SELECT (SELECT SUM(value) FROM dispatch_profile_marker WHERE id<=?) AS total,(SELECT COUNT(*) FROM dispatch_profile_marker\
+    \ WHERE id<=?) AS n\")\n  (define parse_query query)\n  (define cache_key (sql_queryplan_cache_key \"root\" schema parse_query\
+    \ (fnv_hash parse_query) nil))\n  (define owner_context (list 'physical-dispatch-owner base_cache \"sql\"))\n  (define\
+    \ counters (newsession)) (counters \"old_guards\" 0) (counters \"gate\" true)\n  (define parameters (lambda (bound) (begin\
+    \ (session \"v1\" bound) (session \"v2\" bound))))\n  (define capture (lambda (kernel_fn actual_tx actual_session) (begin\n\
+    \    (define output (newsession)) (output \"rows\" 0) (output \"headers\" 0)\n    (sql_execute_formula actual_session\
+    \ actual_tx kernel_fn\n      (lambda (row) (begin (output \"rows\" (+ (output \"rows\") 1))\n        (output \"total\"\
+    \ (get_assoc row \"total\")) (output \"n\" (get_assoc row \"n\"))))\n      (lambda args (output \"headers\" (+ (output\
+    \ \"headers\") 1))) (list))\n    (list (output \"rows\") (output \"headers\") (output \"total\") (output \"n\")))))\n\
+    \  (parameters 1)\n  (define public_formula (cached_parse base_cache \"sql\" (list parse_sql) schema query nil \"root\"\
+    \ session false nil))\n  (define public_one (capture public_formula nil session))\n  (parameters 2) (define public_two\
+    \ (capture public_formula nil session))\n  (define protect_entry (lambda (actual_cache actual_entry actual_tx) (begin\n\
+    \    /* Test-owned conservative guards exercise the REAL entry/miss protocol.\n    They add no production cache/profile\
+    \ flag or source authority. */\n    (define wrapped (map (actual_entry \"variants\") (lambda (variant) (begin\n      (define\
+    \ previous_guard (nth variant 4))\n      (define previous_eligibility (sql_queryplan_eligibility_kernel variant))\n  \
+    \    (define guarded (lambda (actual_session actual_tx row fields runtime_policy runtime_inputs) (begin\n        (counters\
+    \ \"old_guards\" (+ (counters \"old_guards\") 1))\n        (and (counters \"gate\")\n          (previous_guard actual_session\
+    \ actual_tx row fields runtime_policy runtime_inputs)))))\n      (define eligible (lambda (actual_session actual_tx row\
+    \ fields runtime_policy runtime_inputs) (begin\n        (counters \"old_guards\" (+ (counters \"old_guards\") 1))\n  \
+    \      (if (expression_equal? previous_eligibility true) true\n          (expression_equal? previous_eligibility false)\
+    \ false\n          (previous_eligibility actual_session actual_tx row fields runtime_policy runtime_inputs)))))\n    \
+    \  (define info (qassoc_set (nth variant 3) 'source_eligibility eligible))\n      (list (car variant) (cadr variant) (nth\
+    \ variant 2) info guarded)))))\n    (define formula (sql_queryplan_install_variants actual_cache cache_key actual_entry\n\
+    \      (list parse_sql) schema parse_query wrapped actual_tx))\n    (actual_cache cache_key (list actual_entry formula))\n\
+    \    (sql_queryplan_bind_policy formula nil))))\n  (try (lambda () (begin\n    (tx_begin_acid session) (define first_tx\
+    \ (session \"__memcp_tx\"))\n    (execute_fixture_write session first_tx schema \"UPDATE dispatch_profile_marker SET value=9\
+    \ WHERE id=1\")\n    (execute_fixture_write session first_tx schema \"UPDATE dispatch_profile_marker SET value=11 WHERE\
+    \ id=2\")\n    (parameters 2) (define first_owned (capture public_formula first_tx session))\n    (define first_cache\
+    \ (car (sql_queryplan_cache_selection owner_context first_tx)))\n    (define first_entry (car (first_cache cache_key)))\n\
+    \    (define guarded_first (protect_entry first_cache first_entry first_tx))\n    (define first_matching (capture guarded_first\
+    \ first_tx session))\n    (define guard_is_wired (> (counters \"old_guards\") 0))\n    /* A genuine negative guard must\
+    \ take the existing cold miss, with exactly\n    one successful final header/result and without resetting current params.\
+    \ */\n    (counters \"gate\" false)\n    (define first_miss (capture guarded_first first_tx session))\n    (counters \"\
+    gate\" true)\n    (define retained_private (protect_entry first_cache first_entry first_tx))\n    (counters \"old_guards\"\
+    \ 0)\n    (define observer (newsession)) (observer \"username\" \"root\")\n    (observer \"v1\" 1) (observer \"v2\" 1)\n\
+    \    (define observed (capture (cached_parse (newcachemap) \"sql\" (list parse_sql) schema query nil \"root\" observer\
+    \ false nil) nil observer))\n    (tx_rollback session)\n    (parameters 2) (define private_to_public (capture retained_private\
+    \ nil session))\n    (tx_begin_acid session) (define second_tx (session \"__memcp_tx\"))\n    (execute_fixture_write session\
+    \ second_tx schema \"UPDATE dispatch_profile_marker SET value=4 WHERE id=1\")\n    (execute_fixture_write session second_tx\
+    \ schema \"UPDATE dispatch_profile_marker SET value=5 WHERE id=2\")\n    /* Both native profiles are true. The old private\
+    \ entry's guards must not\n    run at all before the actual T2 owner is selected. */\n    (parameters 1) (define second_one\
+    \ (capture retained_private second_tx session))\n    (parameters 2) (define second_two (capture public_formula second_tx\
+    \ session))\n    (define second_matching (capture retained_private second_tx session))\n    (define wrong_owner_guards\
+    \ (counters \"old_guards\"))\n    (tx_rollback session)\n    (define restored (capture retained_private nil session))\n\
+    \    (list public_one public_two first_owned first_matching guard_is_wired first_miss observed\n      private_to_public\
+    \ second_one second_two second_matching wrong_owner_guards restored)))\n    (lambda (failure) (begin\n      (try (lambda\
+    \ () (tx_rollback session)) (lambda (_cleanup_failure) true))\n      (error failure)))))"
+  expect:
+    result:
+    - - 1
+      - 1
+      - 0
+      - 1
+    - - 1
+      - 1
+      - 0
+      - 2
+    - - 1
+      - 1
+      - 20
+      - 2
+    - - 1
+      - 1
+      - 20
+      - 2
+    - true
+    - - 1
+      - 1
+      - 20
+      - 2
+    - - 1
+      - 1
+      - 0
+      - 1
+    - - 1
+      - 1
+      - 0
+      - 2
+    - - 1
+      - 1
+      - 4
+      - 1
+    - - 1
+      - 1
+      - 9
+      - 2
+    - - 1
+      - 1
+      - 9
+      - 2
+    - 0
+    - - 1
+      - 1
+      - 0
+      - 2
+- name: Ownerless raw and standalone compiled variants remain runtime complete across public private and restored views
+  scm: "(begin\n  (define session (newsession))\n  /* Execute through the ordinary compiled SQL interface: planning arguments\n\
+    \  do not bind the emitted runtime session/tx symbols for a later raw EVAL. */\n  (define execute_fixture_write (lambda\
+    \ (actual_session actual_tx database command)\n    (sql_execute_formula actual_session actual_tx\n      (cached_parse\
+    \ (newcachemap) \"sql\" (list parse_sql) database command nil \"root\" actual_session false actual_tx)\n      (lambda\
+    \ (_row) (error \"fixture write unexpectedly emitted a row\"))\n      (lambda args true) (list)))) (session \"username\"\
+    \ \"root\")\n  (define query \"SELECT (SELECT SUM(value) FROM dispatch_profile_marker) AS total,(SELECT COUNT(*) FROM\
+    \ dispatch_profile_marker) AS n\")\n  (define raw (parse_sql \"memcp-tests\" query nil session nil))\n  (define direct\
+    \ (sql_queryplan_compile_formula nil (sql_queryplan_bind_execution_session raw) (list 'session 'tx 'resultrow 'resultfields\
+    \ '__sql_runtime_inputs)))\n  (define variant (sql_compile_queryplan_variant (list parse_sql) \"memcp-tests\" query nil\
+    \ session nil \"specialized\"))\n  (define compiled (sql_queryplan_bind_policy (cadr variant) nil))\n  (define capture\
+    \ (lambda (kernel_fn actual_tx) (begin\n    (define output (newsession)) (output \"rows\" 0) (output \"headers\" 0)\n\
+    \    (sql_execute_formula session actual_tx kernel_fn\n      (lambda (row) (begin (output \"rows\" (+ (output \"rows\"\
+    ) 1))\n        (output \"total\" (get_assoc row \"total\")) (output \"n\" (get_assoc row \"n\"))))\n      (lambda args\
+    \ (output \"headers\" (+ (output \"headers\") 1))) (list))\n    (list (output \"rows\") (output \"headers\") (output \"\
+    total\") (output \"n\")))))\n  (define public (list (capture direct nil) (capture compiled nil)))\n  (tx_begin_acid session)\
+    \ (define tx (session \"__memcp_tx\"))\n  (try (lambda () (begin\n    (execute_fixture_write session tx \"memcp-tests\"\
+    \ \"UPDATE dispatch_profile_marker SET value=9 WHERE id=1\")\n    (define private (list (capture direct tx) (capture compiled\
+    \ tx)))\n    (tx_rollback session)\n    (list public private (list (capture direct nil) (capture compiled nil)))))\n \
+    \   (lambda (failure) (begin\n      (try (lambda () (tx_rollback session)) (lambda (_cleanup_failure) true))\n      (error\
+    \ failure)))))"
+  expect:
+    result:
+    - - - 1
+        - 1
+        - 0
+        - 2
+      - - 1
+        - 1
+        - 0
+        - 2
+    - - - 1
+        - 1
+        - 9
+        - 2
+      - - 1
+        - 1
+        - 9
+        - 2
+    - - - 1
+        - 1
+        - 0
+        - 2
+      - - 1
+        - 1
+        - 0
+        - 2
+- name: Guarded invocation-lifetime input with nil Tx stays in its existing shared map and binds each fresh native scope
+  scm: "(begin\n  (define session (newsession)) (session \"username\" \"root\")\n  (define cache (newcachemap))\n  (define\
+    \ name (concat \".\" (uuid) \"#dispatch-input\"))\n  (define query (concat \"SELECT (SELECT SUM(value) FROM `\" name \"\
+    `) AS total,(SELECT COUNT(*) FROM `\" name \"`) AS n\"))\n  (define live (newsession))\n  (define create_input (lambda\
+    \ (value) (begin\n    (define scope (new_relation_scope session)) (live \"scope\" scope)\n    (createtable \"memcp-tests\"\
+    \ name (list (list \"column\" \"value\" \"INT\" (list) (list)))\n      (list \"engine\" \"memory\" \"ephemeral\" true\
+    \ \"scope\" scope) false nil)\n    (define input (table \"memcp-tests\" false name false nil))\n    (insert input (list\
+    \ \"value\") (list (list value))) input)))\n  (define capture (lambda (kernel_fn) (begin\n    (define output (newsession))\
+    \ (output \"rows\" 0) (output \"headers\" 0)\n    (sql_execute_formula session nil kernel_fn\n      (lambda (row) (begin\
+    \ (output \"rows\" (+ (output \"rows\") 1))\n        (output \"total\" (get_assoc row \"total\")) (output \"n\" (get_assoc\
+    \ row \"n\"))))\n      (lambda args (output \"headers\" (+ (output \"headers\") 1))) (list))\n    (list (output \"rows\"\
+    ) (output \"headers\") (output \"total\") (output \"n\")))))\n  (try (lambda () (begin\n    (define first (create_input\
+    \ 7)) (define first_address (table_address first nil))\n    (define declarations (show first \"declarations\" nil))\n\
+    \    (define formula (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" query nil \"root\" session false nil))\n\
+    \    (define cold (capture formula)) (define warm (capture formula))\n    (close_relation_scope (live \"scope\")) (live\
+    \ \"scope\" nil)\n    (define second (create_input 13)) (define second_address (table_address second nil))\n    (define\
+    \ rebound (capture formula)) (define rebound_warm (capture formula))\n    (close_relation_scope (live \"scope\")) (live\
+    \ \"scope\" nil)\n    (list (tx_requires_query_local_cache nil)\n      (equal? (declarations \"lifetime\") \"invocation\"\
+    )\n      (not (expression_equal? first_address second_address))\n      cold warm rebound rebound_warm\n      (nil? (table\
+    \ \"memcp-tests\" false name false nil)))))\n    (lambda (failure) (begin\n      (try (lambda () (if (nil? (live \"scope\"\
+    )) true (close_relation_scope (live \"scope\"))))\n        (lambda (_cleanup_failure) true))\n      (error failure)))))"
+  expect:
+    result:
+    - false
+    - true
+    - true
+    - - 1
+      - 1
+      - 7
+      - 1
+    - - 1
+      - 1
+      - 7
+      - 1
+    - - 1
+      - 1
+      - 13
+      - 1
+    - - 1
+      - 1
+      - 13
+      - 1
+    - true
+- name: A stale managed profile rejects all guard aliases before binding producers headers or rows even with zero preparations
+  scm: "(begin\n  (define session (newsession))\n  /* Execute through the ordinary compiled SQL interface: planning arguments\n\
+    \  do not bind the emitted runtime session/tx symbols for a later raw EVAL. */\n  (define execute_fixture_write (lambda\
+    \ (actual_session actual_tx database command)\n    (sql_execute_formula actual_session actual_tx\n      (cached_parse\
+    \ (newcachemap) \"sql\" (list parse_sql) database command nil \"root\" actual_session false actual_tx)\n      (lambda\
+    \ (_row) (error \"fixture write unexpectedly emitted a row\"))\n      (lambda args true) (list)))) (session \"username\"\
+    \ \"root\")\n  (define effects (newsession)) (effects \"bindings\" 0) (effects \"rows\" 0) (effects \"headers\" 0)\n \
+    \ (session \"__fixture_profile_effect\" (lambda () (effects \"bindings\" (+ (effects \"bindings\") 1))))\n  /* Use the\
+    \ actual Core F6 variant constructor and its semantic-before-cost\n  phase owner. The native profile observation is compiled\
+    \ against this real\n  original; no synthetic session mode or retired physical program is emitted. */\n  (define parameters\
+    \ (list 'session 'tx 'resultrow 'resultfields\n    '__sql_runtime_policy '__sql_runtime_inputs))\n  (define tail (list\
+    \ 'begin (list (list 'session \"__fixture_profile_effect\")) true))\n  (define factory (lambda (_schema _text _policy\
+    \ planning actual_tx) (begin\n    (planner_record_guard_condition\n      (list 'equal? (list 'tx_requires_query_local_cache\
+    \ 'tx)\n        (tx_requires_query_local_cache actual_tx)) planning \"semantic\")\n    (planner_record_guard_condition\
+    \ tail planning \"cost\")\n    (list 'begin (list 'resultfields (list 'quote (list \"accepted\")))\n      (list 'resultrow\
+    \ (list 'list \"accepted\" 7))))))\n  (define variant (sql_compile_queryplan_variant (list factory) \"memcp-tests\"\n\
+    \    \"SELECT 7 AS accepted\" nil session nil \"specialized\"))\n  (define guard (sql_queryplan_compile_formula nil (car\
+    \ variant) parameters))\n  (define eligible (sql_queryplan_eligibility_kernel variant))\n  (define public_guard (sql_queryplan_bind_policy\
+    \ guard nil))\n  (define public_eligibility (sql_queryplan_bind_policy eligible nil))\n  (define dispatch (sql_queryplan_bind_policy\n\
+    \    (sql_queryplan_compile_formula nil\n      (sql_queryplan_formula_dispatch (list variant) (make_structural_catalog\
+    \ 'ast)\n        (list 'quote \"not-admitted\")) parameters) nil))\n  (define run (lambda (actual_tx) (sql_execute_formula\
+    \ session actual_tx dispatch\n    (lambda (_row) (effects \"rows\" (+ (effects \"rows\") 1)))\n    (lambda args (effects\
+    \ \"headers\" (+ (effects \"headers\") 1))) (list))))\n  (run nil)\n  (define public (list (effects \"bindings\") (effects\
+    \ \"rows\") (effects \"headers\")))\n  (effects \"bindings\" 0) (effects \"rows\" 0) (effects \"headers\" 0)\n  (tx_begin_acid\
+    \ session) (define tx (session \"__memcp_tx\"))\n  (try (lambda () (begin\n    (execute_fixture_write session tx \"memcp-tests\"\
+    \ \"UPDATE dispatch_profile_marker SET value=9 WHERE id=1\")\n    (define outcome (run tx))\n    /* The existing request-bound\
+    \ F5 invokers and their F6 kernels are four\n    views of the same complete/semantic guards, with current runtime operands.\
+    \ */\n    (define aliases (list\n      (public_guard session tx (lambda (_row) true) (lambda args true) (list))\n    \
+    \  (public_eligibility session tx (lambda (_row) true) (lambda args true) (list))\n      (guard session tx (lambda (_row)\
+    \ true) (lambda args true) nil (list))\n      (eligible session tx (lambda (_row) true) (lambda args true) nil (list))))\n\
+    \    (define source (table \"memcp-tests\" false \"dispatch_profile_marker\" false tx))\n    (define access (list 372734710317056\
+    \ (scan_boundary \"equal\" \"id\" 0 0 true true \"\" false) \"value\"))\n    (define own (scan_lookup tx source access\
+    \ (list 1))) (define observer (scan_lookup nil source access (list 1)))\n    (tx_rollback session)\n    (list public outcome\
+    \ aliases (effects \"bindings\") (effects \"rows\") (effects \"headers\") own observer\n      (scan_lookup nil (table\
+    \ \"memcp-tests\" false \"dispatch_profile_marker\" false nil) access (list 1)))))\n    (lambda (failure) (begin\n   \
+    \   (try (lambda () (tx_rollback session)) (lambda (_cleanup_failure) true))\n      (error failure)))))"
+  expect:
+    result:
+    - - 1
+      - 1
+      - 1
+    - not-admitted
+    - - false
+      - false
+      - false
+      - false
+    - 0
+    - 0
+    - 0
+    - 9
+    - 0
+    - 0
+- name: Managed DML retains its original native mutation boundary and applies each scalar update exactly once
+  scm: "(begin\n  (define session (newsession))\n  /* Execute through the ordinary compiled SQL interface: planning arguments\n\
+    \  do not bind the emitted runtime session/tx symbols for a later raw EVAL. */\n  (define execute_fixture_write (lambda\
+    \ (actual_session actual_tx database command)\n    (sql_execute_formula actual_session actual_tx\n      (cached_parse\
+    \ (newcachemap) \"sql\" (list parse_sql) database command nil \"root\" actual_session false actual_tx)\n      (lambda\
+    \ (_row) (error \"fixture write unexpectedly emitted a row\"))\n      (lambda args true) (list)))) (session \"username\"\
+    \ \"root\")\n  (define query \"UPDATE dispatch_profile_marker SET value=COALESCE(value,0)+(SELECT COUNT(*) FROM dispatch_profile_marker)\"\
+    )\n  (define formula (cached_parse (newcachemap) \"sql\" (list parse_sql) \"memcp-tests\" query nil \"root\" session false\
+    \ nil))\n  (define rows (lambda (actual_tx) (scan actual_tx (table \"memcp-tests\" false \"dispatch_profile_marker\" false\
+    \ actual_tx)\n    (list) (list) (list) (lambda () true) (list \"value\") (lambda (acc value) (+ acc (coalesceNil value\
+    \ 0))) 0 +)))\n  (tx_begin_acid session) (define tx (session \"__memcp_tx\"))\n  (try (lambda () (begin\n    (define changed\
+    \ (sql_execute_formula session tx formula (lambda (_row) (error \"UPDATE emitted a row\")) (lambda args true) (list)))\n\
+    \    (define private (rows tx)) (define observer (rows nil))\n    (tx_rollback session)\n    (define restored (rows nil))\n\
+    \    (define committed (sql_execute_formula session nil formula (lambda (_row) (error \"UPDATE emitted a row\")) (lambda\
+    \ args true) (list)))\n    (define committed_total (rows nil))\n    (execute_fixture_write session nil \"memcp-tests\"\
+    \ \"UPDATE dispatch_profile_marker SET value=0 WHERE id=1\")\n    (execute_fixture_write session nil \"memcp-tests\" \"\
+    UPDATE dispatch_profile_marker SET value=NULL WHERE id=2\")\n    (list changed private observer restored committed committed_total\
+    \ (rows nil))))\n    (lambda (failure) (begin\n      (try (lambda () (tx_rollback session)) (lambda (_cleanup_failure)\
+    \ true))\n      (error failure)))))"
+  expect:
+    result:
+    - 2
+    - 4
+    - 0
+    - 0
+    - 2
+    - 4
+    - 0
+- name: A managed scoped scalar program binds and drains fresh local writes on every invocation
+  tds:
+    statements:
+    - connection: owner
+      sql: DROP FUNCTION IF EXISTS dbo.dispatch_profile_local
+    - connection: owner
+      sql: CREATE FUNCTION dbo.dispatch_profile_local(@n INT) RETURNS INT AS BEGIN DECLARE @rows TABLE(value INT); DECLARE
+        @total INT; INSERT INTO @rows(value) SELECT @n; INSERT INTO @rows(value) SELECT @n+1; SELECT @total=SUM(value) FROM
+        @rows; RETURN @total; END
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: SELECT dbo.dispatch_profile_local(4) AS value
+      expect:
+        columns:
+        - value
+        rows: 1
+        data:
+        - value: 9
+    - connection: owner
+      sql: SELECT dbo.dispatch_profile_local(7) AS value
+      expect:
+        columns:
+        - value
+        rows: 1
+        data:
+        - value: 15
+    - connection: owner
+      sql: SELECT dbo.dispatch_profile_local(4) AS value
+      expect:
+        columns:
+        - value
+        rows: 1
+        data:
+        - value: 9
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 0
+          state: 0
+    - connection: owner
+      sql: DROP FUNCTION IF EXISTS dbo.dispatch_profile_local
+- name: A persistently false fresh compiler guard refuses after one cold attempt without producer metadata or row effects
+  scm: "(begin\n  (define session (newsession))\n  /* Execute through the ordinary compiled SQL interface: planning arguments\n\
+    \  do not bind the emitted runtime session/tx symbols for a later raw EVAL. */\n  (define execute_fixture_write (lambda\
+    \ (actual_session actual_tx database command)\n    (sql_execute_formula actual_session actual_tx\n      (cached_parse\
+    \ (newcachemap) \"sql\" (list parse_sql) database command nil \"root\" actual_session false actual_tx)\n      (lambda\
+    \ (_row) (error \"fixture write unexpectedly emitted a row\"))\n      (lambda args true) (list)))) (session \"username\"\
+    \ \"root\")\n  (define state (newsession)) (state \"compiled\" 0) (state \"produced\" 0) (state \"headers\" 0) (state\
+    \ \"rows\" 0)\n  (define factory (lambda (schema text policy planning actual_tx) (begin\n    (state \"compiled\" (+ (state\
+    \ \"compiled\") 1))\n    (planner_record_guard_condition false planning \"semantic\")\n    (define plan (parse_sql schema\
+    \ text policy planning actual_tx))\n    (list '!begin (list (lambda () (state \"produced\" (+ (state \"produced\") 1))))\
+    \ plan))))\n  (tx_begin_acid session) (define tx (session \"__memcp_tx\"))\n  (try (lambda () (begin\n    (execute_fixture_write\
+    \ session tx \"memcp-tests\" \"UPDATE dispatch_profile_marker SET value=9 WHERE id=1\")\n    (define formula (cached_parse\
+    \ (newcachemap) \"sql\" (list factory) \"memcp-tests\"\n      \"SELECT (SELECT SUM(value) FROM dispatch_profile_marker)\
+    \ AS total\" nil \"root\" session false tx))\n    (define failure (try (lambda () (begin\n      (sql_execute_formula session\
+    \ tx formula\n        (lambda (_row) (state \"rows\" (+ (state \"rows\") 1)))\n        (lambda args (state \"headers\"\
+    \ (+ (state \"headers\") 1))) (list))\n      \"unexpected successful execution\")) (lambda (failure) failure)))\n    (define\
+    \ source (table \"memcp-tests\" false \"dispatch_profile_marker\" false tx))\n    (define access (list 372734710317056\
+    \ (scan_boundary \"equal\" \"id\" 0 0 true true \"\" false) \"value\"))\n    (define own (scan_lookup tx source access\
+    \ (list 1))) (define observer (scan_lookup nil source access (list 1)))\n    (tx_rollback session)\n    (list failure\
+    \ (state \"compiled\") (state \"produced\") (state \"headers\") (state \"rows\") own observer\n      (scan_lookup nil\
+    \ (table \"memcp-tests\" false \"dispatch_profile_marker\" false nil) access (list 1)))))\n    (lambda (failure) (begin\n\
+    \      (try (lambda () (tx_rollback session)) (lambda (_cleanup_failure) true))\n      (error failure)))))"
+  expect:
+    result:
+    - query plan source changed during compilation
+    - 2
+    - 0
+    - 0
+    - 0
+    - 9
+    - 0
+    - 0
+- name: Native cache owner is reselected on entering the real compile lock before touching old entry guards
+  scm: "(begin\n  (define session (req \"__session\")) (session \"username\" \"root\")\n  (define state (newsession)) (state\
+    \ \"old_guards\" 0) (state \"old_preparations\" 0) (state \"old_program\" 0) (state \"old_headers\" 0) (state \"entered\"\
+    \ 0) (state \"rows\" 0) (state \"headers\" 0)\n  (define base_cache (newcachemap)) (define owner_context (list 'physical-dispatch-owner\
+    \ base_cache \"sql\"))\n  (define query \"SELECT (SELECT SUM(value) FROM dispatch_profile_marker) AS total,(SELECT COUNT(*)\
+    \ FROM dispatch_profile_marker) AS n\")\n  (define key (sql_queryplan_cache_key \"root\" \"memcp-tests\" query (fnv_hash\
+    \ query) nil))\n  (with_query_request session (req \"__session_state\") (req \"__query_seq\") \"native profile changes\
+    \ during cache lock acquisition\" \"cursor-stability\"\n    (lambda (statement) (statement \"native profile changes during\
+    \ cache lock acquisition\" false (lambda (tx)\n      (try (lambda () (begin\n        /* This is the actual HTTP request's\
+    \ native owner, not a new Session\n        map with nil connection state. Refuse before any effects if absent. */\n  \
+    \      (if (> (tx_connection_id tx) 0) true (error \"acquisition control requires its native request session\"))\n   \
+    \     (define before (tx_requires_query_local_cache tx))\n        (define formula (cached_parse base_cache \"sql\" (list\
+    \ parse_sql) \"memcp-tests\" query nil \"root\" session false tx))\n        (define entry (car (base_cache key)))\n  \
+    \      (define native_lock (entry \"compile_lock\"))\n        (define guarded (map (entry \"variants\") (lambda (variant)\
+    \ (begin\n          (define old_guard (nth variant 4))\n          (define old_eligible (sql_queryplan_eligibility_kernel\
+    \ variant))\n          (define old_program (cadr variant))\n          (define counted_program (lambda (session tx row\
+    \ fields runtime_policy runtime_inputs) (begin\n            (state \"old_program\" (+ (state \"old_program\") 1))\n  \
+    \          (old_program session tx row\n              (lambda args (begin (state \"old_headers\" (+ (state \"old_headers\"\
+    ) 1)) (apply fields args)))\n              runtime_policy runtime_inputs))))\n          (define old_preparations (append\
+    \ (nth variant 2)\n            (list \"acquisition-old-preparation\"\n              (lambda (session tx row fields runtime_policy\
+    \ runtime_inputs) (begin\n                (state \"old_preparations\" (+ (state \"old_preparations\") 1)) 1)))))\n   \
+    \       (define count_guard (lambda (session tx row fields runtime_policy runtime_inputs) (begin\n            (state \"\
+    old_guards\" (+ (state \"old_guards\") 1))\n            (old_guard session tx row fields runtime_policy runtime_inputs))))\n\
+    \          (define count_eligible (lambda (session tx row fields runtime_policy runtime_inputs) (begin\n            (state\
+    \ \"old_guards\" (+ (state \"old_guards\") 1))\n            (if (expression_equal? old_eligible true) true\n         \
+    \     (expression_equal? old_eligible false) false\n              (old_eligible session tx row fields runtime_policy runtime_inputs)))))\n\
+    \          (define info (qassoc_set (nth variant 3) 'source_eligibility count_eligible))\n          (list (car variant)\
+    \ counted_program old_preparations info count_guard)))))\n        (sql_queryplan_install_variants base_cache key entry\
+    \ (list parse_sql) \"memcp-tests\" query guarded tx)\n        /* Real mutex, real native SessionState user lock, and real\
+    \ selector.\n        This deterministically changes the owner at the acquisition boundary;\n        it makes no claim\
+    \ that a competing thread has contended on the mutex. */\n        (entry \"compile_lock\" (lambda (actual_tx body)\n \
+    \         (native_lock actual_tx (lambda () (begin\n            (state \"entered\" (+ (state \"entered\") 1))\n      \
+    \      (locktables (list (list \"memcp-tests\" \"dispatch_profile_marker\" false)) actual_tx)\n            (body))))))\n\
+    \        (sql_queryplan_variant_miss base_cache key entry (list parse_sql) \"memcp-tests\" query nil session tx\n    \
+    \      (lambda (row) (begin (state \"rows\" (+ (state \"rows\") 1))\n            (state \"total\" (get_assoc row \"total\"\
+    )) (state \"n\" (get_assoc row \"n\"))))\n          (lambda args (state \"headers\" (+ (state \"headers\") 1))) (list))\n\
+    \        (define after (tx_requires_query_local_cache tx))\n        (define changed (not (identical? (car (sql_queryplan_cache_selection\
+    \ owner_context tx)) base_cache)))\n        (unlocktables tx)\n        (list before after changed (state \"entered\")\
+    \ (state \"old_guards\")\n          (state \"old_preparations\") (state \"old_program\") (state \"old_headers\")\n   \
+    \       (state \"rows\") (state \"headers\") (state \"total\") (state \"n\"))))\n        (lambda (failure) (begin\n  \
+    \        (try (lambda () (unlocktables tx)) (lambda (_cleanup_failure) true))\n          (error failure)))))))))"
+  expect:
+    result:
+    - false
+    - true
+    - true
+    - 1
+    - 0
+    - 0
+    - 0
+    - 0
+    - 1
+    - 1
+    - 0
+    - 2
+- name: Opaque managed factories with mixed public and invocation sources retain complete dual pipelines
+  scm: "(begin\n  (define session (newsession))\n  /* Execute through the ordinary compiled SQL interface: planning arguments\n\
+    \  do not bind the emitted runtime session/tx symbols for a later raw EVAL. */\n  (define execute_fixture_write (lambda\
+    \ (actual_session actual_tx database command)\n    (sql_execute_formula actual_session actual_tx\n      (cached_parse\
+    \ (newcachemap) \"sql\" (list parse_sql) database command nil \"root\" actual_session false actual_tx)\n      (lambda\
+    \ (_row) (error \"fixture write unexpectedly emitted a row\"))\n      (lambda args true) (list)))) (session \"username\"\
+    \ \"root\")\n  (define scope (new_relation_scope session)) (define name (concat \".\" (uuid) \"#mixed-dispatch-input\"\
+    ))\n  (createtable \"memcp-tests\" name (list (list \"column\" \"value\" \"INT\" (list) (list)))\n    (list \"engine\"\
+    \ \"memory\" \"ephemeral\" true \"scope\" scope) false nil)\n  (insert (table \"memcp-tests\" false name false nil) (list\
+    \ \"value\") (list (list 7)))\n  (define query \"SELECT (SELECT SUM(value) FROM dispatch_profile_marker) AS total\")\n\
+    \  (define scoped_query (concat \"SELECT (SELECT SUM(value) FROM `\" name \"`) AS scoped\"))\n  (define factory (lambda\
+    \ (schema text policy planning tx)\n    (list '!begin (parse_sql schema text policy planning tx) (parse_sql schema scoped_query\
+    \ policy planning tx))))\n  (define formula (cached_parse (newcachemap) \"sql\" (list factory) \"memcp-tests\" query nil\
+    \ \"root\" session false nil))\n  (define capture (lambda (tx) (begin\n    (define output (newsession)) (output \"rows\"\
+    \ 0) (output \"headers\" 0)\n    (sql_execute_formula session tx formula\n      (lambda (row) (begin (output \"rows\"\
+    \ (+ (output \"rows\") 1))\n        (if (has_assoc? row \"total\") (output \"total\" (get_assoc row \"total\"))\n    \
+    \      (output \"scoped\" (get_assoc row \"scoped\")))))\n      (lambda args (output \"headers\" (+ (output \"headers\"\
+    ) 1))) (list))\n    (list (output \"rows\") (output \"headers\") (output \"total\") (output \"scoped\")))))\n  (try (lambda\
+    \ () (begin\n    (define public (capture nil))\n    (tx_begin_acid session) (define tx (session \"__memcp_tx\"))\n   \
+    \ (execute_fixture_write session tx \"memcp-tests\" \"UPDATE dispatch_profile_marker SET value=9 WHERE id=1\")\n    (define\
+    \ private (capture tx))\n    (tx_rollback session) (define restored (capture nil))\n    (close_relation_scope scope)\n\
+    \    (list public private restored (nil? (table \"memcp-tests\" false name false nil)))))\n    (lambda (failure) (begin\n\
+    \      (try (lambda () (tx_rollback session)) (lambda (_cleanup_failure) true))\n      (try (lambda () (close_relation_scope\
+    \ scope)) (lambda (_cleanup_failure) true))\n      (error failure)))))"
+  expect:
+    result:
+    - - 2
+      - 2
+      - 0
+      - 7
+    - - 2
+      - 2
+      - 9
+      - 7
+    - - 2
+      - 2
+      - 0
+      - 7
+    - true
+- name: Two independent read regions publish one complete F6 program with actual original values
+  scm: "(begin\n  (define session (newsession)) (session \"username\" \"root\")\n  (define execute_fixture_write (lambda (actual_tx\
+    \ command)\n    (sql_execute_formula session actual_tx\n      (cached_parse (newcachemap) \"sql\" (list parse_sql) \"\
+    memcp-tests\" command nil \"root\" session false actual_tx)\n      (lambda (_row) (error \"fixture write unexpectedly\
+    \ emitted a row\"))\n      (lambda args true) (list))))\n  (define query \"SELECT (SELECT SUM(value) FROM dispatch_profile_marker)\
+    \ AS total\")\n  (define count_query \"SELECT (SELECT COUNT(*) FROM dispatch_profile_marker) AS n\")\n  /* Current F6\
+    \ owns both complete read regions in one guarded variant.\n  No sole-region grant, old physical program marker or context\
+    \ flag is used. */\n  (define factory (lambda (schema text policy planning actual_tx)\n    (list '!begin (parse_sql schema\
+    \ text policy planning actual_tx)\n      (parse_sql schema count_query policy planning actual_tx))))\n  (define formula\
+    \ (cached_parse (newcachemap) \"sql\" (list factory)\n    \"memcp-tests\" query nil \"root\" session false nil))\n  (define\
+    \ capture (lambda (actual_session actual_tx) (begin\n    (define state (newsession)) (state \"rows\" 0) (state \"headers\"\
+    \ 0)\n    (sql_execute_formula actual_session actual_tx formula\n      (lambda (row) (begin\n        (state \"rows\" (+\
+    \ (state \"rows\") 1))\n        (if (has_assoc? row \"total\") (state \"total\" (get_assoc row \"total\"))\n         \
+    \ (state \"n\" (get_assoc row \"n\")))))\n      (lambda args (state \"headers\" (+ (state \"headers\") 1))) (list))\n\
+    \    (list (state \"rows\") (state \"headers\") (state \"total\") (state \"n\")))))\n  (try (lambda () (begin\n    (define\
+    \ public (capture session nil))\n    (tx_begin_acid session) (define first_tx (session \"__memcp_tx\"))\n    (execute_fixture_write\
+    \ first_tx \"UPDATE dispatch_profile_marker SET value=9 WHERE id=1\")\n    (execute_fixture_write first_tx \"UPDATE dispatch_profile_marker\
+    \ SET value=11 WHERE id=2\")\n    (define first (capture session first_tx))\n    (define observer (newsession)) (observer\
+    \ \"username\" \"root\")\n    (define observed (capture observer nil))\n    (tx_rollback session)\n    (tx_begin_acid\
+    \ session) (define second_tx (session \"__memcp_tx\"))\n    (execute_fixture_write second_tx \"UPDATE dispatch_profile_marker\
+    \ SET value=4 WHERE id=1\")\n    (execute_fixture_write second_tx \"UPDATE dispatch_profile_marker SET value=5 WHERE id=2\"\
+    )\n    (define second (capture session second_tx))\n    (tx_rollback session)\n    (list public first observed second\
+    \ (capture session nil))))\n    (lambda (failure) (begin\n      (try (lambda () (tx_rollback session)) (lambda (_cleanup_failure)\
+    \ true))\n      (error failure)))))"
+  expect:
+    result:
+    - - 2
+      - 2
+      - 0
+      - 2
+    - - 2
+      - 2
+      - 20
+      - 2
+    - - 2
+      - 2
+      - 0
+      - 2
+    - - 2
+      - 2
+      - 9
+      - 2
+    - - 2
+      - 2
+      - 0
+      - 2
+- name: Whole TSQL batches keep transaction changes and later scalar reads inside their existing runtime owners
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE dispatch_profile_marker SET value=9 WHERE id=1; SELECT (SELECT SUM(value) FROM dispatch_profile_marker)
+        AS total,(SELECT COUNT(*) FROM dispatch_profile_marker) AS n,@@TRANCOUNT AS depth,XACT_STATE() AS state; ROLLBACK
+        TRANSACTION; SELECT (SELECT SUM(value) FROM dispatch_profile_marker) AS total,(SELECT COUNT(*) FROM dispatch_profile_marker)
+        AS n,@@TRANCOUNT AS depth,XACT_STATE() AS state;
+      expect:
+        result_sets:
+        - columns:
+          - total
+          - n
+          - depth
+          - state
+          rows: 1
+          data:
+          - total: 9
+            n: 2
+            depth: 1
+            state: 1
+        - columns:
+          - total
+          - n
+          - depth
+          - state
+          rows: 1
+          data:
+          - total: 0
+            n: 2
+            depth: 0
+            state: 0
+    - connection: observer
+      sql: SELECT id,value FROM dispatch_profile_marker ORDER BY id
+      expect:
+        columns:
+        - id
+        - value
+        rows: 2
+        data:
+        - id: 1
+          value: 0
+        - id: 2
+          value: null

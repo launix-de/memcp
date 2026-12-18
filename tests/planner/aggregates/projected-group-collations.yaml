@@ -1,0 +1,87 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Group and DISTINCT keys retain their comparison after projection and writes
+setup:
+- sql: DROP TABLE IF EXISTS cmp_groups
+- sql: CREATE TABLE cmp_groups(id INT PRIMARY KEY, label VARCHAR(20) COLLATE utf8mb4_general_ci)
+- sql: INSERT INTO cmp_groups VALUES(1,'Alpha'),(2,'alpha'),(3,'Beta'),(4,NULL)
+cleanup:
+- sql: DROP TABLE IF EXISTS cmp_unicode
+- sql: DROP TABLE IF EXISTS cmp_groups
+test_cases:
+- name: Projected binary and folded keys retain their own counts
+  steps:
+  - syntax: tsql
+    sql: &binary SELECT MIN(id) AS first_id, COUNT(*) AS n FROM (SELECT label AS v,id FROM cmp_groups) q GROUP BY q.v COLLATE bin ORDER BY first_id
+    expect: {data: [{first_id: 1, n: 1}, {first_id: 2, n: 1}, {first_id: 3, n: 1}, {first_id: 4, n: 1}]}
+  - syntax: tsql
+    sql: &folded SELECT MIN(id) AS first_id, COUNT(*) AS n FROM (SELECT label AS v,id FROM cmp_groups) q GROUP BY q.v COLLATE utf8mb4_general_ci ORDER BY first_id
+    expect: &initial {data: [{first_id: 1, n: 2}, {first_id: 3, n: 1}, {first_id: 4, n: 1}]}
+  - syntax: sql
+    sql: &inherited SELECT MIN(id) AS first_id, COUNT(*) AS n FROM (SELECT label AS v,id FROM cmp_groups) q GROUP BY q.v ORDER BY first_id
+    expect: *initial
+  - {syntax: psql, sql: *inherited, expect: *initial}
+  - syntax: tsql
+    sql: &distinct_binary SELECT COUNT(DISTINCT q.v COLLATE bin) AS n FROM (SELECT label AS v,id FROM cmp_groups) q
+    expect: {data: [{n: 3}]}
+  - syntax: tsql
+    sql: &distinct_folded SELECT COUNT(DISTINCT q.v COLLATE utf8mb4_general_ci) AS n FROM (SELECT label AS v,id FROM cmp_groups) q
+    expect: &two {data: [{n: 2}]}
+  - syntax: sql
+    sql: &distinct_inherited SELECT COUNT(DISTINCT q.v) AS n FROM (SELECT label AS v,id FROM cmp_groups) q
+    expect: *two
+  - {syntax: psql, sql: *distinct_inherited, expect: *two}
+- name: Projected group membership after INSERT
+  steps:
+  - sql: INSERT INTO cmp_groups VALUES(5,'BETA')
+  - {syntax: tsql, sql: *folded, expect: &after_insert {data: [{first_id: 1, n: 2}, {first_id: 3, n: 2}, {first_id: 4, n: 1}]}}
+  - {syntax: tsql, sql: *binary, expect: {data: [{first_id: 1, n: 1}, {first_id: 2, n: 1}, {first_id: 3, n: 1}, {first_id: 4, n: 1}, {first_id: 5, n: 1}]}}
+  - {syntax: sql, sql: *inherited, expect: *after_insert}
+  - {syntax: psql, sql: *inherited, expect: *after_insert}
+  - {syntax: tsql, sql: *distinct_folded, expect: *two}
+  - {syntax: tsql, sql: *distinct_binary, expect: {data: [{n: 4}]}}
+  - {syntax: sql, sql: *distinct_inherited, expect: *two}
+  - {syntax: psql, sql: *distinct_inherited, expect: *two}
+- name: Projected group membership after UPDATE
+  steps:
+  - sql: UPDATE cmp_groups SET label='beta' WHERE id=1
+  - {syntax: tsql, sql: *folded, expect: &after_update {data: [{first_id: 1, n: 3}, {first_id: 2, n: 1}, {first_id: 4, n: 1}]}}
+  - {syntax: tsql, sql: *binary, expect: {data: [{first_id: 1, n: 1}, {first_id: 2, n: 1}, {first_id: 3, n: 1}, {first_id: 4, n: 1}, {first_id: 5, n: 1}]}}
+  - {syntax: sql, sql: *inherited, expect: *after_update}
+  - {syntax: psql, sql: *inherited, expect: *after_update}
+  - {syntax: tsql, sql: *distinct_folded, expect: *two}
+  - {syntax: tsql, sql: *distinct_binary, expect: {data: [{n: 4}]}}
+  - {syntax: sql, sql: *distinct_inherited, expect: *two}
+  - {syntax: psql, sql: *distinct_inherited, expect: *two}
+- name: Projected group membership after DELETE
+  steps:
+  - sql: DELETE FROM cmp_groups WHERE id=3
+  - {syntax: tsql, sql: *folded, expect: &after_delete {data: [{first_id: 1, n: 2}, {first_id: 2, n: 1}, {first_id: 4, n: 1}]}}
+  - {syntax: tsql, sql: *binary, expect: {data: [{first_id: 1, n: 1}, {first_id: 2, n: 1}, {first_id: 4, n: 1}, {first_id: 5, n: 1}]}}
+  - {syntax: sql, sql: *inherited, expect: *after_delete}
+  - {syntax: psql, sql: *inherited, expect: *after_delete}
+  - {syntax: tsql, sql: *distinct_folded, expect: *two}
+  - {syntax: tsql, sql: *distinct_binary, expect: {data: [{n: 3}]}}
+  - {syntax: sql, sql: *distinct_inherited, expect: *two}
+  - {syntax: psql, sql: *distinct_inherited, expect: *two}
+- name: Folding preserves live spellings and separates NULL from empty and false-looking text
+  steps:
+  - {syntax: tsql, sql: 'DROP TABLE IF EXISTS cmp_unicode'}
+  - {syntax: tsql, sql: 'CREATE TABLE cmp_unicode(id INT PRIMARY KEY, label NVARCHAR(20) COLLATE utf8mb4_general_ci)'}
+  - syntax: tsql
+    sql: INSERT INTO cmp_unicode VALUES(1,N'Alpha'),(2,N'K'),(3,N'K'),(4,NULL),(5,N''),(6,N'0'),(7,N'false')
+  - syntax: tsql
+    sql: SELECT MIN(id) AS k, COUNT(*) AS n FROM cmp_unicode GROUP BY label ORDER BY k
+    expect: {data: [{k: 1, n: 1}, {k: 2, n: 2}, {k: 4, n: 1}, {k: 5, n: 1}, {k: 6, n: 1}, {k: 7, n: 1}]}
+  - syntax: tsql
+    sql: UPDATE cmp_unicode SET label=N'ALPHA' WHERE id=1
+  - syntax: tsql
+    sql: SELECT label, COUNT(*) AS n FROM cmp_unicode GROUP BY label HAVING MIN(id)=1
+    expect: {data: [{label: ALPHA, n: 1}]}
+  - syntax: tsql
+    sql: DELETE FROM cmp_unicode WHERE id=2
+  - syntax: tsql
+    sql: SELECT label, COUNT(*) AS n FROM cmp_unicode GROUP BY label HAVING MIN(id)=3
+    expect: {data: [{label: K, n: 1}]}

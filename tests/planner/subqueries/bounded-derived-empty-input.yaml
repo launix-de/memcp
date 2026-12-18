@@ -1,0 +1,120 @@
+# Copyright (C) 2026  Carl-Philip Hänsch
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+metadata:
+  version: '1.0'
+  description: Bounded FROM relations preserve empty input independently of scalar
+    and aggregate consumers
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS bounded_left
+- sql: DROP TABLE IF EXISTS bounded_right
+- sql: CREATE TABLE bounded_left(id INT PRIMARY KEY,ref INT)
+- sql: CREATE TABLE bounded_right(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO bounded_left VALUES(1,10),(2,20)
+- sql: INSERT INTO bounded_right VALUES(10,NULL),(20,7)
+test_cases:
+- name: sql empty bounded FROM relation contributes no tuple
+  sql: SELECT d.id,d.value FROM (SELECT l.id,r.value FROM bounded_left l LEFT JOIN
+    bounded_right r ON r.id=l.ref WHERE l.id>100 ORDER BY l.id LIMIT 1) d
+  expect:
+    rows: 0
+- name: sql actual all NULL bounded row is retained
+  sql: SELECT d.id,d.value FROM (SELECT NULL AS id,r.value FROM bounded_left l LEFT
+    JOIN bounded_right r ON r.id=l.ref WHERE l.id=1 ORDER BY l.id LIMIT 1) d
+  expect:
+    rows: 1
+    data:
+    - id: null
+      value: null
+- name: sql missing bounded scalar still returns NULL
+  sql: SELECT (SELECT r.value FROM bounded_left l LEFT JOIN bounded_right r ON r.id=l.ref
+    WHERE l.id>100 ORDER BY l.id LIMIT 1) AS value
+  expect:
+    rows: 1
+    data:
+    - value: null
+- name: sql global aggregate over empty bounded relation retains its row
+  sql: SELECT COUNT(*) AS n FROM (SELECT l.id,r.value FROM bounded_left l LEFT JOIN
+    bounded_right r ON r.id=l.ref WHERE l.id>100 ORDER BY l.id LIMIT 1) d
+  expect:
+    rows: 1
+    data:
+    - n: 0
+- name: psql empty bounded FROM relation contributes no tuple
+  expect:
+    rows: 0
+  sql: SELECT d.id,d.value FROM (SELECT l.id,r.value FROM bounded_left l LEFT JOIN
+    bounded_right r ON r.id=l.ref WHERE l.id>100 ORDER BY l.id LIMIT 1) d
+  syntax: psql
+- name: psql actual all NULL bounded row is retained
+  expect:
+    rows: 1
+    data:
+    - id: null
+      value: null
+  sql: SELECT d.id,d.value FROM (SELECT NULL AS id,r.value FROM bounded_left l LEFT
+    JOIN bounded_right r ON r.id=l.ref WHERE l.id=1 ORDER BY l.id LIMIT 1) d
+  syntax: psql
+- name: psql missing bounded scalar still returns NULL
+  expect:
+    rows: 1
+    data:
+    - value: null
+  sql: SELECT (SELECT r.value FROM bounded_left l LEFT JOIN bounded_right r ON r.id=l.ref
+    WHERE l.id>100 ORDER BY l.id LIMIT 1) AS value
+  syntax: psql
+- name: psql global aggregate over empty bounded relation retains its row
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  sql: SELECT COUNT(*) AS n FROM (SELECT l.id,r.value FROM bounded_left l LEFT JOIN
+    bounded_right r ON r.id=l.ref WHERE l.id>100 ORDER BY l.id LIMIT 1) d
+  syntax: psql
+- name: tsql empty bounded FROM relation contributes no tuple
+  expect:
+    rows: 0
+  sql: SELECT d.id,d.value FROM (SELECT TOP (1) l.id,r.value FROM bounded_left l LEFT
+    JOIN bounded_right r ON r.id=l.ref WHERE l.id>100 ORDER BY l.id) d
+  syntax: tsql
+- name: tsql actual all NULL bounded row is retained
+  expect:
+    rows: 1
+    data:
+    - id: null
+      value: null
+  sql: SELECT d.id,d.value FROM (SELECT TOP (1) NULL AS id,r.value FROM bounded_left
+    l LEFT JOIN bounded_right r ON r.id=l.ref WHERE l.id=1 ORDER BY l.id) d
+  syntax: tsql
+- name: tsql missing bounded scalar still returns NULL
+  expect:
+    rows: 1
+    data:
+    - value: null
+  sql: SELECT (SELECT TOP (1) r.value FROM bounded_left l LEFT JOIN bounded_right
+    r ON r.id=l.ref WHERE l.id>100 ORDER BY l.id) AS value
+  syntax: tsql
+- name: tsql global aggregate over empty bounded relation retains its row
+  expect:
+    rows: 1
+    data:
+    - n: 0
+  sql: SELECT COUNT(*) AS n FROM (SELECT TOP (1) l.id,r.value FROM bounded_left l
+    LEFT JOIN bounded_right r ON r.id=l.ref WHERE l.id>100 ORDER BY l.id) d
+  syntax: tsql
+cleanup:
+- sql: DROP TABLE bounded_left
+- sql: DROP TABLE bounded_right

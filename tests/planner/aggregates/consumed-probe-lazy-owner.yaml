@@ -1,0 +1,401 @@
+# Copyright (C) 2026  Carl-Philip Hänsch
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+metadata:
+  version: '1.0'
+  description: Bound COUNT DISTINCT consumes typed native state after complete caller binding
+  isolated: true
+setup:
+  - sql: DROP TABLE IF EXISTS nac_kpi_item
+  - sql: DROP TABLE IF EXISTS nac_kpi_offer
+  - sql: CREATE TABLE nac_kpi_offer (id INT PRIMARY KEY, created INT, customer INT)
+  - sql: CREATE TABLE nac_kpi_item (offer_id INT, quantity INT, price INT)
+  - sql: INSERT INTO nac_kpi_offer VALUES (1, 2, 1), (2, 3, 1), (3, 12, 2), (4, 13, 2)
+  - sql: INSERT INTO nac_kpi_item VALUES (1, 2, 10), (1, 1, 5), (2, 3, 10), (3, 1, 7)
+  - sql: DROP TABLE IF EXISTS nac_team_item
+  - sql: DROP TABLE IF EXISTS nac_ticket
+  - sql: DROP TABLE IF EXISTS nac_state
+  - sql: DROP TABLE IF EXISTS nac_actor
+  - sql: CREATE TABLE nac_actor (id INT PRIMARY KEY)
+  - sql: CREATE TABLE nac_state (id INT PRIMARY KEY, final BOOL)
+  - sql: |
+      CREATE TABLE nac_ticket (
+        id INT PRIMARY KEY,
+        state INT,
+        assigned INT,
+        assigned_team INT,
+        creator INT
+      )
+  - sql: CREATE TABLE nac_team_item (id INT PRIMARY KEY, list_id INT, actor_id INT)
+  - sql: INSERT INTO nac_actor VALUES (1)
+  - sql: |
+      INSERT INTO nac_state VALUES
+        (1, TRUE), (2, FALSE), (3, FALSE),
+        (4, FALSE), (5, FALSE), (6, FALSE)
+  - scm: (settings "ShardSize" 2)
+  - sql: |
+      INSERT INTO nac_ticket VALUES
+        (1, 5, NULL, NULL, 1),
+        (2, 5, NULL, NULL, 1),
+        (5, 4, NULL, NULL, 1)
+  - scm: (settings "ShardSize" 60000)
+  - sql: DROP TABLE IF EXISTS bcd_values
+  - sql: CREATE TABLE bcd_values (id INT PRIMARY KEY, created INT, v VARCHAR(12) COLLATE utf8mb4_general_ci)
+  - sql: INSERT INTO bcd_values VALUES (1,1,'a'),(2,2,'A'),(3,3,'a '),(4,4,'b'),(5,5,NULL),(6,12,'')
+  - sql: DROP TABLE IF EXISTS bcd_binary_domains
+  - sql: CREATE TABLE bcd_binary_domains (id INT PRIMARY KEY, created INT, bytes VARBINARY(12), characters VARCHAR(12) COLLATE utf8mb4_bin)
+  - sql: INSERT INTO bcd_binary_domains VALUES (1,1,'a','a'),(2,2,'A','A'),(3,3,'a ','a '),(4,4,'b','b'),(5,5,NULL,NULL),(6,12,'','')
+cleanup:
+  - sql: DROP TABLE IF EXISTS bcd_binary_domains
+  - sql: DROP TABLE IF EXISTS bcd_values
+  - sql: DROP TABLE IF EXISTS nac_kpi_item
+  - sql: DROP TABLE IF EXISTS nac_kpi_offer
+  - sql: DROP TABLE IF EXISTS nac_team_item
+  - sql: DROP TABLE IF EXISTS nac_ticket
+  - sql: DROP TABLE IF EXISTS nac_state
+  - sql: DROP TABLE IF EXISTS nac_actor
+test_cases:
+  - name: Actual canonical shared-ID predicate retains the final lazy initializer
+    scm: |
+      (begin
+       (define database "memcp-tests")
+       (define counted (list "counted" database "nac_kpi_offer" false nil
+        (sql_relation_declarations database "nac_kpi_offer" nil)))
+       (define history (list "history" database
+        (list 'literal-rows (list "seed") (list (list "seed" 1))) false nil
+        (list "columns" (list (list "Field" "seed" "RawType" "INT" "Type" "INT" "Null" false))
+         "constraints" (list "Unique" (list) "ForeignKeys" (list)))))
+       (define inner (make_query_block database (list counted)
+        (list "n" (cons 'aggregate aggregate_count_descriptor))
+        (list 'equal?? (list 'get_column "counted" false "customer" false)
+         (list 'get_column "history" false "seed" false)) '() nil '() nil nil '() '() '()))
+       (define rewrite (make_scalar_aggregate_stage_rewrite inner (list (list history) inner)))
+       (define stage (car (nth rewrite 1)))
+       (define canonical_id (gs_id stage))
+       (define output (group_stage_aggregate_column stage aggregate_count_descriptor))
+       (define a (list "metric_a" database (make_stage_output_relation canonical_id) true
+        (make_exists_stage_join_condition "metric_a" (group_key_cols (gs_keys stage))
+         (qassoc_get (gs_facts stage) 'lookup-keys '()) false)
+        (group_carrier_source_declarations stage '())))
+       /* This exact same-ID alias retains a genuine result predicate. It is not
+       a second logical producer fabricated with a convenient arbitrary ID. */
+       (define b (list "metric_b" database (make_stage_output_relation canonical_id) true
+        (combine_where (make_exists_stage_join_condition "metric_b" (group_key_cols (gs_keys stage))
+         (qassoc_get (gs_facts stage) 'lookup-keys '()) false)
+         (list '> (list 'get_column "metric_b" false output false) 0))
+        (group_carrier_source_declarations stage '())))
+       (define block (make_query_block database (list history a b)
+        (list "a" (list 'coalesceNil (list 'get_column "metric_a" false output false) 0)
+              "b" (list 'coalesceNil (list 'get_column "metric_b" false output false) 0))
+        true '() nil (list (list (list 'get_column "metric_b" false output false) 'asc))
+        nil nil '() (list stage) (list (list 'default_alias "history"))))
+       (define cataloged (query_block_with_full_stage_catalog block))
+       (define rewritten (query_block_with_scalar_first_probes_using (query_block_stage_lookup cataloged) cataloged))
+       (if (contains? (source_aliases (qb_sources rewritten)) "metric_a")
+        (error "shared-ID scalar alias was not consumed by its actual probe") true)
+       (if (contains? (source_aliases (qb_sources rewritten)) "metric_b") true
+        (error "shared-ID predicate source was incorrectly consumed"))
+       (if (contains? (qassoc_get (qb_facts rewritten) 'consumed_probe_stage_ids '()) canonical_id)
+        (error "partial same-ID consumption published a whole-stage receipt") true)
+       /* Exercise the final lazy-catalog owner with an inherited partial receipt,
+       matching the older alias-aware selected-consumer contract. */
+       (define inherited (make_query_block (qb_schema cataloged) (qb_sources cataloged) (qb_fields cataloged)
+        (qb_where cataloged) (qb_group cataloged) (qb_having cataloged) (qb_order cataloged)
+        (qb_limit cataloged) (qb_offset cataloged) (qb_hidden cataloged) (qb_stages cataloged)
+        (qassoc_set (qb_facts cataloged) 'consumed_probe_stage_ids (list canonical_id))))
+       (define prepared (prepare_simple_query_block_physical_core_chosen inherited))
+       (define prepare_key (stage_prepare_key stage))
+       (define contains_binding (lambda (expr)
+        (match expr
+         ((symbol quote) _datum) false
+         '(head key value) (if (and (expression_equal? key prepare_key)
+           (list? value) (not (empty_list? value)) (expression_equal? (car value) 'once)) true
+          (reduce expr (lambda (found child) (or found (contains_binding child))) false))
+         (cons _head tail) (reduce expr (lambda (found child) (or found (contains_binding child))) false)
+         _ false)))
+       (if (contains_binding (nth prepared 0)) true
+        (error "final lazy catalog erased the actual retained same-ID initializer")))
+    expect:
+      result: true
+  - name: Consumed COUNT preserves the retained DISTINCT carrier cold
+    sql: |-
+      SELECT history.period,
+       (SELECT COUNT(1) FROM nac_kpi_offer counted WHERE counted.created BETWEEN history.lo AND history.hi LIMIT 1) AS offers,
+       (SELECT COUNT(DISTINCT distinct_offer.customer) FROM nac_kpi_offer distinct_offer WHERE distinct_offer.created BETWEEN history.lo AND history.hi LIMIT 1) AS customers
+      FROM (SELECT 0 AS period, 0 AS lo, 9 AS hi UNION SELECT 1,10,19 UNION SELECT 2,20,29) history ORDER BY history.period
+    expect:
+      rows: 3
+      data:
+        - period: 0
+          offers: 2
+          customers: 1
+        - period: 1
+          offers: 2
+          customers: 1
+        - period: 2
+          offers: 0
+          customers: 0
+  - name: Consumed COUNT preserves the retained DISTINCT carrier warm
+    sql: |-
+      SELECT history.period,
+       (SELECT COUNT(1) FROM nac_kpi_offer counted WHERE counted.created BETWEEN history.lo AND history.hi LIMIT 1) AS offers,
+       (SELECT COUNT(DISTINCT distinct_offer.customer) FROM nac_kpi_offer distinct_offer WHERE distinct_offer.created BETWEEN history.lo AND history.hi LIMIT 1) AS customers
+      FROM (SELECT 0 AS period, 0 AS lo, 9 AS hi UNION SELECT 1,10,19 UNION SELECT 2,20,29) history ORDER BY history.period
+    expect:
+      rows: 3
+      data:
+        - period: 0
+          offers: 2
+          customers: 1
+        - period: 1
+          offers: 2
+          customers: 1
+        - period: 2
+          offers: 0
+          customers: 0
+  - name: UNION ALL keeps duplicate driver occurrences
+    sql: |-
+      SELECT history.period,
+       (SELECT COUNT(1) FROM nac_kpi_offer counted WHERE counted.created BETWEEN history.lo AND history.hi LIMIT 1) AS offers,
+       (SELECT COUNT(DISTINCT distinct_offer.customer) FROM nac_kpi_offer distinct_offer WHERE distinct_offer.created BETWEEN history.lo AND history.hi LIMIT 1) AS customers
+      FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION ALL SELECT 0,0,9 UNION ALL SELECT 1,10,19) history ORDER BY history.period
+    expect:
+      rows: 3
+      data:
+        - period: 0
+          offers: 2
+          customers: 1
+        - period: 0
+          offers: 2
+          customers: 1
+        - period: 1
+          offers: 2
+          customers: 1
+  - name: NULL caller bounds preserve complete aggregate zero rows
+    sql: |-
+      SELECT history.period,
+       (SELECT COUNT(1) FROM nac_kpi_offer counted WHERE counted.created BETWEEN history.lo AND history.hi LIMIT 1) AS offers,
+       (SELECT COUNT(DISTINCT distinct_offer.customer) FROM nac_kpi_offer distinct_offer WHERE distinct_offer.created BETWEEN history.lo AND history.hi LIMIT 1) AS customers
+      FROM (SELECT 0 AS period,NULL AS lo,9 AS hi UNION SELECT 1,10,NULL UNION SELECT 2,20,29) history ORDER BY history.period
+    expect:
+      rows: 3
+      data:
+        - period: 0
+          offers: 0
+          customers: 0
+        - period: 1
+          offers: 0
+          customers: 0
+        - period: 2
+          offers: 0
+          customers: 0
+  - name: False inner COUNT and DISTINCT retain their empty global result
+    sql: |-
+      SELECT history.period,
+       (SELECT COUNT(1) FROM nac_kpi_offer counted WHERE FALSE AND counted.created BETWEEN history.lo AND history.hi LIMIT 1) AS offers,
+       (SELECT COUNT(DISTINCT distinct_offer.customer) FROM nac_kpi_offer distinct_offer WHERE FALSE AND distinct_offer.created BETWEEN history.lo AND history.hi LIMIT 1) AS customers
+      FROM (SELECT 0 AS period, 0 AS lo, 9 AS hi UNION SELECT 1,10,19 UNION SELECT 2,20,29) history ORDER BY history.period
+    expect:
+      rows: 3
+      data:
+        - period: 0
+          offers: 0
+          customers: 0
+        - period: 1
+          offers: 0
+          customers: 0
+        - period: 2
+          offers: 0
+          customers: 0
+  - name: Repeated canonical COUNT in projection predicate and order retains full results
+    sql: SELECT history.period, (SELECT COUNT(1) FROM nac_kpi_offer counted WHERE counted.created BETWEEN history.lo
+      AND history.hi LIMIT 1) AS offers FROM (SELECT 0 AS period, 0 AS lo, 9 AS hi UNION SELECT 1,10,19 UNION SELECT
+      2,20,29) history WHERE (SELECT COUNT(1) FROM nac_kpi_offer counted WHERE counted.created BETWEEN history.lo
+      AND history.hi LIMIT 1) > 0 ORDER BY (SELECT COUNT(1) FROM nac_kpi_offer counted WHERE counted.created BETWEEN
+      history.lo AND history.hi LIMIT 1) DESC,history.period
+    expect:
+      rows: 2
+      data:
+        - period: 0
+          offers: 2
+        - period: 1
+          offers: 2
+  - name: A warmed retained carrier observes actual base INSERT
+    setup:
+      - sql: INSERT INTO nac_kpi_offer VALUES (5,4,3)
+    sql: |-
+      SELECT history.period,
+       (SELECT COUNT(1) FROM nac_kpi_offer counted WHERE counted.created BETWEEN history.lo AND history.hi LIMIT 1) AS offers,
+       (SELECT COUNT(DISTINCT distinct_offer.customer) FROM nac_kpi_offer distinct_offer WHERE distinct_offer.created BETWEEN history.lo AND history.hi LIMIT 1) AS customers
+      FROM (SELECT 0 AS period, 0 AS lo, 9 AS hi UNION SELECT 1,10,19 UNION SELECT 2,20,29) history ORDER BY history.period
+    expect:
+      rows: 3
+      data:
+        - period: 0
+          offers: 3
+          customers: 2
+        - period: 1
+          offers: 2
+          customers: 1
+        - period: 2
+          offers: 0
+          customers: 0
+    cleanup:
+      - sql: DELETE FROM nac_kpi_offer WHERE id=5
+  - name: A retained carrier observes the following actual DELETE
+    sql: |-
+      SELECT history.period,
+       (SELECT COUNT(1) FROM nac_kpi_offer counted WHERE counted.created BETWEEN history.lo AND history.hi LIMIT 1) AS offers,
+       (SELECT COUNT(DISTINCT distinct_offer.customer) FROM nac_kpi_offer distinct_offer WHERE distinct_offer.created BETWEEN history.lo AND history.hi LIMIT 1) AS customers
+      FROM (SELECT 0 AS period, 0 AS lo, 9 AS hi UNION SELECT 1,10,19 UNION SELECT 2,20,29) history ORDER BY history.period
+    expect:
+      rows: 3
+      data:
+        - period: 0
+          offers: 2
+          customers: 1
+        - period: 1
+          offers: 2
+          customers: 1
+        - period: 2
+          offers: 0
+          customers: 0
+  - name: Missing aggregate column remains a name-binding error
+    sql: SELECT (SELECT COUNT(counted.missing_value) FROM nac_kpi_offer counted) AS n
+    expect:
+      error: true
+  - name: Native bound DISTINCT retains case padding NULL and empty-string typed groups
+    sql: |-
+      SELECT history.period,
+       (SELECT COUNT(DISTINCT value.v) FROM bcd_values value WHERE value.created BETWEEN history.lo AND history.hi LIMIT 1) AS n
+      FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT 2,20,29) history ORDER BY history.period
+    expect:
+      rows: 3
+      data:
+        - period: 0
+          n: 2
+        - period: 1
+          n: 1
+        - period: 2
+          n: 0
+  - name: Native bound DISTINCT applies SQL empty and NULL bounds without dropping rows
+    sql: |-
+      SELECT history.period,
+       (SELECT COUNT(DISTINCT value.v) FROM bcd_values value WHERE value.created BETWEEN history.lo AND history.hi LIMIT 1) AS n
+      FROM (SELECT 0 AS period,NULL AS lo,9 AS hi UNION SELECT 1,10,NULL UNION SELECT 2,20,29) history ORDER BY history.period
+    expect:
+      rows: 3
+      data:
+        - period: 0
+          n: 0
+        - period: 1
+          n: 0
+        - period: 2
+          n: 0
+  - name: Actual selected DISTINCT finalizer binds original raw-read owner once
+    scm: |
+      (begin
+       (define database "memcp-tests")
+       (define counted (list "counted" database "nac_kpi_offer" false nil
+        (sql_relation_declarations database "nac_kpi_offer" nil)))
+       (define history (list "history" database
+        (list 'literal-rows (list "seed") (list (list "seed" 9))) false nil
+        (list "columns" (list (list "Field" "seed" "RawType" "INT" "Type" "INT" "Null" false))
+         "constraints" (list "Unique" (list) "ForeignKeys" (list)))))
+       (define value (list 'get_column "counted" false "customer" false))
+       (define inner (make_query_block database (list counted) (list "n" (list 'count_distinct value))
+        (list '< (list 'get_column "counted" false "created" false)
+         (list 'get_column "history" false "seed" false))
+        '() nil '() nil nil '() '() '()))
+       (define rewrite (make_scalar_aggregate_stage_rewrite inner (list (list history) inner)))
+       (define stage (car (nth rewrite 1)))
+       (define source (car (nth rewrite 2)))
+       (define alias (source_alias source))
+       (define original (count_distinct_read_expr stage alias value))
+       (define parts (canonical_count_distinct_read_parts stage original))
+       (if (nil? parts) (error "actual factory did not attest its canonical bound DISTINCT read") true)
+       (define index (probe_stage_alias_index (list stage) (list source) nil))
+       (define emitted (rewrite_scalar_first_probe_expr_using_index (list stage) index alias original))
+       (if (and (list? (car emitted)) (expression_equal? (car (car emitted)) 'lambda) (equal? (count emitted) 2))
+        true (error "canonical selected DISTINCT read has no once-value binding"))
+       (if (expression_equal? (cadr emitted)
+         (rewrite_scalar_first_probe_expr_using_index (list stage) index alias (car parts))) true
+        (error "once-value binding bypassed the original raw-read owner"))
+       (define finalizer (eval (car emitted)))
+       (define calls (newsession))
+       (calls "n" 0)
+       (define value1 (apply finalizer (list (begin (calls "n" (+ (calls "n") 1)) 2))))
+       (if (and (equal? (calls "n") 1) (equal? value1 2)) true (error "native cardinality finalizer input repeated"))
+       (calls "n" 0)
+       (define value2 (apply finalizer (list (begin (calls "n" (+ (calls "n") 1)) (list 1 2)))))
+       (if (and (equal? (calls "n") 1) (equal? value2 2)) true (error "legacy value finalizer input repeated"))
+       (calls "n" 0)
+       (define value3 (apply finalizer (list (begin (calls "n" (+ (calls "n") 1)) nil))))
+       (if (and (equal? (calls "n") 1) (equal? value3 0)) true (error "missing completed value lost zero"))
+       (define read (car parts))
+       (if (nil? (canonical_count_distinct_read_parts stage
+         (list 'if (list 'list? read) (list 'count read) (list 'coalesceNil read 7)))) true
+        (error "computed alternate default was admitted"))
+       (if (nil? (canonical_count_distinct_read_parts stage read)) true
+        (error "raw value export was admitted as cardinality finalization")))
+    expect:
+      result: true
+  - name: Unbound grouped DISTINCT retains its ordinary row and tuple owner
+    sql: SELECT customer, COUNT(DISTINCT id) AS n FROM nac_kpi_offer GROUP BY customer ORDER BY customer
+    expect:
+      rows: 2
+      data:
+        - customer: 1
+          n: 2
+        - customer: 2
+          n: 2
+  - name: Binary bytes retain trailing spaces while binary character collation pads
+    sql: |
+      SELECT history.period,
+       (SELECT COUNT(DISTINCT value.bytes) FROM bcd_binary_domains value WHERE value.created BETWEEN history.lo AND history.hi LIMIT 1) AS bytes_n,
+       (SELECT COUNT(DISTINCT value.characters) FROM bcd_binary_domains value WHERE value.created BETWEEN history.lo AND history.hi LIMIT 1) AS characters_n
+      FROM (SELECT 0 AS period,0 AS lo,9 AS hi UNION SELECT 1,10,19 UNION SELECT 2,20,29) history ORDER BY history.period
+    expect:
+      rows: 3
+      data:
+        - {period: 0, bytes_n: 4, characters_n: 3}
+        - {period: 1, bytes_n: 1, characters_n: 1}
+        - {period: 2, bytes_n: 0, characters_n: 0}
+  - name: Declared binary unknown and NO PAD domains retain the original distinct key
+    scm: |
+      (begin
+       (define unchanged (lambda (type collation)
+        (begin
+         (define expression (list 'sql_type_expr "a " type (list collation 0)))
+         (expression_equal? expression (sql_count_distinct_key_formula '() expression)))))
+       (list
+        (unchanged "VARBINARY" "utf8mb4_general_ci")
+        (unchanged "BINARY" "utf8mb4_bin")
+        (unchanged "BLOB" "utf8mb4_general_ci")
+        (unchanged "VARCHAR" "binary")
+        (unchanged "VARCHAR" "utf8mb4_0900_bin")
+        (unchanged "VARCHAR" "utf8mb4_0900_ai_ci")
+        (unchanged "VARCHAR" "unknown_collation")
+        (unchanged "INT" "utf8mb4_general_ci")))
+    expect:
+      result: [true, true, true, true, true, true, true, true]
+  - name: Declared PAD SPACE character key keeps its actual operand and collation case
+    scm: |
+      (begin
+       (define expression (list 'sql_type_expr "a  " "VARCHAR" (list "UTF8MB4_GENERAL_CI" 0)))
+       (expression_equal? (sql_count_distinct_key_formula '() expression)
+        (list 'regexp_replace expression " +$" "")))
+    expect:
+      result: true
