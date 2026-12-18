@@ -124,3 +124,28 @@ func TestColumnComparisonReplacementKeepsPhysicalInputs(t *testing.T) {
 		t.Fatal("target comparison retained predecessor-dependent advisory facts")
 	}
 }
+
+func TestLiveComparisonWideningKeepsHistoricalActionStrict(t *testing.T) {
+	before := storedColumnType{Type: "VARCHAR", Dimensions: []int{12}, Nullable: true, Collation: "utf8mb4_bin"}
+	after := before
+	after.Collation = "utf8mb4_general_ci"
+	after.Dimensions = []int{16}
+	d := catalogColumnDeclaration{"items", "11111111-1111-4111-8111-111111111111", "label", before, after}
+	if err := validateLiveColumnComparison(d); err != nil {
+		t.Fatal(err)
+	}
+	if validateColumnComparisonShape(&d) == nil {
+		t.Fatal("historical comparison actions must retain their original width")
+	}
+	for _, invalid := range []storedColumnType{
+		{"VARCHAR", []int{11}, true, after.Collation},
+		{"VARCHAR", []int{16}, false, after.Collation},
+		{"NVARCHAR", []int{16}, true, after.Collation},
+		{"VARCHAR", []int{16}, true, before.Collation},
+	} {
+		d.After = invalid
+		if validateLiveColumnComparison(d) == nil {
+			t.Fatalf("admitted incompatible comparison %#v", invalid)
+		}
+	}
+}

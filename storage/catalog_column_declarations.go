@@ -501,6 +501,9 @@ func requireStoredColumnDependencies(t *table, tx *TxContext, name, operation st
 		}
 		for _, row := range constraints[i+1].Slice() {
 			if contains(row, field) {
+				if kind == "Unique" && operation == "comparison_declaration" {
+					panic(newCatalogDeclarationProfileConflict("column-input-dependency", "column comparison declaration is required by unique key "+foreignMetadataValue(row, "Id").String()+": "+name))
+				}
 				if kind == "Unique" && after.indexedWidthWidening(before) {
 					needsKeyProof = true
 					continue

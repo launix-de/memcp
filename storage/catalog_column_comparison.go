@@ -31,8 +31,27 @@ func validateColumnComparisonShape(d *catalogColumnDeclaration) error {
 	return validateStoredDeclarationShape(&shape)
 }
 
+// A live schema mutation publishes one complete header under the writer.
+// Prove a variable text widening and the comparison change separately, then
+// validate values against the final header. Legacy V33 actions remain strict.
+func validateLiveColumnComparison(d catalogColumnDeclaration) error {
+	if !slices.Equal(d.Before.Dimensions, d.After.Dimensions) {
+		width := d.After
+		width.Collation = d.Before.Collation
+		switch strings.ToUpper(width.Type) {
+		case "VARCHAR", "NVARCHAR":
+			if !width.indexedWidthWidening(d.Before) {
+				return fmt.Errorf("column comparison requires value-preserving width widening")
+			}
+			d.Before = width
+		}
+	}
+	return validateColumnComparisonShape(&d)
+}
+
 func (d storedColumnType) replaceComparison(previous *column) *column {
 	replacement := cloneStoredColumnDeclaration(previous)
+	replacement.Typdimensions = slices.Clone(d.Dimensions)
 	replacement.Collation = strings.Clone(d.Collation)
 	replacement.sanitizer = nil
 	replacement.UpdateSanitizer()

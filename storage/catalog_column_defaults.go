@@ -119,7 +119,7 @@ func (tx *TxContext) alterPublicStoredColumn(t *table, name, operation string, v
 				}
 				declaration := &catalogColumnDeclaration{t.Name, t.RuntimeIdentity, previous.Name, before, after}
 				if operation == "comparison_declaration" {
-					if err := validateColumnComparisonShape(declaration); err != nil {
+					if err := validateLiveColumnComparison(*declaration); err != nil {
 						panic(err)
 					}
 					requireColumnComparisonDependencies(t, tx, previous.Name)
