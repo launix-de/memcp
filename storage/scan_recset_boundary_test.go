@@ -476,3 +476,34 @@ func TestRecSetSourceMembershipStillCallsItsRowCallback(t *testing.T) {
 		t.Fatalf("source visibility/callback semantics changed: calls=%d ids=%v", calls, got)
 	}
 }
+
+func TestColdOrderedRecSetAccountsForSelectedRows(t *testing.T) {
+	tbl := setupAdaptiveRecSetOrderTable(t, "trecsetcoldorder", 2000)
+	source := recSetForIDs(tbl, map[int64]bool{2: true, 3: true, 5: true, 1500: true})
+	schema, values := testUpperScanAccess("rank", scm.NewInt(1003), true)
+	_, order := integerOrder(false)
+	for _, limit := range []int{2, 6, 6, 2} {
+		var got []int64
+		source.scan_order(nil, schema, values, nil, trueCondition(),
+			[]scm.Scmer{scm.NewString("rank")}, []func(...scm.Scmer) scm.Scmer{order},
+			0, 0, limit, []string{"id"},
+			scm.NewFunc(func(row ...scm.Scmer) scm.Scmer {
+				got = append(got, row[1].Int())
+				return row[0]
+			}), scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil(), nil)
+		want := []int64{1500, 2, 3}
+		want = want[:min(limit, len(want))]
+		if !equalInt64s(got, want) {
+			t.Fatalf("limit %d: got %v, want %v", limit, got, want)
+		}
+	}
+	for _, index := range tbl.ActiveShards()[0].Indexes {
+		if len(index.Cols) != 0 && index.Cols[0] == "rank" {
+			if savings := index.loadSavings(); savings <= 0 || savings >= 1 {
+				t.Fatalf("four sparse orders should earn positive credit below one full scan, got %v", savings)
+			}
+			return
+		}
+	}
+	t.Fatal("rank access did not train an ordering index")
+}
