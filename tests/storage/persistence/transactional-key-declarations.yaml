@@ -33,7 +33,7 @@ test_cases:
           (list "unique" "PRIMARY" cols)) (list "engine" "safe") false tx)
       (define target (table "memcp-tests" false "native_key_composite" false tx))
       (define added (createkey target "ix_six_coordinates" true cols tx (list "nulls_not_distinct" true)))
-      (define keys (get_assoc (show target "constraints") "Unique"))
+      (define keys (get_assoc (show target "constraints" tx) "Unique"))
       (define independent (and added (equal? (count keys) 2)
         (equal? (get_assoc (nth keys 1) "Id") "ix_six_coordinates")
         (equal? (get_assoc (nth keys 1) "Cols") cols)
@@ -65,11 +65,11 @@ test_cases:
       (define target (table "memcp-tests" false "native_key_retained" false tx))
       (createkey target "ix_retained" true '("id") tx)
       (define boundary (tx_savepoint tx))
-      (define before (show target "constraints"))
+      (define before (show target "constraints" tx))
       (createkey target "ix_retired" true '("id") tx)
-      (define has_two (equal? (count (get_assoc (show target "constraints") "Unique")) 2))
+      (define has_two (equal? (count (get_assoc (show target "constraints" tx) "Unique")) 2))
       (tx_rollback_to_savepoint tx boundary)
-      (define restored (equal? (show target "constraints") before))
+      (define restored (equal? (show target "constraints" tx) before))
       (tx_commit s) (and has_two restored))
   expect: {result: true}
 - name: Invalid and foreign private key requests have no declaration effects
@@ -81,14 +81,14 @@ test_cases:
       (createtable "memcp-tests" "native_key_aborted" (list (list "column" "id" "INT" (list) (list)))
         (list "engine" "safe") false tx)
       (define target (table "memcp-tests" false "native_key_aborted" false tx))
-      (define before (show target "constraints"))
+      (define before (show target "constraints" tx))
       (define unknown (try (lambda () (begin (createkey target "ix_unknown" true '("absent") tx) false))
         (lambda (failure) (strlike (concat failure) "%unknown unique declaration column%"))))
       (define duplicate (try (lambda () (begin (createkey target "ix_duplicate" true '("id" "id") tx) false))
         (lambda (failure) (strlike (concat failure) "%duplicate unique declaration column%"))))
       (define denied (try (lambda () (begin (createkey target "ix_foreign" true '("id") (foreign "__memcp_tx")) false))
         (lambda (failure) (strlike (concat failure) "%native catalog owner%"))))
-      (define unchanged (equal? before (show target "constraints")))
+      (define unchanged (equal? before (show target "constraints" tx)))
       (tx_rollback s) (tx_rollback foreign)
       (and unknown duplicate denied unchanged (nil? (table "memcp-tests" false "native_key_aborted" false nil))))
   expect: {result: true}
@@ -101,10 +101,10 @@ test_cases:
         (list "engine" "safe") false tx)
       (define target (table "memcp-tests" false "native_key_aborted" false tx))
       (insert target '("id") (list (list 1)) '() nil false nil tx)
-      (define before (show target "constraints"))
+      (define before (show target "constraints" tx))
       (define denied (try (lambda () (begin (createkey target "ix_late" true '("id") tx) false))
         (lambda (failure) (strlike (concat failure) "%must precede native row access%"))))
-      (define unchanged (equal? before (show target "constraints")))
+      (define unchanged (equal? before (show target "constraints" tx)))
       (tx_rollback s) (and denied unchanged))
   expect: {result: true}
 - name: A cursor-stable private owner leaves public unique declarations unchanged
@@ -131,12 +131,12 @@ test_cases:
       (define target (table "memcp-tests" false "native_key_aborted" false tx))
       (define boundary (tx_savepoint tx))
       (createkey target "ix_before_constructor" true '("id") tx)
-      (define before (show target "constraints"))
+      (define before (show target "constraints" tx))
       (define denied (try (lambda () (begin
         (tx_get_or_compute_resource tx "savepoint-constructor" (lambda () (begin
           (tx_rollback_to_savepoint tx boundary) 1))) false))
         (lambda (failure) (strlike (concat failure) "%initialization is still active%"))))
-      (define unchanged (equal? before (show target "constraints")))
+      (define unchanged (equal? before (show target "constraints" tx)))
       (tx_rollback s) (and denied unchanged))
   expect: {result: true}
 - name: Restart freezes only committed key declarations
