@@ -4876,8 +4876,8 @@ value mapper. */
 				(if (and (> (count candidate) 4) (equal? (nth candidate 4) (quote delta)))
 					(list (list (quote lambda) (list map_var)
 						(list (quote lambda) (list bound_param ref_param) (list map_var ref_param))) value_mapper)
-					(list (quote lambda) (list bound_param ref_param)
-						(list (list (physical_query_session_symbol)
+					(begin
+						(define lookup (list (physical_query_session_symbol)
 							"get_or_compute_scoped" (physical_query_scope_symbol)
 							(list (quote concat) (concat "__group_range_recmap_"
 								(fnv_hash (serialize (list (nth candidate 3) value_cols value_exprs))) ":")
@@ -4885,8 +4885,18 @@ value mapper. */
 									(list (quote list) bound_param (nth candidate 5)) bound_param)))
 							(physical_query_tx_symbol)
 							(list (quote lambda) (list (physical_query_tx_symbol))
-								value_mapper))
-							ref_param))))))))
+								value_mapper)))
+						/* Full contribution bindings are local to one invocation
+						of the outer coordinate. Resolve its versioned mapper
+						lazily once there. Ordinary mappings can span coordinates
+						and must still key each lookup by the supplied bound. */
+						(if (and (> (count candidate) 5) (equal? (nth candidate 4) (quote full)))
+							(list (list (quote lambda) (list map_var)
+								(list (quote lambda) (list bound_param ref_param)
+									(list (list map_var bound_param) ref_param)))
+								(list (quote once) (list (quote lambda) (list bound_param) lookup)))
+							(list (quote lambda) (list bound_param ref_param)
+								(list lookup ref_param))))))))))
 
 (define rewrite_group_range_recmap_expr (lambda (candidate expr)
 	(if (nil? candidate) expr
