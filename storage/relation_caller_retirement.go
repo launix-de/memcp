@@ -298,5 +298,8 @@ func (t *table) beginCallerInput(tx *TxContext) func() {
 		leave := tx.mutationOperation.borrowMutation(tx)
 		return func() { leave(nil) }
 	}
+	if t.ScopedSchema {
+		tx.retainRelationScope(scope)
+	}
 	return scope.beginDataUse(tx)
 }
