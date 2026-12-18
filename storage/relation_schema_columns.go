@@ -336,9 +336,7 @@ func (tx *transactionState) publishScopedRelationLayouts() {
 
 // Shared finite scoped-header setup, owned by the existing native schema journal.
 func (tx *TxContext) admitScopedRelationLayout(t *table, scope *relationScope) *tableWriteLease {
-	tx.getOrComputeResource(fmt.Sprintf("relation-schema-retirement/%p", scope), scm.NewFunc(func(...scm.Scmer) scm.Scmer {
-		return scm.NewAny(&relationSchemaRetirement{scope})
-	}))
+	tx.retainRelationScope(scope)
 	// The actual endpoint owner upgrades only this already-attested scoped
 	// transaction's completed writer. A raw retained callback or active producer
 	// refuses the change before any header publication, without waiting on T.

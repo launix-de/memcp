@@ -4,7 +4,6 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 package storage
 
 import (
-	"fmt"
 	"sort"
 
 	"github.com/launix-de/memcp/scm"
@@ -22,45 +21,6 @@ func scopedForeignChild(t *table) bool {
 	return t != nil && t.RuntimeOnly && t.Ephemeral && t.PersistencyMode == Memory &&
 		t.relationLifetime != nil && !t.ScopedSchema && t.transitionRelation == nil &&
 		t.dataOwner == nil && t.CatalogDecisionID == ""
-}
-
-// The existing scope close waits for native schema decisions, independently of
-// its row-operation drain. Retain one such decision until this original native
-// transaction resource completes. No scope mutex spans a definition wait.
-type scopedForeignScopeRetention struct {
-	scope    *relationScope
-	owner    *transactionState
-	released bool
-}
-
-func (pin *scopedForeignScopeRetention) closeAfterNativeInputs() error {
-	if pin.owner.State == TxActive || pin.owner.decisionPending() {
-		return fmt.Errorf("scoped foreign lifetime requires its completed native decision")
-	}
-	pin.scope.mu.Lock()
-	if !pin.released {
-		pin.scope.schemaDecisions--
-		pin.released = true
-	}
-	closing := pin.scope.closing
-	pin.scope.mu.Unlock()
-	if closing {
-		// The native resource owner has already closed every original input.
-		pin.scope.close()
-	}
-	return nil
-}
-
-func (tx *TxContext) retainScopedForeignScope(scope *relationScope) {
-	tx.getOrComputeResource(fmt.Sprintf("scoped-foreign-schema/%p", scope), scm.NewFunc(func(...scm.Scmer) scm.Scmer {
-		scope.mu.Lock()
-		defer scope.mu.Unlock()
-		if scope.closing {
-			panic("relation scope is closed")
-		}
-		scope.schemaDecisions++
-		return scm.NewAny(&scopedForeignScopeRetention{scope: scope, owner: tx.transactionState})
-	}))
 }
 
 // Called after the real statement writer, before allocating the child/shards or
@@ -100,7 +60,7 @@ func (tx *TxContext) prepareScopedForeignParents(db *database, scope *relationSc
 		tx.claimSchemaNativeInput(parent)
 		tx.requireSchemaSystemProgramMutation(parent)
 	}
-	tx.retainScopedForeignScope(scope)
+	tx.retainRelationScope(scope)
 	return parents
 }
 
@@ -222,7 +182,7 @@ func retireScopedForeignTable(tx *TxContext, db *database, target *table) bool {
 		if !implicit {
 			// An actual supplied original DROP joins its decision. Scope close
 			// uses a separate zero-durable-effects frame after caller drain.
-			current.retainScopedForeignScope(target.relationLifetime)
+			current.retainRelationScope(target.relationLifetime)
 		}
 		return withSchemaStatement(current, []*database{db}, schemaMutationSystemPrograms, func(current *TxContext) bool {
 			if db.tables.Get(target.Name) != target || !target.relationLifetime.owns(target) {
@@ -292,7 +252,7 @@ func (scope *relationScope) retainScopedForeignClose(caller *TxContext) {
 		}
 		child.schema.schemalock.RUnlock()
 		if owned {
-			caller.retainScopedForeignScope(scope)
+			caller.retainRelationScope(scope)
 			return
 		}
 	}

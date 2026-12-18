@@ -81,20 +81,46 @@ func (scope *relationScope) schemaTable(key string, tx *TxContext) *table {
 	return slot.view.Load().visible(tx)
 }
 
-// Declaration construction uses the existing decision admission, independently
-// of public catalog phases and row access. No scope lock spans native DDL, row
-// operators, callbacks, persistence or a transaction decision.
-type relationSchemaRetirement struct{ scope *relationScope }
+// A scope can close before the transaction that used its tables. Seal the
+// lexical namespace immediately but keep its physical generations until the
+// original decision and all native inputs finish. One pin covers schema and
+// row work, including rows written after an earlier CREATE committed.
+type relationSchemaRetirement struct {
+	scope    *relationScope
+	owner    *transactionState
+	released bool
+}
 
-func (retirement *relationSchemaRetirement) Close() error {
-	retirement.scope.mu.Lock()
-	closing := retirement.scope.closing
-	retirement.scope.mu.Unlock()
+func (pin *relationSchemaRetirement) closeAfterNativeInputs() error {
+	if pin.owner.State == TxActive || pin.owner.decisionPending() {
+		return fmt.Errorf("relation lifetime requires its completed native decision")
+	}
+	pin.scope.mu.Lock()
+	if !pin.released {
+		pin.scope.schemaDecisions--
+		pin.released = true
+	}
+	closing := pin.scope.closing
+	pin.scope.mu.Unlock()
 	if closing {
-		retirement.scope.close()
+		// The native resource owner has already closed every original input.
+		pin.scope.close()
 	}
 	return nil
 }
+
+func (tx *TxContext) retainRelationScope(scope *relationScope) {
+	tx.getOrComputeResource(fmt.Sprintf("relation-schema-retirement/%p", scope), scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+		scope.mu.Lock()
+		defer scope.mu.Unlock()
+		if scope.closing {
+			panic("relation scope is closed")
+		}
+		scope.schemaDecisions++
+		return scm.NewAny(&relationSchemaRetirement{scope: scope, owner: tx.transactionState})
+	}))
+}
+
 func (scope *relationScope) beginSchemaChange(key string, tx *TxContext, creating, ifexists bool) (*relationSchemaChange, func()) {
 	if !scope.transactionalSchema || key == "" {
 		panic("relation schema operation requires a transactional scope and nonempty slot")
@@ -112,7 +138,7 @@ func (scope *relationScope) beginSchemaChange(key string, tx *TxContext, creatin
 			finish()
 		}
 	}()
-	tx.getOrComputeResource(fmt.Sprintf("relation-schema-retirement/%p", scope), scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewAny(&relationSchemaRetirement{scope}) }))
+	tx.retainRelationScope(scope)
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
 	if scope.closing {

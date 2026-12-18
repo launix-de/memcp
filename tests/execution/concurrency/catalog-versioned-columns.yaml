@@ -72,3 +72,34 @@ test_cases:
   - {session_id: cv_direct, sql: *append}
   - {session_id: cv_direct, sql: ROLLBACK}
   - {session_id: cv_observer, sql: *columns, expect: *expanded}
+- name: A serializable writer keeps its new column private across rollback and commit
+  steps:
+  - session_id: cv_serial
+    scm: &stage_serial_column |
+      (begin
+        (define owner (newsession))
+        (owner "username" "root")
+        (tx_begin_acid owner)
+        (define tx (owner "__memcp_tx"))
+        (tx_serializable tx)
+        (globalvars "__column_visibility_serial" owner)
+        (define target (table "memcp-tests" false "column_visibility" false tx))
+        (createcolumn target "serial_col" "INT" (list) (list "null" false "default" 7) nil nil tx)
+        (not (nil? (show target "column" "serial_col" false tx))))
+    expect: {result: true}
+  - {session_id: cv_observer, sql: *columns, expect: *expanded}
+  - session_id: cv_serial
+    scm: (begin (tx_rollback (globalvars "__column_visibility_serial")) (globalvars "__column_visibility_serial" nil) true)
+    expect: {result: true}
+  - {session_id: cv_observer, sql: *columns, expect: *expanded}
+  - {session_id: cv_serial, scm: *stage_serial_column, expect: {result: true}}
+  - {session_id: cv_observer, sql: *columns, expect: *expanded}
+  - session_id: cv_serial
+    scm: (begin (tx_commit (globalvars "__column_visibility_serial")) (globalvars "__column_visibility_serial" nil) true)
+    expect: {result: true}
+  - session_id: cv_observer
+    sql: *columns
+    expect: {rows: 3, data: [{name: id}, {name: added}, {name: serial_col}]}
+  - session_id: cv_observer
+    sql: SELECT id,added,serial_col FROM column_visibility
+    expect: {rows: 1, data: [{id: 7, added: 9, serial_col: 7}]}

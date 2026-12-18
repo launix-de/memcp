@@ -522,6 +522,14 @@ func (t *table) uniqueColumnHash(column string, value scm.Scmer) (uint64, bool) 
 // UNIQUE probes use equality-compatible index ordering. Natural/language sort
 // order can merge different numeric spellings or split Unicode fold classes;
 // its sort keys must not decide equality membership or the guard hash.
+func uniqueTextOrder(collation string) (scm.Scmer, string) {
+	name := "unicode-string"
+	if strings.Contains(collation, "_ci") {
+		name = "unicode-simple-fold"
+	}
+	return scm.Collate(scm.NewString(name), scm.NewBool(false)), name + ":asc"
+}
+
 func (t *table) uniqueAccess(access scanAccess) scanAccess {
 	var schema []scm.Scmer
 	for i := 0; i < access.len(); i++ {
@@ -538,12 +546,8 @@ func (t *table) uniqueAccess(access scanAccess) scanAccess {
 				schema = append([]scm.Scmer(nil), access.schema...)
 			}
 			box := *(*scanBoundaryBox)(schema[scanAccessSchemaHeaderSize+i].Custom(TagScanBoundary))
-			orderName := "unicode-string"
-			if strings.Contains(declaration.Collation, "_ci") {
-				orderName = "unicode-simple-fold"
-			}
-			order := scm.Collate(scm.NewString(orderName), scm.NewBool(false))
-			box.order, box.orderMetadata = order.Func(), orderName+":asc"
+			order, meta := uniqueTextOrder(declaration.Collation)
+			box.order, box.orderMetadata = order.Func(), meta
 			schema[scanAccessSchemaHeaderSize+i] = NewScanBoundaryScmer(&box)
 			break
 		}

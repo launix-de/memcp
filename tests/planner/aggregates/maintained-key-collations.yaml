@@ -1,0 +1,103 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Maintained keys compare membership using the key table collation
+setup:
+  - sql: DROP TABLE IF EXISTS km_source
+  - sql: DROP TABLE IF EXISTS km_folded
+  - sql: DROP TABLE IF EXISTS km_exact
+  - sql: CREATE TABLE km_source(id INT PRIMARY KEY, label VARCHAR(20) COLLATE bin, bucket INT)
+  - sql: CREATE TABLE km_folded(label VARCHAR(20) COLLATE utf8mb4_general_ci, bucket INT)
+  - sql: CREATE TABLE km_exact(label VARCHAR(20) COLLATE bin, bucket INT)
+  - scm: |
+      (begin
+        (define base (table "memcp-tests" false "km_source" false nil))
+        (define attach (lambda (name) (begin
+          (define keys (table "memcp-tests" false name false nil))
+          (createkey keys "group_key" true (list "label" "bucket") nil (list "nulls_not_distinct" true))
+          (register_keytable_cleanup base keys "src" (list (list "label" "label") (list "bucket" "bucket"))))))
+        (attach "km_folded")
+        (attach "km_exact")
+        true)
+  - sql: INSERT INTO km_source VALUES (1,'Alpha',1),(2,'alpha',1),(3,'ALPHA',2),(4,NULL,3),(5,NULL,3)
+cleanup:
+  - sql: DROP TABLE IF EXISTS km_source
+  - sql: DROP TABLE IF EXISTS km_folded
+  - sql: DROP TABLE IF EXISTS km_exact
+test_cases:
+  - name: A folded key and a binary key retain different cardinalities
+    steps:
+      - sql: &folded SELECT label,bucket FROM km_folded ORDER BY bucket
+        expect: {data: [{label: Alpha, bucket: 1}, {label: ALPHA, bucket: 2}, {label: null, bucket: 3}]}
+      - sql: &exact SELECT label,bucket FROM km_exact ORDER BY bucket,label
+        expect: {data: [{label: Alpha, bucket: 1}, {label: alpha, bucket: 1}, {label: ALPHA, bucket: 2}, {label: null, bucket: 3}]}
+  - name: Deleting another spelling keeps the existing representative
+    steps:
+      - sql: INSERT INTO km_source VALUES (6,'aLPhA',1)
+        expect: {affected_rows: 1}
+      - sql: DELETE FROM km_source WHERE id=6
+        expect: {affected_rows: 1}
+      - sql: *folded
+        expect: {data: [{label: Alpha, bucket: 1}, {label: ALPHA, bucket: 2}, {label: null, bucket: 3}]}
+      - sql: *exact
+        expect: {data: [{label: Alpha, bucket: 1}, {label: alpha, bucket: 1}, {label: ALPHA, bucket: 2}, {label: null, bucket: 3}]}
+  - name: Deleting the representative preserves the other spelling and the duplicate NULL
+    steps:
+      - sql: DELETE FROM km_source WHERE id IN (1,4)
+        expect: {affected_rows: 2}
+      - sql: *folded
+        expect: &remaining {data: [{label: alpha, bucket: 1}, {label: ALPHA, bucket: 2}, {label: null, bucket: 3}]}
+      - sql: *exact
+        expect: *remaining
+  - name: Updating only the spelling replaces the last representative
+    steps:
+      - sql: UPDATE km_source SET label='AlPhA' WHERE id=2
+        expect: {affected_rows: 1}
+      - sql: *folded
+        expect: &renamed {data: [{label: AlPhA, bucket: 1}, {label: ALPHA, bucket: 2}, {label: null, bucket: 3}]}
+      - sql: *exact
+        expect: *renamed
+  - name: Each group disappears on its last deletion
+    steps:
+      - sql: DELETE FROM km_source WHERE id IN (2,5)
+        expect: {affected_rows: 2}
+      - sql: *folded
+        expect: &last {data: [{label: ALPHA, bucket: 2}]}
+      - sql: *exact
+        expect: *last
+  - name: A Unicode fold class keeps both physical spellings in the binary key table
+    steps:
+      - sql: INSERT INTO km_source VALUES (7,'Key',4),(8,'Key',4)
+        expect: {affected_rows: 2}
+      - sql: *folded
+        expect: &initial_folded {data: [{label: ALPHA, bucket: 2}, {label: Key, bucket: 4}]}
+      - sql: *exact
+        expect: &initial_exact {data: [{label: ALPHA, bucket: 2}, {label: Key, bucket: 4}, {label: Key, bucket: 4}]}
+  - name: A replacement spelling belongs to the deleting transaction until rollback
+    steps:
+      - sql: START ACID TRANSACTION
+        session_id: owner
+      - sql: DELETE FROM km_source WHERE id=7
+        session_id: owner
+        expect: {affected_rows: 1}
+      - sql: *folded
+        session_id: owner
+        expect: &private_rows {data: [{label: ALPHA, bucket: 2}, {label: Key, bucket: 4}]}
+      - sql: *exact
+        session_id: owner
+        expect: *private_rows
+      - sql: *folded
+        session_id: observer
+        expect: *initial_folded
+      - sql: *exact
+        session_id: observer
+        expect: *initial_exact
+      - sql: ROLLBACK
+        session_id: owner
+      - sql: *folded
+        session_id: owner
+        expect: *initial_folded
+      - sql: *exact
+        session_id: owner
+        expect: *initial_exact
