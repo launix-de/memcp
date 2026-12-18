@@ -213,9 +213,19 @@ func scanBoundaryString(pointer unsafe.Pointer) string {
 	if box.strictComparison {
 		constructor = "scan_comparison_boundary"
 	}
-	return fmt.Sprintf("(%s %q %q %d %d %t %t %q %t)",
-		constructor, box.analyzer.Kind(), box.column, box.lowerSlot, box.upperSlot,
-		box.lowerInclusive, box.upperInclusive, box.collation, box.nullSafe)
+	// The historical eight-field constructor is lossless only for its exact
+	// default extension fields. Rich boundaries retain their existing portable
+	// constructor; discarding a mapper makes its logical name a physical column.
+	if box.mapperSlot == -1 && len(box.mapColumns) == 0 && box.order == nil && box.orderMetadata == "" && !box.mandatory {
+		return fmt.Sprintf("(%s %q %q %d %d %t %t %q %t)",
+			constructor, box.analyzer.Kind(), box.column, box.lowerSlot, box.upperSlot,
+			box.lowerInclusive, box.upperInclusive, box.collation, box.nullSafe)
+	}
+	expression, err := box.Serialize(nil)
+	if err != nil {
+		panic(err)
+	}
+	return scm.SerializeToString(expression, &scm.Globalenv)
 }
 
 func scanBoundaryJSONEncode(pointer unsafe.Pointer) any {
@@ -402,7 +412,7 @@ func newExactScanAccessSchema(columns []string) []scm.Scmer {
 
 func exactScanAccess(schema []scm.Scmer, values []scm.Scmer) scanAccess {
 	count := len(schema) - scanAccessSchemaHeaderSize
-	access := scanAccess{schema: schema, values: values, compiledCount: count, exactAdjacent: true}
+	access := scanAccess{schema: schema, values: values, compiledCount: uint16(count), exactAdjacent: true}
 	if count > 0 {
 		access.firstBoundary = (*scanBoundaryBox)(schema[scanAccessSchemaHeaderSize].Custom(TagScanBoundary))
 	}
@@ -468,7 +478,7 @@ func scanAccessFromAnalyzed(analyzed analyzedBoundaries) scanAccess {
 	schema[0] = newScanAccessHeader(len(segment.items), scanAccessConsumerScan, 0, -1)
 	copy(schema[scanAccessSchemaHeaderSize:], segment.items)
 	return scanAccess{
-		schema: schema, values: segment.values, compiledCount: len(segment.items),
+		schema: schema, values: segment.values, compiledCount: uint16(len(segment.items)),
 		firstBoundary: (*scanBoundaryBox)(segment.items[0].Custom(TagScanBoundary)),
 	}
 }
@@ -481,7 +491,7 @@ func scanAccessAsSegment(access scanAccess) scanAccessSegment {
 		return scanAccessSegment{}
 	}
 	return scanAccessSegment{
-		items:  access.schema[scanAccessSchemaHeaderSize : scanAccessSchemaHeaderSize+access.compiledCount],
+		items:  access.schema[scanAccessSchemaHeaderSize : scanAccessSchemaHeaderSize+int(access.compiledCount)],
 		values: access.values,
 	}
 }

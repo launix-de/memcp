@@ -22,7 +22,7 @@ test_cases:
   - name: "Insert JSON-encoded data into table"
     scm: |
       (begin
-        (insert (table "memcp-tests" false "ser_test" false) '("id" "data")
+        (insert (table "memcp-tests" false "ser_test" false nil) '("id" "data")
           (list
             (list 1 (json_encode '("a" "b" "c")))
             (list 2 (json_encode_assoc '("key" "value" "num" 42)))
@@ -39,7 +39,7 @@ test_cases:
   - name: "Decode JSON from table via scm"
     scm: |
       (begin
-        (set rows (scan (session "__memcp_tx") (table "memcp-tests" false "ser_test" false) (car (eval (compile_scan_access '("id") (scheme "(lambda (id) (equal? id 2))")))) (cadr (eval (compile_scan_access '("id") (scheme "(lambda (id) (equal? id 2))")))) '("id") (lambda (id) (equal? id 2)) '("data") (lambda (acc data) data) nil (lambda (a b) b)))
+        (set rows (scan (session "__memcp_tx") (table "memcp-tests" false "ser_test" false nil) (car (eval (compile_scan_access '("id") (scheme "(lambda (id) (equal? id 2))")))) (cadr (eval (compile_scan_access '("id") (scheme "(lambda (id) (equal? id 2))")))) '("id") (lambda (id) (equal? id 2)) '("data") (lambda (acc data) data) nil (lambda (a b) b)))
         (set decoded (json_decode rows))
         (get_assoc decoded "key"))
     expect:
@@ -85,6 +85,21 @@ test_cases:
         (if (not (equal? (get_assoc report "total") 1)) (fail "registered generator node missing"))
         (if (not (equal? (get_assoc report "covered") 1)) (fail "generator node not covered by parse"))
         true)
+
+  - name: "SCM source retains literal null and booleans alongside homonymous symbols"
+    scm: |
+      (begin
+        (define source_lists (lambda (node)
+          (match node '() '() (cons head tail) (cons (source_lists head) (source_lists tail)) _ node)))
+        (define restore (lambda (item)
+          (eval (source_lists (scheme (serialize (list 'quote item)))))))
+        (define symbols (list (symbol "nil") (symbol "true") (symbol "false")))
+        (define data (list nil true false symbols (list 'error "inert" nil)))
+        (list (nil? (restore nil)) (restore true) (restore false)
+          (expression_equal? (restore data) data)
+          (map (nth (restore data) 3) symbol?)))
+    expect:
+      result: [true, true, false, true, [true, true, true]]
 
   - name: "Drop roundtrip table"
     sql: "DROP TABLE IF EXISTS ser_test"

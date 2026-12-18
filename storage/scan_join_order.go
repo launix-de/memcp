@@ -123,9 +123,12 @@ type scanJoinOrderColumn struct {
 // is the ORDER BY driver. Every later input joins targetKeyCols against values
 // taken from the already assembled tuple through sourceKeyCols.
 type scanJoinOrderInput struct {
-	table      *table
-	filterCols []string
-	filter     scm.Scmer
+	columnInput   nativeTableInput
+	dataTx        *TxContext
+	producerInput *nativeMutationInput
+	table         *table
+	filterCols    []string
+	filter        scm.Scmer
 	// Optional immutable semijoin filter; the complete join still runs below.
 	candidateCols  []string
 	candidate      scm.Scmer
@@ -134,6 +137,9 @@ type scanJoinOrderInput struct {
 	sourceKeyCols  []scanJoinOrderColumn
 	targetKeyCols  []string
 	targetKeySlots []int
+	// A declared key order must govern both sorting and equality probes.
+	keyOrder []func(...scm.Scmer) scm.Scmer
+	keyLess  []func(scm.Scmer, scm.Scmer) bool
 
 	readCols     []string
 	readColIndex map[string]int
@@ -142,7 +148,8 @@ type scanJoinOrderInput struct {
 }
 
 type scanJoinOrderSpec struct {
-	inputs []scanJoinOrderInput
+	producerInput *nativeMutationInput
+	inputs        []scanJoinOrderInput
 
 	orderCols          []scanJoinOrderColumn
 	orderDirs          []func(...scm.Scmer) scm.Scmer
@@ -270,7 +277,7 @@ func appendScanJoinColumn(cols []string, indexes map[string]int, col string) ([]
 	return cols, indexes
 }
 
-func prepareScanJoinOrderSpec(spec *scanJoinOrderSpec) {
+func prepareScanJoinOrderSpec(currentTx *TxContext, spec *scanJoinOrderSpec) {
 	if len(spec.inputs) == 0 {
 		panic("scan_join_order: at least one input table is required")
 	}
@@ -291,6 +298,8 @@ func prepareScanJoinOrderSpec(spec *scanJoinOrderSpec) {
 		if input.table == nil {
 			panic("scan_join_order: input table is nil")
 		}
+		input.table.enterPendingCatalogData(input.dataTx, nil)
+		input.table.recordSerializableRead(input.dataTx)
 		if input.filter.IsNil() {
 			input.filter = scanJoinTrue()
 		}
@@ -351,6 +360,8 @@ func prepareScanJoinOrderSpec(spec *scanJoinOrderSpec) {
 func collectScanJoinOrderRecords(currentTx *TxContext, input *scanJoinOrderInput, sortcols []scm.Scmer, sortdirs []func(...scm.Scmer) scm.Scmer, offset int, limit int, acceptCols []string, accept scm.Scmer) []orderedBatchRecord {
 	records := make([]orderedBatchRecord, 0)
 	source := scanOrderTableSpec{
+		producerInput: input.producerInput,
+		dataTx:        input.dataTx, dataBound: true, columnInput: input.columnInput,
 		projectionCols: append(append([]string(nil), input.readCols...), input.lateMapCols...),
 		table:          input.table,
 		accessSchema:   input.accessSchema,
@@ -376,6 +387,7 @@ func collectScanJoinOrderRecords(currentTx *TxContext, input *scanJoinOrderInput
 }
 
 func materializeScanJoinRecords(currentTx *TxContext, input *scanJoinOrderInput, refs []orderedBatchRecord) []*scanJoinOrderRecord {
+	currentTx = input.dataTx
 	result := make([]*scanJoinOrderRecord, 0, len(refs))
 	mappers := make(map[*storageShard]*ShardMapReducer)
 	identity := scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
@@ -393,7 +405,8 @@ func materializeScanJoinRecords(currentTx *TxContext, input *scanJoinOrderInput,
 		}
 		mapper := mappers[ref.shard]
 		if mapper == nil {
-			mapper = ref.shard.OpenMapper(input.readCols, identity, false, currentTx)
+			mapper = ref.shard.OpenMapper(input.readCols, identity, false, currentTx, input.columnInput)
+			mapper.exactUpdate = mapper.exactUpdate || input.producerInput.exactEventFor(ref.shard.t, currentTx, nativeMutationUpdate)
 			mappers[ref.shard] = mapper
 		}
 		values := mapper.MapOne(ref.recid)
@@ -529,7 +542,8 @@ func (readers *scanJoinOrderMapReaders) values(tuple *scanJoinOrderTuple, dst []
 			}
 			mapper := inputMappers[record.shard]
 			if mapper == nil {
-				mapper = record.shard.OpenMapper(input.lateMapCols, readers.identity, false, readers.currentTx)
+				mapper = record.shard.OpenMapper(input.lateMapCols, readers.identity, false, input.dataTx, input.columnInput)
+				mapper.exactUpdate = mapper.exactUpdate || readers.spec.producerInput.exactEventFor(record.shard.t, input.dataTx, nativeMutationUpdate)
 				inputMappers[record.shard] = mapper
 			}
 			lateValues[ref.table] = mapper.MapOne(record.recid).Slice()
@@ -565,13 +579,19 @@ func scanJoinOrderRecordKey(input *scanJoinOrderInput, record *scanJoinOrderReco
 func compareScanJoinOrderRecordKey(input *scanJoinOrderInput, record *scanJoinOrderRecord, key []scm.Scmer) int {
 	for i, position := range input.targetKeySlots {
 		value := record.values[position]
-		if scm.Equal(value, key[i]) {
+		if input.keyLess != nil && input.keyLess[i] != nil {
+			less := input.keyLess[i]
+			if less(value, key[i]) {
+				return -1
+			}
+			if less(key[i], value) {
+				return 1
+			}
 			continue
 		}
-		if scm.Less(value, key[i]) {
-			return -1
+		if c := compareProjectValue(value, key[i]); c != 0 {
+			return c
 		}
-		return 1
 	}
 	return 0
 }
@@ -961,9 +981,11 @@ func probeScanJoinOrderInput(currentTx *TxContext, spec *scanJoinOrderSpec, tupl
 	// including when some unrelated residual remains. Keep those bounds while
 	// merging the mandatory batch keys; dropping them silently admits rows that
 	// SQL rejects. Never infer predicate redundancy from key uniqueness alone.
-	rows := input.table.scanWithBatchFrom(currentTx, nil, input.accessSchema, input.accessValues, runtimeScanAccess(required), conditionCols, condition,
+	requiredAccess := runtimeScanAccess(required)
+	requiredAccess.producerInput = input.producerInput
+	rows := input.table.scanWithBatchInput(input.dataTx, nil, input.accessSchema, input.accessValues, requiredAccess, conditionCols, condition,
 		callbackCols, mapReduce, scm.NewSlice(nil), combine, false,
-		stride, batchdata).Slice()
+		stride, batchdata, input.columnInput).Slice()
 	hits := make([][]*scanJoinOrderRecord, len(tuples))
 	for _, rowValue := range rows {
 		row := rowValue.Slice()
@@ -1002,7 +1024,7 @@ func probeScanJoinOrderInput(currentTx *TxContext, spec *scanJoinOrderSpec, tupl
 }
 
 func scanJoinOrderBatchedProbe(currentTx *TxContext, spec scanJoinOrderSpec) scm.Scmer {
-	prepareScanJoinOrderSpec(&spec)
+	prepareScanJoinOrderSpec(currentTx, &spec)
 	if spec.limit == 0 {
 		return scm.ApplyOnce(spec.notFoundValue, nil)
 	}
@@ -1084,7 +1106,7 @@ func scanJoinOrderBatchedProbe(currentTx *TxContext, spec scanJoinOrderSpec) scm
 }
 
 func scanJoinOrderMaterialized(currentTx *TxContext, spec scanJoinOrderSpec) scm.Scmer {
-	prepareScanJoinOrderSpec(&spec)
+	prepareScanJoinOrderSpec(currentTx, &spec)
 	if spec.limit == 0 {
 		return scm.ApplyOnce(spec.notFoundValue, nil)
 	}
@@ -1241,6 +1263,9 @@ func scanJoinOrderCandidateInput(spec *scanJoinOrderSpec, index int, streams [][
 	var constraints []scanJoinOrderDriverConstraint
 	remaining := 32 * 1024 // actual encoded key bytes; bounds wire construction, not a RAM estimate
 	for keyIndex, source := range input.sourceKeyCols {
+		if input.keyLess != nil && input.keyLess[keyIndex] != nil {
+			continue
+		}
 		// Cheap published cardinality avoids preparing a new key filter for small
 		// local joins where it is unlikely to eliminate enough projection work.
 		var sourceRows uint64
@@ -1293,9 +1318,12 @@ func scanJoinOrderCandidateInput(spec *scanJoinOrderSpec, index int, streams [][
 }
 
 func collectScanJoinOrderShardStreams(currentTx *TxContext, input *scanJoinOrderInput, sortcols []scm.Scmer, sortdirs []func(...scm.Scmer) scm.Scmer) []*scanJoinOrderShardStream {
+	currentTx = input.dataTx
 	scratch := acquireScanAnalyzeScratch()
 	defer releaseScanAnalyzeScratch(scratch)
 	bounds, compiled := scanAccessFromScheme(input.accessSchema, input.accessValues, nil)
+	bounds.columnInput = input.columnInput
+	bounds.producerInput = input.producerInput
 	if !compiled {
 		panic("scan_join_order received an invalid compiled access schema")
 	}
@@ -1322,12 +1350,15 @@ func collectScanJoinOrderShardStreams(currentTx *TxContext, input *scanJoinOrder
 		}()
 		var queue *shardqueue
 		if acquisitionFailure != nil {
-			spec := scanOrderTableSpec{table: input.table, conditionCols: input.filterCols, condition: input.filter, acceptCols: input.candidateCols, accept: input.candidate, sortcols: sortcols, projectionCols: append(append([]string(nil), input.readCols...), input.lateMapCols...)}
+			spec := scanOrderTableSpec{producerInput: input.producerInput, table: input.table, conditionCols: input.filterCols, condition: input.filter, acceptCols: input.candidateCols, accept: input.candidate, sortcols: sortcols, projectionCols: append(append([]string(nil), input.readCols...), input.lateMapCols...)}
 			queue = delegateOrderedQueue(currentTx, shard, bounds, &spec, sortdirs, 0, 0, -1, acquisitionFailure)
 		} else {
 			queue = shard.scan_order(bounds, input.filterCols, input.filter, input.candidateCols, input.candidate, sortcols, sortdirs, 0, 0, -1, input.readCols, currentTx, ss)
 		}
 		defer queue.closeReaders()
+		if queue.remote == nil && len(queue.items) != 0 {
+			queue.shard.retainMutationSource(currentTx, input.producerInput, input.lateMapCols)
+		}
 		refs := make([]orderedBatchRecord, 0, len(queue.items))
 		for len(queue.items) > 0 {
 			for _, id := range queue.items {
@@ -1360,6 +1391,11 @@ func collectScanJoinOrderShardStreams(currentTx *TxContext, input *scanJoinOrder
 func scanJoinOrderStreamsCompatible(spec *scanJoinOrderSpec, selected []*scanJoinOrderShardStream, inputIndex int, candidate *scanJoinOrderShardStream) bool {
 	input := &spec.inputs[inputIndex]
 	for keyIndex, source := range input.sourceKeyCols {
+		// Physical partition boundaries only prove disjointness in
+		// their own order, never under an overriding key comparison.
+		if input.keyLess != nil && input.keyLess[keyIndex] != nil {
+			continue
+		}
 		sourceRange, sourcePartitioned := selected[source.table].ranges[source.column]
 		targetRange, targetPartitioned := candidate.ranges[input.targetKeyCols[keyIndex]]
 		if sourcePartitioned && targetPartitioned && !scanJoinOrderRangesOverlap(sourceRange, targetRange) {
@@ -1479,6 +1515,10 @@ func reduceScanJoinOrderShardCombination(currentTx *TxContext, spec *scanJoinOrd
 	}
 	records := make([]*scanJoinOrderRecord, len(combination))
 	mapReduceArgs := make([]scm.Scmer, len(spec.mapCols)+1)
+	// The first row following a completed duplicate range is often the
+	// next lower bound. Keep one position per recursion depth and verify
+	// both sides before using it. Drivers need not arrive in key order.
+	next := make([]int, len(combination))
 	// A deeper input can run while its parent's duplicate range is still
 	// being scanned. Reuse key storage only at the same recursion depth.
 	keys := make([][]scm.Scmer, len(combination))
@@ -1506,22 +1546,26 @@ func reduceScanJoinOrderShardCombination(currentTx *TxContext, spec *scanJoinOrd
 			return
 		}
 		inner := combination[inputIndex].records
-		// Unpartitioned streams can be disjoint even when the planner has
-		// no partition bounds. Use the same sorted key as the lower bound.
-		if len(inner) == 0 || compareScanJoinOrderRecordKey(input, inner[0], key) > 0 ||
-			compareScanJoinOrderRecordKey(input, inner[len(inner)-1], key) < 0 {
-			return
+		start := next[inputIndex]
+		if start >= len(inner) || (start > 0 && compareScanJoinOrderRecordKey(input, inner[start-1], key) >= 0) ||
+			compareScanJoinOrderRecordKey(input, inner[start], key) < 0 {
+			if len(inner) == 0 || compareScanJoinOrderRecordKey(input, inner[0], key) > 0 ||
+				compareScanJoinOrderRecordKey(input, inner[len(inner)-1], key) < 0 {
+				return
+			}
+			start = sort.Search(len(inner), func(i int) bool {
+				return compareScanJoinOrderRecordKey(input, inner[i], key) >= 0
+			})
 		}
-		start := sort.Search(len(inner), func(i int) bool {
-			return compareScanJoinOrderRecordKey(input, inner[i], key) >= 0
-		})
-		for position := start; position < len(inner); position++ {
+		position := start
+		for ; position < len(inner); position++ {
 			if compareScanJoinOrderRecordKey(input, inner[position], key) != 0 {
 				break
 			}
 			records[inputIndex] = inner[position]
 			enumerate(inputIndex + 1)
 		}
+		next[inputIndex] = position
 	}
 	for _, driverRecord := range combination[0].records {
 		records[0] = driverRecord
@@ -1610,6 +1654,25 @@ func applyScanJoinOrderPartitionWindow(spec *scanJoinOrderSpec, tuples []*scanJo
 }
 
 func scanJoinOrder(currentTx *TxContext, spec scanJoinOrderSpec) scm.Scmer {
+	for i := range spec.inputs {
+		if spec.inputs[i].table == nil {
+			panic("scan_join_order: input table is nil")
+		}
+		var finish nativeTableReadRelease
+		var inputAccess scanAccess
+		if nativeCatalogRelation(spec.inputs[i].table) {
+			var compiled bool
+			inputAccess, compiled = scanAccessFromScheme(spec.inputs[i].accessSchema, spec.inputs[i].accessValues, nil)
+			if !compiled {
+				panic("scan_join_order received an invalid compiled access schema")
+			}
+		}
+		spec.inputs[i].dataTx, spec.inputs[i].columnInput, finish = spec.inputs[i].table.readDataContext(currentTx, inputAccess)
+		defer finish.release()
+	}
+	for index := range spec.inputs {
+		spec.inputs[index].producerInput = spec.producerInput
+	}
 	for _, ref := range spec.mapCols {
 		if contributionMutationColumns([]string{ref.column}) {
 			t := spec.inputs[ref.table].table
@@ -1617,13 +1680,19 @@ func scanJoinOrder(currentTx *TxContext, spec scanJoinOrderSpec) scm.Scmer {
 			defer t.endContributionMutation()
 		}
 	}
-	if spec.limitPartitionCols == 0 && spec.limit >= 0 && scanJoinOrderUsesDriverOrder(&spec) {
+	// Ordered materialization and batch probes partition raw tuple keys.
+	// The stream path can sort and probe with the requested key order.
+	orderedKeys := false
+	for i := range spec.inputs {
+		orderedKeys = orderedKeys || spec.inputs[i].keyOrder != nil
+	}
+	if !orderedKeys && spec.limitPartitionCols == 0 && spec.limit >= 0 && scanJoinOrderUsesDriverOrder(&spec) {
 		if spec.batchedProbe {
 			return scanJoinOrderBatchedProbe(currentTx, spec)
 		}
 		return scanJoinOrderMaterialized(currentTx, spec)
 	}
-	prepareScanJoinOrderSpec(&spec)
+	prepareScanJoinOrderSpec(currentTx, &spec)
 	if spec.limit == 0 {
 		return scm.ApplyOnce(spec.notFoundValue, nil)
 	}
@@ -1652,6 +1721,9 @@ func scanJoinOrder(currentTx *TxContext, spec scanJoinOrderSpec) scm.Scmer {
 			for i, col := range input.targetKeyCols {
 				sortcols[i] = scm.NewString(col)
 				sortdirs[i] = scanJoinKeyLess
+				if input.keyOrder != nil && input.keyOrder[i] != nil {
+					sortdirs[i] = input.keyOrder[i]
+				}
 			}
 		}
 		input.candidateCols, input.candidate = scanJoinOrderCandidateInput(&spec, inputIndex, streams)
@@ -1765,8 +1837,19 @@ func decodeScanJoinOrderInputs(tables []scm.Scmer, filterColumns scm.Scmer, filt
 		result[i].targetKeyCols = make([]string, len(clauses))
 		for clauseIndex, clauseValue := range clauses {
 			clause := mustScmerSlice(clauseValue, "join clause")
-			if len(clause) != 3 {
-				panic("scan_join_order: a join clause must be (outer_table_index outer_column inner_column)")
+			if len(clause) == 4 {
+				if !clause[3].IsString() {
+					panic("scan_join_order: expected a key collation")
+				}
+				if result[i].keyOrder == nil {
+					result[i].keyOrder = make([]func(...scm.Scmer) scm.Scmer, len(clauses))
+					result[i].keyLess = make([]func(scm.Scmer, scm.Scmer) bool, len(clauses))
+				}
+				order := scm.Collate(clause[3], scm.NewBool(false)).Func()
+				result[i].keyOrder[clauseIndex] = order
+				result[i].keyLess[clauseIndex] = scm.OrderRelationLess(order)
+			} else if len(clause) != 3 {
+				panic("scan_join_order: a join clause must be (outer_table_index outer_column inner_column [collation])")
 			}
 			result[i].sourceKeyCols[clauseIndex] = scanJoinOrderColumn{
 				table:  int(scm.ToInt(clause[0])),
@@ -1810,6 +1893,7 @@ func declareScanJoinOrder(en *scm.Env) {
 			}
 			batchedProbe := len(a) > 20 && scm.ToBool(a[20])
 			return scanJoinOrder(scmerToTxContext(a[0]), scanJoinOrderSpec{
+				producerInput:      producerInputFromScmer(a[0]),
 				inputs:             decodeScanJoinOrderInputs(tables, a[4], a[5], a[6], accessSchemas, accessValues),
 				joinFilterCols:     decodeScanJoinOrderColumns(a[7], "joinFilterColumns"),
 				joinFilter:         a[8],
@@ -1838,7 +1922,7 @@ func declareScanJoinOrder(en *scm.Env) {
 				{Kind: "list", Label: "accessValues", Description: "flat runtime values shared by accessSchemas", NoEscape: true, CrossGoroutine: true},
 				{Kind: "list", Label: "filterColumns", Description: "one physical filter-column list per table"},
 				{Kind: "list", Label: "filterFns", Description: "one table-local filter callback per table"},
-				{Kind: "list", Label: "joins", Description: "one join description per inner table; every clause is (outer_table_index outer_column inner_column)"},
+				{Kind: "list", Label: "joins", Description: "one join description per inner table; every clause is (outer_table_index outer_column inner_column [collation])"},
 				{Kind: "list", Label: "joinFilterColumns", Description: "joined columns supplied to the residual join filter", Element: joinedColumn},
 				{Kind: "func|nil", Label: "joinFilter", Description: "residual predicate over the complete joined tuple, or nil"},
 				{Kind: "list", Label: "orderColumns", Description: "joined column references used by final ORDER BY", Element: joinedColumn},

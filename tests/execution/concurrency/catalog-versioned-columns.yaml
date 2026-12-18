@@ -1,0 +1,74 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Independent catalog readers see only committed column declarations
+setup:
+- sql: DROP TABLE IF EXISTS column_visibility
+- sql: CREATE TABLE column_visibility (id INT PRIMARY KEY)
+- sql: INSERT INTO column_visibility VALUES (7)
+cleanup:
+- sql: DROP TABLE IF EXISTS column_visibility
+test_cases:
+- name: A catalog read can precede a private column addition and its rollback
+  steps:
+  - {session_id: cv_read, sql: START ACID TRANSACTION}
+  - session_id: cv_read
+    sql: &columns |
+      SELECT visible_name AS name FROM system_schema.columns
+      WHERE schema_name='memcp-tests' AND table_name='column_visibility' ORDER BY ordinal
+    expect: &initial {rows: 1, data: [{name: id}]}
+  - {session_id: cv_write, sql: START ACID TRANSACTION}
+  - session_id: cv_write
+    sql: &alter ALTER TABLE column_visibility ADD COLUMN added INT DEFAULT 9
+  - session_id: cv_write
+    sql: *columns
+    expect: &expanded {rows: 2, data: [{name: id}, {name: added}]}
+  - {session_id: cv_read, sql: *columns, expect: *initial}
+  - {session_id: cv_write, sql: ROLLBACK}
+  - {session_id: cv_read, sql: *columns, expect: *initial}
+  - {session_id: cv_read, sql: COMMIT}
+- name: A second session can read committed columns while an addition awaits commit
+  steps:
+  - {session_id: cv_write, sql: START ACID TRANSACTION}
+  - {session_id: cv_write, sql: *alter}
+  - {session_id: cv_read, sql: *columns, expect: *initial}
+  - {session_id: cv_write, sql: *columns, expect: *expanded}
+  - {session_id: cv_write, sql: COMMIT}
+  - {session_id: cv_read, sql: *columns, expect: *expanded}
+  - session_id: cv_read
+    sql: SELECT id,added FROM column_visibility
+    expect: {rows: 1, data: [{id: 7, added: 9}]}
+- name: The same reader can acquire declaration ownership after the metadata scan
+  steps:
+  - {session_id: cv_read, sql: BEGIN}
+  - {session_id: cv_read, sql: *columns, expect: *expanded}
+  - {session_id: cv_read, sql: ALTER TABLE column_visibility ADD COLUMN local_field INT}
+  - session_id: cv_read
+    sql: *columns
+    expect: {rows: 3, data: [{name: id}, {name: added}, {name: local_field}]}
+  - {session_id: cv_read, sql: ROLLBACK}
+  - {session_id: cv_read, sql: *columns, expect: *expanded}
+- name: Unversioned schema edits cannot expose private columns to another reader
+  steps:
+  - {session_id: cv_direct, sql: BEGIN}
+  - {session_id: cv_direct, sql: ALTER TABLE column_visibility ADD COLUMN pending INT}
+  - session_id: cv_observer
+    sql: *columns
+    expect: {error: true, contains: "catalog read conflicts with an unversioned schema writer"}
+  - {session_id: cv_direct, sql: ROLLBACK}
+  - {session_id: cv_observer, sql: *columns, expect: *expanded}
+- name: An open reader excludes unversioned changes only until its decision
+  steps:
+  - {session_id: cv_read, sql: START ACID TRANSACTION}
+  - {session_id: cv_read, sql: *columns, expect: *expanded}
+  - {session_id: cv_direct, sql: BEGIN}
+  - session_id: cv_direct
+    sql: &append ALTER TABLE column_visibility ADD COLUMN after_read INT
+    expect: {error: true, contains: "schema change conflicts with another transaction"}
+  - {session_id: cv_direct, sql: ROLLBACK}
+  - {session_id: cv_read, sql: COMMIT}
+  - {session_id: cv_direct, sql: BEGIN}
+  - {session_id: cv_direct, sql: *append}
+  - {session_id: cv_direct, sql: ROLLBACK}
+  - {session_id: cv_observer, sql: *columns, expect: *expanded}

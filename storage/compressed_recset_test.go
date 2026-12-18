@@ -19,6 +19,7 @@ package storage
 import "fmt"
 import "unsafe"
 import "reflect"
+import "strings"
 import "testing"
 import "math/rand"
 
@@ -261,6 +262,59 @@ func TestCompressedRecSetAdaptiveKinds(t *testing.T) {
 				t.Fatalf("selected %#v (%T), want %T", got, got, fixture.want)
 			}
 		})
+	}
+}
+
+func TestBigramRunsRetainEveryMatchingRow(t *testing.T) {
+	// Cross word and read-batch boundaries, and separate equal runs by NULL.
+	// Repeated pairs inside a single value must not duplicate any row.
+	const rows = 2107
+	values := make([]scm.Scmer, rows)
+	for i := range values {
+		switch {
+		case i == 1025:
+			continue
+		case i < 31 || i >= 2099:
+			values[i] = scm.NewString("xyxy")
+		case i == 2098:
+			values[i] = scm.NewString("isolated")
+		default:
+			values[i] = scm.NewString(strings.Clone("ÄÄÄ"))
+		}
+	}
+	index := buildBigramIndex(rows, ColumnReaderFunc(func(i uint32) scm.Scmer { return values[i] }))
+	for _, tc := range []struct {
+		pattern string
+		match   func(int) bool
+	}{
+		{"%xy%", func(i int) bool { return i < 31 || i >= 2099 }},
+		{"%ää%", func(i int) bool { return i >= 31 && i < 2098 && i != 1025 }},
+		{"%is%", func(i int) bool { return i == 2098 }},
+	} {
+		var want, got []uint32
+		for i := range values {
+			if tc.match(i) {
+				want = append(want, uint32(i))
+			}
+		}
+		pattern := scm.NewString(tc.pattern)
+		count, universe, ok := index.EstimateCandidates(pattern)
+		if !ok || universe != rows || int(count) != len(want) {
+			t.Fatalf("%s: estimate %d/%d (%v), want %d/%d", tc.pattern, count, universe, ok, len(want), rows)
+		}
+		set, constrained := index.candidatesPattern(tc.pattern, "\\")
+		if !constrained {
+			t.Fatalf("%s: missing candidate constraint", tc.pattern)
+		}
+		set.forEachRange(func(base, count uint32) bool {
+			for i := base; i < base+count; i++ {
+				got = append(got, i)
+			}
+			return true
+		})
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: candidate IDs differ, got %d rows, want %d", tc.pattern, len(got), len(want))
+		}
 	}
 }
 

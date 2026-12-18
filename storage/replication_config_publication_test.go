@@ -274,7 +274,7 @@ func TestReplicationConfigFailedReplacementReleasesPublicationOwner(t *testing.T
 	r := replicaRecoveryFixture()
 	r.config = config
 	original := mosiResource{Database: "tenant", Table: "items", Shard: uuid.NewString()}
-	if err := r.saveBackup(original, original.Shard); err != nil {
+	if err := r.saveBackup(original, original.Shard, nil); err != nil {
 		t.Fatal(err)
 	}
 	oldKey := "backup/" + original.key()
@@ -319,7 +319,7 @@ func TestReplicationConfigFailedReplacementReleasesPublicationOwner(t *testing.T
 			}
 		}
 	}()
-	go func() { failedDone <- r.saveBackup(original, next) }()
+	go func() { failedDone <- r.saveBackup(original, next, nil) }()
 	select {
 	case err := <-failedDone:
 		failedJoined = true
@@ -358,7 +358,7 @@ func TestReplicationConfigFailedReplacementReleasesPublicationOwner(t *testing.T
 	// The failed decision must release the publication owner, including after
 	// native rollback; a fresh complete replacement can then use it normally.
 	freshJoined = false
-	go func() { done <- r.saveBackup(original, next) }()
+	go func() { done <- r.saveBackup(original, next, nil) }()
 	select {
 	case err := <-done:
 		freshJoined = true

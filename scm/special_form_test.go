@@ -113,15 +113,19 @@ func TestEveryGlobalSpecialFormHasDeclarationJITHooks(t *testing.T) {
 		}
 	}
 	wantSyntax := map[string]SyntaxKind{
-		"quote":     SyntaxQuote,
-		"eval":      SyntaxEval,
-		"parser":    SyntaxParser,
-		"lambda":    SyntaxLambda,
-		"match":     SyntaxMatch,
-		"match_mut": SyntaxMatch,
-		"begin":     SyntaxBegin,
-		"begin_mut": SyntaxBeginMut,
-		"outer":     SyntaxOuter,
+		"quote":       SyntaxQuote,
+		"eval":        SyntaxEval,
+		"parser":      SyntaxParser,
+		"lambda":      SyntaxLambda,
+		"match":       SyntaxMatch,
+		"match_mut":   SyntaxMatch,
+		"begin":       SyntaxBegin,
+		"begin_mut":   SyntaxBeginMut,
+		"outer":       SyntaxOuter,
+		"and":         SyntaxConditionalOperands,
+		"or":          SyntaxConditionalOperands,
+		"coalesce":    SyntaxConditionalOperands,
+		"coalesceNil": SyntaxConditionalOperands,
 	}
 	for name, want := range wantSyntax {
 		definition := declarations[name]
@@ -296,5 +300,18 @@ func TestSpecialFormTailRestart(t *testing.T) {
 	result := Apply(environment.Vars[Symbol("special_form_tail_restart")], NewInt(10000))
 	if result.Int() != 0 {
 		t.Fatalf("tail-recursive special form returned %s", String(result))
+	}
+}
+
+func TestFreshLambdaOwnsOneHeaderPerEvaluation(t *testing.T) {
+	code := []Scmer{NewSlice([]Scmer{}), NewSymbol("captured")}
+	first := specialLambda(code, &Env{Vars: Vars{Symbol("captured"): NewInt(7)}, Outer: &Globalenv})
+	other := &Env{Vars: Vars{Symbol("captured"): NewInt(11)}, Outer: &Globalenv}
+	var second Scmer
+	if n := testing.AllocsPerRun(100, func() { second = specialLambda(code, other) }); n > 1 {
+		t.Fatalf("fresh lambda allocated %.1f objects, want at most one", n)
+	}
+	if first.Proc() == second.Proc() || Apply(first).Int() != 7 || Apply(second).Int() != 11 {
+		t.Fatal("fresh lambda lost its own execution environment")
 	}
 }

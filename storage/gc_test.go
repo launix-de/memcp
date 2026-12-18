@@ -588,7 +588,7 @@ func TestBlobManifestSurvivesUnchangedColdRebuild(t *testing.T) {
 	LoadDatabases()
 	db := GetDatabase("gcdb")
 	cold := db.GetTable("docs")
-	RebuildTable(cold, false, false)
+	RebuildTable(cold, false, false, nil)
 	after, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -651,7 +651,7 @@ func TestBlobUndercountRetainsCommittedOwners(t *testing.T) {
 			if deleted, _, _ := CleanDatabase(db); deleted != 0 {
 				t.Fatalf("cleanup deleted %d owned blobs", deleted)
 			}
-			references, complete := activeBlobReferences(db, true)
+			references, complete := activeBlobReferences(db, true, db.persistence.StorageIdentity())
 			if !complete || len(references) != 3 {
 				t.Fatalf("references = %v, complete = %v", references, complete)
 			}
@@ -703,7 +703,7 @@ func TestBlobInventoryListsMissingReferencesWithoutFetchingPayloads(t *testing.T
 	tbl.CreateColumn(nil, "content", "TEXT", nil, nil)
 	insertLongRows(t, tbl, []string{strings.Repeat("x", maxInlineBlobBytes+1), strings.Repeat("y", maxInlineBlobBytes+1), strings.Repeat("z", maxInlineBlobBytes+1)})
 	db := GetDatabase("gcdb")
-	references, complete := activeBlobReferences(db, true)
+	references, complete := activeBlobReferences(db, true, db.persistence.StorageIdentity())
 	if !complete || len(references) != 3 {
 		t.Fatal("incomplete fixture")
 	}

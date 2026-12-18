@@ -1,0 +1,54 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Relational search conditions in T-SQL control flow
+  syntax: tsql
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS dbo.control_inputs
+- sql: CREATE TABLE dbo.control_inputs (id INT PRIMARY KEY, score INT NULL)
+- sql: INSERT INTO dbo.control_inputs VALUES (1, 7), (2, NULL), (3, 11)
+test_cases:
+- name: Existence sees the bound variable and emits only the chosen branch
+  sql: |
+    DECLARE @key INT=2;
+    IF EXISTS (SELECT 1 FROM dbo.control_inputs WHERE id=@key)
+      SELECT 1 AS chosen ELSE SELECT 0 AS chosen
+  expect: {rows: 1, data: [{chosen: 1}]}
+- name: Absent key satisfies NOT EXISTS
+  sql: IF NOT EXISTS (SELECT 1 FROM dbo.control_inputs WHERE id=4) SELECT 4 AS chosen ELSE SELECT 0 AS chosen
+  expect: {rows: 1, data: [{chosen: 4}]}
+- name: Unknown membership chooses ELSE
+  sql: IF 12 IN (SELECT score FROM dbo.control_inputs) SELECT 1 AS chosen ELSE SELECT 0 AS chosen
+  expect: {rows: 1, data: [{chosen: 0}]}
+- name: Scalar aggregate in a predicate compares to a typed parameter
+  sql: DECLARE @expected INT=18; IF (SELECT SUM(score) FROM dbo.control_inputs)=@expected SELECT 18 AS total ELSE SELECT 0 AS total
+  expect: {rows: 1, data: [{total: 18}]}
+- name: Numeric values cannot act as search conditions
+  sql: IF 3 SELECT 1 AS chosen
+  expect: {error: true}
+- name: Loop reads each new variable binding and stops on a missing key
+  sql: |
+    DECLARE @n INT=1;
+    WHILE EXISTS (SELECT 1 FROM dbo.control_inputs WHERE id=@n)
+    BEGIN
+      SET @n=@n+1;
+      IF @n>6 BREAK;
+    END;
+    SELECT @n AS next_id
+  expect: {rows: 1, data: [{next_id: 4}]}
+- name: Loop predicate observes writes to its source
+  sql: |
+    DECLARE @n INT=0;
+    WHILE EXISTS (SELECT 1 FROM dbo.control_inputs WHERE score IS NULL)
+    BEGIN
+      UPDATE dbo.control_inputs SET score=9 WHERE id=2;
+      SET @n=@n+1;
+      IF @n>2 BREAK;
+    END;
+    SELECT id,score,@n AS iterations FROM dbo.control_inputs ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, score: 7, iterations: 1}, {id: 2, score: 9, iterations: 1}, {id: 3, score: 11, iterations: 1}]
+cleanup:
+- sql: DROP TABLE IF EXISTS dbo.control_inputs

@@ -17,6 +17,14 @@ setup:
   - sql: "CREATE TABLE jit_abi_boundary (id INT, grp TEXT, value DOUBLE) ENGINE=memory"
   - sql: "INSERT INTO jit_abi_boundary VALUES (1, 'a', 1.25), (2, 'a', 2.5), (3, 'b', 3.75), (4, 'b', 4.5)"
 test_cases:
+  - name: "SQL parser compiles during import before the first statement"
+    scm: |
+      (if (equal? (jit? parse_sql) (jit-enabled?))
+        true (error "parse_sql fell back to the interpreter during import"))
+  - name: "Scan plan compiler accepts its fixed prefix and variable arguments natively"
+    scm: |
+      (if (equal? (jit? compile_scan_plan) (jit-enabled?))
+        true (error "compile_scan_plan fell back to the interpreter during import"))
   - name: "Query cache dispatcher compiles natively"
     scm: |
       (if (equal? (jit? (jit cached_parse)) (jit-enabled?))

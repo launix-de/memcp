@@ -119,9 +119,9 @@ test_cases:
           (list "value" (list (quote +) (list (quote get_column) "r" false "value" false) 1))
           true nil nil nil nil nil '() '() (list (list (quote lateral) true))))
         (define flattened (flatten_source_list
-          (list (list "q" "memcp-tests" q false nil)
-            (list "r" "memcp-tests" r false nil)
-            (list "s" "memcp-tests" s false nil)) nil '()))
+          (list (sql_capture_source_declarations (list "q" "memcp-tests" q false nil nil) nil nil false nil)
+            (sql_capture_source_declarations (list "r" "memcp-tests" r false nil nil) nil nil false nil)
+            (sql_capture_source_declarations (list "s" "memcp-tests" s false nil nil) nil nil false nil)) nil '()))
         (define formula (rewrite_derived_ref_chain (nth flattened 1)
           (list (quote get_column) "s" false "value" false)))
         (and (empty_list? (nth flattened 0))

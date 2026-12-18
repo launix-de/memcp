@@ -290,21 +290,30 @@ func (e ErrorReader) Close() error {
 // Native values nested in procedure recipes and arrays use the same codec.
 type persistedRows [][]scm.Scmer
 
-type persistedValue struct{ value scm.Scmer }
-
-func (value persistedValue) MarshalJSON() ([]byte, error) {
-	return scm.MarshalPersistentJSON(value.value)
-}
-func (rows persistedRows) MarshalJSON() ([]byte, error) {
+// Keep rows as arrays even when an individual input row is nil. A nil
+// batch, in contrast, is encoded as null by the existing frame contract.
+func (rows persistedRows) jsonValues() ([][]any, error) {
 	if rows == nil {
-		return []byte("null"), nil
+		return nil, nil
 	}
-	values := make([][]persistedValue, len(rows))
+	values := make([][]any, len(rows))
 	for rowIndex, row := range rows {
-		values[rowIndex] = make([]persistedValue, len(row))
+		values[rowIndex] = make([]any, len(row))
 		for column, value := range row {
-			values[rowIndex][column] = persistedValue{value}
+			field, err := scm.PersistentJSONValue(value)
+			if err != nil {
+				return nil, err
+			}
+			values[rowIndex][column] = field
 		}
+	}
+	return values, nil
+}
+
+func (rows persistedRows) MarshalJSON() ([]byte, error) {
+	values, err := rows.jsonValues()
+	if err != nil {
+		return nil, err
 	}
 	return json.Marshal(values)
 }
@@ -327,7 +336,7 @@ func (rows *persistedRows) UnmarshalJSON(data []byte) error {
 	return nil
 }
 func marshalPersistedRows(rows [][]scm.Scmer) json.RawMessage {
-	value, err := json.Marshal(persistedRows(rows))
+	value, err := persistedRows(rows).MarshalJSON()
 	if err != nil {
 		panic(err)
 	}
@@ -346,21 +355,4 @@ func unmarshalPersistedRows(payload json.RawMessage, precise bool) [][]scm.Scmer
 		panic(err)
 	}
 	return rows
-}
-
-// Ordinary rows retain their legacy encoding. Native dates require the
-// historical versioned envelope so WAL replay preserves their typed payload.
-func marshalLogRows(rows [][]scm.Scmer) (json.RawMessage, bool) {
-	for _, row := range rows {
-		for _, value := range row {
-			if scm.HasNativeDate(value) {
-				return marshalPersistedRows(rows), true
-			}
-		}
-	}
-	encoded, err := json.Marshal(rows)
-	if err != nil {
-		panic(err)
-	}
-	return encoded, false
 }

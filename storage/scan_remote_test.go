@@ -426,7 +426,7 @@ func makeRemoteScanTask(t *testing.T, shard remoteScanShard) remoteScanTask {
 }
 func TestRemoteScanRPCExecutesReductionWithNativeExtent(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "tremotescanrpc", 4)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	peer, _, _ := setupRemoteScanConnection(t)
 	var parts remoteScanDescription
 	if err := peer.scanService.control(context.Background(), peer, "scan.describe", remoteScanDescribe{scanWireVersion, tbl.schema.Name, tbl.Name}, &parts, true); err != nil {
@@ -737,7 +737,7 @@ func TestRemoteScanPartialStripsParserLocationsBeforeChoosingCodec(t *testing.T)
 
 func TestRemoteScanRetainsUUIDAcrossRebuild(t *testing.T) {
 	table, _ := createDurabilityTestTable(t, "t_remote_uuid_rebuild", 4)
-	RebuildTable(table, true, false)
+	RebuildTable(table, true, false, nil)
 	r := replicaRecoveryFixture()
 	previous := replication.Swap(r)
 	defer replication.Store(previous)
@@ -751,7 +751,7 @@ func TestRemoteScanRetainsUUIDAcrossRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	table.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(1000), scm.NewString("after-horizon")}}, nil, scm.NewNil(), false, nil)
-	RebuildTable(table, true, false)
+	RebuildTable(table, true, false, nil)
 	current := table.ActiveShards()[0]
 	if held.uuid == current.uuid {
 		t.Fatal("fixture did not rebuild")
@@ -802,7 +802,7 @@ func TestProcedureWireNestedScanContextRebindSkipsQuotedData(t *testing.T) {
 
 func TestRemoteScanNativeExistsAndBatch(t *testing.T) {
 	table, _ := createDurabilityTestTable(t, "t_remote_operator_contract", 4)
-	RebuildTable(table, true, false)
+	RebuildTable(table, true, false, nil)
 	peer, _, _ := setupRemoteScanConnection(t)
 	var parts remoteScanDescription
 	if err := peer.scanService.control(context.Background(), peer, "scan.describe", remoteScanDescribe{scanWireVersion, table.schema.Name, table.Name}, &parts, true); err != nil {
@@ -896,7 +896,7 @@ func TestRemoteScanComputedAndBatchBoundaryRoundTrip(t *testing.T) {
 
 func TestRemoteScanNativeLookupKinds(t *testing.T) {
 	table, _ := createDurabilityTestTable(t, "t_remote_lookup_contract", 4)
-	RebuildTable(table, true, false)
+	RebuildTable(table, true, false, nil)
 	peer, _, _ := setupRemoteScanConnection(t)
 	var parts remoteScanDescription
 	if err := peer.scanService.control(context.Background(), peer, "scan.describe", remoteScanDescribe{scanWireVersion, table.schema.Name, table.Name}, &parts, true); err != nil {
@@ -947,7 +947,7 @@ func TestRemoteScanNativeLookupKinds(t *testing.T) {
 
 func TestRemoteAdmissionWhileLoadingColdExtent(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "t_admission_cold_extent", 4)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	encoded, err := json.Marshal(tbl.ActiveShards()[0])
 	if err != nil {
 		t.Fatal(err)
@@ -995,7 +995,7 @@ func TestRemoteUniqueChannelRetainsGuardThroughUpdateAndFinish(t *testing.T) {
 	tbl.Insert([]string{"id", "label"}, [][]scm.Scmer{{scm.NewInt(5), scm.NewString("ſail")}}, nil, scm.NewNil(), false, nil)
 	var triggerCalls atomic.Int32
 	tbl.AddTrigger(TriggerDescription{Name: "observe_unlocked_key", Timing: AfterUpdate, Func: scm.NewFunc(func(...scm.Scmer) scm.Scmer {
-		guard := tbl.guardUniqueWrites([]string{"id"}, [][]scm.Scmer{{scm.NewInt(2)}}, false, 0, nil)
+		guard := tbl.guardUniqueWrites([]string{"id"}, [][]scm.Scmer{{scm.NewInt(2)}}, false, 0, nil, nil)
 		if !guard.tryLock() {
 			panic("AFTER trigger retained the UNIQUE stripe")
 		}
@@ -1051,7 +1051,7 @@ func TestRemoteUniqueChannelRetainsGuardThroughUpdateAndFinish(t *testing.T) {
 			t.Error("reservation did not join after cancellation")
 		}
 	}()
-	guard := tbl.guardUniqueWrites([]string{"id"}, [][]scm.Scmer{{scm.NewInt(2)}}, false, 0, nil)
+	guard := tbl.guardUniqueWrites([]string{"id"}, [][]scm.Scmer{{scm.NewInt(2)}}, false, 0, nil, nil)
 	if guard.tryLock() {
 		guard.unlock()
 		t.Fatal("remote worker released its UNIQUE guard after ready")
@@ -1104,7 +1104,7 @@ func TestRemoteUniqueChannelRetainsGuardThroughUpdateAndFinish(t *testing.T) {
 	guard.lock()
 	guard.unlock()
 	for _, event := range afterEvents {
-		event.table.ExecuteTriggers(event.timing, event.old, event.new, event.tx)
+		event.table.ExecuteTriggers(event.timing, event.old, event.new, event.tx, nil)
 	}
 	if triggerCalls.Load() != 2 {
 		t.Fatalf("AFTER calls = %d, want 2", triggerCalls.Load())
@@ -1119,7 +1119,7 @@ func TestRemoteUniqueChannelRetainsGuardThroughUpdateAndFinish(t *testing.T) {
 // execute only on selected rows; the worker releases its payload before paging.
 func TestRemoteScanOrderedRunPagesAndNativeExtent(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "tremoteorderedrun", 700)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	source := tbl.ActiveShards()[0]
 	peer, _, _ := setupRemoteScanConnection(t)
 	var parts remoteScanDescription
@@ -1404,7 +1404,7 @@ func TestRemoteScanReconnectRejectsOldOperationIdentity(t *testing.T) {
 
 func TestRemoteScanRoutesForwardedUUIDWithoutHistoricalPayload(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "t_remote_forwarded_uuid", 4)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	r := replicaRecoveryFixture()
 	previous := replication.Swap(r)
 	defer replication.Store(previous)
@@ -1433,7 +1433,7 @@ func TestRemoteScanResolvesNativeShardBeforeFirstPayloadPublication(t *testing.T
 	for _, forwarded := range []bool{false, true} {
 		t.Run(fmt.Sprint(forwarded), func(t *testing.T) {
 			tbl, _ := createDurabilityTestTable(t, "t_remote_native_publication", 4)
-			RebuildTable(tbl, true, false)
+			RebuildTable(tbl, true, false, nil)
 			r := replicaRecoveryFixture()
 			previous := replication.Swap(r)
 			defer replication.Store(previous)
@@ -1812,7 +1812,7 @@ func TestRemoteUniqueOperationsUseCurrentTransactionParticipant(t *testing.T) {
 	}
 	peer := &mosiPeer{ctx: ctx, done: make(chan struct{}), outgoing: newMosiMailbox(), scanService: service, objectPeer: clusterObjectPeer{ID: "peer", Boot: "boot"}}
 	expected := remoteScanShard{Schema: tbl.filterSchemaFingerprint(), Resource: cluster.manager.shardResource(shard)}
-	for _, operator := range []shardScanOperator{shardUniqueProbe, shardUniqueReserve, shardUniqueAdmit} {
+	for _, operator := range []shardScanOperator{shardUniqueProbe, shardUniqueReserve, shardUniqueAdmit, shardUniqueTryAdmit} {
 		done := make(chan any, 1)
 		go func() {
 			defer func() { done <- recover() }()
@@ -2267,7 +2267,7 @@ func TestProjectedKeyLookupRoundTrip(t *testing.T) {
 
 func TestProjectedUnionPreservesInputs(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "tprojectedunion", 4)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(2), scm.NewString("duplicate")}, {scm.NewInt(5), scm.NewNil()}}, nil, scm.NewNil(), false, nil)
 	project := func(condition, column string) scm.Scmer {
 		filter := scm.Eval(scm.Read(t.Name(), condition, true), &scm.Globalenv)
@@ -2310,4 +2310,78 @@ func TestProjectedUnionPreservesInputs(t *testing.T) {
 		}
 	}()
 	unionProjectedKeys([]scm.Scmer{left, payload})
+}
+
+func TestPartitionMutationExtentRoundTrip(t *testing.T) {
+	for _, n := range []uint32{0, 7} {
+		id := uuid.New()
+		extent := partitionMutationExtent{Shard: id, Main: 13, Delta: n}
+		access := scanAccess{runtime: &scanAccessRuntime{mutation: true, mutationExtent: &extent}}
+		encoded, err := freezeScanAccess(access)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var writer mosiWriter
+		writer.access(encoded)
+		reader := nodeReader{data: writer.data}
+		received, err := reader.access().bind()
+		if err != nil || len(reader.data) != 0 || !received.runtime.mutation || received.runtime.mutationExtent == nil || *received.runtime.mutationExtent != extent {
+			t.Fatalf("mutation extent %v lost on transfer: %v", extent, err)
+		}
+		shard := &storageShard{uuid: id, main_count: 13}
+		if got := shard.mutationUpper(received, int(n)+1); got != 13+n {
+			t.Fatalf("newly appended row in mutation input: %d", got)
+		}
+		mustReject := func(delta int) {
+			t.Helper()
+			defer func() {
+				if recover() == nil {
+					t.Fatal("accepted a changed partition generation")
+				}
+			}()
+			shard.mutationUpper(received, delta)
+		}
+		if n > 0 {
+			mustReject(int(n) - 1)
+		}
+		shard.main_count++
+		mustReject(int(n))
+		shard.main_count--
+		shard.uuid = uuid.New()
+		mustReject(int(n))
+	}
+}
+
+// A peer may replace a row before this scan gets its writer. A row appended
+// by this scan after admission, on the other hand, must not be revisited.
+func TestCursorPartitionExtentAtRemoteWriterAdmission(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "tremote_cursor_extent", 4)
+	peer, service, _ := setupRemoteScanConnection(t)
+	var parts remoteScanDescription
+	if err := service.control(context.Background(), peer, "scan.describe", remoteScanDescribe{scanWireVersion, tbl.schema.Name, tbl.Name}, &parts, true); err != nil {
+		t.Fatal(err)
+	}
+	shard := tbl.ActiveShards()[0]
+	stub := &storageShard{uuid: shard.uuid, t: tbl}
+	target := &shardScanTarget{resource: parts[0].Resource, executor: &peerScanExecutor{peer: peer, ctx: context.Background(), prepared: parts[0].remoteScanShard}}
+	stub.scanTarget.Store(target)
+	count := func(owner scm.Scmer, want int64) {
+		t.Helper()
+		mapper := scm.Eval(scm.Read(t.Name(), "(lambda (acc update) (+ acc 1))", true), &scm.Globalenv)
+		invocation := shardScanInvocation{mapReduce: mapper, callbackCols: []string{"$update"}, neutral: scm.NewInt(0),
+			access: scanAccess{runtime: &scanAccessRuntime{mutation: true, cursorExtent: owner}}}
+		result := invocation.delegate(stub, shardReadDelegation{target})
+		if result.err.r != nil || !result.res.IsInt() || result.res.Int() != want {
+			t.Fatalf("remote writer saw %v, want %d, error %v", result.res, want, result.err.r)
+		}
+	}
+	waiting := newCursorExtentOwner(context.Background())
+	arriving := newCursorExtentOwner(context.Background())
+	shard.registerCursorExtent(nil, arriving)
+	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(5), scm.NewString("arrived")}}, nil, scm.NewNil(), false, nil)
+	count(arriving, 4)
+	count(waiting, 5)
+	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(6), scm.NewString("later")}}, nil, scm.NewNil(), false, nil)
+	count(waiting, 5)
+	count(newCursorExtentOwner(context.Background()), 6)
 }

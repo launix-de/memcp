@@ -548,13 +548,13 @@ func strLikeCString(value Scmer, pattern, collation, escape string) (bool, bool)
 		tokens := DecodeLikePattern(pattern, escape)
 		fold := strings.Contains(strings.ToLower(collation), "_ci")
 		if value.IsBufferString() {
-			return bufferLikeTokens(value, tokens, fold), true
+			return bufferLikeTokens(value, tokens, fold, false), true
 		}
 		v, ok := makeOperatorView(value)
 		if !ok || (v.format == 0 && v.base64 == "") {
 			return false, false
 		}
-		return MatchLikeTokens(tokens, fold, v.n, func(pos int) (rune, int) { return rune(v.at(pos)), 1 }), true
+		return MatchLikeTokens(tokens, fold, v.n, func(pos int) (rune, int) { return rune(v.at(pos)), 1 }, false), true
 	}
 	if value.IsBufferString() {
 		return bufferLike(value, pattern, strings.Contains(strings.ToLower(collation), "_ci")), true
@@ -624,5 +624,5 @@ func strLikeCString(value Scmer, pattern, collation, escape string) (bool, bool)
 		}
 	}
 	return MatchLikeTokens(DecodeLikePattern(pattern, escape), fold, v.n,
-		func(pos int) (rune, int) { return rune(v.at(pos)), 1 }), true
+		func(pos int) (rune, int) { return rune(v.at(pos)), 1 }, false), true
 }

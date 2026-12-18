@@ -1,0 +1,21 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: JSON lines preserve non-text bytes and valid replacement characters
+  syntax: tsql
+  isolated: true
+setup: []
+test_cases:
+  - name: A malformed sequence and a literal Unicode replacement character remain distinct
+    sql: SELECT 0xE400 AS malformed, 0xEFBFBD00 AS replacement, 0x00 AS zero_byte, 0x AS empty_bytes, CAST(NULL AS VARBINARY(1)) AS absent
+    expect:
+      rows: 1
+      data:
+        - {malformed: {bytes: '5AA='}, replacement: "�\0", zero_byte: "\0", empty_bytes: "", absent: null}
+  - name: Binary values preserve a valid prefix and suffix around a malformed byte
+    sql: SELECT 0x41FF42 AS raw_bytes, 0x41C3A442 AS valid_text
+    expect:
+      rows: 1
+      data:
+        - {raw_bytes: {bytes: 'Qf9C'}, valid_text: "AäB"}
+cleanup: []

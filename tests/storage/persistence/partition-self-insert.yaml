@@ -1,0 +1,106 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Self-insert sees statement input once across partition boundaries
+setup:
+  - sql: DROP TABLE IF EXISTS partition_copy
+  - sql: CREATE TABLE partition_copy(id INT PRIMARY KEY, payload INT) ENGINE=SAFE
+  - sql: INSERT INTO partition_copy VALUES (1,1),(2,2),(3,3),(4,4),(5,5)
+  - scm: (partitiontable (table "memcp-tests" false "partition_copy" false nil) (list (list "id" (list 10 20 30 40))))
+  - scm: (rebuild (table "memcp-tests" false "partition_copy" false nil) true false)
+test_cases:
+  - name: psql inserts from the original transaction snapshot before rollback
+    steps:
+      - session_id: copy-psql
+        sql: START ACID TRANSACTION
+      - session_id: copy-psql
+        sql: INSERT INTO partition_copy(id,payload) SELECT id+10,payload+10 FROM partition_copy WHERE id<40
+        syntax: psql
+        expect: {affected_rows: 5}
+      - session_id: copy-psql
+        syntax: psql
+        sql: SELECT id,payload FROM partition_copy ORDER BY id
+        expect:
+          rows: 10
+          data:
+            - {id: 1, payload: 1}
+            - {id: 2, payload: 2}
+            - {id: 3, payload: 3}
+            - {id: 4, payload: 4}
+            - {id: 5, payload: 5}
+            - {id: 11, payload: 11}
+            - {id: 12, payload: 12}
+            - {id: 13, payload: 13}
+            - {id: 14, payload: 14}
+            - {id: 15, payload: 15}
+      - session_id: copy-psql
+        sql: ROLLBACK
+  - name: psql rollback restores all five original values
+    sql: SELECT id,payload FROM partition_copy ORDER BY id
+    syntax: psql
+    expect:
+      rows: 5
+      data:
+        - {id: 1, payload: 1}
+        - {id: 2, payload: 2}
+        - {id: 3, payload: 3}
+        - {id: 4, payload: 4}
+        - {id: 5, payload: 5}
+  - name: tsql inserts from the original transaction snapshot before rollback
+    steps:
+      - session_id: copy-tsql
+        sql: START ACID TRANSACTION
+      - session_id: copy-tsql
+        sql: INSERT INTO partition_copy(id,payload) SELECT id+10,payload+10 FROM partition_copy WHERE id<40
+        syntax: tsql
+        expect: {affected_rows: 5}
+      - session_id: copy-tsql
+        syntax: tsql
+        sql: SELECT id,payload FROM partition_copy ORDER BY id
+        expect:
+          rows: 10
+          data:
+            - {id: 1, payload: 1}
+            - {id: 2, payload: 2}
+            - {id: 3, payload: 3}
+            - {id: 4, payload: 4}
+            - {id: 5, payload: 5}
+            - {id: 11, payload: 11}
+            - {id: 12, payload: 12}
+            - {id: 13, payload: 13}
+            - {id: 14, payload: 14}
+            - {id: 15, payload: 15}
+      - session_id: copy-tsql
+        sql: ROLLBACK
+  - name: tsql rollback restores all five original values
+    sql: SELECT id,payload FROM partition_copy ORDER BY id
+    syntax: tsql
+    expect:
+      rows: 5
+      data:
+        - {id: 1, payload: 1}
+        - {id: 2, payload: 2}
+        - {id: 3, payload: 3}
+        - {id: 4, payload: 4}
+        - {id: 5, payload: 5}
+  - name: Insert each original value once in a later partition
+    sql: INSERT INTO partition_copy(id,payload) SELECT id+10,payload+10 FROM partition_copy WHERE id<40
+    expect: {affected_rows: 5}
+  - name: Copies are outside the statement's input
+    sql: SELECT id,payload FROM partition_copy ORDER BY id
+    expect:
+      rows: 10
+      data:
+        - {id: 1, payload: 1}
+        - {id: 2, payload: 2}
+        - {id: 3, payload: 3}
+        - {id: 4, payload: 4}
+        - {id: 5, payload: 5}
+        - {id: 11, payload: 11}
+        - {id: 12, payload: 12}
+        - {id: 13, payload: 13}
+        - {id: 14, payload: 14}
+        - {id: 15, payload: 15}
+cleanup:
+  - sql: DROP TABLE IF EXISTS partition_copy

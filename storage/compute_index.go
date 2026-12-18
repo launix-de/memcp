@@ -55,10 +55,10 @@ func hasSessionRead(expr scm.Scmer) bool {
 // values must be materialized as ordinary input columns and passed as callback
 // parameters instead.
 func hasImplicitComputeContext(expr scm.Scmer) bool {
-	return hasImplicitComputeContextUsing(expr, nil)
+	return hasImplicitComputeContextUsing(expr, 0)
 }
 
-func hasImplicitComputeContextUsing(expr scm.Scmer, bound map[string]bool) bool {
+func hasImplicitComputeContextUsing(expr scm.Scmer, bound computeContextBindings) bool {
 	if expr.IsSourceInfo() {
 		return hasImplicitComputeContextUsing(expr.WithoutSourceInfo(), bound)
 	}
@@ -67,8 +67,7 @@ func hasImplicitComputeContextUsing(expr scm.Scmer, bound map[string]bool) bool 
 		return hasImplicitComputeContextUsing(proc.Body, bindComputeParams(bound, proc.Params))
 	}
 	if expr.IsSymbol() {
-		name := expr.String()
-		return isComputeContextSymbol(name) && !bound[name]
+		return computeContextBinding(expr.String())&^bound != 0
 	}
 	if !expr.IsSlice() {
 		return false
@@ -88,27 +87,35 @@ func hasImplicitComputeContextUsing(expr scm.Scmer, bound map[string]bool) bool 
 	return false
 }
 
-func isComputeContextSymbol(name string) bool {
-	return name == "session" || name == "tx" || name == "__memcp_tx"
+// Only these three names can be implicit execution inputs. Passing their
+// binding set by value isolates sibling lambdas without cloning a parameter
+// map at every nested callback during computed column preparation.
+type computeContextBindings uint8
+
+func computeContextBinding(name string) computeContextBindings {
+	switch name {
+	case "session":
+		return 1
+	case "tx":
+		return 2
+	case "__memcp_tx":
+		return 4
+	}
+	return 0
 }
 
-func bindComputeParams(bound map[string]bool, params scm.Scmer) map[string]bool {
-	result := make(map[string]bool, len(bound)+4)
-	for name, present := range bound {
-		result[name] = present
-	}
+func bindComputeParams(bound computeContextBindings, params scm.Scmer) computeContextBindings {
 	if params.IsSymbol() {
-		result[params.String()] = true
-		return result
+		return bound | computeContextBinding(params.String())
 	}
 	if params.IsSlice() {
 		for _, param := range params.Slice() {
 			if param.IsSymbol() {
-				result[param.String()] = true
+				bound |= computeContextBinding(param.String())
 			}
 		}
 	}
-	return result
+	return bound
 }
 
 // containsNthLocalVar reports whether expr contains at least one optimizer-local
@@ -376,6 +383,105 @@ func canonicalColName(expr scm.Scmer, params []scm.Scmer, conditionCols []string
 	return "." + scm.ExpressionName(expr, conditionCols, params)
 }
 
+// projectComputedScanBindings narrows one already-admitted computed formula to
+// its actual row inputs. The compiler's lexical binding owner selects names;
+// current-frame numbered parameters first regain their original names. No new
+// lambda frame is introduced, and external outer references stay untouched.
+func projectComputedScanBindings(expr scm.Scmer, params []scm.Scmer, columns []string) (scm.Scmer, []scm.Scmer, []string, bool) {
+	if len(params) != len(columns) {
+		return scm.NewNil(), nil, nil, false
+	}
+	names := make(map[scm.Symbol]bool, len(params))
+	for _, param := range params {
+		param = param.WithoutSourceInfo()
+		if !param.IsSymbol() || names[param.Symbol()] {
+			return scm.NewNil(), nil, nil, false
+		}
+		names[param.Symbol()] = true
+	}
+	var named func(scm.Scmer) (scm.Scmer, bool)
+	named = func(node scm.Scmer) (scm.Scmer, bool) {
+		node = node.WithoutSourceInfo()
+		if node.IsNthLocalVar() {
+			slot := int(node.NthLocalVar())
+			if slot < 0 || slot >= len(params) {
+				return scm.NewNil(), false
+			}
+			return params[slot].WithoutSourceInfo(), true
+		}
+		items, ok := scmerSlice(node)
+		if !ok || len(items) == 0 {
+			return node, true
+		}
+		// A parameter named like a global operator still owns its call site.
+		// It cannot become a persistent native computed-index callee.
+		head := items[0].WithoutSourceInfo()
+		if head.IsSymbol() && names[head.Symbol()] || head.IsNthLocalVar() {
+			return scm.NewNil(), false
+		}
+		if scanSymbolIs(head, "quote") {
+			return node, true
+		}
+		if scanSymbolIs(items[0], "lambda") {
+			return scm.NewNil(), false
+		}
+		if len(items) == 3 && scanSymbolIs(items[0], "outer") {
+			depth := items[1].WithoutSourceInfo()
+			if !depth.IsInt() || depth.Int() < 0 {
+				return scm.NewNil(), false
+			}
+			if depth.Int() > 0 {
+				return node, true
+			}
+		}
+		var rewritten []scm.Scmer
+		for i, item := range items {
+			value, valid := named(item)
+			if !valid {
+				return scm.NewNil(), false
+			}
+			if rewritten == nil && value != item {
+				rewritten = append([]scm.Scmer(nil), items...)
+			}
+			if rewritten != nil {
+				rewritten[i] = value
+			}
+		}
+		if rewritten == nil {
+			return node, true
+		}
+		return scm.NewSlice(rewritten), true
+	}
+	// Optimizer-owned !list bookkeeping is not an input-slot reference.
+	body, ok := named(scm.DeoptimizeExpr(expr))
+	if !ok {
+		return scm.NewNil(), nil, nil, false
+	}
+	referenced := scm.ExpressionReferencedBindings(body, scm.NewSlice(params)).Slice()
+	used := make(map[scm.Symbol]bool, len(referenced))
+	for _, param := range referenced {
+		used[param.Symbol()] = true
+	}
+	keptParams := make([]scm.Scmer, 0, len(params))
+	keptCols := make([]string, 0, len(columns))
+	for i, param := range params {
+		param = param.WithoutSourceInfo()
+		if !used[param.Symbol()] {
+			continue
+		}
+		// These inputs have a native per-row callback owner, never physical storage.
+		if isScanPseudoColName(columns[i]) {
+			return scm.NewNil(), nil, nil, false
+		}
+		keptParams = append(keptParams, param)
+		keptCols = append(keptCols, columns[i])
+	}
+	if len(keptCols) == 0 {
+		return scm.NewNil(), nil, nil, false
+	}
+	return body, keptParams, keptCols, true
+}
+
 // buildComputedFn builds a compute function for a rawDataset formula expression.
 // It returns the list of input column names (mapCols) and a callable mapFn.
 // mapFn is called with values for mapCols in order and returns the computed value.
@@ -385,6 +491,20 @@ func buildComputedFn(formulaExpr scm.Scmer, origParams scm.Scmer, env *scm.Env, 
 		return nil, scm.NewNil()
 	}
 	params := origParams.Slice()
+	// Ordinary existing physical-only callers keep their full callback ABI.
+	// A callback-bearing input list needs the same projection as the static
+	// boundary builders before it can publish a physical mapper contract.
+	for _, col := range conditionCols {
+		if isScanPseudoColName(col) {
+			var valid bool
+			formulaExpr, params, conditionCols, valid = projectComputedScanBindings(formulaExpr, params, conditionCols)
+			if !valid {
+				return nil, scm.NewNil()
+			}
+			origParams = scm.NewSlice(params)
+			break
+		}
+	}
 	for i, col := range conditionCols {
 		if isScanPseudoColName(col) && computedExprUsesParameter(formulaExpr, params, i) {
 			// Pseudo columns are bound per scan run and cannot become persistent
@@ -403,27 +523,22 @@ func buildComputedFn(formulaExpr scm.Scmer, origParams scm.Scmer, env *scm.Env, 
 		origParams,
 		formulaExpr,
 	})
+	// Preserve an already numbered input before optimizing the new lambda.
+	// The language optimizer owns any additional local slots it introduces.
+	if containsNthLocalVar(formulaExpr) {
+		lambdaForm = scm.NewSlice(append(lambdaForm.Slice(), scm.NewInt(int64(len(conditionCols)))))
+	}
 	var result scm.Scmer
 	func() {
 		defer func() { recover() }()
-		result = scm.Eval(lambdaForm, env)
+		// The formula and parameters can belong to a retained scan predicate.
+		// Transfer private syntax to the normal compiler, including constant-
+		// pattern preparation, before the mapper reaches index row loops.
+		ownedLambda := scm.CloneOptimizerExpression(lambdaForm)
+		result = scm.Eval(scm.Optimize(ownedLambda, env, nil), env)
 	}()
 	if result.IsNil() {
 		return nil, scm.NewNil()
-	}
-	// The body may already contain NthLocalVar references (when the condition lambda
-	// was pre-compiled by the optimizer). Ensure NumVars is set so that
-	// PrepareSerialProc uses VarsNumbered instead of Vars[sym], which
-	// would leave NthLocalVar(i) unresolvable and cause an index-out-of-range panic.
-	if result.IsProc() {
-		// Important: only set NumVars when the body actually uses NthLocalVar.
-		// For symbol-based bodies, forcing NumVars would skip symbol bindings in
-		// PrepareSerialProc and make every param read as nil.
-		if containsNthLocalVar(result.Proc().Body) {
-			result.Proc().NumVars = len(conditionCols)
-		} else {
-			result.Proc().NumVars = 0
-		}
 	}
 	// mapCols = all conditionCols (lambda takes all params in order)
 	return conditionCols, result

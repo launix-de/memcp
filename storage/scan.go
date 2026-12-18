@@ -16,9 +16,12 @@ Copyright (C) 2023-2026  Carl-Philip Hänsch
 */
 package storage
 
+import "context"
 import "fmt"
 import "sort"
+import "slices"
 import "sync"
+import "github.com/google/uuid"
 import "time"
 import "strings"
 import "sync/atomic"
@@ -33,9 +36,26 @@ type scanError struct {
 // OriginalStack implements scm.stackCarrier so PrintError logs where inside
 // the per-shard scan goroutine the panic actually happened, instead of only
 // the outer call chain visible after this error has been recovered and
-// re-panicked one or more times by its caller.
+// re-panicked one or more times by its caller. A nested scan can already own
+// that origin; source/language decoration must not replace it with this later
+// recovery's local rethrow stack.
 func (s scanError) OriginalStack() string {
-	return s.stack
+	for cause := s.r; ; {
+		if value, ok := cause.(scm.Scmer); ok {
+			cause = value.Any()
+			continue
+		}
+		if origin, ok := cause.(interface{ OriginalStack() string }); ok {
+			if stack := origin.OriginalStack(); stack != "" {
+				return stack
+			}
+		}
+		if origin, ok := cause.(interface{ OriginalFailure() any }); ok {
+			cause = origin.OriginalFailure()
+			continue
+		}
+		return s.stack
+	}
 }
 
 const scanAccessSchemaHeaderSize = 1
@@ -146,6 +166,15 @@ func releaseScanAnalyzeScratch(scratch *scanAnalyzeScratch) {
 
 func (s scanError) Error() string {
 	return fmt.Sprint(s.r)
+}
+
+// OriginalFailure preserves callback language values through native scan
+// diagnostics. Only a language handler boundary consumes this payload.
+func (s scanError) OriginalFailure() any { return s.r }
+
+func (s scanError) Unwrap() error {
+	cause, _ := s.r.(error)
+	return cause
 }
 
 func buildOuterNullCallbackRow(callbackCols []string) []scm.Scmer {
@@ -465,12 +494,15 @@ func scanCompiledColumn(expr scm.Scmer, params, columns []scm.Scmer) (string, []
 			return "", nil, scm.NewNil(), false
 		}
 	}
+	name := canonicalColName(expr, params, mapCols)
+	body, projectedParams, projectedCols, valid := projectComputedScanBindings(expr, params, mapCols)
+	if !valid {
+		return "", nil, scm.NewNil(), false
+	}
 	mapFn := scm.NewSlice([]scm.Scmer{
-		scm.NewSymbol("lambda"),
-		scm.NewSlice(append([]scm.Scmer(nil), params...)),
-		expr,
+		scm.NewSymbol("lambda"), scm.NewSlice(projectedParams), body,
 	})
-	return canonicalColName(expr, params, mapCols), mapCols, mapFn, true
+	return name, projectedCols, mapFn, true
 }
 
 func scanComputedExpressionSafe(expr scm.Scmer, params []scm.Scmer) bool {
@@ -509,9 +541,18 @@ func compileComputedScanIndex(mapper scm.Scmer, mapCols []string) scm.Scmer {
 	if !isRawDataset(ctx.params, expr) {
 		panic("compiled scan index mapper contains a runtime-dependent formula")
 	}
-	cols, fn := buildComputedFn(expr, ctx.proc.Params, ctx.proc.En, mapCols)
-	if fn.IsNil() || len(cols) != len(mapCols) {
-		panic("compiled scan index mapper could not be materialized")
+	// Materialization preserves the body identity only when it replaces no
+	// captures. An already numbered mapper with the exact physical input
+	// layout can then be used directly, even on repeated inner index probes.
+	fn := mapper
+	if !mapper.IsProc() || expr != ctx.proc.Body || !ctx.proc.NumberedOnly ||
+		ctx.proc.NumVars != len(mapCols) || len(ctx.params) != len(mapCols) ||
+		slices.ContainsFunc(mapCols, isScanPseudoColName) {
+		var cols []string
+		cols, fn = buildComputedFn(expr, ctx.proc.Params, ctx.proc.En, mapCols)
+		if fn.IsNil() || len(cols) != len(mapCols) {
+			panic("compiled scan index mapper could not be materialized")
+		}
 	}
 	return scm.NewSlice([]scm.Scmer{
 		scm.NewString(canonicalColName(expr, ctx.params, mapCols)),
@@ -700,6 +741,11 @@ func scanLiteralDefinitelyNonNil(value scm.Scmer) bool {
 
 func compiledScanBoundaryCovers(have, want compiledScanBoundary) bool {
 	if have.kind != want.kind || have.column != want.column || have.collation != want.collation || have.nullSafe != want.nullSafe {
+		return false
+	}
+	// An upper-only interval includes NULL-first keys. The original scalar
+	// predicate still owns NULL rejection unless a lower bound excludes them.
+	if want.kind == "range" && !want.lowerSet && !want.lowerBatch && !have.lowerSet && !have.lowerBatch {
 		return false
 	}
 	if want.lowerSet && (!have.lowerSet || have.lowerInclusive != want.lowerInclusive ||
@@ -1441,8 +1487,6 @@ func (t *table) scanExists(currentTx *TxContext, accessSchema scm.Scmer, accessV
 }
 
 func (t *table) scanExistsFrom(currentTx *TxContext, source *recSet, accessSchema scm.Scmer, accessValues []scm.Scmer, conditionCols []string, condition scm.Scmer) bool {
-	ss := SessionStateFromTx(currentTx)
-	querySeq := querySeqFromTx(currentTx)
 	touchTempColumns(t, conditionCols, nil)
 	suffix := scanAccessSegmentFromAnalyzed(appendRecSetBoundary(nil, source))
 	access, compiled := scanAccessFromScheme(accessSchema, accessValues, &suffix)
@@ -1452,11 +1496,16 @@ func (t *table) scanExistsFrom(currentTx *TxContext, source *recSet, accessSchem
 	if access.impossible() {
 		return false
 	}
+	currentTx, columnInput, finishData := t.readDataContext(currentTx, access)
+	defer finishData.release()
+	ss := SessionStateFromTx(currentTx)
+	querySeq := querySeqFromTx(currentTx)
+	access.columnInput = columnInput
 	executionAccess := access
 	for i := 0; i < executionAccess.len(); i++ {
 		t.AddPartitioningScore([]string{executionAccess.boundaryColumn(i)}, executionAccess.boundaryAnalyzer(i) != EqualMatcher)
 	}
-	if topology, shard, single := t.pinSingleShardForScan(currentTx, executionAccess); single {
+	if topology, shard, single := t.pinSingleShardForScan(executionAccess); single {
 		found, scanErr := runDirectSingleShardExists(currentTx, topology, shard, executionAccess, conditionCols, condition, ss, querySeq)
 		if scanErr.r != nil {
 			panic(scanErr)
@@ -1593,6 +1642,193 @@ func runDirectSingleShardScan(currentTx *TxContext, topology *tableShardTopology
 }
 
 func (t *table) scanWithBatchFrom(currentTx *TxContext, source *recSet, accessSchema scm.Scmer, accessValues []scm.Scmer, requiredAccess scanAccess, conditionCols []string, condition scm.Scmer, callbackCols []string, mapReduce scm.Scmer, neutral scm.Scmer, combine scm.Scmer, isOuter bool, stride int, batchdata []scm.Scmer) scm.Scmer {
+	var finishRead nativeTableReadRelease
+	var finishWrite func()
+	defer func() {
+		defer finishRead.release()
+		if finishWrite != nil {
+			finishWrite()
+		}
+	}()
+	var columnInput nativeTableInput
+	if scanMutates(callbackCols) {
+		currentTx, finishWrite = t.writeDataContext(currentTx)
+		topology := t.pinActiveTopology()
+		defer topology.releaseOperation()
+		columnInput = t.bindColumnInput(currentTx)
+		columnInput.topology = topology
+	} else {
+		readAccess, compiled := scanAccessFromScheme(accessSchema, accessValues, nil)
+		if !compiled {
+			panic("scan received an invalid compiled access schema")
+		}
+		if requiredAccess.len() > 0 || source != nil {
+			runtime := readAccess.ensureRuntime()
+			runtime.insertAt = 0
+			runtime.inserted = scanAccessAsSegment(requiredAccess)
+			if source != nil {
+				runtime.extra = scanAccessSegmentFromAnalyzed(appendRecSetBoundary(nil, source))
+			}
+		}
+		currentTx, columnInput, finishRead = t.readDataContext(currentTx, readAccess)
+	}
+
+	return t.scanWithBatchInput(currentTx, source, accessSchema, accessValues, requiredAccess, conditionCols, condition, callbackCols, mapReduce, neutral, combine, isOuter, stride, batchdata, columnInput)
+}
+
+// These coordinates are valid only on the physical generation which
+// supplied them. No rows, visibility information or write rights cross here.
+type partitionMutationExtent struct {
+	Shard       uuid.UUID
+	Main, Delta uint32
+}
+
+func (s *storageShard) captureMutationExtent(tx *TxContext) partitionMutationExtent {
+	locked := s.hasWriteOwnerForTx(tx)
+	s.ensureMainCount(locked, tx)
+	if !locked {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+	}
+	return partitionMutationExtent{s.uuid, s.main_count, uint32(len(s.deltaRows()))}
+}
+
+// Called under the same lock as the scan's fixed row boundary.
+func (s *storageShard) mutationUpper(access scanAccess, delta int) uint32 {
+	if access.runtime == nil || access.runtime.mutationExtent == nil {
+		return s.main_count + uint32(delta)
+	}
+	bound := access.runtime.mutationExtent
+	if bound.Shard != s.uuid || bound.Main != s.main_count || uint32(delta) < bound.Delta {
+		panic("partition generation changed during mutation; retry transaction")
+	}
+	return bound.Main + bound.Delta
+}
+
+// Cursor stability must see replacements made before its shard writer was
+// acquired. Pinning every partition in an earlier pass can hide both a deleted
+// record and its live replacement. Instead the first scan or move to acquire
+// each writer registers the boundary, before any of this scan's appends.
+// Peers share only this invocation's coordinates, never a writer or row data.
+func newCursorExtentOwner(ctx context.Context) scm.Scmer {
+	var mu sync.Mutex
+	limits := make(map[uuid.UUID]partitionMutationExtent)
+	return scm.NewClusterCallback(ctx, func(args ...scm.Scmer) scm.Scmer {
+		if len(args) != 3 || !args[0].IsString() || !args[1].IsInt() || !args[2].IsInt() {
+			panic("invalid partition writer extent")
+		}
+		id, err := uuid.Parse(args[0].String())
+		main, delta := args[1].Int(), args[2].Int()
+		if err != nil || main < 0 || main > int64(^uint32(0)) || delta < 0 || delta > int64(^uint32(0))-main {
+			panic("invalid partition writer coordinates")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if previous, ok := limits[id]; ok {
+			if previous.Main != uint32(main) || previous.Delta > uint32(delta) {
+				panic("partition generation changed during mutation; retry transaction")
+			}
+			return scm.NewInt(int64(previous.Delta))
+		}
+		limits[id] = partitionMutationExtent{id, uint32(main), uint32(delta)}
+		return args[2]
+	}, nil)
+}
+
+// The caller owns M. Never wait for the coordinator under a shard mutex.
+func (s *storageShard) registerCursorExtent(tx *TxContext, owner scm.Scmer) *partitionMutationExtent {
+	extent := s.captureMutationExtent(tx)
+	delta := scm.Apply(owner, scm.NewString(extent.Shard.String()), scm.NewInt(int64(extent.Main)), scm.NewInt(int64(extent.Delta)))
+	if !delta.IsInt() || delta.Int() < 0 || delta.Int() > int64(extent.Delta) {
+		panic("invalid partition writer boundary")
+	}
+	extent.Delta = uint32(delta.Int())
+	return &extent
+}
+
+// A DELETE cannot relocate a row. A complete assignment set also proves
+// disjoint writes when no BEFORE program can replace the partition key.
+// Unspecified mutation callbacks must allow for a move.
+func (t *table) mayMovePartition(tx *TxContext, access scanAccess) bool {
+	if access.producerInput.exactEventFor(t, tx, nativeMutationDelete) {
+		return false
+	}
+	if tx == nil || tx.mutationOperation == nil {
+		return true
+	}
+	op := tx.mutationOperation
+	op.mu.Lock()
+	effect := op.effects[t]
+	op.mu.Unlock()
+	if effect == nil {
+		return true
+	}
+	if effect.event == nativeMutationDelete {
+		return false
+	}
+	if effect.assignments == nil {
+		return true
+	}
+	for _, dimension := range access.columnInput.topology.dimensions {
+		if _, assigned := effect.assignments[dimension.Column]; assigned {
+			return true
+		}
+	}
+	return len(t.mutationTriggers(BeforeUpdate, tx.mutationInputFor(t), tx)) != 0
+}
+
+// A partition-key UPDATE or a self-insert can append to a shard whose worker
+// has not run yet. Capture only the immutable extents before any mapper runs.
+// The admitted topology fixes main rows. The normal scan still applies
+// visibility, index selection and predicates exactly once on each owner.
+func (t *table) partitionMutationLimits(tx *TxContext, access scanAccess) map[uuid.UUID]partitionMutationExtent {
+	var mu sync.Mutex
+	var failure any
+	limits := make(map[uuid.UUID]partitionMutationExtent)
+	done := t.iterateShardsParallel(tx, access, nil, func(s *storageShard, _ bool, acquisitionFailure any) {
+		defer func() {
+			if r := recover(); r != nil {
+				mu.Lock()
+				if failure == nil {
+					failure = r
+				}
+				mu.Unlock()
+			}
+		}()
+		var extent partitionMutationExtent
+		if delegation, ok := acquisitionFailure.(shardReadDelegation); ok {
+			result := (shardScanInvocation{operator: shardMutationExtent, tx: tx, access: scanAccess{runtime: &scanAccessRuntime{mutation: true}}}).delegate(s, delegation)
+			if result.err.r != nil {
+				panic(result.err)
+			}
+			if !result.res.IsSlice() || len(result.res.Slice()) != 3 {
+				panic("missing partition mutation extent")
+			}
+			fields := result.res.Slice()
+			key, err := uuid.Parse(scm.String(fields[0]))
+			if err != nil || !fields[1].IsInt() || !fields[2].IsInt() || fields[1].Int() < 0 || fields[2].Int() < 0 || fields[1].Int() > int64(^uint32(0)) || fields[2].Int() > int64(^uint32(0))-fields[1].Int() {
+				panic("invalid partition mutation extent")
+			}
+			extent = partitionMutationExtent{key, uint32(fields[1].Int()), uint32(fields[2].Int())}
+		} else if acquisitionFailure != nil {
+			panic(acquisitionFailure)
+		} else {
+			extent = s.captureMutationExtent(tx)
+		}
+		mu.Lock()
+		limits[s.uuid] = extent
+		mu.Unlock()
+	})
+	if done != nil {
+		<-done
+	}
+	if failure != nil {
+		panic(failure)
+	}
+	return limits
+}
+
+func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessSchema scm.Scmer, accessValues []scm.Scmer, requiredAccess scanAccess, conditionCols []string, condition scm.Scmer, callbackCols []string, mapReduce scm.Scmer, neutral scm.Scmer, combine scm.Scmer, isOuter bool, stride int, batchdata []scm.Scmer, columnInput nativeTableInput) scm.Scmer {
 	ss := SessionStateFromTx(currentTx)
 	querySeq := querySeqFromTx(currentTx)
 	hasMutationCallback := false
@@ -1603,6 +1839,16 @@ func (t *table) scanWithBatchFrom(currentTx *TxContext, source *recSet, accessSc
 		}
 	}
 	if hasMutationCallback {
+		// Native computed-cache increments do not change a stored base row.
+		// Keep their existing admission; CHECK protects the $update sink only.
+		for _, column := range callbackCols {
+			if column == "$update" {
+				t.admitCheckMutation(currentTx, "UPDATE/DELETE")
+				break
+			}
+		}
+		releaseAdmission := t.admitNativeMutationCallbacks(currentTx)
+		defer releaseAdmission()
 		t.beginContributionMutation()
 		defer t.endContributionMutation()
 		t.mutationMu.Lock()
@@ -1619,6 +1865,11 @@ func (t *table) scanWithBatchFrom(currentTx *TxContext, source *recSet, accessSc
 	access, compiled := scanAccessFromScheme(accessSchema, accessValues, nil)
 	if !compiled {
 		panic("scan received an invalid compiled access schema")
+	}
+	access.columnInput = columnInput
+	access.producerInput = requiredAccess.producerInput
+	if requiredAccess.runtime != nil && requiredAccess.runtime.initializer != nil {
+		access.ensureRuntime().initializer = requiredAccess.runtime.initializer
 	}
 	if requiredAccess.len() > 0 || source != nil {
 		runtime := access.ensureRuntime()
@@ -1682,7 +1933,7 @@ func (t *table) scanWithBatchFrom(currentTx *TxContext, source *recSet, accessSc
 	akkumulator := scm.ApplyOnce(neutral, nil)
 	hadValue := false
 	var scanErr scanError
-	if topology, shard, single := t.pinSingleShardForScan(currentTx, executionAccess); single {
+	if topology, shard, single := t.pinSingleShardForScan(executionAccess); single {
 		msg := runDirectSingleShardScan(currentTx, topology, shard, executionAccess, conditionCols, condition, callbackCols, mapReduce, neutral, stride, batchdata, source, ss, querySeq)
 		if msg.err.r != nil {
 			scanErr = msg.err
@@ -1699,6 +1950,25 @@ func (t *table) scanWithBatchFrom(currentTx *TxContext, source *recSet, accessSc
 			}
 		}
 	} else {
+		var limits map[uuid.UUID]partitionMutationExtent
+		partitionUpdate := hasMutationCallback && columnInput.topology.mode == ShardModePartition && slices.Contains(callbackCols, "$update")
+		distributedUpdate := partitionUpdate && sharedClusterSource(t)
+		if distributedUpdate && (currentTx == nil || currentTx.Mode == TxCursorStability) {
+			ctx, cancel := context.WithCancel(scanQueryContext(currentTx, context.Background()))
+			defer cancel()
+			runtime := *executionAccess.runtime
+			runtime.cursorExtent = newCursorExtentOwner(ctx)
+			executionAccess.runtime = &runtime
+		} else if partitionUpdate || executionAccess.producerInput.readsInsertTarget(t, currentTx) {
+			limits = t.partitionMutationLimits(currentTx, executionAccess)
+		}
+		// Serial order prevents local workers from contending for the same
+		// destination lock. Distributed updates have no local declaration
+		// input to classify assignments. Keep their existing shard fanout,
+		// extent ownership and nonblocking destination admission.
+		if partitionUpdate && !distributedUpdate && t.mayMovePartition(currentTx, executionAccess) {
+			executionAccess.ensureRuntime().partitionMoves = true
+		}
 		var values scanResultCollector
 		done := t.iterateShardsParallel(currentTx, executionAccess, values.prepare, func(s *storageShard, solo bool, acquisitionFailure any) {
 			defer func() {
@@ -1706,6 +1976,19 @@ func (t *table) scanWithBatchFrom(currentTx *TxContext, source *recSet, accessSc
 					values.send(solo, scanResult{err: scanError{r, string(debug.Stack())}})
 				}
 			}()
+			executionAccess := executionAccess
+			if limits != nil {
+				limit, ok := limits[s.uuid]
+				if !ok {
+					panic("partition generation changed during mutation")
+				}
+				var runtime scanAccessRuntime
+				if executionAccess.runtime != nil {
+					runtime = *executionAccess.runtime
+				}
+				runtime.mutationExtent = &limit
+				executionAccess.runtime = &runtime
+			}
 			if delegation, ok := acquisitionFailure.(shardReadDelegation); ok {
 				invocation := shardScanInvocation{tx: currentTx, access: executionAccess, conditionCols: conditionCols, condition: condition, callbackCols: callbackCols, mapReduce: mapReduce, neutral: neutral, stride: stride, batchdata: batchdata, source: source}
 				values.send(solo, invocation.delegate(s, delegation))
@@ -1828,7 +2111,7 @@ func (t *storageShard) filterVisibleScanBatch(batch []uint32, visibleUpper uint3
 	return outN
 }
 
-func (t *storageShard) filterConditionScanBatch(batch []uint32, conditionCols []string, ccols []ColumnStorage, cReaders []ColumnReader, conditionGetters []mapArgGetter, cdataset []scm.Scmer, condition *scm.SerialProc) int {
+func (t *storageShard) filterConditionScanBatch(batch []uint32, conditionCols []string, ccols []ColumnStorage, cReaders []ColumnReader, conditionGetters []mapArgGetter, cdataset []scm.Scmer, condition *scm.SerialProc, initializedColumns *nativeColumnInitialInput) int {
 	outN := 0
 	for _, effectiveIdx := range batch {
 		if effectiveIdx < t.main_count {
@@ -1846,7 +2129,7 @@ func (t *storageShard) filterConditionScanBatch(batch []uint32, conditionCols []
 				} else if _, isProxy := ccols[i].(*StorageComputeProxy); isProxy {
 					cdataset[i] = cReaders[i].GetValue(effectiveIdx)
 				} else {
-					cdataset[i] = t.getDelta(int(effectiveIdx-t.main_count), col)
+					cdataset[i] = t.getDeltaInput(int(effectiveIdx-t.main_count), col, initializedColumns)
 				}
 			}
 		}
@@ -1859,7 +2142,7 @@ func (t *storageShard) filterConditionScanBatch(batch []uint32, conditionCols []
 	return outN
 }
 
-func (t *storageShard) filterNativeArgConstantScanBatch(batch []uint32, conditionCols []string, ccols []ColumnStorage, cReaders []ColumnReader, conditionGetters []mapArgGetter, condition *scm.SerialProc) int {
+func (t *storageShard) filterNativeArgConstantScanBatch(batch []uint32, conditionCols []string, ccols []ColumnStorage, cReaders []ColumnReader, conditionGetters []mapArgGetter, condition *scm.SerialProc, initializedColumns *nativeColumnInitialInput) int {
 	argument := int(condition.Argument)
 	if argument < 0 || argument >= len(conditionCols) {
 		panic("serial filter argument outside condition columns")
@@ -1878,7 +2161,7 @@ func (t *storageShard) filterNativeArgConstantScanBatch(batch []uint32, conditio
 		} else if _, isProxy := ccols[argument].(*StorageComputeProxy); isProxy {
 			value = cReaders[argument].GetValue(idx)
 		} else {
-			value = t.getDelta(int(idx-t.main_count), conditionCols[argument])
+			value = t.getDeltaInput(int(idx-t.main_count), conditionCols[argument], initializedColumns)
 		}
 		if condition.ConstantFirst {
 			call[0], call[1] = condition.Value, value
@@ -1895,16 +2178,17 @@ func (t *storageShard) filterNativeArgConstantScanBatch(batch []uint32, conditio
 }
 
 type typedScanFilter struct {
-	shard      *storageShard
-	mainCount  uint32
-	width      int
-	multiFuncs []scm.JITStorageGetValueMultiFunc
-	kernel     scm.JITFilterBufferFunc
-	values     []scm.Scmer
-	pooled     *mapReducerBulkBuffer
+	columnInput *nativeColumnInitialInput
+	shard       *storageShard
+	mainCount   uint32
+	width       int
+	multiFuncs  []scm.JITStorageGetValueMultiFunc
+	kernel      scm.JITFilterBufferFunc
+	values      []scm.Scmer
+	pooled      *mapReducerBulkBuffer
 }
 
-func (t *storageShard) prepareTypedScanFilter(condition scm.Scmer, ccols []ColumnStorage, cReaders []ColumnReader, estimatedRows int, interpreted bool) *typedScanFilter {
+func (t *storageShard) prepareTypedScanFilter(condition scm.Scmer, ccols []ColumnStorage, cReaders []ColumnReader, estimatedRows int, input *nativeColumnInitialInput, interpreted bool) *typedScanFilter {
 	if len(ccols) == 0 || estimatedRows <= 0 {
 		return nil
 	}
@@ -1939,7 +2223,8 @@ func (t *storageShard) prepareTypedScanFilter(condition scm.Scmer, ccols []Colum
 		return nil
 	}
 	return &typedScanFilter{
-		shard: t, mainCount: t.main_count, width: len(ccols),
+		columnInput: input,
+		shard:       t, mainCount: t.main_count, width: len(ccols),
 		multiFuncs: multiFuncs, kernel: kernel,
 	}
 }
@@ -1997,7 +2282,7 @@ func (filter *typedScanFilter) filterBatch(batch []uint32, conditionCols []strin
 		if main {
 			selected = filter.filterMain(batch[start:end], cReaders)
 		} else {
-			selected = filter.shard.filterScanBatchDynamic(batch[start:end], conditionCols, ccols, cReaders, conditionGetters, cdataset, condition)
+			selected = filter.shard.filterScanBatchDynamic(batch[start:end], conditionCols, ccols, cReaders, conditionGetters, cdataset, condition, filter.columnInput)
 		}
 		copy(batch[out:], batch[start:start+selected])
 		out += selected
@@ -2006,11 +2291,11 @@ func (filter *typedScanFilter) filterBatch(batch []uint32, conditionCols []strin
 	return out
 }
 
-func (t *storageShard) filterScanBatchDynamic(batch []uint32, conditionCols []string, ccols []ColumnStorage, cReaders []ColumnReader, conditionGetters []mapArgGetter, cdataset []scm.Scmer, condition *scm.SerialProc) int {
+func (t *storageShard) filterScanBatchDynamic(batch []uint32, conditionCols []string, ccols []ColumnStorage, cReaders []ColumnReader, conditionGetters []mapArgGetter, cdataset []scm.Scmer, condition *scm.SerialProc, initializedColumns *nativeColumnInitialInput) int {
 	if condition.Kind == scm.SerialProcNativeArgConstant {
-		return t.filterNativeArgConstantScanBatch(batch, conditionCols, ccols, cReaders, conditionGetters, condition)
+		return t.filterNativeArgConstantScanBatch(batch, conditionCols, ccols, cReaders, conditionGetters, condition, initializedColumns)
 	}
-	return t.filterConditionScanBatch(batch, conditionCols, ccols, cReaders, conditionGetters, cdataset, condition)
+	return t.filterConditionScanBatch(batch, conditionCols, ccols, cReaders, conditionGetters, cdataset, condition, initializedColumns)
 }
 
 func (t *storageShard) filterVisibleBatchedScanBatch(batch []uint32, batchIDs []uint32, batchID uint32, visibleUpper uint32, hasMutationCallback bool, currentTx *TxContext, mutationSeen map[uint64]struct{}) int {
@@ -2049,6 +2334,7 @@ func (t *storageShard) filterVisibleBatchedScanBatch(batch []uint32, batchIDs []
 }
 
 func (t *storageShard) scanFirstRecord(access scanAccess, conditionCols []string, condition scm.Scmer, currentTx *TxContext, ss *scm.SessionState, stop *atomic.Bool) (uint32, bool) {
+	initializedColumns := t.initializedColumnInput(access.columnInput)
 	if ss == nil {
 		ss = SessionStateFromTx(currentTx)
 	}
@@ -2083,8 +2369,8 @@ func (t *storageShard) scanFirstRecord(access scanAccess, conditionCols []string
 				}
 				continue
 			}
-			ccols[i] = t.getColumnStorageOrPanic(k, skipShardReadLock, currentTx)
-			cReaders[i] = newCachedColumnReaderTx(ccols[i], currentTx, false, ReadAuto|readOperatorOwned)
+			ccols[i] = t.getColumnStorageInput(k, skipShardReadLock, initializedColumns, currentTx)
+			cReaders[i] = newCachedColumnReaderTx(ccols[i], currentTx, false, ReadAuto|readOperatorOwned, t.t, access.columnInput)
 			defer ReleaseColumnReader(cReaders[i])
 			cNeedsCachedReader[i] = columnReaderRequiresBinding(ccols[i], cReaders[i])
 		}
@@ -2153,7 +2439,7 @@ func (t *storageShard) scanFirstRecord(access scanAccess, conditionCols []string
 					continue
 				}
 				candidate[0] = idx
-				if t.filterNativeArgConstantScanBatch(candidate[:], conditionCols, ccols, cReaders, conditionGetters, &conditionProgram) == 0 {
+				if t.filterNativeArgConstantScanBatch(candidate[:], conditionCols, ccols, cReaders, conditionGetters, &conditionProgram, initializedColumns) == 0 {
 					continue
 				}
 				found = true
@@ -2190,7 +2476,7 @@ func (t *storageShard) scanFirstRecord(access scanAccess, conditionCols []string
 					} else if _, isProxy := ccols[i].(*StorageComputeProxy); isProxy {
 						cdataset[i] = cReaders[i].GetValue(idx)
 					} else {
-						cdataset[i] = t.getDelta(int(idx-mainCount), col)
+						cdataset[i] = t.getDeltaInput(int(idx-mainCount), col, initializedColumns)
 					}
 				}
 			}
@@ -2207,15 +2493,26 @@ func (t *storageShard) scanFirstRecord(access scanAccess, conditionCols []string
 }
 
 func (t *storageShard) scan(access scanAccess, conditionCols []string, condition scm.Scmer, callbackCols []string, mapReduce scm.Scmer, neutral scm.Scmer, stride int, batchdata []scm.Scmer, currentTx *TxContext, ss *scm.SessionState, writeAcquired bool) (scm.Scmer, int64, int64) {
+	initializedColumns := t.initializedColumnInput(access.columnInput)
 	if scanMutates(callbackCols) && !writeAcquired {
 		writeAccess := t.GetWrite(currentTx)
 		defer writeAccess.Release()
 		t = writeAccess.shard
 	}
 
+	if access.runtime != nil && !access.runtime.cursorExtent.IsNil() {
+		runtime := *access.runtime
+		runtime.mutationExtent = t.registerCursorExtent(currentTx, runtime.cursorExtent)
+		access.runtime = &runtime
+	}
 	var mutationGuard *uniqueWriteGuard
-	if scanMutates(callbackCols) && activeReplication(t.t.schema) == nil && len(t.t.Triggers) != 0 && len(t.t.GetTriggers(BeforeUpdate)) != 0 {
+	input := currentTx.mutationInputFor(t.t)
+	programInput := mutationTriggerProgramInput(input)
+	if scanMutates(callbackCols) && activeReplication(t.t.schema) == nil &&
+		(programInput != nil && len(programInput.beforeUpdate) != 0 ||
+			programInput == nil && len(t.t.Triggers) != 0 && len(t.t.GetTriggers(BeforeUpdate, nil, nativeTriggerProfileFor(currentTx), nil)) != 0) {
 		mutationGuard = t.mutationGuard(currentTx)
+		mutationGuard.input = input
 		defer mutationGuard.release()
 	}
 
@@ -2243,7 +2540,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 	conditionProgram, conditionAlwaysTrue := prepareScanCondition(conditionCols, condition, access, hasMutationCallback)
 
 	// Ensure shard is loaded from disk before accessing columns.
-	// ensureLoaded() must run before getColumnStorageOrPanic so that COLD
+	// ensureLoaded() must run before getColumnStorageInput so that COLD
 	// shards have their column map populated by load(t) first.
 	// ensureMainCount then loads at least one column to initialize main_count.
 	t.ensureLoaded()
@@ -2253,10 +2550,10 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 	// caller's stack and inspect the two existing column slices directly, so the
 	// correctness preflight below adds no heap work to an ordinary scan.
 	var orderedProxies []*StorageComputeProxy
-	if t.hasOrderedScanProxy(conditionCols, currentTx) || t.hasOrderedScanProxy(callbackCols, currentTx) {
+	if t.hasOrderedScanProxy(conditionCols, currentTx, initializedColumns) || t.hasOrderedScanProxy(callbackCols, currentTx, initializedColumns) {
 		var orderedProxyStorage [4]*StorageComputeProxy
-		orderedProxies = t.appendOrderedScanProxies(orderedProxyStorage[:0], conditionCols, currentTx)
-		orderedProxies = t.appendOrderedScanProxies(orderedProxies, callbackCols, currentTx)
+		orderedProxies = t.appendOrderedScanProxies(orderedProxyStorage[:0], conditionCols, currentTx, initializedColumns)
+		orderedProxies = t.appendOrderedScanProxies(orderedProxies, callbackCols, currentTx, initializedColumns)
 	}
 	prepareOrdered := func() {
 		if len(orderedProxies) == 0 {
@@ -2279,7 +2576,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 		for _, proxy := range orderedProxies {
 			for _, id := range recids {
 				if !proxy.validMask.AtomicGet(uint(id)) {
-					proxy.GetValue(id)
+					proxy.valueFromInput(currentTx, id, false, ReadAuto, access.columnInput)
 				}
 			}
 		}
@@ -2308,6 +2605,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 	ownsWrite := false
 	lockMutationExclusively := hasMutationCallback && !ownsWrite
 	writeLocked := false
+	txWriteOwned := false
 	if lockMutationExclusively {
 		for {
 			prepareOrdered()
@@ -2319,13 +2617,16 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 			t.mu.Unlock()
 		}
 		defer func() {
+			if txWriteOwned {
+				currentTx.ExitShardWrite(t)
+			}
 			if writeLocked {
 				t.mu.Unlock()
 			}
 		}()
 		if currentTx != nil {
 			currentTx.EnterShardWrite(t)
-			defer currentTx.ExitShardWrite(t)
+			txWriteOwned = true
 		}
 	}
 	skipShardReadLock := ownsWrite || lockMutationExclusively
@@ -2354,8 +2655,8 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 				conditionGetters[i] = getter
 				continue
 			}
-			ccols[i] = t.getColumnStorageOrPanic(k, skipShardReadLock, currentTx)
-			cReaders[i] = newCachedColumnReaderTx(ccols[i], currentTx, false, filterColumnReadHints(ccols[i], access, k, t.main_count)|readOperatorOwned)
+			ccols[i] = t.getColumnStorageInput(k, skipShardReadLock, initializedColumns, currentTx)
+			cReaders[i] = newCachedColumnReaderTx(ccols[i], currentTx, false, filterColumnReadHints(ccols[i], access, k, t.main_count)|readOperatorOwned, t.t, access.columnInput)
 			defer ReleaseColumnReader(cReaders[i])
 		}
 		cdataset = make([]scm.Scmer, len(conditionCols))
@@ -2368,7 +2669,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 		calibration := scm.CurrentJITCosts()
 		interpreted := conditionProgram.Kind == scm.SerialProcGeneral
 		if calibration.Enabled && (interpreted || estimatedFilterRows >= calibration.FilterBufferMinimumRows) {
-			typedFilter = t.prepareTypedScanFilter(condition, ccols, cReaders, estimatedFilterRows, interpreted)
+			typedFilter = t.prepareTypedScanFilter(condition, ccols, cReaders, estimatedFilterRows, initializedColumns, interpreted)
 		}
 	}
 	defer func() { typedFilter.close() }()
@@ -2380,11 +2681,15 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 		mapperWorkspace := acquireShardMapReducerWorkspace()
 		defer releaseShardMapReducerWorkspace(mapperWorkspace)
 		prepareReadMapReducerStorage(&mapperStorage, mapperWorkspace, len(callbackCols))
-		t.initReadMapReducer(&mapperStorage, callbackCols, mapReduce, skipShardReadLock, currentTx)
+		t.initReadMapReducer(&mapperStorage, callbackCols, mapReduce, skipShardReadLock, currentTx, access.columnInput)
 	} else {
-		mapper = t.OpenMapReducer(callbackCols, mapReduce, skipShardReadLock, 0, nil, currentTx)
+		mapper = t.OpenMapReducer(callbackCols, mapReduce, skipShardReadLock, 0, nil, currentTx, access.columnInput)
 	}
 	mapper.uniqueGuard = mutationGuard
+	if access.runtime != nil {
+		mapper.cursorExtent = access.runtime.cursorExtent
+	}
+	mapper.exactUpdate = mapper.exactUpdate || access.producerInput.exactEventFor(t.t, currentTx, nativeMutationUpdate)
 	defer mapper.Close()
 	// Use a guarded lock that will always be released on panic to avoid leaked locks.
 	locked := false
@@ -2421,7 +2726,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 	maxInsertIndex := len(t.deltaRows())
 	feedbackPopulation := int64(t.main_count) + int64(maxInsertIndex) - int64(t.deletions.Count())
 	var feedbackCandidates int64
-	visibleUpper := t.main_count + uint32(maxInsertIndex)
+	visibleUpper := t.mutationUpper(access, maxInsertIndex)
 	var pendingRecids []uint32
 	var mutationSeen map[uint32]struct{}
 	if hasMutationCallback {
@@ -2462,7 +2767,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 					horizon = max(int64(0), filterHorizon.span-int64(maxInsertIndex))
 				}
 				if horizon > defaultScanBufferSize {
-					typedFilter = t.prepareTypedScanFilter(condition, ccols, cReaders, int(horizon), conditionProgram.Kind == scm.SerialProcGeneral)
+					typedFilter = t.prepareTypedScanFilter(condition, ccols, cReaders, int(horizon), initializedColumns, conditionProgram.Kind == scm.SerialProcGeneral)
 				}
 			}
 			candidateCount += int64(len(batch))
@@ -2472,7 +2777,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 				if typedFilter != nil {
 					outN = typedFilter.filterBatch(batch[:outN], conditionCols, ccols, cReaders, conditionGetters, cdataset, &conditionProgram)
 				} else {
-					outN = t.filterScanBatchDynamic(batch[:outN], conditionCols, ccols, cReaders, conditionGetters, cdataset, &conditionProgram)
+					outN = t.filterScanBatchDynamic(batch[:outN], conditionCols, ccols, cReaders, conditionGetters, cdataset, &conditionProgram, initializedColumns)
 				}
 			}
 			if outN > 0 {
@@ -2526,12 +2831,17 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 		if len(pendingRecids) <= maxInsertIndex {
 			mapper.repeatDistance = len(pendingRecids)
 		}
+		t.retainMutationSource(currentTx, access.producerInput, callbackCols)
 		// Release exclusive lock before the fused callback: it may contain
 		// nested scans on the same table (e.g. EXISTS inside UPDATE).
 		// The mapper re-acquires mu.Lock() per batch internally via
 		// processMainBlock/processDeltaBlock when shardWriteLocked=false.
 		// Table-level mutationMu still serializes concurrent mutations.
 		if writeLocked {
+			if txWriteOwned {
+				currentTx.ExitShardWrite(t)
+				txWriteOwned = false
+			}
 			t.mu.Unlock()
 			writeLocked = false
 			mapper.SetShardWriteLocked(false)
@@ -2551,6 +2861,10 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 		locked = false
 	}
 	if writeLocked {
+		if txWriteOwned {
+			currentTx.ExitShardWrite(t)
+			txWriteOwned = false
+		}
 		t.mu.Unlock()
 		writeLocked = false
 	}
@@ -2567,7 +2881,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 // shard read or write lock. The caller supplies stack capacity for the normal
 // case; linear deduplication is cheaper than allocating a map for a handful of
 // projected columns.
-func (t *storageShard) appendOrderedScanProxies(result []*StorageComputeProxy, cols []string, currentTx *TxContext) []*StorageComputeProxy {
+func (t *storageShard) appendOrderedScanProxies(result []*StorageComputeProxy, cols []string, currentTx *TxContext, initializedColumns *nativeColumnInitialInput) []*StorageComputeProxy {
 	for _, col := range cols {
 		if col == "$recset_contains" || col == "$recmap_call" || col == "$record_ref" || col == "$update" || col == "$break" ||
 			strings.HasPrefix(col, "NEW.") || strings.HasPrefix(col, "$invalidate:") ||
@@ -2577,7 +2891,7 @@ func (t *storageShard) appendOrderedScanProxies(result []*StorageComputeProxy, c
 		if _, ok := parseBatchPseudoColName(col); ok {
 			continue
 		}
-		proxy, ok := t.getColumnStorageOrPanic(col, false, currentTx).(*StorageComputeProxy)
+		proxy, ok := t.getColumnStorageInput(col, false, initializedColumns, currentTx).(*StorageComputeProxy)
 		if !ok || !proxy.isOrdered {
 			continue
 		}
@@ -2599,7 +2913,7 @@ func (t *storageShard) appendOrderedScanProxies(result []*StorageComputeProxy, c
 // hasOrderedScanProxy keeps the overwhelmingly common non-ORC path free of
 // proxy-list storage. It deliberately performs only the same stable column
 // lookup appendOrderedScanProxies would perform; ORC scans pay the second pass.
-func (t *storageShard) hasOrderedScanProxy(cols []string, currentTx *TxContext) bool {
+func (t *storageShard) hasOrderedScanProxy(cols []string, currentTx *TxContext, initializedColumns *nativeColumnInitialInput) bool {
 	if !t.t.hasOrderedColumns.Load() {
 		return false
 	}
@@ -2612,7 +2926,7 @@ func (t *storageShard) hasOrderedScanProxy(cols []string, currentTx *TxContext) 
 		if _, ok := parseBatchPseudoColName(col); ok {
 			continue
 		}
-		proxy, ok := t.getColumnStorageOrPanic(col, false, currentTx).(*StorageComputeProxy)
+		proxy, ok := t.getColumnStorageInput(col, false, initializedColumns, currentTx).(*StorageComputeProxy)
 		if ok && proxy.isOrdered {
 			return true
 		}
@@ -2621,6 +2935,7 @@ func (t *storageShard) hasOrderedScanProxy(cols []string, currentTx *TxContext) 
 }
 
 func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, condition scm.Scmer, callbackCols []string, mapReduce scm.Scmer, neutral scm.Scmer, stride int, batchdata []scm.Scmer, currentTx *TxContext, ss *scm.SessionState, mutationGuard *uniqueWriteGuard) (scm.Scmer, int64, int64) {
+	initializedColumns := t.initializedColumnInput(access.columnInput)
 	akkumulator := scm.ApplyOnce(neutral, nil)
 	var outCount int64
 	var candidateCount int64
@@ -2641,17 +2956,21 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 	ownsWrite := false
 	lockMutationExclusively := hasMutationCallback && !ownsWrite
 	writeLocked := false
+	txWriteOwned := false
 	if lockMutationExclusively {
 		t.lockForMutation(currentTx, nil)
 		writeLocked = true
 		defer func() {
+			if txWriteOwned {
+				currentTx.ExitShardWrite(t)
+			}
 			if writeLocked {
 				t.mu.Unlock()
 			}
 		}()
 		if currentTx != nil {
 			currentTx.EnterShardWrite(t)
-			defer currentTx.ExitShardWrite(t)
+			txWriteOwned = true
 		}
 	}
 	skipShardReadLock := ownsWrite || lockMutationExclusively
@@ -2688,8 +3007,8 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 				conditionBatchSubidx[i] = subidx + 1
 				continue
 			}
-			ccols[i] = t.getColumnStorageOrPanic(k, skipShardReadLock, currentTx)
-			cReaders[i] = newCachedColumnReaderTx(ccols[i], currentTx, false, filterColumnReadHints(ccols[i], access, k, t.main_count)|readOperatorOwned)
+			ccols[i] = t.getColumnStorageInput(k, skipShardReadLock, initializedColumns, currentTx)
+			cReaders[i] = newCachedColumnReaderTx(ccols[i], currentTx, false, filterColumnReadHints(ccols[i], access, k, t.main_count)|readOperatorOwned, t.t, access.columnInput)
 			defer ReleaseColumnReader(cReaders[i])
 			cNeedsCachedReader[i] = columnReaderRequiresBinding(ccols[i], cReaders[i])
 		}
@@ -2702,11 +3021,15 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 		mapperWorkspace := acquireShardMapReducerWorkspace()
 		defer releaseShardMapReducerWorkspace(mapperWorkspace)
 		prepareReadMapReducerStorage(&mapperStorage, mapperWorkspace, len(callbackCols))
-		t.initReadMapReducer(&mapperStorage, callbackCols, mapReduce, skipShardReadLock, currentTx)
+		t.initReadMapReducer(&mapperStorage, callbackCols, mapReduce, skipShardReadLock, currentTx, access.columnInput)
 	} else {
-		mapper = t.OpenMapReducer(callbackCols, mapReduce, skipShardReadLock, stride, batchdata, currentTx)
+		mapper = t.OpenMapReducer(callbackCols, mapReduce, skipShardReadLock, stride, batchdata, currentTx, access.columnInput)
 	}
 	mapper.uniqueGuard = mutationGuard
+	if access.runtime != nil {
+		mapper.cursorExtent = access.runtime.cursorExtent
+	}
+	mapper.exactUpdate = mapper.exactUpdate || access.producerInput.exactEventFor(t.t, currentTx, nativeMutationUpdate)
 	defer mapper.Close()
 
 	locked := false
@@ -2727,7 +3050,7 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 		}
 	}()
 	maxInsertIndex := len(t.deltaRows())
-	visibleUpper := t.main_count + uint32(maxInsertIndex)
+	visibleUpper := t.mutationUpper(access, maxInsertIndex)
 	var pendingRecids []uint32
 	var pendingBatchids []uint32
 	var mutationSeen map[uint64]struct{}
@@ -2746,6 +3069,7 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 		}
 		currentBoundaries := access.withBatch(stride, batchdata, batchid)
 
+		currentBoundaries.columnInput = access.columnInput
 		t.iterateIndex(currentTx, currentBoundaries, preparedIndex, maxInsertIndex, buf, 1, nil, func(batch []uint32) bool {
 			candidateCount += int64(len(batch))
 			outN := t.filterVisibleBatchedScanBatch(batch, batchBuf[:], uint32(batchid), visibleUpper, hasMutationCallback, currentTx, mutationSeen)
@@ -2773,7 +3097,7 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 							} else if _, isProxy := ccols[i].(*StorageComputeProxy); isProxy {
 								cdataset[i] = cReaders[i].GetValue(effectiveIdx)
 							} else {
-								cdataset[i] = t.getDelta(int(effectiveIdx-t.main_count), k)
+								cdataset[i] = t.getDeltaInput(int(effectiveIdx-t.main_count), k, initializedColumns)
 							}
 						}
 					}
@@ -2821,7 +3145,12 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 		if len(pendingRecids) <= maxInsertIndex {
 			mapper.repeatDistance = len(pendingRecids)
 		}
+		t.retainMutationSource(currentTx, access.producerInput, callbackCols)
 		if writeLocked {
+			if txWriteOwned {
+				currentTx.ExitShardWrite(t)
+				txWriteOwned = false
+			}
 			t.mu.Unlock()
 			writeLocked = false
 			mapper.SetShardWriteLocked(false)
@@ -2839,6 +3168,10 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 		locked = false
 	}
 	if writeLocked {
+		if txWriteOwned {
+			currentTx.ExitShardWrite(t)
+			txWriteOwned = false
+		}
 		t.mu.Unlock()
 		writeLocked = false
 	}

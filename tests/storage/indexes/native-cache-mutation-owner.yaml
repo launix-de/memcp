@@ -1,0 +1,109 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Actual generated-cache inputs share original row Undo without granting another public database
+setup:
+  - sql: DROP TABLE IF EXISTS native_cache_source
+  - sql: CREATE TABLE native_cache_source(id INT PRIMARY KEY,value INT)
+  - scm: "(begin\n\
+      \t(createdatabase \"native-cache-maintenance-target\" true)\n\
+      \t(droptable \"native-cache-maintenance-target\" \".native_cache_owned\" true)\n\
+      \t(createtable \"native-cache-maintenance-target\" \".native_cache_owned\"\n\
+      \t\t(list (list \"column\" \"id\" \"INT\" (list) (list)) (list \"column\" \"value\" \"INT\" (list) (list)))\n\
+      \t\t(list \"engine\" \"cache\") false nil)\n\
+      \t(createtrigger (table \"memcp-tests\" false \"native_cache_source\" false nil)\n\
+      \t\t\"native_cache_copy\" \"after_insert\" \"\" \"\"\n\
+      \t\t(lambda (OLD NEW session tx)\n\
+      \t\t\t(insert (table \"native-cache-maintenance-target\" false \".native_cache_owned\" false tx)\n\
+      \t\t\t\t(list \"id\" \"value\") (list (list (get_assoc NEW \"id\") (get_assoc NEW \"value\")))\n\
+      \t\t\t\t(list) nil false nil tx)) false\n\
+      \t\t(table \"native-cache-maintenance-target\" false \".native_cache_owned\" false nil)))"
+cleanup:
+  - sql: DROP TABLE IF EXISTS native_cache_source
+  - scm: (droptable "native-cache-maintenance-target" ".native_cache_owned" true)
+test_cases:
+  - name: Foreign cache rows follow the original savepoint and full rollback
+    scm: "(begin\n\
+      \t(define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n\
+      \t(define tx (owner \"__memcp_tx\"))\n\
+      \t(define source (table \"memcp-tests\" false \"native_cache_source\" false tx))\n\
+      \t(define cache (table \"native-cache-maintenance-target\" false \".native_cache_owned\" false tx))\n\
+      \t(define rows (lambda (handle input) (sort\n\
+      \t\t(scan input handle (list) (list) (list) (lambda () true) (list \"id\" \"value\")\n\
+      \t\t\t(lambda (acc id value) (append acc (list id value))) (list)\n\
+      \t\t\t(lambda (left right) (merge (list left right))) false)\n\
+      \t\t(lambda (left right) (< (car left) (car right))))))\n\
+      \t(define write (lambda (id value) (with_query_request owner nil 0 \"cache original insert\" \"acid\"\n\
+      \t\t(lambda (statement) (statement \"cache original insert\" false (lambda (input)\n\
+      \t\t\t(with_table_mutation (list source) (list \"insert\" (list)) input owner\n\
+      \t\t\t\t(lambda (bound) (insert source (list \"id\" \"value\") (list (list id value)) (list) nil false nil bound)))))))))\n\
+      \t(write 1 11)\n\
+      \t(define sp (tx_savepoint tx))\n\
+      \t(write 2 22)\n\
+      \t(define both (list (rows source tx) (rows cache tx) (rows source nil) (rows cache nil)))\n\
+      \t(tx_rollback_to_savepoint tx sp)\n\
+      \t(define suffix (list (rows source tx) (rows cache tx) (tx_state tx)))\n\
+      \t(tx_rollback owner)\n\
+      \t(list both suffix (rows source nil) (rows cache nil)))"
+    expect:
+      result: [[[[1, 11], [2, 22]], [[1, 11], [2, 22]], [], []], [[[1, 11]], [[1, 11]], active], [], []]
+  - name: The original decision publishes source and derived cache together
+    scm: "(begin\n\
+      \t(define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n\
+      \t(define tx (owner \"__memcp_tx\"))\n\
+      \t(define source (table \"memcp-tests\" false \"native_cache_source\" false tx))\n\
+      \t(define cache (table \"native-cache-maintenance-target\" false \".native_cache_owned\" false tx))\n\
+      \t(define rows (lambda (handle input) (sort\n\
+      \t\t(scan input handle (list) (list) (list) (lambda () true) (list \"id\" \"value\")\n\
+      \t\t\t(lambda (acc id value) (append acc (list id value))) (list)\n\
+      \t\t\t(lambda (left right) (merge (list left right))) false)\n\
+      \t\t(lambda (left right) (< (car left) (car right))))))\n\
+      \t(with_query_request owner nil 0 \"cache original commit\" \"acid\" (lambda (statement)\n\
+      \t\t(statement \"cache original commit\" false (lambda (input)\n\
+      \t\t\t(with_table_mutation (list source) (list \"insert\" (list)) input owner\n\
+      \t\t\t\t(lambda (bound) (insert source (list \"id\" \"value\") (list (list 3 33) (list 4 44)) (list) nil false nil bound)))))))\n\
+      \t(define before (list (rows source tx) (rows cache tx) (rows source nil) (rows cache nil)))\n\
+      \t(tx_commit owner)\n\
+      \t(list before (rows source nil) (rows cache nil)))"
+    expect:
+      result: [[[[3, 33], [4, 44]], [[3, 33], [4, 44]], [], []], [[3, 33], [4, 44]], [[3, 33], [4, 44]]]
+  - name: An unrelated sibling cannot borrow an already admitted foreign cache
+    scm: "(begin\n\
+      \t(define source (table \"memcp-tests\" false \"native_cache_source\" false nil))\n\
+      \t(define cache (table \"native-cache-maintenance-target\" false \".native_cache_owned\" false nil))\n\
+      \t(createtrigger source \"native_cache_unrelated\" \"after_insert\" \"\" \"\"\n\
+      \t\t(lambda (OLD NEW session tx)\n\
+      \t\t\t(insert (table \"native-cache-maintenance-target\" false \".native_cache_owned\" false tx)\n\
+      \t\t\t\t(list \"id\" \"value\") (list (list 99 999)) (list) nil false nil tx)) false nil)\n\
+      \t(define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n\
+      \t(define tx (owner \"__memcp_tx\"))\n\
+      \t(define rows (lambda (handle input) (sort\n\
+      \t\t(scan input handle (list) (list) (list) (lambda () true) (list \"id\" \"value\")\n\
+      \t\t\t(lambda (acc id value) (append acc (list id value))) (list)\n\
+      \t\t\t(lambda (left right) (merge (list left right))) false)\n\
+      \t\t(lambda (left right) (< (car left) (car right))))))\n\
+      \t(define failed (try (lambda () (begin\n\
+      \t\t(with_query_request owner nil 0 \"reject cache sibling\" \"acid\" (lambda (statement)\n\
+      \t\t\t(statement \"reject cache sibling\" false (lambda (input)\n\
+      \t\t\t\t(with_table_mutation (list source) (list \"insert\" (list)) input owner\n\
+      \t\t\t\t\t(lambda (bound) (insert source (list \"id\" \"value\") (list (list 5 55)) (list) nil false nil bound))))\n\
+      \t\t\t\t(lambda (_cause _completion) \"preserve\")))) false))\n\
+      \t\t(lambda (failure) (if (strlike (concat failure) \"%outside its admitted database%\") true (error failure)))))\n\
+      \t(define kept (list failed (tx_state tx) (rows source tx) (rows cache tx) (rows source nil) (rows cache nil)))\n\
+      \t(tx_rollback owner)\n\
+      \t(droptrigger \"memcp-tests\" \"native_cache_unrelated\" false)\n\
+      \tkept)"
+    expect:
+      result: [true, active, [[3, 33], [4, 44]], [[3, 33], [4, 44]], [[3, 33], [4, 44]], [[3, 33], [4, 44]]]
+  - name: A public table cannot be registered as an internal cache target
+    scm: "(begin\n\
+      \t(define source (table \"memcp-tests\" false \"native_cache_source\" false nil))\n\
+      \t(define rejected (try (lambda () (begin\n\
+      \t\t(createtrigger source \"native_cache_public_grant\" \"after_insert\" \"\" \"\"\n\
+      \t\t\t(lambda (OLD NEW session tx) true) false source) false))\n\
+      \x20       (lambda (failure) (if (equal? (failure_value failure) \"runtime trigger targets require an internal canonical cache\") true (error failure)))))\n\
+      \t(list rejected (count (filter (coalesceNil (get_assoc (show \"memcp-tests\" \"native_cache_source\" true) \"triggers\") (list))\n\
+      \t\t(lambda (header) (equal? (get_assoc header \"name\") \"native_cache_public_grant\"))))))"
+    expect:
+      result: [true, 0]

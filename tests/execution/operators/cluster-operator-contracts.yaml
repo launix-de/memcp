@@ -370,11 +370,11 @@ test_cases:
   - sql: CREATE TABLE filtered_operator_keys(id INT PRIMARY KEY) ENGINE=memory
   - sql: INSERT INTO filtered_operator_keys VALUES(42000),(90000),(175000),(245000)
   scm: |
-    (createcolumn (table "{database}" false "filtered_operator_keys" false)
+    (createcolumn (table "{database}" false "filtered_operator_keys" false nil)
       "prepared_v0" "BIGINT" '()
       (list "temp" true "filtercols" '("id") "filter" (lambda (id) (equal? id 42000)))
       '("id") (lambda (key)
-        (scan nil (table "{database}" false "big_items" false)
+        (scan nil (table "{database}" false "big_items" false nil)
           (list 369436175368192 (scan_boundary "equal" "id" 0 0 true true "" false)) (list key)
           '("id") (lambda (id) (equal? id (outer 1 key)))
           '("v0") (lambda (acc value) value) nil (lambda (old value) value) false)))
@@ -384,22 +384,22 @@ test_cases:
 
 - name: repeat-valid-remote-lookup
   scm: |
-    (createcolumn (table "{database}" false "filtered_operator_keys" false)
+    (createcolumn (table "{database}" false "filtered_operator_keys" false nil)
       "prepared_v0" "BIGINT" '()
       (list "temp" true "filtercols" '("id") "filter" (lambda (id) (equal? id 42000)))
       '("id") (lambda (key)
-        (scan nil (table "{database}" false "big_items" false)
+        (scan nil (table "{database}" false "big_items" false nil)
           (list 369436175368192 (scan_boundary "equal" "id" 0 0 true true "" false)) (list key)
           '("id") (lambda (id) (equal? id (outer 1 key)))
           '("v0") (lambda (acc value) value) nil (lambda (old value) value) false)))
 
 - name: prepare-second-remote-lookup
   scm: |
-    (createcolumn (table "{database}" false "filtered_operator_keys" false)
+    (createcolumn (table "{database}" false "filtered_operator_keys" false nil)
       "prepared_v0" "BIGINT" '()
       (list "temp" true "filtercols" '("id") "filter" (lambda (id) (equal? id 245000)))
       '("id") (lambda (key)
-        (scan nil (table "{database}" false "big_items" false)
+        (scan nil (table "{database}" false "big_items" false nil)
           (list 369436175368192 (scan_boundary "equal" "id" 0 0 true true "" false)) (list key)
           '("id") (lambda (id) (equal? id (outer 1 key)))
           '("v0") (lambda (acc value) value) nil (lambda (old value) value) false)))
@@ -483,6 +483,44 @@ test_cases:
 # Oracle and cluster start with independent copies of the committed fixture.
 # These require native remote mutations; an unsupported-operation error must
 # fail, never satisfy the test.
+- name: private-grouped-downstream-join-keeps-delegated-input-ownership
+  session_id: cluster-private-grouped-export
+  setup:
+  - sql: "SELECT totals.parity, totals.max_id, selected.id AS selected_id\nFROM (\n  SELECT id%2 AS parity, MAX(id)\
+      \ AS max_id\n  FROM big_items WHERE id IN (245000,245001,645000)\n  GROUP BY id%2\n) totals\nLEFT JOIN big_items\
+      \ selected ON selected.id=totals.max_id\nORDER BY totals.parity\n"
+  - sql: START ACID TRANSACTION
+  - sql: UPDATE big_items SET id=645000 WHERE id=245000
+  sql: "SELECT totals.parity, totals.max_id, selected.id AS selected_id\nFROM (\n  SELECT id%2 AS parity, MAX(id)\
+    \ AS max_id\n  FROM big_items WHERE id IN (245000,245001,645000)\n  GROUP BY id%2\n) totals\nLEFT JOIN big_items\
+    \ selected ON selected.id=totals.max_id\nORDER BY totals.parity\n"
+  expect:
+    rows: 2
+    data:
+    - parity: 0
+      max_id: 645000
+      selected_id: 645000
+    - &id001
+      parity: 1
+      max_id: 245001
+      selected_id: 245001
+    cluster:
+      min_remote_shards: 1
+  cleanup:
+  - sql: ROLLBACK
+- name: grouped-downstream-join-retains-accepted-values-after-private-rollback
+  sql: "SELECT totals.parity, totals.max_id, selected.id AS selected_id\nFROM (\n  SELECT id%2 AS parity, MAX(id)\
+    \ AS max_id\n  FROM big_items WHERE id IN (245000,245001,645000)\n  GROUP BY id%2\n) totals\nLEFT JOIN big_items\
+    \ selected ON selected.id=totals.max_id\nORDER BY totals.parity\n"
+  expect:
+    rows: 2
+    data:
+    - parity: 0
+      max_id: 245000
+      selected_id: 245000
+    - *id001
+    cluster:
+      min_remote_shards: 1
 - name: mysql-ordered-membership-operand-retains-null-extension
   syntax: mysql
   sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM big_items b WHERE b.id IN (SELECT id FROM operator_keys

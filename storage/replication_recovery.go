@@ -56,7 +56,7 @@ func (r *replicationManager) recoveryInventory(auth replicaAuth) []replicaRecord
 		// restore authority. Native GetRead here would recursively request the
 		// very permissions this handshake is reconstructing. Published query
 		// descriptors still require MOSI after this private snapshot is decoded.
-		db.loadOnce.Do(func() { db.initializeSchemaSnapshot(nil, true) })
+		db.loadOnce.Do(func() { db.initializeSchemaSnapshot(nil, true, catalogNamespaceCurrent) })
 		schema := mosiResource{Database: db.Name}
 		content, err := r.schemaDigest(db.persistence.ReadSchema())
 		if err != nil {
@@ -457,7 +457,7 @@ func (r *replicationManager) recoverResource(ctx context.Context, id string, rep
 				// This data report can arrive before the independent native
 				// catalog reports. Decode only completed local declarations;
 				// recovery must not acquire their still-unconfirmed query rights.
-				db.loadOnce.Do(func() { db.initializeSchemaSnapshot(nil, true) })
+				db.loadOnce.Do(func() { db.initializeSchemaSnapshot(nil, true, catalogNamespaceCurrent) })
 			}
 			if err := r.restoreBackup(record); err != nil {
 				return replicaRecord{}, false, err

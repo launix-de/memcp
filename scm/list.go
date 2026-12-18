@@ -7438,6 +7438,12 @@ func init_list() {
 							panic("len on unsupported descriptor location")
 						}
 					}
+					if d54.Loc == LocRegTriple {
+						ctx.FreeDesc(&d54)
+						if d55.Loc == LocReg {
+							ctx.BindReg(d55.Reg, &d55)
+						}
+					}
 					_ = d55
 					ctx.StabilizeDescForControlFlow(&d55)
 					ctx.EnsureDesc(&d55)
@@ -8729,6 +8735,12 @@ func init_list() {
 							panic("len on unsupported descriptor location")
 						}
 					}
+					if d59.Loc == LocRegTriple {
+						ctx.FreeDesc(&d59)
+						if d60.Loc == LocReg {
+							ctx.BindReg(d60.Reg, &d60)
+						}
+					}
 					_ = d60
 					ctx.EnsureDesc(&d2)
 					ctx.EnsureDesc(&d60)
@@ -9839,6 +9851,12 @@ func init_list() {
 							d76 = JITValueDesc{Loc: LocReg, Type: tagInt, Reg: d75.Reg, ID: 0}
 						} else {
 							panic("len on unsupported descriptor location")
+						}
+					}
+					if d75.Loc == LocRegTriple {
+						ctx.FreeDesc(&d75)
+						if d76.Loc == LocReg {
+							ctx.BindReg(d76.Reg, &d76)
 						}
 					}
 					_ = d76

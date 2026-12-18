@@ -42,7 +42,7 @@ func recMapTargetValue(target recMapTarget, column string) scm.Scmer {
 	}
 	release := target.shard.GetRead(nil, false)
 	defer release.Release()
-	storage := target.shard.getColumnStorageOrPanic(column, false, nil)
+	storage := target.shard.getColumnStorageInput(column, false, target.shard.initializedColumnInput(target.shard.t.bindColumnInput(nil)), nil)
 	target.shard.mu.RLock()
 	defer target.shard.mu.RUnlock()
 	if target.recid < target.shard.main_count {
@@ -83,7 +83,8 @@ func TestRecMapCallPreservesMatchesAcrossSourceRebuild(t *testing.T) {
 	}
 	check := func(shard *storageShard, expected []scm.Scmer, domainRows int) {
 		t.Helper()
-		call := recMapCallClosure(shard, nil)
+		call, finishInput := recMapCallClosure(shard, nil)
+		defer finishInput()
 		// Race the first prepared probes of a generation to exercise publication
 		// of complete immutable projections, rather than only warmed lookups.
 		results := make(chan bool, 8)
@@ -219,7 +220,7 @@ func TestRecMapPrunedDomainImageAndComposition(t *testing.T) {
 		0, 0, -1, []string{"id"}, scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
 			orderedIDs = append(orderedIDs, values[1].Int())
 			return values[0]
-		}), scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil())
+		}), scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil(), nil)
 	if len(orderedIDs) != 2 || orderedIDs[0] != 2 || orderedIDs[1] != 1 {
 		t.Fatalf("ordered RecMap window scan = %v, want [2 1]", orderedIDs)
 	}
@@ -232,12 +233,13 @@ func TestRecMapPrunedDomainImageAndComposition(t *testing.T) {
 		0, 0, -1, []string{"id"}, scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
 			mixedIDs = append(mixedIDs, values[1].Int())
 			return values[0]
-		}), scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil())
+		}), scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil(), nil)
 	if len(mixedIDs) != 2 || mixedIDs[0] != 3 || mixedIDs[1] != 1 {
 		t.Fatalf("mixed target/source RecMap window scan = %v, want [3 1]", mixedIDs)
 	}
 	mappedValue := NewRecMapScmer(composed)
-	directCall := recMapCallClosure(composed.shards[0].sourceShard, nil)
+	directCall, finishDirectInput := recMapCallClosure(composed.shards[0].sourceShard, nil)
+	defer finishDirectInput()
 	columns := scm.NewSlice([]scm.Scmer{scm.NewString("value")})
 	valueMapper := scm.NewFunc(func(values ...scm.Scmer) scm.Scmer { return values[0] })
 	ifNull := scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewNil() })
@@ -318,7 +320,8 @@ func TestScanRecMapFiltersBatchMappingAndMissingTarget(t *testing.T) {
 		t.Fatalf("table+filter mapped %d rows in %d batches, want 3 rows in one batch", mapped.count, batchCalls)
 	}
 	part := &mapped.shards[0]
-	call := recMapCallClosure(part.sourceShard, nil)
+	call, finishInput := recMapCallClosure(part.sourceShard, nil)
+	defer finishInput()
 	columns := scm.NewSlice([]scm.Scmer{scm.NewString("value")})
 	mapperCalls, missingCalls := 0, 0
 	valueMapper := scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
@@ -370,7 +373,9 @@ func TestScanRecMapFiltersBatchMappingAndMissingTarget(t *testing.T) {
 	customMap := scanRecMap(nil, NewRecSetScmer(input), access, nil, nil,
 		scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }),
 		[]string{"id"}, custom, target)
-	if got := (*recMapCallClosure(customMap.shards[0].sourceShard, nil))(1,
+	customCall, finishCustomInput := recMapCallClosure(customMap.shards[0].sourceShard, nil)
+	defer finishCustomInput()
+	if got := (*customCall)(1,
 		NewRecMapScmer(customMap), columns, valueMapper, ifNull); got.Int() != 8 {
 		t.Fatalf("custom row mapping = %s, want 8", scm.String(got))
 	}
@@ -896,6 +901,30 @@ func BenchmarkRecMapPreparedValueProbe(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		if got := probe(args...); got.Int() != 100 {
 			b.Fatal("prepared value probe lost its source row")
+		}
+	}
+}
+
+func TestRecMapImagePreservesMappedExtent(t *testing.T) {
+	// Neither the image nor set operations need to load the target.
+	target := &table{}
+	shard := &storageShard{t: target}
+	mapping := &recMap{target: target, shards: []recMapShard{
+		{targets: []recMapTarget{{shard: shard, recid: 1}, {}, {shard: shard, recid: 0}}},
+		{targets: []recMapTarget{{shard: shard, recid: 1}}},
+	}}
+	image := mapping.image()
+	if image.table != target || len(image.shards) != 1 || image.count != 2 {
+		t.Fatal("duplicate or absent target changed the image")
+	}
+	part := &image.shards[0]
+	wider := newRecSetShardFromSortedIDs(shard, 130, []uint32{1, 2, 64, 129})
+	union := unionRecSetShards(shard, []*recSetShard{part, &wider})
+	common := intersectRecSetShards(shard, []*recSetShard{part, &wider})
+	for id := uint32(0); id < 130; id++ {
+		want := id <= 2 || id == 64 || id == 129
+		if part.contains(id) != (id < 2) || union.contains(id) != want || common.contains(id) != (id == 1) {
+			t.Fatalf("incorrect set membership at record %d", id)
 		}
 	}
 }

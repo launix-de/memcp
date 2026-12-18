@@ -150,7 +150,12 @@ test_cases:
   syntax: psql
   sql: INSERT INTO nkd_batch VALUES (1,NULL),(2,NULL)
   expect: *id001
-  noncritical: true
+- name: Rejected NULLS NOT DISTINCT batch leaves neither input row
+  syntax: psql
+  sql: SELECT id,v FROM nkd_batch ORDER BY id
+  expect:
+    rows: 0
+    data: []
 - name: Declare nkd_existing
   syntax: psql
   sql: CREATE TABLE nkd_existing (id INT PRIMARY KEY, v INT)
@@ -237,7 +242,7 @@ test_cases:
   sql: INSERT INTO nkd_main_psql VALUES (2,NULL)
   expect: *id001
 - name: psql published key option visible in native metadata
-  scm: (if ((nth ((show (table "memcp-tests" false "nkd_main_psql" false) true) "Unique") 1) "nulls_not_distinct") true (error "missing native NULL equality option"))
+  scm: (if ((nth ((show (table "memcp-tests" false "nkd_main_psql" false nil) true) "Unique") 1) "nulls_not_distinct") true (error "missing native NULL equality option"))
 - name: Declare nkd_main_tsql
   syntax: tsql
   sql: CREATE TABLE nkd_main_tsql (id INT PRIMARY KEY, v INT UNIQUE)
@@ -253,7 +258,7 @@ test_cases:
   sql: INSERT INTO nkd_main_tsql VALUES (2,NULL)
   expect: *id001
 - name: tsql published key option visible in native metadata
-  scm: (if ((nth ((show (table "memcp-tests" false "nkd_main_tsql" false) true) "Unique") 1) "nulls_not_distinct") true (error "missing native NULL equality option"))
+  scm: (if ((nth ((show (table "memcp-tests" false "nkd_main_tsql" false nil) true) "Unique") 1) "nulls_not_distinct") true (error "missing native NULL equality option"))
 - name: Persist key policy through ordinary shutdown
   sql: SHUTDOWN
   restart_timeout: 300

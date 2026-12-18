@@ -24,14 +24,14 @@ setup:
     coordinate)) ENGINE=memory
 - scm: |
     (begin
-      (insert (table "memcp-tests" false "ds_entity" false) '("id" "category")
+      (insert (table "memcp-tests" false "ds_entity" false nil) '("id" "category")
         (map (produceN 1000) (lambda (i) (list (+ i 1) (mod (+ i 1) 2)))))
-      (insert (table "memcp-tests" false "ds_history" false) '("id" "entity_id" "coordinate" "quantity" "end_value" "kind")
+      (insert (table "memcp-tests" false "ds_history" false nil) '("id" "entity_id" "coordinate" "quantity" "end_value" "kind")
         (map (produceN 1000) (lambda (i) (list (+ i 1) (+ i 1) 0 1 nil "P"))))
-      (insert (table "memcp-tests" false "ds_history" false) '("id" "entity_id" "coordinate" "quantity" "end_value" "kind")
+      (insert (table "memcp-tests" false "ds_history" false nil) '("id" "entity_id" "coordinate" "quantity" "end_value" "kind")
         (map (produceN 50) (lambda (i) (list (+ i 1001) (* (+ i 1) 20) 20 3 50 "P"))))
-      (rebuild (table "memcp-tests" false "ds_entity" false))
-      (rebuild (table "memcp-tests" false "ds_history" false))
+      (rebuild (table "memcp-tests" false "ds_entity" false nil))
+      (rebuild (table "memcp-tests" false "ds_history" false nil))
       true)
 - sql: DROP TABLE IF EXISTS ds_invoice
 - sql: CREATE TABLE ds_invoice (entity_id INT, amount INT, coordinate INT) ENGINE=memory
@@ -39,7 +39,7 @@ setup:
 - sql: DROP TABLE IF EXISTS ds_list
 - sql: CREATE TABLE ds_list (entity_id INT) ENGINE=memory
 - scm: |
-    (insert (table "memcp-tests" false "ds_list" false) '("entity_id")
+    (insert (table "memcp-tests" false "ds_list" false nil) '("entity_id")
       (map (produceN 831) (lambda (i) (list (+ i 1)))))
 - sql: DROP TABLE IF EXISTS ds_kind
 - sql: CREATE TABLE ds_kind (name VARCHAR(10) PRIMARY KEY, active BOOL) ENGINE=memory
@@ -50,12 +50,12 @@ setup:
 - sql: CREATE TABLE cache_page_item (id INT PRIMARY KEY, asset_id INT) ENGINE=memory
 - scm: |
     (begin
-      (insert (table "memcp-tests" false "cache_page_asset" false) '("id" "uploaded_at")
+      (insert (table "memcp-tests" false "cache_page_asset" false nil) '("id" "uploaded_at")
         (map (produceN 4096) (lambda (i) (list (+ i 1) (if (equal? i 0) nil (+ i 1))))))
-      (insert (table "memcp-tests" false "cache_page_item" false) '("id" "asset_id")
+      (insert (table "memcp-tests" false "cache_page_item" false nil) '("id" "asset_id")
         (map (produceN 4097) (lambda (i) (list (+ i 1) (if (equal? i 4096) 9000 (+ i 1))))))
-      (rebuild (table "memcp-tests" false "cache_page_asset" false))
-      (rebuild (table "memcp-tests" false "cache_page_item" false)))
+      (rebuild (table "memcp-tests" false "cache_page_asset" false nil))
+      (rebuild (table "memcp-tests" false "cache_page_item" false nil)))
 test_cases:
 - name: Literal optional filter is folded before subquery decorrelation
   sql: |-
@@ -242,10 +242,12 @@ test_cases:
       (define request (newsession))
       (define shape (sql_parameterize_select_literals "SELECT periods.period_id,\n  (SELECT SUM((SELECT h.quantity FROM ds_history h\n    WHERE h.entity_id=e.id AND h.coordinate<=periods.end_time\n    ORDER BY h.coordinate DESC LIMIT 1))\n   FROM ds_entity e\n   WHERE (SELECT h.coordinate FROM ds_history h\n     WHERE h.entity_id=e.id AND h.coordinate<=periods.end_time\n     ORDER BY h.coordinate DESC LIMIT 1) BETWEEN 0 AND periods.end_time\n     AND (SELECT k.active FROM ds_kind k\n       WHERE k.name=(SELECT h.kind FROM ds_history h\n         WHERE h.entity_id=e.id AND h.coordinate<=periods.end_time\n         ORDER BY h.coordinate DESC LIMIT 1) LIMIT 1)=true) AS total\nFROM (SELECT 1 AS period_id,10 AS end_time\n  UNION SELECT 2 AS period_id,25 AS end_time) periods\nORDER BY periods.period_id" true))
       (mapIndex (cadr shape) (lambda (i value) (request (concat "v" (+ i 1)) value)))
-      (define resultrow (lambda (row) row))
       (define explained (with_session request (lambda ()
-        (eval (parse_sql "memcp-tests" (concat "EXPLAIN PHYSICAL " (car shape))
-          nil (sql_queryplan_compile_session request nil) nil)))))
+        ((sql_queryplan_compile_formula nil
+          (parse_sql "memcp-tests" (concat "EXPLAIN PHYSICAL " (car shape))
+            nil (sql_queryplan_compile_session request nil) nil)
+          (list 'session 'tx 'resultrow 'resultfields))
+          request nil (lambda (row) row) (lambda args nil)))))
       (define code (get_assoc explained "code"))
       (if (and (strlike code "%__group_range_dimension_%")
                (not (strlike code "%group_cache_create%"))) true
@@ -376,6 +378,48 @@ test_cases:
     ORDER BY (SELECT f.uploaded_at FROM cache_page_asset f WHERE f.id=p.asset_id LIMIT 1) DESC, p.id DESC LIMIT 3
   expect:
     data: [{id: 4097}, {id: 4094}, {id: 4093}]
+- name: Repeated and decreasing coordinates preserve the selected row for each driver
+  sql: |
+    SELECT d.seq, d.x, COALESCE((SELECT SUM((SELECT h.quantity FROM ds_history h
+      WHERE h.entity_id=e.id AND h.coordinate<=d.x ORDER BY h.coordinate DESC LIMIT 1))
+      FROM ds_entity e
+      WHERE (SELECT h.end_value FROM ds_history h
+        WHERE h.entity_id=e.id AND h.coordinate<=d.x ORDER BY h.coordinate DESC LIMIT 1)
+        BETWEEN 10 AND d.x),0) AS total
+    FROM (SELECT 1 AS seq,60 AS x UNION ALL SELECT 2,49 UNION ALL SELECT 3,60
+      UNION ALL SELECT 4,10 UNION ALL SELECT 5,50 UNION ALL SELECT 6,19) d
+    ORDER BY d.seq
+  expect:
+    data:
+    - {seq: 1, x: 60, total: 150}
+    - {seq: 2, x: 49, total: 0}
+    - {seq: 3, x: 60, total: 150}
+    - {seq: 4, x: 10, total: 0}
+    - {seq: 5, x: 50, total: 150}
+    - {seq: 6, x: 19, total: 0}
+- name: Change one selected payload without changing its coordinate
+  sql: UPDATE ds_history SET quantity=8 WHERE id=1001
+  expect:
+    affected_rows: 1
+- name: Repeated coordinates see the changed payload and retain the property boundary
+  sql: |
+    SELECT d.seq, d.x, COALESCE((SELECT SUM((SELECT h.quantity FROM ds_history h
+      WHERE h.entity_id=e.id AND h.coordinate<=d.x ORDER BY h.coordinate DESC LIMIT 1))
+      FROM ds_entity e
+      WHERE (SELECT h.end_value FROM ds_history h
+        WHERE h.entity_id=e.id AND h.coordinate<=d.x ORDER BY h.coordinate DESC LIMIT 1)
+        BETWEEN 10 AND d.x),0) AS total
+    FROM (SELECT 1 AS seq,60 AS x UNION ALL SELECT 2,49 UNION ALL SELECT 3,60
+      UNION ALL SELECT 4,10 UNION ALL SELECT 5,50 UNION ALL SELECT 6,19) d
+    ORDER BY d.seq
+  expect:
+    data:
+    - {seq: 1, x: 60, total: 155}
+    - {seq: 2, x: 49, total: 0}
+    - {seq: 3, x: 60, total: 155}
+    - {seq: 4, x: 10, total: 0}
+    - {seq: 5, x: 50, total: 155}
+    - {seq: 6, x: 19, total: 0}
 cleanup:
 - sql: DROP TABLE IF EXISTS cache_page_item
 - sql: DROP TABLE IF EXISTS cache_page_asset

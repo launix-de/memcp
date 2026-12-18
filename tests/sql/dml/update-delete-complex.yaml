@@ -317,9 +317,9 @@ test_cases:
   - name: bulk-update-rollback-history-fill
     scm: |
       (begin
-        (insert (table "memcp-tests" false "ud_rollback_history" false) '("id" "val")
+        (insert (table "memcp-tests" false "ud_rollback_history" false nil) '("id" "val")
           (map (produceN 60000) (lambda (i) (list i i))))
-        (rebuild (table "memcp-tests" false "ud_rollback_history" false) true false)
+        (rebuild (table "memcp-tests" false "ud_rollback_history" false nil) true false)
         true)
   - name: bulk-update-rollback-history-begin
     session_id: ud-rollback-history
@@ -349,9 +349,9 @@ test_cases:
         (define query "UPDATE ud_rollback_history SET val=-val-1 WHERE id<1000")
         (with_autocommit session nil 0 query (lambda (tx)
           (sql_execute_formula session tx
-            (cached_parse sql_queryplan_cache (list parse_sql) "memcp-tests" query
+            (cached_parse sql_queryplan_cache "sql" (list parse_sql) "memcp-tests" query
               (lambda (_schema _table _write) true) "root" session true tx)
-            (lambda (_row) true) (lambda (_fields) true)))))
+            (lambda (_row) true) (lambda (_fields) true) '()))))
     threshold_ms: 1000
     performance_rows: 1000
     warmup: 0

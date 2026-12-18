@@ -770,7 +770,7 @@ test_cases:
       (begin
         (define relation (make_query_block "memcp-tests" '()
           (list "Amount" 1 "Category" 2 "Stamp" 3) true '() nil '() nil nil '() '() '()))
-        (define source (list "WindowScope" "memcp-tests" relation false nil))
+        (define source (list "WindowScope" "memcp-tests" relation false nil nil))
         (define column (lambda (name) (list (quote get_column) nil true name true)))
         (define window (list (quote window_func) "SUM" (list (column "aMOUNT"))
           (list (list (column "cATEGORY")) (list (list (column "sTAMP") <)))))
@@ -803,7 +803,7 @@ test_cases:
       (begin
         (define relation (make_query_block "memcp-tests" '()
           (list "Amount" 1 "Category" 2 "Stamp" 3) true '() nil '() nil nil '() '() '()))
-        (define source (list "WindowScope" "memcp-tests" relation false nil))
+        (define source (list "WindowScope" "memcp-tests" relation false nil nil))
         (define column (lambda (name) (list (quote get_column) nil true name true)))
         (define window (list (quote window_func) "SUM" (list (column "AbsentAmount"))
           (list '() '())))
@@ -820,7 +820,7 @@ test_cases:
       (begin
         (define relation (make_query_block "memcp-tests" '()
           (list "Amount" 1 "Category" 2 "Stamp" 3) true '() nil '() nil nil '() '() '()))
-        (define source (list "WindowScope" "memcp-tests" relation false nil))
+        (define source (list "WindowScope" "memcp-tests" relation false nil nil))
         (define column (lambda (name) (list (quote get_column) nil true name true)))
         (define window (list (quote window_func) "SUM" (list (column "Amount"))
           (list (list (column "AbsentCategory")) '())))
@@ -837,7 +837,7 @@ test_cases:
       (begin
         (define relation (make_query_block "memcp-tests" '()
           (list "Amount" 1 "Category" 2 "Stamp" 3) true '() nil '() nil nil '() '() '()))
-        (define source (list "WindowScope" "memcp-tests" relation false nil))
+        (define source (list "WindowScope" "memcp-tests" relation false nil nil))
         (define column (lambda (name) (list (quote get_column) nil true name true)))
         (define window (list (quote window_func) "SUM" (list (column "Amount"))
           (list '() (list (list (column "AbsentStamp") <)))))
@@ -854,11 +854,11 @@ test_cases:
       (begin
         (define relation (make_query_block "memcp-tests" '()
           (list "Amount" 1 "Category" 2 "Stamp" 3) true '() nil '() nil nil '() '() '()))
-        (define source (list "WindowScope" "memcp-tests" relation false nil))
+        (define source (list "WindowScope" "memcp-tests" relation false nil nil))
         (define column (lambda (name) (list (quote get_column) nil true name true)))
         (define window (list (quote window_func) "SUM" (list (column "Amount"))
           (list '() '())))
-        (define query (make_query_block "memcp-tests" (list source (list "OtherScope" "memcp-tests" relation false nil))
+        (define query (make_query_block "memcp-tests" (list source (list "OtherScope" "memcp-tests" relation false nil nil))
           (list "observed" window) true '() nil '() nil nil '() '() '()))
         (define bound (cadr (qb_fields (bind_query_names query '()))))
         false)
@@ -871,7 +871,7 @@ test_cases:
       (begin
         (define relation (make_query_block "memcp-tests" '()
           (list "Amount" 1 "Category" 2 "Stamp" 3) true '() nil '() nil nil '() '() '()))
-        (define source (list "WindowScope" "memcp-tests" relation false nil))
+        (define source (list "WindowScope" "memcp-tests" relation false nil nil))
         (define column (lambda (name) (list (quote get_column) nil true name true)))
         (define window (list (quote window_func) "SUM" (list (list (quote quote) (list (quote get_column) nil true "NotASQLReference" true)))
           (list '() '())))

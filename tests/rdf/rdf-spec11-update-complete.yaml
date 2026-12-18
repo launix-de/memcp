@@ -188,7 +188,7 @@ test_cases:
         (define operation (sql_queryplan_compile_formula nil
           (parse_sparql "memcp-tests"
             "PREFIX ex: <http://elapsed-template-reuse.example/> INSERT { ?s ex:generated [ ex:copy ?value ] } WHERE { ?s ex:value ?value }"
-            nil session nil)))
+            nil session nil) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (operation session nil (lambda args true) (lambda args true))
         (operation session nil (lambda args true) (lambda args true))
         true)

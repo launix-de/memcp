@@ -290,7 +290,7 @@ func specialLambda(code []Scmer, en *Env) Scmer {
 	if !proofValid {
 		numberedOnly = procCanUseNumberedOnly(params, code[1], numVars)
 	}
-	return NewProcStruct(Proc{
+	return wrapOwnedProc(&Proc{
 		Params:       params,
 		Body:         code[1],
 		En:           en,

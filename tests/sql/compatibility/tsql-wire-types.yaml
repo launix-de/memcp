@@ -24,9 +24,7 @@ setup:
       tsql_wire_calendar_output
 test_cases:
   - name: Version keyword alias preserves its distinct native declaration
-    scm: |
-      (and (equal? ((cadr (get_schema "memcp-tests" "tsql_wire_version_contract")) "RawType") "ROWVERSION")
-        (not (tsql_binary_type? "TIMESTAMP")))
+    scm: "(and (equal? ((cadr (get_schema \"memcp-tests\" \"tsql_wire_version_contract\" nil)) \"RawType\") \"ROWVERSION\")\n  (not (tsql_binary_type? \"TIMESTAMP\")))\n"
     expect: {result: true}
   - name: Version declaration exposes binary width without generating values
     scm: |
@@ -36,9 +34,7 @@ test_cases:
         (and (equal? (field "sql_type") "ROWVERSION") (equal? (field "kind") 165) (equal? (field "size") 8)))
     expect: {result: true}
   - name: Native column metadata retains original national declarations
-    scm: |
-      (equal? (map (get_schema "memcp-tests" "tsql_wire_text") (lambda (column) (column "RawType")))
-        '("INT" "NVARCHAR" "NCHAR" "NVARCHAR"))
+    scm: "(equal? (map (get_schema \"memcp-tests\" \"tsql_wire_text\" nil) (lambda (column) (column \"RawType\")))\n  '(\"INT\" \"NVARCHAR\" \"NCHAR\" \"NVARCHAR\"))\n"
     expect: {result: true}
   - name: National assignments preserve whole supplementary characters
     sql: SELECT id,value,fixed,label FROM tsql_wire_text ORDER BY id
@@ -238,7 +234,7 @@ test_cases:
     expect: {result: true}
   - name: A native integer carrier does not turn a declared date into numeric input
     scm: |
-      (sql_expr_info '() (tsql_cast_expr (list (quote sql_type_expr) 7 "DATE" nil) "NUMERIC" '(18 0)))
+      (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false nil))) (tsql_cast_expr (list (quote sql_type_expr) 7 "DATE" nil) "NUMERIC" '(18 0)))
     expect: {error: true}
   - name: Compiled typed conversions contain no compiler annotations
     scm: |
@@ -609,7 +605,7 @@ test_cases:
           (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@id INT,@v DATETIME2(7)")
             (list (list "name" "id" "flags" 0 "type" (list "kind" 38 "size" 4) "value" 7)
               (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
-                "value" (list "days" 719162 "ticks" 1 "offset" 0))))) (lambda (_err) nil))
+                "value" (list "days" 719162 "ticks" 864000000000 "offset" 0))))) (lambda (_err) nil))
         (and (equal? (s "__tsql_parameter:id") 99)
           (nil? (s "__tsql_parameter_declarations"))))
     expect:
@@ -734,9 +730,9 @@ test_cases:
             temporal_type: datetime2
             value: '2026-03-15T12:34:56.1234567Z'
         expect:
-          error: true
-          contains:
-          - fractional temporal parameter
+          rows: 1
+          data:
+          - value: {temporal_type: datetime2, value: '2026-03-15T12:34:56.1234567Z'}
       - sql: SELECT @v AS value
         parameters:
         - name: v
@@ -744,9 +740,9 @@ test_cases:
             temporal_type: datetime
             value: '2026-03-15T12:34:56.007Z'
         expect:
-          error: true
-          contains:
-          - fractional temporal parameter
+          rows: 1
+          data:
+          - value: {temporal_type: datetime, value: '2026-03-15T12:34:56.007Z'}
       - sql: SELECT @v AS value
         parameters:
         - name: v
@@ -754,9 +750,9 @@ test_cases:
             temporal_type: time
             value: '12:34:56.1234567'
         expect:
-          error: true
-          contains:
-          - fractional temporal parameter
+          rows: 1
+          data:
+          - value: {temporal_type: time, value: '12:34:56.1234567'}
       - sql: SELECT @v AS value
         parameters:
         - name: v
@@ -1166,9 +1162,9 @@ test_cases:
       statements:
       - sql: SELECT CAST('2026-03-15 12:34:56.1' AS DATETIME2(7)) AS value
         expect:
-          error: true
-          contains:
-          - fractional temporal conversion
+          rows: 1
+          data:
+          - value: {temporal_type: datetime2, value: '2026-03-15T12:34:56.1Z'}
   - name: Calendar wire CONVERT styles retain declared result scale
     scm: "(begin\n (define fields (tds_describe \"memcp-tests\" \"SELECT CONVERT(DATETIME2(0),N'31.12.1969',104)\
       \ AS dt,CONVERT(TIME(3),N'12:34:56',NULL) AS tm\" \"\" (newsession)))\n (and (equal? (map fields (lambda\
@@ -1286,9 +1282,9 @@ test_cases:
       - sql: INSERT INTO tsql_wire_raw_datetime2 VALUES(1,N'2026-03-15 12:34:56.1')
       - sql: SELECT v FROM tsql_wire_raw_datetime2
         expect:
-          error: true
-          contains:
-          - fractional temporal conversion
+          rows: 1
+          data:
+          - v: {temporal_type: datetime2, value: '2026-03-15T12:34:56.1Z'}
       - sql: DROP TABLE tsql_wire_raw_datetime2
   - name: Calendar wire refuses fractional raw time output
     tds:
@@ -1298,9 +1294,9 @@ test_cases:
       - sql: INSERT INTO tsql_wire_raw_time VALUES(1,N'12:34:56.1')
       - sql: SELECT v FROM tsql_wire_raw_time
         expect:
-          error: true
-          contains:
-          - fractional temporal conversion
+          rows: 1
+          data:
+          - v: {temporal_type: time, value: '12:34:56.1'}
       - sql: DROP TABLE tsql_wire_raw_time
   - name: Calendar wire stored whole and zero-fraction clocks remain typed
     tds:
@@ -1448,6 +1444,26 @@ test_cases:
           - b
           - c
           - d
+  - name: Negative NUMERIC coefficient above 53 bits preserves its value beside binary and Unicode parameters
+    scm: |
+      (begin
+        (define s (newsession))
+        (s "username" "root")
+        (define output (newsession))
+        (tds_frontend "execute" s
+          (list "database" "memcp-tests" "text" "SELECT @n AS number,@b AS bytes,@t AS label"
+            "declarations" "@n NUMERIC(38,0),@b VARBINARY(20),@t NVARCHAR(20)"
+            "parameters" (list
+              (list "name" "t" "flags" 0 "type" (list "kind" 231 "size" 40) "value" "Grüße 🐘")
+              (list "name" "n" "flags" 0 "type" (list "kind" 108 "precision" 38 "scale" 0 "size" 17)
+                "value" (list "coefficient" "-9007199254740993"))
+              (list "name" "b" "flags" 0 "type" (list "kind" 165 "size" 20) "value" (hex2bin "0080ff"))))
+          (lambda (row) (output "row" row)) (lambda (fields) (output "fields" fields)) nil nil)
+        (list ((car (output "row")) "coefficient")
+          (expression_equal? ((cadr (output "row")) "bytes") (hex2bin "0080ff"))
+          (nth (output "row") 2)
+          (map (output "fields") (lambda (field) (field "kind")))))
+    expect: {result: ["-9007199254740993", true, "Grüße 🐘", [108, 165, 231]]}
 cleanup:
   - sql: DROP VIEW IF EXISTS tsql_wire_calendar_view
   - sql: DROP TABLE IF EXISTS tsql_wire_calendar_output

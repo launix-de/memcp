@@ -669,8 +669,8 @@ test_cases:
   scm: |-
     (begin
      (define sources (list
-       (list "e" "{database}" "cr_encoded" false nil)
-       (list "v" "{database}" "cr_values" false nil)))
+       (list "e" "{database}" "cr_encoded" false nil nil)
+       (list "v" "{database}" "cr_values" false nil nil)))
      (define expr (list (quote equal?)
        (list (quote get_column) "e" false "encoded" false)
        (list (quote sql_concat) "doc:"
@@ -681,7 +681,7 @@ test_cases:
 - name: Unrelated collated equality keeps its original expression
   scm: |-
     (begin
-     (define sources (list (list "v" "{database}" "cr_values" false nil)))
+     (define sources (list (list "v" "{database}" "cr_values" false nil nil)))
      (define expr (list (quote equal_collate)
        (list (quote get_column) "v" false "number_value" false) 0 "bin"))
      (expression_equal? (concat_lookup_term sources expr) expr))

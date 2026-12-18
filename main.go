@@ -1659,17 +1659,22 @@ func exitroutine() {
 		fmt.Println("Exit procedure...")
 		scm.CloseRepl()
 		fmt.Println("finalizing storage...")
-		func() {
+		shutdownStep := func(name string, stop func()) {
 			defer func() {
 				if r := recover(); r != nil {
-					// ensure shutdown continues even if saving panics
-					fmt.Println("error: UnloadDatabases failed:", r)
+					// Independent input owners must all stop before factory drain,
+					// including when another stop or storage finalization panics.
+					fmt.Println("error:", name, "failed:", r)
 				}
 			}()
-			storage.StopNodeScans()
-			storage.StopReplication()
-			storage.UnloadDatabases()
-		}()
+			stop()
+		}
+		shutdownStep("StopNodeScans", storage.StopNodeScans)
+		shutdownStep("StopReplication", storage.StopReplication)
+		// These services can admit work independently of HTTP connections.
+		// Join factories after stopping inputs, before unloading their sources.
+		storage.ShutdownCacheMapFactories()
+		shutdownStep("UnloadDatabases", storage.UnloadDatabases)
 		fmt.Println("finalizing memory...")
 		runtime.GC() // this will call the finalizers on shards
 		scm.ShutdownJIT()

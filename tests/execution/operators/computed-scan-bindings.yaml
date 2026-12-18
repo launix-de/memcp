@@ -1,0 +1,41 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+metadata:
+  version: "1.0"
+  description: Computed scan formulas retain row slots and bind current request values
+
+test_cases:
+  - name: Repeated physical bindings use both row slots in expression order
+    scm: |
+      (begin
+        (define mapper (eval (optimize (quote (lambda (id label)
+          (concat "item:" label "/" id))))))
+        (define bind (lambda ()
+          (cadr (compile_scan_computed_index mapper (list "id" "label")))))
+        (define first (bind))
+        (define second (bind))
+        (list (first 7 "a") (second 8 "b") (first 9 nil) (second 10 "c")))
+    critical: true
+    max_time: 5
+    expect:
+      result: ["item:a/7", "item:b/8", null, "item:c/10"]
+
+  - name: A captured prefix is fixed separately for each computed index
+    scm: |
+      (begin
+        (define state (newsession))
+        (define bind (eval (optimize (quote (lambda (session)
+          (cadr (compile_scan_computed_index
+            (lambda (id) (concat (session "prefix") id))
+            (list "id"))))))))
+        (state "prefix" "old:")
+        (define first (bind state))
+        (state "prefix" "new:")
+        (define second (bind state))
+        (state "prefix" "later:")
+        (list (first 11) (second 12) (first 13) (second 14)))
+    critical: true
+    max_time: 5
+    expect:
+      result: ["old:11", "new:12", "old:13", "new:14"]

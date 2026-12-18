@@ -86,6 +86,17 @@ func TestCaseFoldIndexOrderMatchesEquality(t *testing.T) {
 	}
 }
 
+func TestSimpleFoldOrderMatchesCanonicalKeys(t *testing.T) {
+	values := []string{"", "Z", "a", "pre", "PRE", "preK", "PREK", "preſ", "prefix", "preΣ", "preς", "preı", "preİ", "pre\xff", "pre\x00", "pre\uFFFD"}
+	for _, a := range values {
+		for _, b := range values {
+			if simpleFoldLess(a, b) != (CaseFoldKey(a) < CaseFoldKey(b)) {
+				t.Errorf("inconsistent folded key order for %q and %q", a, b)
+			}
+		}
+	}
+}
+
 func TestBinaryCollationBooleanTextOrder(t *testing.T) {
 	values := []Scmer{NewNil(), NewBool(false), NewBool(true),
 		NewString(""), NewString("0"), NewString("1"), NewString("3"),

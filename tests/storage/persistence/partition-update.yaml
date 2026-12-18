@@ -1,0 +1,129 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: UPDATE routes the final row to its partition under the original transaction
+  isolated: true
+
+setup:
+  - sql: DROP TABLE IF EXISTS partition_heap
+  - sql: CREATE TABLE partition_heap(bucket INT, payload INT) ENGINE=SAFE
+  - sql: INSERT INTO partition_heap VALUES (1,11),(1,12),(21,31)
+  - scm: (partitiontable (table "memcp-tests" false "partition_heap" false nil) (list (list "bucket" (list 10 20))))
+  - scm: (rebuild (table "memcp-tests" false "partition_heap" false nil) true false)
+  - sql: DROP TABLE IF EXISTS partition_move
+  - sql: CREATE TABLE partition_move(id INT PRIMARY KEY, payload INT) ENGINE=SAFE
+  - sql: INSERT INTO partition_move VALUES (2,20),(3,30),(19,190)
+  - scm: (partitiontable (table "memcp-tests" false "partition_move" false nil) (list (list "id" (list 10))))
+  - scm: (rebuild (table "memcp-tests" false "partition_move" false nil) true false)
+
+test_cases:
+  - name: Committed point lookups through a grouped join
+    session_id: move-owner
+    sql: &grouped |
+      SELECT g.parity, g.last_id, m.payload
+      FROM (SELECT id%2 AS parity, MAX(id) AS last_id
+            FROM partition_move WHERE id IN (2,3,12) GROUP BY id%2) g
+      LEFT JOIN partition_move m ON m.id=g.last_id ORDER BY g.parity
+    expect: &initial
+      rows: 2
+      data: [{parity: 0, last_id: 2, payload: 20}, {parity: 1, last_id: 3, payload: 30}]
+  - name: Start a transaction for the key move
+    session_id: move-owner
+    sql: START ACID TRANSACTION
+    expect: {affected_rows: 0}
+  - name: Retain the original key at a savepoint
+    session_id: move-owner
+    sql: SAVEPOINT original_key
+    expect: {error: false}
+  - name: Move the row into the upper partition
+    session_id: move-owner
+    sql: &move UPDATE partition_move SET id=12, payload=21 WHERE id=2
+    expect: {affected_rows: 1}
+  - name: Private lookup agrees with the aggregate
+    session_id: move-owner
+    sql: *grouped
+    expect: &moved
+      rows: 2
+      data: [{parity: 0, last_id: 12, payload: 21}, {parity: 1, last_id: 3, payload: 30}]
+  - name: Observer sees only the committed key
+    session_id: move-observer
+    sql: *grouped
+    expect: *initial
+  - name: Move the staged row back through the other partition
+    session_id: move-owner
+    sql: UPDATE partition_move SET id=4 WHERE id=12
+    expect: {affected_rows: 1}
+  - name: Repeated movement retains exactly one copy
+    session_id: move-owner
+    sql: SELECT id,payload FROM partition_move ORDER BY id
+    expect: {rows: 3, data: [{id: 3, payload: 30}, {id: 4, payload: 21}, {id: 19, payload: 190}]}
+  - name: Rewind both movements
+    session_id: move-owner
+    sql: ROLLBACK TO SAVEPOINT original_key
+    expect: {error: false}
+  - name: The original point and grouped rows return
+    session_id: move-owner
+    sql: *grouped
+    expect: *initial
+  - name: Move again before commit
+    session_id: move-owner
+    sql: *move
+    expect: {affected_rows: 1}
+  - name: Publish both physical changes
+    session_id: move-owner
+    sql: COMMIT
+    expect: {affected_rows: 0}
+  - name: Observer reads the committed replacement through the same join
+    session_id: move-observer
+    sql: *grouped
+    expect: *moved
+  - name: A collision in the destination leaves both rows intact
+    sql: UPDATE partition_move SET id=12 WHERE id=3
+    expect: {error: true, contains: Duplicate entry}
+  - name: A full scan agrees with the committed point lookups
+    sql: SELECT id,payload FROM partition_move ORDER BY id
+    expect: {rows: 3, data: [{id: 3, payload: 30}, {id: 12, payload: 21}, {id: 19, payload: 190}]}
+  - name: A scan updating every row visits each source just once
+    sql: UPDATE partition_move SET id=id+10
+    expect: {affected_rows: 3}
+  - name: Moved rows never reenter the same UPDATE
+    sql: SELECT id,payload FROM partition_move ORDER BY id
+    expect: {rows: 3, data: [{id: 13, payload: 30}, {id: 22, payload: 21}, {id: 29, payload: 190}]}
+
+  - name: Restart after committing partition moves
+    sql: SHUTDOWN
+  - name: Move into an unopened partition without a unique index
+    sql: UPDATE partition_heap SET bucket=21 WHERE bucket=1
+    expect: {affected_rows: 2}
+  - name: Existing and appended rows retain distinct coordinates
+    sql: SELECT bucket,payload FROM partition_heap WHERE bucket=21 ORDER BY payload
+    expect: &heap
+      rows: 3
+      data: [{bucket: 21, payload: 11}, {bucket: 21, payload: 12}, {bucket: 21, payload: 31}]
+  - name: Original key moves survive reopening the database
+    sql: SELECT id,payload FROM partition_move WHERE id IN (2,3,12,13,19,22,29) ORDER BY id
+    expect: {rows: 3, data: [{id: 13, payload: 30}, {id: 22, payload: 21}, {id: 29, payload: 190}]}
+  - name: Start an update of duplicate partition keys
+    session_id: heap-owner
+    sql: START ACID TRANSACTION
+    expect: {affected_rows: 0}
+  - name: Move two duplicates into the empty middle partition
+    session_id: heap-owner
+    sql: UPDATE partition_heap SET bucket=11 WHERE payload < 20
+    expect: {affected_rows: 2}
+  - name: Read both private duplicates through the new key
+    session_id: heap-owner
+    sql: SELECT bucket,payload FROM partition_heap WHERE bucket=11 ORDER BY payload
+    expect: {rows: 2, data: [{bucket: 11, payload: 11}, {bucket: 11, payload: 12}]}
+  - name: Undo both physical changes
+    session_id: heap-owner
+    sql: ROLLBACK
+    expect: {affected_rows: 0}
+  - name: No replacement survives rollback
+    sql: SELECT bucket,payload FROM partition_heap ORDER BY payload
+    expect: *heap
+
+cleanup:
+  - sql: DROP TABLE IF EXISTS partition_heap
+  - sql: DROP TABLE IF EXISTS partition_move

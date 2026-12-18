@@ -11,7 +11,7 @@ setup:
     VARCHAR(12),stamp INT) ENGINE=sloppy
 - scm: |-
     (begin
-      (insert (table "memcp-tests" false "constant_main_sort_keys" false) '("id" "region" "note" "stamp")
+      (insert (table "memcp-tests" false "constant_main_sort_keys" false nil) '("id" "region" "note" "stamp")
         (map (produceN 2000) (lambda (i) (list (+ i 1) "same" nil i))))
       (rebuild))
 test_cases:
@@ -23,8 +23,8 @@ test_cases:
       (define run (lambda (query) (begin
         (define answer (newsession)) (answer "rows" (list))
         (sql_execute_formula input nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" input true nil)
-          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" input true nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
         (answer "rows"))))
       (define expected (map (produceN 2000) (lambda (_i) (list "region" "same"))))
       (map (produceN 4) (lambda (_i)
@@ -43,8 +43,8 @@ test_cases:
       (define run (lambda (query) (begin
         (define answer (newsession)) (answer "rows" (list))
         (sql_execute_formula input nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" input true nil)
-          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" input true nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
         (answer "rows"))))
       (map (produceN 4) (lambda (_i) (run "SELECT id,region,note,stamp FROM constant_main_sort_keys WHERE region='same' ORDER BY note ASC,stamp DESC,id DESC LIMIT 4"))))
   expect:
@@ -93,8 +93,8 @@ test_cases:
       (define run (lambda (query) (begin
         (define answer (newsession)) (answer "rows" (list))
         (sql_execute_formula input nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" input true nil)
-          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" input true nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
         (answer "rows"))))
       (map (produceN 4) (lambda (_i) (run "SELECT id,region,note,stamp FROM constant_main_sort_keys ORDER BY region DESC,note DESC,stamp ASC,id ASC LIMIT 4"))))
   expect:
@@ -143,8 +143,8 @@ test_cases:
       (define run (lambda (query) (begin
         (define answer (newsession)) (answer "rows" (list))
         (sql_execute_formula input nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" input true nil)
-          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" input true nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
         (answer "rows"))))
       (map (produceN 4) (lambda (_i) (run "SELECT id,region,note,stamp FROM constant_main_sort_keys WHERE region='same' ORDER BY note ASC,stamp DESC,id DESC LIMIT 4"))))
   expect:
@@ -195,8 +195,8 @@ test_cases:
       (define run (lambda (query) (begin
         (define answer (newsession)) (answer "rows" (list))
         (sql_execute_formula input nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" input true nil)
-          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" input true nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
         (answer "rows"))))
       (map (produceN 4) (lambda (_i) (run "SELECT id,region,note,stamp FROM constant_main_sort_keys WHERE region='same' ORDER BY note ASC,stamp DESC,id DESC LIMIT 3 OFFSET 1999"))))
   expect:
@@ -237,8 +237,8 @@ test_cases:
       (define run (lambda (query) (begin
         (define answer (newsession)) (answer "rows" (list))
         (sql_execute_formula input nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" input true nil)
-          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" input true nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
         (answer "rows"))))
       (map (produceN 4) (lambda (_i) (run "SELECT id,region,note,stamp FROM constant_main_sort_keys WHERE region='other' ORDER BY note ASC,stamp DESC,id DESC"))))
   expect:
@@ -271,8 +271,8 @@ test_cases:
       (define run (lambda (query) (begin
         (define answer (newsession)) (answer "rows" (list))
         (sql_execute_formula input nil
-          (cached_parse cache (list parse_sql) "memcp-tests" query nil "root" input true nil)
-          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true))
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" input true nil)
+          (lambda (row) (answer "rows" (append (answer "rows") row))) (lambda args true) '())
         (answer "rows"))))
       (map (produceN 4) (lambda (_i) (run "SELECT id,region,note,stamp FROM constant_main_sort_keys WHERE region='same' ORDER BY note ASC,stamp DESC,id DESC LIMIT 4"))))
   expect:

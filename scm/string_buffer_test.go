@@ -243,7 +243,7 @@ func TestConcatJSONAndUnchangedOperators(t *testing.T) {
 	for i, text := range texts {
 		value := NewBufferString(pool, offsets[i])
 		want, _ := json.Marshal(text)
-		got := appendBufferJSON(nil, value)
+		got := appendBufferJSON(nil, value, false)
 		var gotText, wantText string
 		if err := json.Unmarshal(got, &gotText); err != nil {
 			t.Fatal(err)
@@ -265,7 +265,7 @@ func TestConcatJSONAndUnchangedOperators(t *testing.T) {
 	}
 	dst := make([]byte, 0, 1024)
 	if n := testing.AllocsPerRun(100, func() {
-		dst = appendBufferJSON(dst[:0], value)
+		dst = appendBufferJSON(dst[:0], value, true)
 		if bufferCase(lower, false) != lower {
 			panic("case")
 		}
@@ -318,5 +318,28 @@ func TestConcatLengthExceedsFormerAuxLength(t *testing.T) {
 		}
 	}); n != 0 {
 		t.Fatalf("single span cast allocated %v", n)
+	}
+}
+
+func TestJSONLStringBytes(t *testing.T) {
+	texts := []string{"\xe4\x00", "\xff\x00\x80", "�\x00", "ä😀", "a\x00b", ""}
+	pool, offsets := BuildStringConcatBuffer(texts)
+	for i, text := range texts {
+		plain := NewString(text)
+		want, err := plain.MarshalJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		buffer := NewBufferString(pool, offsets[i])
+		for _, v := range []Scmer{plain, buffer} {
+			got, err := json.Marshal(scmerToGo(v))
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("JSONL %x: %s, %v; want %s", text, got, err, want)
+			}
+		}
+		got := appendBufferJSON([]byte("row:"), buffer, true)
+		if string(got) != "row:"+string(want) {
+			t.Fatalf("buffer JSONL %x: %s, want row:%s", text, got, want)
+		}
 	}
 }

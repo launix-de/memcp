@@ -21,6 +21,7 @@ import (
 
 	tdsclient "github.com/denisenkom/go-mssqldb"
 	"github.com/golang-sql/civil"
+	"github.com/golang-sql/sqlexp"
 )
 
 type config struct {
@@ -34,6 +35,7 @@ type config struct {
 }
 
 type statement struct {
+	Connection   string      `json:"connection"`
 	SQL          string      `json:"sql"`
 	Parameters   []parameter `json:"parameters"`
 	Prepare      bool        `json:"prepare"`
@@ -48,6 +50,7 @@ type parameter struct {
 }
 
 type expectation struct {
+	Messages    []map[string]any        `json:"messages"`
 	Error       bool                    `json:"error"`
 	Contains    []string                `json:"contains"`
 	Rows        *int                    `json:"rows"`
@@ -110,12 +113,21 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("login: %w", err)
 	}
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
+	connections := make(map[string]*sql.Conn)
+	defer func() {
+		for _, conn := range connections {
+			conn.Close()
+		}
+	}()
 	for i, stmt := range cfg.Statements {
+		conn := connections[stmt.Connection]
+		if conn == nil {
+			conn, err = db.Conn(ctx)
+			if err != nil {
+				return fmt.Errorf("statement %d connection: %w", i+1, err)
+			}
+			connections[stmt.Connection] = conn
+		}
 		if err := execute(ctx, conn, stmt); err != nil {
 			return fmt.Errorf("statement %d: %w\nSQL: %s", i+1, err, stmt.SQL)
 		}
@@ -240,11 +252,55 @@ func execute(ctx context.Context, conn *sql.Conn, stmt statement) error {
 			return prepared.QueryContext(ctx, args...)
 		}
 	}
+	var messageQueue *sqlexp.ReturnMessage
+	if stmt.Expect.Messages != nil {
+		messageQueue = &sqlexp.ReturnMessage{}
+		args = append(args, messageQueue)
+	}
 	rows, err := query(ctx, stmt.SQL, args...)
 	if err != nil {
 		return checkError(stmt.Expect, err)
 	}
 	defer rows.Close()
+	var messages []map[string]any
+	var messageError error
+	type messageBarrier struct{}
+	type messageResult struct {
+		messages []map[string]any
+		err      error
+	}
+	var messageDone chan messageResult
+	if messageQueue != nil {
+		messageContext, cancelMessages := context.WithCancel(ctx)
+		defer cancelMessages()
+		messageDone = make(chan messageResult, 1)
+		go func() {
+			result := messageResult{}
+			for {
+				message := messageQueue.Message(messageContext)
+				if messageContext.Err() != nil {
+					messageDone <- result
+					return
+				}
+				switch message := message.(type) {
+				case sqlexp.MsgNotice:
+					info, ok := message.Message.(tdsclient.Error)
+					if !ok {
+						result.err = fmt.Errorf("unknown driver informational payload: %T", message.Message)
+						continue
+					}
+					result.messages = append(result.messages, map[string]any{"number": int64(uint32(info.Number)), "state": int64(info.State), "severity": int64(info.Class), "text": info.Message, "server": info.ServerName, "procedure": info.ProcName, "line": int64(uint32(info.LineNo))})
+				case sqlexp.MsgError:
+					if result.err == nil {
+						result.err = message.Error
+					}
+				case messageBarrier:
+					messageDone <- result
+					return
+				}
+			}
+		}()
+	}
 	var data []map[string]any
 	for {
 		columns, err := rows.Columns()
@@ -310,11 +366,41 @@ func execute(ctx context.Context, conn *sql.Conn, stmt statement) error {
 			break
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return checkError(stmt.Expect, err)
+	if messageQueue != nil {
+		// All INFO/ERROR tokens precede the final DONE observed by Rows. An
+		// explicit FIFO barrier drains them without depending on the driver's
+		// optional final MsgNextResultSet, which cancellation may suppress.
+		if err := sqlexp.ReturnMessageEnqueue(ctx, messageQueue, messageBarrier{}); err != nil {
+			return err
+		}
+		result := <-messageDone
+		messages = result.messages
+		if messageError == nil {
+			messageError = result.err
+		}
 	}
-	if stmt.Expect.Error {
+	if err := rows.Err(); err != nil && messageError == nil {
+		messageError = err
+	}
+	if messageError != nil {
+		if err := checkError(stmt.Expect, messageError); err != nil {
+			return err
+		}
+	} else if stmt.Expect.Error {
 		return fmt.Errorf("expected an error, query succeeded")
+	}
+	if stmt.Expect.Messages != nil {
+		if len(messages) != len(stmt.Expect.Messages) {
+			return fmt.Errorf("expected %d INFO messages, got %d: %v", len(stmt.Expect.Messages), len(messages), messages)
+		}
+		for i, expected := range stmt.Expect.Messages {
+			for key, value := range expected {
+				actual, ok := messages[i][key]
+				if !ok || !equalValue(actual, value) {
+					return fmt.Errorf("INFO message %d field %s: got %v, expected %v", i, key, actual, value)
+				}
+			}
+		}
 	}
 	if stmt.Expect.Rows != nil && len(data) != *stmt.Expect.Rows {
 		return fmt.Errorf("expected %d rows, got %d: %v", *stmt.Expect.Rows, len(data), data)

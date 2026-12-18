@@ -1,0 +1,39 @@
+metadata:
+  version: "1.0"
+  description: "Projection substitution retains consumer columns and lexical ownership"
+  isolated: true
+
+setup:
+  - sql: "DROP TABLE IF EXISTS projection_people"
+  - sql: "CREATE TABLE projection_people (id INT PRIMARY KEY, v INT)"
+  - sql: "INSERT INTO projection_people VALUES (1,10),(2,NULL),(3,30)"
+
+test_cases:
+  - name: "Qualified star retains every projected field and the other source keeps ON-only keys"
+    sql: |
+      SELECT a.*, b.y
+      FROM (SELECT id, v AS x FROM projection_people) a
+      LEFT JOIN (SELECT id AS k, v + 1 AS y FROM projection_people) b
+        ON b.k = a.id AND b.y > 20
+      ORDER BY a.id
+    expect:
+      rows: 3
+      data:
+        - {id: 1, x: 10, y: null}
+        - {id: 2, x: null, y: null}
+        - {id: 3, x: 30, y: 31}
+
+  - name: "Nested alias masks only its own projection rule"
+    sql: |
+      SELECT a.id, (SELECT MAX(b.v) FROM projection_people b WHERE b.id = a.id) AS m
+      FROM (SELECT id FROM projection_people) a
+      JOIN (SELECT id FROM projection_people) b ON a.id = b.id ORDER BY a.id
+    expect:
+      rows: 3
+      data:
+        - {id: 1, m: 10}
+        - {id: 2, m: null}
+        - {id: 3, m: 30}
+
+cleanup:
+  - sql: "DROP TABLE IF EXISTS projection_people"

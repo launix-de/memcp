@@ -59,13 +59,13 @@ setup:
                 (if (>= id 9974)
                   (list id "narrow_b" "narrow_b:1" id)
                   (list id "noise" (concat "noise:" id) id))))))))
-        (insert (table "memcp-tests" false "membership_event" false)
+        (insert (table "memcp-tests" false "membership_event" false nil)
           '("ID" "entity_kind" "entity_key" "event_time") events)
-        (insert (table "memcp-tests" false "membership_narrow_key_a" false)
+        (insert (table "memcp-tests" false "membership_narrow_key_a" false nil)
           '("ID" "enabled") (list (list 1 1) (list 2 0)))
-        (insert (table "memcp-tests" false "membership_narrow_key_b" false)
+        (insert (table "memcp-tests" false "membership_narrow_key_b" false nil)
           '("ID" "enabled") (list (list 1 1) (list 2 0)))
-        (insert (table "memcp-tests" false "membership_broad_key" false)
+        (insert (table "memcp-tests" false "membership_broad_key" false nil)
           '("ID" "enabled")
           (map (produceN 8000) (lambda (i) (list (+ i 1) 1))))
         true)
@@ -74,16 +74,16 @@ test_cases:
   - name: "Membership normalization publishes the final source catalog before join search"
     scm: |
       (begin
-        (define driver '("d" "memcp-tests" "membership_item" false nil))
-        (define peer '("p" "memcp-tests" "membership_item" false nil))
-        (define input '("r" "memcp-tests" "membership_assignment" false nil))
+        (define driver (sql_capture_source_declarations '("d" "memcp-tests" "membership_item" false nil nil) nil nil false nil))
+        (define peer (sql_capture_source_declarations '("p" "memcp-tests" "membership_item" false nil nil) nil nil false nil))
+        (define input (sql_capture_source_declarations '("r" "memcp-tests" "membership_assignment" false nil nil) nil nil false nil))
         (define probe (list 'get_column "d" false "ID" false))
         (define key (list 'get_column "r" false "result" false))
         (define stage (make_group_stage "membership-contract" input (list probe) (list key)
           (list aggregate_count_descriptor) nil nil nil nil nil
           (list (list 'purpose 'in_membership) (list 'condition true)
             (list 'lookup-keys (list probe)))))
-        (define output (list "lookup" "memcp-tests" (make_stage_output_relation (gs_id stage)) true nil))
+        (define output (sql_capture_source_declarations (list "lookup" "memcp-tests" (make_stage_output_relation (gs_id stage)) true nil nil) nil nil false nil))
         (define block (make_query_block "memcp-tests" (list driver peer output) (list "ID" probe)
           (list 'or (list 'equal? probe 2) (list 'membership_truth probe "lookup" "count"))
           nil nil nil nil nil nil (list stage) nil))
@@ -128,7 +128,7 @@ test_cases:
         (define captured (newsession))
         (captured "count" 0)
         (captured "valid" true)
-        ((sql_queryplan_compile_formula nil formula) planning nil
+        ((sql_queryplan_compile_formula nil formula (list (quote session) (quote tx) (quote resultrow) (quote resultfields))) planning nil
           (lambda (row) (begin
             (define position (captured "count"))
             (define expected (if (< position 7) (- 9980 position) (- 8007 position)))
@@ -939,25 +939,25 @@ test_cases:
           (begin
             (define long_search (reduce (produceN 192) (lambda (text _i)
               (concat text "common searchable text ")) ""))
-            (insert (table "memcp-tests" false "in_batch_file" false) '("ID" "flag" "search")
+            (insert (table "memcp-tests" false "in_batch_file" false nil) '("ID" "flag" "search")
               (map (produceN 8000) (lambda (i)
                 (list (+ i 1) 1 long_search))))
-            (insert (table "memcp-tests" false "in_batch_doc" false) '("ID" "file_id" "sort_key")
+            (insert (table "memcp-tests" false "in_batch_doc" false nil) '("ID" "file_id" "sort_key")
               (map (produceN 10000) (lambda (i)
                 (list (+ i 1) (if (< i 8000) (+ i 1) (- i 7999)) (- 10000 i)))))
             /* All candidate keys match flag=1, but none occurs in this driver.
             This deliberately breaks the uniform-FK assumption which cannot be
             repaired by more accurate source-local selectivity statistics. */
-            (insert (table "memcp-tests" false "in_skew_doc" false) '("ID" "file_id" "sort_key")
+            (insert (table "memcp-tests" false "in_skew_doc" false nil) '("ID" "file_id" "sort_key")
               (map (produceN 100000) (lambda (i)
                 (list (+ i 1) 9000 (- 100000 i)))))
-            (insert (table "memcp-tests" false "in_skew_acl" false) '("ID" "document_id" "allowed")
+            (insert (table "memcp-tests" false "in_skew_acl" false nil) '("ID" "document_id" "allowed")
               (map (produceN 10000) (lambda (i)
                 (list (+ i 1) (+ i 1) 1))))
-            (rebuild (table "memcp-tests" false "in_batch_file" false) true false)
-            (rebuild (table "memcp-tests" false "in_batch_doc" false) true false)
-            (rebuild (table "memcp-tests" false "in_skew_doc" false) true false)
-            (rebuild (table "memcp-tests" false "in_skew_acl" false) true false)
+            (rebuild (table "memcp-tests" false "in_batch_file" false nil) true false)
+            (rebuild (table "memcp-tests" false "in_batch_doc" false nil) true false)
+            (rebuild (table "memcp-tests" false "in_skew_doc" false nil) true false)
+            (rebuild (table "memcp-tests" false "in_skew_acl" false nil) true false)
             true)
     steps:
       - sql: |
@@ -1150,15 +1150,15 @@ test_cases:
             (define sess session)
             (define query "SELECT d.ID FROM in_dv_doc d WHERE d.file_id IN (SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%' UNION SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%') ORDER BY d.sort_key LIMIT 10")
             (define formula ((lambda (session tx)
-              (cached_parse cache (list parse_sql) "memcp-tests" query
+              (cached_parse cache "sql" (list parse_sql) "memcp-tests" query
                 (sql_policy "root") "root" session true tx)) sess nil))
             (define eval_guard (lambda (guard guard_session guard_tx)
-              ((sql_queryplan_compile_formula nil guard)
+              ((sql_queryplan_compile_formula nil guard (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
                 guard_session guard_tx (lambda (_row) nil) (lambda (_fields) nil))))
             (define entry (car (cache (car (cache)))))
             (define guard (car (car (entry "variants"))))
             (define cold_guard (eval_guard guard sess nil))
-            (rebuild (table "memcp-tests" false "in_dv_file" false) true false)
+            (rebuild (table "memcp-tests" false "in_dv_file" false nil) true false)
             (define rebuilt_guard (eval_guard guard sess nil))
             (if (and cold_guard (not rebuilt_guard))
               "ok"
@@ -2256,6 +2256,7 @@ test_cases:
     expect:
       error: true
 
+  # Both historical case names now require the complete successful result.
   - name: "Grouped NOT IN remains explicitly unsupported"
     sql: |
       SELECT ID FROM in_fop_files
@@ -2263,17 +2264,70 @@ test_cases:
         SELECT grp FROM in_nullable_rhs
         GROUP BY grp
       ) ORDER BY ID
-    # Valid SQL implementation gap: check behavior, warn until implemented.
     expect: {"rows": 3, "data": [{"ID": 3}, {"ID": 4}, {"ID": 5}]}
-    noncritical: true
   - name: "Projected grouped IN remains explicitly unsupported"
     sql: |
       SELECT ID,
         ID IN (SELECT grp FROM in_nullable_rhs GROUP BY grp) AS grouped_match
       FROM in_fop_files ORDER BY ID
-    # Valid SQL implementation gap: check behavior, warn until implemented.
     expect: {"rows": 5, "data": [{"ID": 1, "grouped_match": true}, {"ID": 2, "grouped_match": true}, {"ID": 3, "grouped_match": false}, {"ID": 4, "grouped_match": false}, {"ID": 5, "grouped_match": false}]}
-    noncritical: true
+  - name: Grouped key membership preserves NULL and empty sets in mysql
+    syntax: mysql
+    sql: |
+      SELECT f.ID AS n,
+        CASE WHEN f.ID IN (SELECT r.result FROM in_nullable_rhs r GROUP BY r.result) THEN 1
+             WHEN f.ID NOT IN (SELECT r.result FROM in_nullable_rhs r GROUP BY r.result) THEN 0
+             ELSE -1 END AS nullable_match,
+        CASE WHEN f.result NOT IN (SELECT r.grp FROM in_nullable_rhs r WHERE r.ID < 0 GROUP BY r.grp)
+             THEN 1 ELSE 0 END AS empty_match,
+        CASE WHEN f.result IN (SELECT r.grp FROM in_nullable_rhs r GROUP BY r.grp) THEN 1
+             WHEN f.result NOT IN (SELECT r.grp FROM in_nullable_rhs r GROUP BY r.grp) THEN 0
+             ELSE -1 END AS key_match
+      FROM in_nullable_rhs f ORDER BY f.ID
+    expect:
+      rows: 3
+      data:
+      - {n: 1, nullable_match: -1, empty_match: 1, key_match: 1}
+      - {n: 2, nullable_match: 1, empty_match: 1, key_match: -1}
+      - {n: 3, nullable_match: -1, empty_match: 1, key_match: -1}
+  - name: Grouped key membership preserves NULL and empty sets in postgresql
+    syntax: postgresql
+    sql: |
+      SELECT f.ID AS n,
+        CASE WHEN f.ID IN (SELECT r.result FROM in_nullable_rhs r GROUP BY r.result) THEN 1
+             WHEN f.ID NOT IN (SELECT r.result FROM in_nullable_rhs r GROUP BY r.result) THEN 0
+             ELSE -1 END AS nullable_match,
+        CASE WHEN f.result NOT IN (SELECT r.grp FROM in_nullable_rhs r WHERE r.ID < 0 GROUP BY r.grp)
+             THEN 1 ELSE 0 END AS empty_match,
+        CASE WHEN f.result IN (SELECT r.grp FROM in_nullable_rhs r GROUP BY r.grp) THEN 1
+             WHEN f.result NOT IN (SELECT r.grp FROM in_nullable_rhs r GROUP BY r.grp) THEN 0
+             ELSE -1 END AS key_match
+      FROM in_nullable_rhs f ORDER BY f.ID
+    expect:
+      rows: 3
+      data:
+      - {n: 1, nullable_match: -1, empty_match: 1, key_match: 1}
+      - {n: 2, nullable_match: 1, empty_match: 1, key_match: -1}
+      - {n: 3, nullable_match: -1, empty_match: 1, key_match: -1}
+  - name: Grouped key membership preserves NULL and empty sets in tsql
+    syntax: tsql
+    sql: |
+      SELECT f.ID AS n,
+        CASE WHEN f.ID IN (SELECT r.result FROM in_nullable_rhs r GROUP BY r.result) THEN 1
+             WHEN f.ID NOT IN (SELECT r.result FROM in_nullable_rhs r GROUP BY r.result) THEN 0
+             ELSE -1 END AS nullable_match,
+        CASE WHEN f.result NOT IN (SELECT r.grp FROM in_nullable_rhs r WHERE r.ID < 0 GROUP BY r.grp)
+             THEN 1 ELSE 0 END AS empty_match,
+        CASE WHEN f.result IN (SELECT r.grp FROM in_nullable_rhs r GROUP BY r.grp) THEN 1
+             WHEN f.result NOT IN (SELECT r.grp FROM in_nullable_rhs r GROUP BY r.grp) THEN 0
+             ELSE -1 END AS key_match
+      FROM in_nullable_rhs f ORDER BY f.ID
+    expect:
+      rows: 3
+      data:
+      - {n: 1, nullable_match: -1, empty_match: 1, key_match: 1}
+      - {n: 2, nullable_match: 1, empty_match: 1, key_match: -1}
+      - {n: 3, nullable_match: -1, empty_match: 1, key_match: -1}
   - name: "NOT IN subquery with RHS NULL projects UNKNOWN"
     sql: |
       SELECT ID, ID NOT IN (SELECT result FROM in_nullable_rhs) AS ok
@@ -2689,7 +2743,7 @@ test_cases:
       - sql: "INSERT INTO worker_file VALUES (10, 'x-one', ''), (20, '', 'x-two')"
       - sql: "INSERT INTO worker_item VALUES (100, 10, 7, 70), (200, 20, 8, 80)"
       - scm: |
-          (partitiontable (table "memcp-tests" false "worker_item" false)
+          (partitiontable (table "memcp-tests" false "worker_item" false nil)
             (list "ID" (list 150)))
     sql: |
       SELECT i.ID
@@ -2810,10 +2864,10 @@ test_cases:
       - sql: "CREATE TABLE in_prefilter_doc (ID INT PRIMARY KEY, file_id INT, tenant INT, sort_key INT)"
       - scm: |
           (begin
-            (insert (table "memcp-tests" false "in_prefilter_file" false) '("ID" "filename" "search")
+            (insert (table "memcp-tests" false "in_prefilter_file" false nil) '("ID" "filename" "search")
               (map (produceN 20000) (lambda (i)
                 (list (+ i 1) (concat "asset-" i) (concat "broad needle text " i)))))
-            (insert (table "memcp-tests" false "in_prefilter_doc" false) '("ID" "file_id" "tenant" "sort_key")
+            (insert (table "memcp-tests" false "in_prefilter_doc" false nil) '("ID" "file_id" "tenant" "sort_key")
               (map (produceN 20000) (lambda (i)
                 (list (+ i 1) (+ i 1)
                   (if (>= i 19900) 7 (if (>= i 19148) 8 9)) i))))

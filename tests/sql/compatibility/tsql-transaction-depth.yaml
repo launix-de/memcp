@@ -1,0 +1,43 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Connection transaction depth across T-SQL nesting and dynamic batches
+  syntax: tsql
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS dbo.depth_probe
+- sql: CREATE TABLE dbo.depth_probe(id INT PRIMARY KEY)
+test_cases:
+- name: Inner commit keeps both writes subject to outer rollback
+  sql: |
+    BEGIN TRANSACTION; INSERT INTO dbo.depth_probe VALUES (1);
+    BEGIN TRANSACTION; INSERT INTO dbo.depth_probe VALUES (2);
+    DECLARE @inner INT=@@TRANCOUNT;
+    COMMIT TRANSACTION;
+    DECLARE @outer INT=@@TRANCOUNT;
+    ROLLBACK TRANSACTION;
+    SELECT @inner AS nested_depth, @outer AS retained_depth, @@TRANCOUNT AS final_depth,
+      (SELECT COUNT(*) FROM dbo.depth_probe) AS remaining
+  expect: {rows: 1, data: [{nested_depth: 2, retained_depth: 1, final_depth: 0, remaining: 0}]}
+- name: Unqualified rollback unwinds every SQL nesting level
+  sql: |
+    BEGIN TRANSACTION; BEGIN TRANSACTION; INSERT INTO dbo.depth_probe VALUES (3);
+    ROLLBACK TRANSACTION;
+    SELECT @@TRANCOUNT AS final_depth, (SELECT COUNT(*) FROM dbo.depth_probe) AS remaining
+  expect: {rows: 1, data: [{final_depth: 0, remaining: 0}]}
+- name: A dynamic batch borrows the same transaction count
+  sql: |
+    BEGIN TRANSACTION;
+    EXEC(N'BEGIN TRANSACTION; INSERT INTO dbo.depth_probe VALUES (4); COMMIT TRANSACTION;');
+    DECLARE @observed INT=@@TRANCOUNT;
+    ROLLBACK TRANSACTION;
+    SELECT @observed AS observed, @@TRANCOUNT AS final_depth, (SELECT COUNT(*) FROM dbo.depth_probe) AS remaining
+  expect: {rows: 1, data: [{observed: 1, final_depth: 0, remaining: 0}]}
+- name: Only the outer commit publishes rows and resets the count
+  sql: |
+    BEGIN TRANSACTION; BEGIN TRANSACTION; INSERT INTO dbo.depth_probe VALUES (5);
+    COMMIT TRANSACTION; COMMIT TRANSACTION;
+    SELECT id, @@TRANCOUNT AS final_depth FROM dbo.depth_probe ORDER BY id
+  expect: {rows: 1, data: [{id: 5, final_depth: 0}]}
+cleanup:
+- sql: DROP TABLE IF EXISTS dbo.depth_probe

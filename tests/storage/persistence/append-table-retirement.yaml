@@ -1,0 +1,100 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Ordered column addition and retirement of the same table in one schema transaction
+setup:
+- sql: DROP TABLE IF EXISTS append_retired
+- sql: DROP TABLE IF EXISTS append_progress
+- sql: CREATE TABLE append_retired(id INT PRIMARY KEY, payload INT) ENGINE=SAFE
+- sql: INSERT INTO append_retired VALUES (1,10),(2,20)
+- sql: CREATE TABLE append_progress(id INT PRIMARY KEY) ENGINE=SAFE
+cleanup:
+- sql: DROP TABLE IF EXISTS append_retired
+- sql: DROP TABLE IF EXISTS append_progress
+test_cases:
+- name: A retained handle cannot add a column after the table is dropped
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (define target (table "memcp-tests" false "append_retired" false tx))
+      (droptable "memcp-tests" "append_retired" false tx)
+      (define rejected (try (lambda () (begin
+        (createcolumn target "probe" "INT" (list) (list "null" true) nil nil tx) false))
+        (lambda (cause) (string (failure_value cause)))))
+      (define state (tx_state tx))
+      (define absent (nil? (table "memcp-tests" false "append_retired" false tx)))
+      (tx_rollback owner)
+      (list rejected state absent (nil? (show target "column" "probe" false nil))))
+  expect:
+    result: ["catalog declaration cannot use an endpoint in pending table retirement", active, true, true]
+- name: Rolling back the rejected sequence exposes both original rows
+  sql: SELECT id,payload FROM append_retired ORDER BY id
+  expect: &original
+    rows: 2
+    data: [{id: 1, payload: 10}, {id: 2, payload: 20}]
+- name: Undoing the drop restores the appended column and full rollback removes it
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (define target (table "memcp-tests" false "append_retired" false tx))
+      (createcolumn target "probe" "INT" (list) (list "null" true) nil nil tx)
+      (define point (tx_savepoint tx))
+      (droptable "memcp-tests" "append_retired" false tx)
+      (define absent (nil? (table "memcp-tests" false "append_retired" false tx)))
+      (tx_rollback_to_savepoint tx point)
+      (define restored (table "memcp-tests" false "append_retired" false tx))
+      (define present (not (nil? (show restored "column" "probe" false tx))))
+      (define state (tx_state tx))
+      (tx_rollback owner)
+      (list absent present state (nil? (show target "column" "probe" false nil))))
+  expect: {result: [true, true, active, true]}
+- name: The two-step rewind preserves every original value
+  sql: SELECT id,payload FROM append_retired ORDER BY id
+  expect: *original
+- name: Roll back both declarations together
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (define target (table "memcp-tests" false "append_retired" false tx))
+      (createcolumn target "probe" "INT" (list) (list "null" true) nil nil tx)
+      (droptable "memcp-tests" "append_retired" false tx)
+      (define absent (nil? (table "memcp-tests" false "append_retired" false tx)))
+      (tx_rollback owner)
+      (list absent (nil? (show target "column" "probe" false nil))))
+  expect: {result: [true, true]}
+- name: The full rewind preserves every original value
+  sql: SELECT id,payload FROM append_retired ORDER BY id
+  expect: *original
+- name: Commit both declarations and an independent row in the same transaction
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (define target (table "memcp-tests" false "append_retired" false tx))
+      (createcolumn target "probe" "INT" (list) (list "null" true) nil nil tx)
+      (droptable "memcp-tests" "append_retired" false tx)
+      (define absent (nil? (table "memcp-tests" false "append_retired" false tx)))
+      (insert (table "memcp-tests" false "append_progress" false tx) '("id") (list (list 7)) '() nil false nil tx)
+      (tx_commit owner)
+      (list absent (nil? (table "memcp-tests" false "append_retired" false nil))))
+  expect: {result: [true, true]}
+- name: Verify the committed progress row
+  sql: SELECT id FROM append_progress
+  expect: &progress
+    rows: 1
+    data: [{id: 7}]
+- name: Lose the process after the accepted table retirement
+  scm: (crash)
+  expect: {interrupted_ok: true}
+- name: Reopen the accepted transaction
+  action: restart
+- name: Recovery retains the committed progress row
+  sql: SELECT id FROM append_progress
+  expect: *progress
+- name: Recovery does not resurrect the altered table
+  scm: (nil? (table "memcp-tests" false "append_retired" false nil))
+  expect: {result: true}

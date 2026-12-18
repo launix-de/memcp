@@ -91,11 +91,13 @@ func (value schemeValue) reconstruct(decode ...scm.ProcedureDecode) (result scm.
 // the existing scan engine; no residual predicate or mandatory constraint is
 // discarded by delegation. Runtime physical source sets remain nonportable.
 type remoteScanAccess struct {
-	Mutation   bool          `json:"mutation,omitempty"`
-	Orders     [][]byte      `json:"orders,omitempty"`
-	Boundaries []scm.Scmer   `json:"boundaries,omitempty"`
-	Values     []schemeValue `json:"values,omitempty"`
-	Covered    bool          `json:"covered,omitempty"`
+	CursorExtent   schemeValue              `json:"cursor_extent,omitempty"`
+	MutationExtent *partitionMutationExtent `json:"mutation_extent,omitempty"`
+	Mutation       bool                     `json:"mutation,omitempty"`
+	Orders         [][]byte                 `json:"orders,omitempty"`
+	Boundaries     []scm.Scmer              `json:"boundaries,omitempty"`
+	Values         []schemeValue            `json:"values,omitempty"`
+	Covered        bool                     `json:"covered,omitempty"`
 }
 
 func freezeScanAccess(access scanAccess, bindings ...*scm.SerializationContext) (remoteScanAccess, error) {
@@ -105,6 +107,16 @@ func freezeScanAccess(access scanAccess, bindings ...*scm.SerializationContext) 
 		return remoteScanAccess{}, fmt.Errorf("remote scan requires a portable read access contract")
 	}
 	out := remoteScanAccess{Mutation: access.runtime != nil && access.runtime.mutation, Covered: access.plannerFilterCovered || access.runtime != nil && access.runtime.filterCovered}
+	if access.runtime != nil {
+		out.MutationExtent = access.runtime.mutationExtent
+		if !access.runtime.cursorExtent.IsNil() {
+			var err error
+			out.CursorExtent, err = freezeScanValue(access.runtime.cursorExtent, bindings...)
+			if err != nil {
+				return out, err
+			}
+		}
+	}
 	for i := 0; i < access.len(); i++ {
 		original, operands := access.boundaryParts(i)
 		box := *original
@@ -212,7 +224,18 @@ func (access remoteScanAccess) bind(decode ...scm.ProcedureDecode) (scanAccess, 
 			return scanAccess{}, err
 		}
 	}
-	return scanAccess{runtime: &scanAccessRuntime{mutation: access.Mutation, suffix: scanAccessSegment{items: access.Boundaries, values: values}, filterCovered: access.Covered}}, nil
+	var owner scm.Scmer
+	if len(access.CursorExtent) != 0 {
+		var err error
+		owner, err = access.CursorExtent.reconstruct(decode...)
+		if err != nil {
+			return scanAccess{}, err
+		}
+		if !owner.IsNativeFunc() {
+			return scanAccess{}, fmt.Errorf("invalid partition writer callback")
+		}
+	}
+	return scanAccess{runtime: &scanAccessRuntime{cursorExtent: owner, mutation: access.Mutation, mutationExtent: access.MutationExtent, suffix: scanAccessSegment{items: access.Boundaries, values: values}, filterCovered: access.Covered}}, nil
 }
 
 // A cancelled or rejected completion must retire offers its receiver never

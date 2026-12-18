@@ -1,0 +1,119 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Unknown write targets fail in declaration binding before row effects
+  isolated: true
+setup:
+- &id001
+  sql: DROP TABLE IF EXISTS unknown_write_mysql
+- sql: CREATE TABLE unknown_write_mysql (id INT PRIMARY KEY, payload INT)
+- sql: INSERT INTO unknown_write_mysql VALUES (1,7),(2,NULL)
+- &id002
+  sql: DROP TABLE IF EXISTS unknown_write_postgresql
+- sql: CREATE TABLE unknown_write_postgresql (id INT PRIMARY KEY, payload INT)
+- sql: INSERT INTO unknown_write_postgresql VALUES (1,7),(2,NULL)
+- &id003
+  sql: DROP TABLE IF EXISTS unknown_write_tsql
+- sql: CREATE TABLE unknown_write_tsql (id INT PRIMARY KEY, payload INT)
+- sql: INSERT INTO unknown_write_tsql VALUES (1,7),(2,NULL)
+test_cases:
+- name: mysql INSERT rejects an unknown declared target column
+  syntax: mysql
+  sql: INSERT INTO unknown_write_mysql (id,missing_payload) VALUES (3,99)
+  expect:
+    error: true
+    contains: missing_payload
+- name: mysql INSERT refusal preserves every original row
+  syntax: mysql
+  sql: SELECT id,payload FROM unknown_write_mysql ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+- name: mysql UPDATE rejects an unknown declared target column
+  syntax: mysql
+  sql: UPDATE unknown_write_mysql SET missing_payload=99 WHERE id=1
+  expect:
+    error: true
+    contains: missing_payload
+- name: mysql UPDATE refusal preserves every original row
+  syntax: mysql
+  sql: SELECT id,payload FROM unknown_write_mysql ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+- name: postgresql INSERT rejects an unknown declared target column
+  syntax: postgresql
+  sql: INSERT INTO unknown_write_postgresql (id,missing_payload) VALUES (3,99)
+  expect:
+    error: true
+    contains: missing_payload
+- name: postgresql INSERT refusal preserves every original row
+  syntax: postgresql
+  sql: SELECT id,payload FROM unknown_write_postgresql ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+- name: postgresql UPDATE rejects an unknown declared target column
+  syntax: postgresql
+  sql: UPDATE unknown_write_postgresql SET missing_payload=99 WHERE id=1
+  expect:
+    error: true
+    contains: missing_payload
+- name: postgresql UPDATE refusal preserves every original row
+  syntax: postgresql
+  sql: SELECT id,payload FROM unknown_write_postgresql ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+- name: tsql INSERT rejects an unknown declared target column
+  syntax: tsql
+  sql: INSERT INTO unknown_write_tsql (id,missing_payload) VALUES (3,99)
+  expect:
+    error: true
+    contains: missing_payload
+- name: tsql INSERT refusal preserves every original row
+  syntax: tsql
+  sql: SELECT id,payload FROM unknown_write_tsql ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+- name: tsql UPDATE rejects an unknown declared target column
+  syntax: tsql
+  sql: UPDATE unknown_write_tsql SET missing_payload=99 WHERE id=1
+  expect:
+    error: true
+    contains: missing_payload
+- name: tsql UPDATE refusal preserves every original row
+  syntax: tsql
+  sql: SELECT id,payload FROM unknown_write_tsql ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+cleanup:
+- *id001
+- *id002
+- *id003

@@ -90,6 +90,26 @@ func tdsColumns(data Scmer) []tds.Column {
 	}
 	return columns
 }
+
+// tdsMessage validates only transport field widths, without SQL severity policy.
+func tdsMessage(data Scmer) tds.Message {
+	integer := func(key string, max uint64) uint32 {
+		value := tdsAssoc(data, key)
+		if !value.IsInt() || value.Int() < 0 || uint64(value.Int()) > max {
+			panic("invalid TDS message integer: " + key)
+		}
+		return uint32(value.Int())
+	}
+	text := func(key string) string {
+		value := tdsAssoc(data, key)
+		if !value.IsString() {
+			panic("invalid TDS message text: " + key)
+		}
+		return value.String()
+	}
+	return tds.Message{Number: integer("number", 1<<32-1), State: byte(integer("state", 255)), Severity: byte(integer("severity", 255)), Text: text("text"), Server: text("server"), Procedure: text("procedure"), Line: integer("line", 1<<32-1)}
+}
+
 func tdsCompletion(data Scmer) tds.Completion {
 	return tds.Completion{Rows: uint64(tdsAssoc(data, "rows").Int()), NoCount: tdsAssoc(data, "no_count").Bool(),
 		More: tdsAssoc(data, "more").Bool(), Transaction: tds.TransactionState(tdsAssoc(data, "transaction").Int()),
@@ -180,7 +200,7 @@ func tdsConfigureTLS(server *tds.Server, data Scmer) {
 }
 
 // TDSServe invokes one frontend callback with (event, session, payload, row,
-// fields, state, query_seq). All descriptor/conversion decisions stay in Scheme.
+// fields, state, query_seq, info). All descriptor/conversion decisions stay in Scheme.
 func TDSServe(a ...Scmer) Scmer {
 	if len(a) < 3 || len(a) > 5 {
 		panic("tds requires port, handler, database and optional collation/TLS configuration")
@@ -197,14 +217,14 @@ func TDSServe(a ...Scmer) Scmer {
 		}
 		copy(server.Collation[:], a[3].String())
 	}
-	call := func(ctx context.Context, event string, s *tdsSession, payload, row, fields Scmer) Scmer {
+	call := func(ctx context.Context, event string, s *tdsSession, payload, row, fields, info Scmer) Scmer {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		seq := s.state.BeginQuery("Query", event)
 		s.state.SetCancel(seq, cancel)
 		s.state.SetQueryContext(seq, ctx)
 		defer s.state.EndQuery(seq, "Sleep", "")
-		return Apply(callback, NewString(event), s.value, payload, row, fields, NewAny(s.state), NewInt(int64(seq)))
+		return Apply(callback, NewString(event), s.value, payload, row, fields, NewAny(s.state), NewInt(int64(seq)), info)
 	}
 	server.Handler.Authenticate = func(ctx context.Context, l tds.Login) (session tds.Session, err error) {
 		err = tdsCatch(func() {
@@ -239,7 +259,16 @@ func TDSServe(a ...Scmer) Scmer {
 					}
 					return NewBool(true)
 				})
-				completion := call(ctx, event, session.(*tdsSession), tdsRequestData(r), row, fields)
+				info := NewFunc(func(a ...Scmer) Scmer {
+					if len(a) != 1 {
+						panic("expected one TDS informational message")
+					}
+					if err := w.Info(tdsMessage(a[0])); err != nil {
+						panic(err)
+					}
+					return NewBool(true)
+				})
+				completion := call(ctx, event, session.(*tdsSession), tdsRequestData(r), row, fields, info)
 				if !completion.IsNil() {
 					if err := w.Done(tdsCompletion(completion)); err != nil {
 						panic(err)
@@ -252,18 +281,21 @@ func TDSServe(a ...Scmer) Scmer {
 	server.Handler.Metadata = execute("metadata")
 	server.Handler.Describe = func(ctx context.Context, s tds.Session, r tds.Request) (columns []tds.Column, err error) {
 		err = tdsCatch(func() {
-			columns = tdsColumns(call(ctx, "describe", s.(*tdsSession), tdsRequestData(r), NewNil(), NewNil()))
+			columns = tdsColumns(call(ctx, "describe", s.(*tdsSession), tdsRequestData(r), NewNil(), NewNil(), NewNil()))
 		})
 		return
 	}
 	server.Handler.Transaction = func(ctx context.Context, s tds.Session, r tds.TransactionRequest) (completion tds.Completion, err error) {
 		err = tdsCatch(func() {
-			completion = tdsCompletion(call(ctx, "transaction", s.(*tdsSession), NewSlice([]Scmer{NewString("action"), NewInt(int64(r.Action)), NewString("isolation"), NewInt(int64(r.Isolation))}), NewNil(), NewNil()))
+			completion = tdsCompletion(call(ctx, "transaction", s.(*tdsSession), NewSlice([]Scmer{NewString("action"), NewInt(int64(r.Action)), NewString("isolation"), NewInt(int64(r.Isolation))}), NewNil(), NewNil(), NewNil()))
 		})
 		return
 	}
 	server.Handler.Reset = func(ctx context.Context, s tds.Session) (tds.Session, error) {
-		err := tdsCatch(func() { ss := s.(*tdsSession); ss.value = call(ctx, "reset", ss, NewNil(), NewNil(), NewNil()) })
+		err := tdsCatch(func() {
+			ss := s.(*tdsSession)
+			ss.value = call(ctx, "reset", ss, NewNil(), NewNil(), NewNil(), NewNil())
+		})
 		return s, err
 	}
 	server.Handler.Close = func(s tds.Session) {

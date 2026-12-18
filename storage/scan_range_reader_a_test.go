@@ -133,7 +133,8 @@ func readerACollectRangeNullIDs(t *testing.T, shard *storageShard, composite, fo
 	// Existing generation-owned getters also resolve delta slots. Read logical
 	// IDs so a rebuild's physical row permutation cannot become the oracle.
 	projection := &StorageIndex{t: shard, Cols: []string{"id"}}
-	getters := projection.buildGetters(nil, nil)
+	access.columnInput = shard.t.bindColumnInput(nil)
+	getters := projection.buildGetters(nil, nil, access.columnInput)
 	defer releaseIndexGetters(getters)
 	var got []int64
 	var buffer [2]uint32
@@ -181,7 +182,7 @@ func TestReaderARangeNullSourceColdHotMainDeltaAndMixed(t *testing.T) {
 				}
 				for _, phase := range []string{"delta", "main", "mixed"} {
 					if phase == "main" {
-						RebuildTable(tbl, true, false)
+						RebuildTable(tbl, true, false, nil)
 					}
 					if phase == "mixed" {
 						tbl.Insert([]string{"id", "tenant", "key"}, [][]scm.Scmer{
@@ -220,7 +221,7 @@ func TestReaderARangeNullSourceOrderedRecSetMainAndDelta(t *testing.T) {
 				rows[i] = []scm.Scmer{scm.NewInt(int64(i)), key}
 			}
 			tbl.Insert([]string{"id", "rank"}, rows, nil, scm.NewNil(), false, nil)
-			RebuildTable(tbl, true, false)
+			RebuildTable(tbl, true, false, nil)
 			for _, phase := range []string{"main", "mixed"} {
 				members := map[int64]bool{0: true, 1: true, 16: true, 17: true}
 				want := []int64{1, 17}
@@ -248,7 +249,7 @@ func TestReaderARangeNullSourceOrderedRecSetMainAndDelta(t *testing.T) {
 						0, 0, -1, []string{"id"}, scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
 							got = append(got, values[1].Int())
 							return values[0]
-						}), scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil())
+						}), scm.NewNil(), false, scm.NewNil(), nil, scm.NewNil(), nil)
 					if !reflect.DeepEqual(got, want) {
 						t.Fatalf("%s ordered RecSet IDs %v, want %v", phase, got, want)
 					}
@@ -386,7 +387,7 @@ func TestReaderALegacyRangeDomainColdHotMainDeltaAndMixed(t *testing.T) {
 	want := []int64{1, 2, 3, 5, 6}
 	for _, phase := range []string{"delta", "main", "mixed"} {
 		if phase == "main" {
-			RebuildTable(tbl, true, false)
+			RebuildTable(tbl, true, false, nil)
 		}
 		if phase == "mixed" {
 			tbl.Insert([]string{"id", "tenant", "key"}, [][]scm.Scmer{
@@ -406,7 +407,7 @@ func TestReaderALegacyRangeDomainColdHotMainDeltaAndMixed(t *testing.T) {
 
 func TestReaderALegacyAndStrictAccessReuseNativeIndexWithoutMixingDomains(t *testing.T) {
 	tbl := readerARangeNullTable(t, "test_reader_a_reused_range_proof")
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	for _, strict := range []bool{false, true, false, true} {
 		want := []int64{1, 2, 3, 5, 6}
 		if strict {
@@ -415,6 +416,32 @@ func TestReaderALegacyAndStrictAccessReuseNativeIndexWithoutMixingDomains(t *tes
 		got := readerACollectRangeNullIDs(t, tbl.ActiveShards()[0], false, true, false, strict)
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("reused index strict=%v candidate IDs %v, want %v", strict, got, want)
+		}
+	}
+}
+
+func TestNativeOrderNullCursorRequiresInclusiveAscendingRelation(t *testing.T) {
+	asc := scm.Collate(scm.NewString("bin"), scm.NewBool(false)).Func()
+	desc := scm.Collate(scm.NewString("bin"), scm.NewBool(true)).Func()
+	start := scanBoundaryBox{analyzer: RangeMatcher, lowerSlot: 0, upperSlot: -1,
+		lowerInclusive: true, nullSafe: true, collation: "bin", order: asc, orderMetadata: "bin:asc"}
+	if start.rejectsNullOperand() {
+		t.Fatal("inclusive ascending cursor rejected its initial key")
+	}
+	for name, change := range map[string]func(*scanBoundaryBox){
+		"strict":     func(b *scanBoundaryBox) { b.strictComparison = true },
+		"ordinary":   func(b *scanBoundaryBox) { b.nullSafe = false },
+		"exclusive":  func(b *scanBoundaryBox) { b.lowerInclusive = false },
+		"bounded":    func(b *scanBoundaryBox) { b.upperSlot = 1 },
+		"missing":    func(b *scanBoundaryBox) { b.order = nil },
+		"descending": func(b *scanBoundaryBox) { b.order = desc },
+		"collation":  func(b *scanBoundaryBox) { b.collation = "unicode-string" },
+		"metadata":   func(b *scanBoundaryBox) { b.orderMetadata = "bin:desc" },
+	} {
+		b := start
+		change(&b)
+		if !b.rejectsNullOperand() {
+			t.Errorf("%s range accepted a NULL operand", name)
 		}
 	}
 }

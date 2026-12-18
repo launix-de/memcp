@@ -122,6 +122,7 @@ func (table *table) schemaWrite(tx *TxContext) (*table, WriteAccess) {
 	if nativeCatalogRelation(table) {
 		panic("schema catalog declarations are read-only; use native DDL")
 	}
+	table.requireCatalogDataVisibility(tx)
 	if table.isEphemeralQueryTable() {
 		return table, WriteAccess{}
 	}
@@ -505,7 +506,7 @@ func (c *replicaCell) transactionContinues(tx *TxContext) bool {
 // transactions serialize; nested work may borrow its explicit transaction owner.
 // Only handover consults the existing native transaction lifetime. Reads do not
 // acquire a lease and network streaming never retains an active writer.
-func (r *replicationManager) writeResource(resource mosiResource, tx *TxContext, blocking bool) (*replicaCell, func(), bool) {
+func (r *replicationManager) writeResource(resource mosiResource, tx *TxContext, blocking bool, readProof *mosi.ReadLease) (*replicaCell, func(), bool) {
 	c := r.resourceCell(resource)
 	// Fixed catalog declarations precede the database schema and are also
 	// edited while preparing its handover. Their own shard M admits writes.
@@ -522,14 +523,8 @@ func (r *replicationManager) writeResource(resource mosiResource, tx *TxContext,
 		}
 	}
 	var owner any
-	var readProof *mosi.ReadLease
 	if tx != nil {
 		owner = tx.transactionState
-		if resource.Shard == "" {
-			if lease := tx.schemaLease(databases.Get(resource.Database)); lease != nil && lease.write {
-				readProof = lease.reader.Load()
-			}
-		}
 	}
 	for {
 		c = c.resolved()

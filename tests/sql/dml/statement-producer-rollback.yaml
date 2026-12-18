@@ -1,0 +1,114 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: One native statement frame covers the full ordered source and every INSERT sink callback
+setup:
+- sql: DROP TABLE IF EXISTS statement_insert_source
+- sql: CREATE TABLE statement_insert_source(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO statement_insert_source VALUES(1,10),(2,200),(3,30)
+- sql: DROP TABLE IF EXISTS statement_insert_sql
+- sql: CREATE TABLE statement_insert_sql(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO statement_insert_sql VALUES(2,20),(9,90)
+- sql: DROP TABLE IF EXISTS statement_insert_psql
+- sql: CREATE TABLE statement_insert_psql(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO statement_insert_psql VALUES(2,20),(9,90)
+- sql: DROP TABLE IF EXISTS statement_insert_tsql
+- sql: CREATE TABLE statement_insert_tsql(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO statement_insert_tsql VALUES(2,20),(9,90)
+test_cases:
+- name: sql complete INSERT SELECT producer rolls back its accepted prefix after a later duplicate
+  syntax: sql
+  steps:
+  - sql: INSERT INTO statement_insert_sql(id,value) SELECT id,value FROM statement_insert_source ORDER
+      BY id
+    expect:
+      error: true
+      contains: Duplicate
+  - sql: SELECT id,value FROM statement_insert_sql ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 2
+        value: 20
+      - id: 9
+        value: 90
+  - sql: INSERT INTO statement_insert_sql(id,value) SELECT id,value FROM statement_insert_source WHERE
+      id<>2 ORDER BY id
+  - sql: SELECT id,value FROM statement_insert_sql ORDER BY id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        value: 10
+      - id: 2
+        value: 20
+      - id: 3
+        value: 30
+      - id: 9
+        value: 90
+- name: psql complete INSERT SELECT producer rolls back its accepted prefix after a later duplicate
+  syntax: psql
+  steps:
+  - sql: INSERT INTO statement_insert_psql(id,value) SELECT id,value FROM statement_insert_source ORDER
+      BY id
+    expect:
+      error: true
+      contains: Duplicate
+  - sql: SELECT id,value FROM statement_insert_psql ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 2
+        value: 20
+      - id: 9
+        value: 90
+  - sql: INSERT INTO statement_insert_psql(id,value) SELECT id,value FROM statement_insert_source WHERE
+      id<>2 ORDER BY id
+  - sql: SELECT id,value FROM statement_insert_psql ORDER BY id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        value: 10
+      - id: 2
+        value: 20
+      - id: 3
+        value: 30
+      - id: 9
+        value: 90
+- name: tsql complete INSERT SELECT producer rolls back its accepted prefix after a later duplicate
+  syntax: tsql
+  steps:
+  - sql: INSERT INTO statement_insert_tsql(id,value) SELECT TOP (3) id,value FROM statement_insert_source
+      ORDER BY id
+    expect:
+      error: true
+      contains: Duplicate
+  - sql: SELECT id,value FROM statement_insert_tsql ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 2
+        value: 20
+      - id: 9
+        value: 90
+  - sql: INSERT INTO statement_insert_tsql(id,value) SELECT TOP (3) id,value FROM statement_insert_source
+      WHERE id<>2 ORDER BY id
+  - sql: SELECT id,value FROM statement_insert_tsql ORDER BY id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        value: 10
+      - id: 2
+        value: 20
+      - id: 3
+        value: 30
+      - id: 9
+        value: 90
+cleanup:
+- sql: DROP TABLE statement_insert_sql
+- sql: DROP TABLE statement_insert_psql
+- sql: DROP TABLE statement_insert_tsql
+- sql: DROP TABLE statement_insert_source

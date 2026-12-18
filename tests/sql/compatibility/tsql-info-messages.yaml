@@ -1,0 +1,49 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Informational T-SQL diagnostics preserve request and transaction boundaries
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+setup: []
+test_cases:
+- name: Informational diagnostics arrive in order without transferring control or leaking
+  tds:
+    statements:
+    - sql: |
+        BEGIN TRY
+          RAISERROR(N'step %d', 0, 5, 1);
+          RAISERROR(N'middle', 9, 6);
+          RAISERROR(N'finished', 10, 7);
+          SELECT 4 AS value;
+        END TRY BEGIN CATCH SELECT 9 AS value; END CATCH
+      expect:
+        messages:
+        - {number: 50000, state: 5, severity: 0, text: step 1}
+        - {number: 50000, state: 6, severity: 9, text: middle}
+        - {number: 50000, state: 7, severity: 0, text: finished}
+        rows: 1
+        data: [{value: 4}]
+    - sql: SELECT 8 AS value
+      expect: {messages: [], rows: 1, data: [{value: 8}]}
+- name: First catchable severity transfers control and emits no INFO
+  tds:
+    statements:
+    - sql: |
+        BEGIN TRY RAISERROR(N'stop', 11, 3); SELECT 0 AS severity;
+        END TRY BEGIN CATCH SELECT ERROR_SEVERITY() AS severity; END CATCH
+      expect: {messages: [], rows: 1, data: [{severity: 11}]}
+- name: Informational message leaves caller transaction open
+  sql: BEGIN TRANSACTION; RAISERROR(N'working', 9, 2); SELECT @@TRANCOUNT AS depth; ROLLBACK TRANSACTION
+  expect: {rows: 1, data: [{depth: 1}]}
+- name: PRINT converts declared scalar arguments and omits NULL
+  tds:
+    statements:
+    - sql: PRINT 123; PRINT CAST(NULL AS NVARCHAR(20)); PRINT N'Grüße'; SELECT 7 AS value
+      expect:
+        messages:
+        - {number: 0, severity: 0, state: 1, text: '123'}
+        - {number: 0, severity: 0, state: 1, text: Grüße}
+        rows: 1
+        data: [{value: 7}]
+cleanup: []

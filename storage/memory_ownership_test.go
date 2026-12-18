@@ -16,6 +16,8 @@ Copyright (C) 2026  Carl-Philip Hänsch
 */
 package storage
 
+import "runtime"
+
 import (
 	"bytes"
 	"io"
@@ -60,28 +62,144 @@ func TestRebuildMemoryTransferPrecedesCommitForwarding(t *testing.T) {
 	p := &memoryPublicationPersistence{tbl.schema.persistence, make(chan struct{}), make(chan struct{})}
 	tbl.schema.persistence = p
 	done := make(chan *storageShard, 1)
-	go func() { done <- shard.rebuild(true) }()
-	<-p.manifestReached
-	// This is the source lock held by commit's syncNextVisibilityLocked.
-	// Once nextReady is published, commit may wait for the successor lock;
-	// rebuild must release that lock without ever reacquiring this one.
-	shard.mu.Lock()
-	if !shard.nextReady.Load() {
-		t.Error("fixture did not reach commit-forwarding publication")
+	rebuildDone := make(chan struct{})
+	accessDone := make(chan struct{})
+	observerDone := make(chan struct{})
+	stopObserver := make(chan struct{})
+	release := make(chan struct{})
+	var resumeManifest, releaseSource, stopObservation sync.Once
+	resume := func() { resumeManifest.Do(func() { close(p.resume) }) }
+	unlock := func() { releaseSource.Do(func() { close(release) }) }
+	stop := func() { stopObservation.Do(func() { close(stopObserver) }) }
+	workers := []struct {
+		name string
+		done <-chan struct{}
+	}{{"rebuild", rebuildDone}}
+	defer func() {
+		// Release every test-owned wait before joining. Native lock waits have
+		// no forced cancellation here; report any unretired worker within one
+		// shared cleanup bound instead of hanging the entire test process.
+		resume()
+		unlock()
+		stop()
+		cleanup := time.NewTimer(time.Second)
+		defer cleanup.Stop()
+		expired := false
+		for _, worker := range workers {
+			if !expired {
+				select {
+				case <-worker.done:
+					continue
+				case <-cleanup.C:
+					expired = true
+				}
+			}
+			select {
+			case <-worker.done:
+			default:
+				t.Errorf("%s worker did not retire after releasing all test gates", worker.name)
+			}
+		}
+	}()
+	go func() {
+		defer close(rebuildDone)
+		done <- shard.rebuild(true)
+	}()
+	select {
+	case <-p.manifestReached:
+	case <-time.After(time.Second):
+		t.Fatal("rebuild did not reach private manifest I/O")
 	}
-	close(p.resume)
+
+	// Manifest I/O belongs to the private successor, before writer handoff.
+	// Real source access must finish while that I/O remains blocked.
+	accessErrors := make(chan string, 2)
+	workers = append(workers, struct {
+		name string
+		done <-chan struct{}
+	}{"source access", accessDone})
+	go func() {
+		defer close(accessDone)
+		read := shard.GetRead(nil, false)
+		read.Release()
+		shard.mu.Lock()
+		if shard.nextReady.Load() || shard.nextForMaintenanceLocked(nil) != nil {
+			accessErrors <- "unfinished manifest exposed a consumable successor"
+		}
+		if shard.tempColumnBytes[col] != 128 {
+			accessErrors <- "private successor took source accounting before handoff"
+		}
+		shard.mu.Unlock()
+		tbl.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(2)}}, nil, scm.NewNil(), false, nil)
+	}()
+	select {
+	case <-accessDone:
+	case <-time.After(time.Second):
+		t.Fatal("private manifest I/O blocked source read/write access")
+	}
+
+	for len(accessErrors) > 0 {
+		t.Error(<-accessErrors)
+	}
+
+	// Observe the actual writer handoff rather than treating manifest I/O as
+	// its signal. This may observe an already-completed successor; parallel
+	// commit/rebuild result tests additionally cover the contested interleaving.
+	forwardingReached := make(chan struct{})
+	observerErrors := make(chan string, 1)
+	workers = append(workers, struct {
+		name string
+		done <-chan struct{}
+	}{"handoff observer", observerDone})
+	go func() {
+		defer close(observerDone)
+		for !shard.nextReady.Load() {
+			select {
+			case <-stopObserver:
+				return
+			default:
+				runtime.Gosched()
+			}
+		}
+		shard.mu.Lock()
+		defer shard.mu.Unlock()
+		next := shard.nextForMaintenanceLocked(nil)
+		if next == nil || next.tempColumnBytes[col] != 128 || len(shard.tempColumnBytes) != 0 {
+			observerErrors <- "writer handoff did not transfer complete temporary-column accounting"
+		}
+		close(forwardingReached)
+		<-release
+	}()
+	resume()
+	deadline := time.After(time.Second)
+	select {
+	case <-forwardingReached:
+	case <-deadline:
+		t.Fatal("rebuild did not publish its writer handoff")
+	}
 	select {
 	case rebuilt := <-done:
-		shard.mu.Unlock()
+		unlock()
+		select {
+		case <-observerDone:
+		case <-deadline:
+			t.Fatal("handoff observer did not retire within the rebuild deadline")
+		}
+		if len(observerErrors) > 0 {
+			t.Error(<-observerErrors)
+		}
 		rebuilt.mu.RLock()
 		got := rebuilt.tempColumnBytes[col]
+		rows := rebuilt.deltaRows()
+		caughtUp := len(rows) == 1 && rows[0].Slice()[rebuilt.deltaColumns["id"]].Int() == 2
 		rebuilt.mu.RUnlock()
 		if got != 128 {
 			t.Fatalf("successor lost temporary-column accounting: %d", got)
 		}
-	case <-time.After(time.Second):
-		shard.mu.Unlock()
-		<-done
+		if rebuilt.Count() != 2 || !caughtUp {
+			t.Fatal("successor lost the source row inserted during private manifest I/O")
+		}
+	case <-deadline:
 		t.Fatal("rebuild reacquired source lock after enabling commit forwarding")
 	}
 }
@@ -438,4 +556,96 @@ func TestComputeProxyMemoryConcurrentPublication(t *testing.T) {
 	if got, want := proxy.ownedMemory(), proxy.ComputeSize(); got != want {
 		t.Fatalf("concurrent bytes = %d, want %d", got, want)
 	}
+}
+
+func TestRetiredShardReleasesOnlyItsIndexRegistrations(t *testing.T) {
+	defer setupGCTest(t)()
+	CreateDatabase("gcdb", false)
+	makeTable := func(name string) *storageShard {
+		tbl, _ := CreateTable(nil, "gcdb", name, Safe, false)
+		tbl.CreateColumn(nil, "id", "INT", nil, nil)
+		tbl.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(1)}}, nil, scm.NewNil(), false, nil)
+		return tbl.ActiveShards()[0]
+	}
+	old, live := makeTable("retired"), makeTable("live")
+	before := GlobalCache.Stat()
+	register := func(shard *storageShard, size int64) *StorageIndex {
+		index := &StorageIndex{t: shard, Cols: []string{"id"}, ColOrderMeta: []string{"bin:asc"}}
+		shard.mu.Lock()
+		shard.Indexes = append(shard.Indexes, index)
+		shard.mu.Unlock()
+		GlobalCache.AddItem(index, size, TypeIndex, indexCleanup, indexLastUsed, indexGetScore)
+		return index
+	}
+	check := func(count, size int64) {
+		t.Helper()
+		now := GlobalCache.Stat()
+		gotCount := now.CountByType[TypeIndex] - before.CountByType[TypeIndex]
+		gotSize := now.SizeByType[TypeIndex] - before.SizeByType[TypeIndex]
+		if gotCount != count || gotSize != size {
+			t.Fatalf("index registrations = %d (%d bytes), want %d (%d bytes)", gotCount, gotSize, count, size)
+		}
+	}
+	register(old, 100)
+	register(old, 200)
+	survivor := register(live, 400)
+	check(3, 700)
+	DropTable(nil, "gcdb", "retired", false)
+	check(1, 400)
+	old.RemoveFromDisk()
+	GlobalCache.SetSize(survivor, 450)
+	check(1, 450)
+	DropTable(nil, "gcdb", "live", false)
+	check(0, 0)
+}
+
+func TestOverflowIndexRetirementWaitsForPreAppendReader(t *testing.T) {
+	defer setupGCTest(t)()
+	CreateDatabase("gcdb", false)
+	tbl, _ := CreateTable(nil, "gcdb", "overflow_items", Safe, false)
+	tbl.CreateColumn(nil, "id", "INT", nil, nil)
+	tbl.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(1)}, {scm.NewInt(2)}}, nil, scm.NewNil(), false, nil)
+	topology := tbl.pinActiveTopology()
+	release := sync.OnceFunc(topology.releaseOperation)
+	defer release()
+	source := topology.shards[0]
+	_, appended := tbl.appendFreeShardDurably(nil, topology, source, Settings.ShardSize+1, false)
+	if appended == nil || appended == source {
+		t.Fatal("overflow did not append an independent shard")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for tbl.overflowRebuilds.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("overflow publication blocked on a pinned reader")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if tbl.ActiveShards()[0] == source {
+		t.Fatal("overflow did not publish the successor")
+	}
+
+	// A reader admitted before append may finish building its index after
+	// publication. Retirement must include this late registration.
+	before := GlobalCache.Stat().CountByType[TypeIndex]
+	index := &StorageIndex{t: source, Cols: []string{"id"}, ColOrderMeta: []string{"bin:asc"}}
+	source.mu.Lock()
+	source.Indexes = append(source.Indexes, index)
+	source.mu.Unlock()
+	GlobalCache.AddItem(index, 100, TypeIndex, indexCleanup, indexLastUsed, indexGetScore)
+	defer GlobalCache.Remove(index)
+	if got := GlobalCache.Stat().CountByType[TypeIndex]; got != before+1 {
+		t.Fatalf("registrations while pinned = %d, want %d", got, before+1)
+	}
+	release()
+	deadline = time.Now().Add(5 * time.Second)
+	for GlobalCache.Stat().CountByType[TypeIndex] != before {
+		if time.Now().After(deadline) {
+			t.Fatal("retired generation retained its late index")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := tbl.Count(); got != 2 {
+		t.Fatalf("surviving row count = %d, want 2", got)
+	}
+	DropTable(nil, "gcdb", "overflow_items", false)
 }

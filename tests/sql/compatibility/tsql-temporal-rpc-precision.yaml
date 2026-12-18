@@ -1,0 +1,149 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Declared fractional precision through native RPC
+setup: []
+test_cases:
+- name: Datetime2 RPC preserves its fractional native parts
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
+            "value" (list "days" 719162 "ticks" 1 "offset" 0))))
+      (date_parts (s "__tsql_parameter:v")))
+  expect:
+    result:
+    - 0
+    - 100
+    - 0
+- name: Legacy datetime RPC preserves its fractional native parts
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
+            "value" (list "days" 25567 "ticks" 1 "offset" 0))))
+      (date_parts (s "__tsql_parameter:v")))
+  expect:
+    result:
+    - 0
+    - 3333333
+    - 0
+- name: Time RPC preserves its fractional clock and wire payload
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v TIME(7)")
+          (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 5 "scale" 7)
+            "value" (list "days" 0 "ticks" 1 "offset" 0))))
+      (list (tsql_temporal_clock_text (s "__tsql_parameter:v") 7)
+        (tds_result_value (list "kind" 41 "size" 5 "scale" 7) (s "__tsql_parameter:v"))))
+  expect:
+    result:
+    - '00:00:00.0000001'
+    - - days
+      - 0
+      - ticks
+      - 1
+      - offset
+      - 0
+- name: Native RPC returns the complete datetime2 field
+  tds:
+    statements:
+    - sql: SELECT @v AS value
+      parameters:
+      - name: v
+        value:
+          temporal_type: datetime2
+          value: '2026-03-15T12:34:56.1234567Z'
+      expect:
+        rows: 1
+        data:
+        - value:
+            temporal_type: datetime2
+            value: '2026-03-15T12:34:56.1234567Z'
+- name: Native RPC returns the complete datetime field
+  tds:
+    statements:
+    - sql: SELECT @v AS value
+      parameters:
+      - name: v
+        value: &id001
+          temporal_type: datetime
+          value: '2026-03-15T12:34:56.007Z'
+      expect:
+        rows: 1
+        data:
+        - value: *id001
+- name: Native RPC returns the complete time field
+  tds:
+    statements:
+    - sql: SELECT @v AS value
+      parameters:
+      - name: v
+        value:
+          temporal_type: time
+          value: '12:34:56.1234567'
+      expect:
+        rows: 1
+        data:
+        - value:
+            temporal_type: time
+            value: '12:34:56.1234567'
+- name: Rounding a negative epoch fraction carries into the next calendar day
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(3)")
+        (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
+          "value" (list "days" 719161 "ticks" 863999995000 "offset" 0))))
+      (date_parts (s "__tsql_parameter:v")))
+  expect:
+    result:
+    - 0
+    - 0
+    - 0
+- name: The final fraction below the carry boundary keeps its original date
+  scm: |
+    (begin
+      (define s (newsession))
+      (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(3)")
+        (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
+          "value" (list "days" 719161 "ticks" 863999994999 "offset" 0))))
+      (date_parts (s "__tsql_parameter:v")))
+  expect:
+    result:
+    - -1
+    - 999000000
+    - 0
+- name: A full day of TIME ticks is invalid and publishes no earlier parameter
+  scm: |
+    (begin
+      (define s (newsession))
+      (s "__tsql_parameter:id" 99)
+      (define failed (try (lambda ()
+        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@id INT,@v TIME(7)")
+          (list (list "name" "id" "flags" 0 "type" (list "kind" 38 "size" 4) "value" 7)
+            (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 5 "scale" 7)
+              "value" (list "days" 0 "ticks" 864000000000 "offset" 0))))) (lambda (err) (string err))))
+      (list failed (s "__tsql_parameter:id") (nil? (s "__tsql_parameter:v"))
+        (nil? (s "__tsql_parameter_declarations"))))
+  expect:
+    result:
+    - temporal parameter clock overflow
+    - 99
+    - true
+    - true
+- name: Rounding beyond the maximum datetime2 year rejects the assignment
+  scm: |
+    (tds_bind_parameters (newsession) (tds_bind_declarations "memcp-tests" "@v DATETIME2(3)")
+      (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
+        "value" (list "days" 3652058 "ticks" 863999995000 "offset" 0))))
+  expect:
+    error: true
+    contains: calendar result overflow
+cleanup: []

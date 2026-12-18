@@ -7387,6 +7387,19 @@ func (g *codeGen) emitInstrLegacy(instr ssa.Instruction) {
 					g.emit("\t\tpanic(\"len on unsupported descriptor location\")")
 					g.emit("\t}")
 					g.emit("}")
+					// A fresh slice header used only by len has no live pointer or
+					// capacity after this instruction. Freeing any word clears
+					// the entire register triple's ownership. Rebind the live length
+					// immediately afterwards, before any subsequent allocation.
+					if producer, ok := arg.(*ssa.Call); ok && !g.storageMode && producer.Block() == v.Block() {
+						callee, uses := producer.Call.StaticCallee(), arg.Referrers()
+						if callee != nil && callee.Name() == "asSlice" && uses != nil && len(*uses) == 1 && (*uses)[0] == v {
+							g.emit("if %s.Loc == LocRegTriple {", src.goVar)
+							g.emit("\tctx.FreeDesc(&%s)", src.goVar)
+							g.emit("\tif %s.Loc == LocReg { ctx.BindReg(%s.Reg, &%s) }", dv, dv, dv)
+							g.emit("}")
+						}
+					}
 					g.emit("_ = %s", dv)
 					g.vals[name] = genVal{goVar: dv, isDesc: true}
 					if src.hasSliceInput {

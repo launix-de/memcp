@@ -1,0 +1,99 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Ordered groups read the current transaction after a committed warm read
+  isolated: true
+setup:
+  - sql: DROP TABLE IF EXISTS txn_group_input
+  - sql: DROP TABLE IF EXISTS txn_group_key
+  - sql: CREATE TABLE txn_group_input (g INT, v INT) ENGINE=SAFE
+  - sql: CREATE TABLE txn_group_key (id INT PRIMARY KEY) ENGINE=SAFE
+  - sql: INSERT INTO txn_group_input VALUES (1,1),(2,7),(1,3)
+  - sql: INSERT INTO txn_group_key VALUES (1),(2)
+test_cases:
+  - name: Warm base groups
+    session_id: owner
+    sql: SELECT g, SUM(v) AS s FROM txn_group_input GROUP BY g ORDER BY g
+    expect:
+      rows: 2
+      data:
+        - {g: 1, s: 4}
+        - {g: 2, s: 7}
+  - name: Warm joined groups
+    session_id: owner
+    sql: SELECT i.g, SUM(i.v) AS s FROM txn_group_input i JOIN txn_group_key k ON i.g=k.id GROUP BY i.g ORDER BY i.g
+    expect:
+      rows: 2
+      data:
+        - {g: 1, s: 4}
+        - {g: 2, s: 7}
+  - name: Warm union branch groups
+    session_id: owner
+    sql: SELECT g, SUM(v) AS s FROM txn_group_input WHERE g=1 GROUP BY g UNION ALL SELECT g, SUM(v) AS s FROM txn_group_input WHERE g=2 GROUP BY g ORDER BY g
+    expect:
+      rows: 2
+      data:
+        - {g: 1, s: 4}
+        - {g: 2, s: 7}
+  - name: Begin the caller transaction
+    session_id: owner
+    sql: START ACID TRANSACTION
+  - name: Change both groups
+    session_id: owner
+    sql: UPDATE txn_group_input SET v=v+10
+    expect: {affected_rows: 3}
+  - name: Private base groups
+    session_id: owner
+    sql: SELECT g, SUM(v) AS s FROM txn_group_input GROUP BY g ORDER BY g
+    expect:
+      rows: 2
+      data:
+        - {g: 1, s: 24}
+        - {g: 2, s: 17}
+  - name: Private joined groups
+    session_id: owner
+    sql: SELECT i.g, SUM(i.v) AS s FROM txn_group_input i JOIN txn_group_key k ON i.g=k.id GROUP BY i.g ORDER BY i.g
+    expect:
+      rows: 2
+      data:
+        - {g: 1, s: 24}
+        - {g: 2, s: 17}
+  - name: Private union branch groups
+    session_id: owner
+    sql: SELECT g, SUM(v) AS s FROM txn_group_input WHERE g=1 GROUP BY g UNION ALL SELECT g, SUM(v) AS s FROM txn_group_input WHERE g=2 GROUP BY g ORDER BY g
+    expect:
+      rows: 2
+      data:
+        - {g: 1, s: 24}
+        - {g: 2, s: 17}
+  - name: Undo both changes
+    session_id: owner
+    sql: ROLLBACK
+  - name: Restored base groups
+    session_id: owner
+    sql: SELECT g, SUM(v) AS s FROM txn_group_input GROUP BY g ORDER BY g
+    expect:
+      rows: 2
+      data:
+        - {g: 1, s: 4}
+        - {g: 2, s: 7}
+  - name: Restored joined groups
+    session_id: owner
+    sql: SELECT i.g, SUM(i.v) AS s FROM txn_group_input i JOIN txn_group_key k ON i.g=k.id GROUP BY i.g ORDER BY i.g
+    expect:
+      rows: 2
+      data:
+        - {g: 1, s: 4}
+        - {g: 2, s: 7}
+  - name: Restored union branch groups
+    session_id: owner
+    sql: SELECT g, SUM(v) AS s FROM txn_group_input WHERE g=1 GROUP BY g UNION ALL SELECT g, SUM(v) AS s FROM txn_group_input WHERE g=2 GROUP BY g ORDER BY g
+    expect:
+      rows: 2
+      data:
+        - {g: 1, s: 4}
+        - {g: 2, s: 7}
+cleanup:
+  - sql: DROP TABLE IF EXISTS txn_group_input
+  - sql: DROP TABLE IF EXISTS txn_group_key

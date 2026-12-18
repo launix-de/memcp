@@ -551,7 +551,7 @@ func TestClusterAccessCancellationKeepsCommonFlight(t *testing.T) {
 			go func() {
 				defer func() { done <- recover() }()
 				if write {
-					_, release, _ := r.writeResource(resource, tx, true)
+					_, release, _ := r.writeResource(resource, tx, true, nil)
 					release()
 				} else {
 					r.readShard(shard, tx)
@@ -604,7 +604,9 @@ func TestClusterReferenceKeepsAcquisitionID(t *testing.T) {
 	select {
 	case <-peer.outgoing.ready:
 		message := takeMosi(peer.outgoing)
-		if message.Packet == nil || message.Packet.Kind != "reference" || message.Packet.ID != request.ID {
+		// Schema content and its grant now share one streamed envelope. Its
+		// opening packet must retain the original pending acquisition ID.
+		if message.Packet == nil || message.Packet.Kind != "begin" || message.Packet.ID != request.ID {
 			t.Fatal("reference lost the pending acquisition identity", message.Packet)
 		}
 		step, ok := r.steps.Load(request.ID)
@@ -929,7 +931,7 @@ func TestClusterSchemaRecoveryRestoresBoundedRoutesWithoutPermissions(t *testing
 
 func TestClusterGetReadDelegationIsAnExplicitCallerCapability(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "treadcapability", 4)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	shard := tbl.ActiveShards()[0]
 	var freed [numEvictableTypes]int64
 	if !shardCleanup(shard, &freed) {
@@ -1297,7 +1299,7 @@ func TestClusterRemoteMutationRedirectsBeforeRecallingParticipant(t *testing.T) 
 				}
 			}()
 			executed := false
-			err := withRemoteScanShard(&remoteScanShard{Schema: tbl.filterSchemaFingerprint(), Resource: resource}, nil, true, false, "coordinator", "",
+			err := withRemoteScanShard(&remoteScanShard{Schema: tbl.filterSchemaFingerprint(), Resource: resource}, nil, true, shardReduce, "coordinator", "",
 				func(*storageShard) error { executed = true; return nil })
 			redirect, ok := err.(clusterScanRedirect)
 			if !ok || redirect.Owner != "transaction-participant" || redirect.Epoch != 4 || redirect.Generation != resource.Shard || executed || cell.ownstate.Phase() != mosi.IO {
@@ -1573,14 +1575,14 @@ func TestClusterShardRecoveryRestoresCurrentContentFromOlderSchema(t *testing.T)
 
 func testClusterShardRecoveryContent(t *testing.T, variant string) {
 	tbl, _ := createDurabilityTestTable(t, "t_cluster_recover_current_content", 4)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	checkpoint, err := json.Marshal(tbl)
 	if err != nil {
 		t.Fatal(err)
 	}
 	oldID := tbl.ActiveShards()[0].uuid
 	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(99), scm.NewString("new content")}}, nil, scm.NewNil(), false, nil)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	content := tbl.ActiveShards()[0].uuid.String()
 	if content == oldID.String() {
 		t.Fatal("fixture did not publish a successor")
@@ -2037,12 +2039,19 @@ func TestClusterRemoteMutationJoinsPendingOwnerGrant(t *testing.T) {
 	defer nodeScans.Store(oldService)
 	// A group reservation cannot join this flight while its coordinator may
 	// retain another group needed by that same incoming handover.
-	err := withRemoteScanShard(&remoteScanShard{Schema: tbl.filterSchemaFingerprint(), Resource: resource}, nil, false, true, "coordinator", "", func(*storageShard) error {
+	err := withRemoteScanShard(&remoteScanShard{Schema: tbl.filterSchemaFingerprint(), Resource: resource}, nil, false, shardUniqueReserve, "coordinator", "", func(*storageShard) error {
 		t.Fatal("ungranted owner-group reservation executed a callback")
 		return nil
 	})
 	if busy, ok := err.(uniqueReservationBusy); !ok || busy.shard.Resource != resource || cell.ownstate.Snapshot().Flight() != pending.Flight() {
 		t.Fatal("reservation waited for or replaced the native pending grant", err)
+	}
+	err = withRemoteScanShard(&remoteScanShard{Schema: tbl.filterSchemaFingerprint(), Resource: resource}, nil, true, shardUniqueTryAdmit, "coordinator", "", func(*storageShard) error {
+		t.Fatal("partition UPDATE entered a pending grant")
+		return nil
+	})
+	if busy, ok := err.(uniqueReservationBusy); !ok || busy.shard.Resource != resource || cell.ownstate.Snapshot().Flight() != pending.Flight() {
+		t.Fatal("partition UPDATE waited for or replaced the native pending grant", err)
 	}
 	done := make(chan error, 1)
 	executed := make(chan struct{}, 1)
@@ -2052,7 +2061,7 @@ func TestClusterRemoteMutationJoinsPendingOwnerGrant(t *testing.T) {
 				done <- fmt.Errorf("pending acquisition failed: %v", failure)
 			}
 		}()
-		done <- withRemoteScanShard(&remoteScanShard{Schema: tbl.filterSchemaFingerprint(), Resource: resource}, nil, true, false, "coordinator", "", func(*storageShard) error { executed <- struct{}{}; return nil })
+		done <- withRemoteScanShard(&remoteScanShard{Schema: tbl.filterSchemaFingerprint(), Resource: resource}, nil, true, shardReduce, "coordinator", "", func(*storageShard) error { executed <- struct{}{}; return nil })
 	}()
 	select {
 	case err := <-done:
@@ -2395,7 +2404,7 @@ func decodeTestInvocation(channel string, payload []byte, destination any) error
 // extra discovery request or requiring the destination to reconstruct aliases.
 func TestClusterDelegationUsesKnownSuccessorAfterPeerRestart(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "t_cluster_task_successor", 4)
-	RebuildTable(tbl, true, false)
+	RebuildTable(tbl, true, false, nil)
 	peer, _, _ := setupRemoteScanConnection(t)
 	current := mosiResource{Database: tbl.schema.Name, Table: tbl.Name, Shard: tbl.ActiveShards()[0].uuid.String()}
 	previous := current

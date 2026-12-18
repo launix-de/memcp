@@ -27,7 +27,8 @@ test_cases:
       /* Compile once while neither positional binding exists. The same callable
          must then read each invocation's bounds, including an empty first result. */
       (define formula (sql_queryplan_compile_formula nil
-        (parse_sql "memcp-tests" "SELECT d.id,l.label FROM ow_driver d LEFT JOIN ow_lookup l ON l.id=d.gid WHERE l.allowed=1 ORDER BY d.id DESC LIMIT ? OFFSET ?" nil nil nil)))
+        (parse_sql "memcp-tests" "SELECT d.id,l.label FROM ow_driver d LEFT JOIN ow_lookup l ON l.id=d.gid WHERE l.allowed=1 ORDER BY d.id DESC LIMIT ? OFFSET ?" nil nil nil)
+        (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
       (map (list (list 0 0) (list 1 0) (list 3 1) (list 2 6) (list 5 20) (list 0 5) (list 4 2) (list 8 0)) (lambda (bounds) (begin
         (request "v1" (car bounds))
         (request "v2" (cadr bounds))
@@ -233,6 +234,121 @@ test_cases:
   sql: SELECT d.id,m.label FROM ow_driver d INNER JOIN ow_many m ON m.gid=d.gid ORDER BY d.id DESC,m.label ASC OFFSET 1 ROWS
     FETCH NEXT 4 ROWS ONLY
   syntax: tsql
+- name: Completed join order preserves caller symbols opaque captures and quoted symbols
+  scm: "(begin\n  (define request (newsession)) (tx_begin request)\n  (try (lambda () (begin\n    (define tx (request\
+    \ \"__memcp_tx\"))\n    (define source (list \"d\" \"memcp-tests\" \"ow_driver\" false nil nil))\n    (if (and\
+    \ (equal? (source_alias source) \"d\")\n      (equal? (source_relation source) \"ow_driver\")) true (error \"\
+    invalid test source ABI\"))\n    (define id (list 'get_column \"d\" false \"id\" false))\n    (define transform\
+    \ ((lambda (bound) (lambda (value)\n      (if (identical? bound (request \"__memcp_tx\")) (+ value 1000) -1)))\
+    \ tx))\n    (define fields (list \"id\" id \"shifted\" (list '+ id '__published_callables_0 '__published_callables_1)\n\
+    \      \"captured\" (list transform id) \"literal\" (list 'quote '__published_callables_2)))\n    (define condition\
+    \ (list '<= id 3))\n    (define order (list (list id >)))\n    (define block (make_query_block \"memcp-tests\"\
+    \ (list source) fields condition\n      (list) nil order nil nil (list) (list) (list)))\n    (define needed\
+    \ (extract_assoc fields (lambda (_title expr) expr)))\n    (define results (map (list (list -1 0) (list 2 1))\
+    \ (lambda (window) (begin\n      (define plan (lower_materialized_join_order \"memcp-tests\" (list source)\n\
+    \        (query_block_join_plan block (list source)) \"d\" needed condition fields order\n        (cadr window)\
+    \ (car window) (list) (list)))\n      (define formula (sql_queryplan_compile_formula tx plan\n        (list\
+    \ 'session 'tx 'resultrow 'resultfields '__published_callables_0 '__published_callables_1)))\n      (define\
+    \ rows (newsession))\n      (formula request tx (lambda (row) (rows (string (count (rows)))\n        (list (row\
+    \ \"id\") (row \"shifted\") (row \"captured\") (string (row \"literal\")))))\n        (lambda (_fields) nil)\
+    \ 100 10)\n      (map (produceN (count (rows))) (lambda (index) (rows (string index))))))))\n    (tx_rollback\
+    \ request) results))\n    (lambda (failure) (begin (tx_rollback request) (error failure)))))"
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - - 3
+        - 113
+        - 1003
+        - __published_callables_2
+      - - 2
+        - 112
+        - 1002
+        - __published_callables_2
+      - - 1
+        - 111
+        - 1001
+        - __published_callables_2
+    - - - 2
+        - 112
+        - 1002
+        - __published_callables_2
+      - - 1
+        - 111
+        - 1001
+        - __published_callables_2
+- name: Native request serialization still requires its explicit export owner
+  scm: "(begin\n  (define request (newsession)) (tx_begin request)\n  (try (lambda () (begin\n    (define rejected\
+    \ (try (lambda () (begin\n      (serialize (list 'quote (request \"__memcp_tx\"))) false))\n      (lambda (failure)\
+    \ (strlike (string failure) \"%cluster object transaction requires an export context%\"))))\n    (tx_rollback\
+    \ request) rejected))\n    (lambda (failure) (begin (tx_rollback request) (error failure)))))"
+  critical: true
+  expect:
+    result: true
+- name: sql completed joined order retains nullable correlated aggregate rows
+  syntax: sql
+  sql: SELECT d.id,l.label,(SELECT SUM(m.gid) FROM ow_many m WHERE m.gid=d.gid) AS total FROM ow_driver d LEFT JOIN
+    ow_lookup l ON l.id=d.gid WHERE d.id<=4 ORDER BY CASE WHEN l.label IS NULL THEN 0 ELSE 1 END,l.label,d.id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 4
+      label: null
+      total: null
+    - id: 1
+      label: one
+      total: 2
+    - id: 3
+      label: three
+      total: 3
+    - id: 2
+      label: two
+      total: null
+- name: psql completed joined order retains nullable correlated aggregate rows
+  syntax: psql
+  sql: SELECT d.id,l.label,(SELECT SUM(m.gid) FROM ow_many m WHERE m.gid=d.gid) AS total FROM ow_driver d LEFT JOIN
+    ow_lookup l ON l.id=d.gid WHERE d.id<=4 ORDER BY CASE WHEN l.label IS NULL THEN 0 ELSE 1 END,l.label,d.id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 4
+      label: null
+      total: null
+    - id: 1
+      label: one
+      total: 2
+    - id: 3
+      label: three
+      total: 3
+    - id: 2
+      label: two
+      total: null
+- name: tsql completed joined order retains nullable correlated aggregate rows
+  syntax: tsql
+  sql: SELECT d.id,l.label,(SELECT SUM(m.gid) FROM ow_many m WHERE m.gid=d.gid) AS total FROM ow_driver d LEFT JOIN
+    ow_lookup l ON l.id=d.gid WHERE d.id<=4 ORDER BY CASE WHEN l.label IS NULL THEN 0 ELSE 1 END,l.label,d.id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 4
+      label: null
+      total: null
+    - id: 1
+      label: one
+      total: 2
+    - id: 3
+      label: three
+      total: 3
+    - id: 2
+      label: two
+      total: null
+
 - name: Sparse ordered lookup exhausts unmatched keyed drivers
   sql: SELECT b.id FROM ow_sparse_driver b INNER JOIN ow_sparse_keys k ON k.id=b.id ORDER BY b.id DESC LIMIT 2 OFFSET 1
   expect:

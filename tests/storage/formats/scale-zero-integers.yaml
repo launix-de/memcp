@@ -9,14 +9,14 @@ setup:
 - sql: DROP TABLE IF EXISTS scale_zero_native
 - sql: CREATE TABLE scale_zero_native(id INT,decimal_value DECIMAL(19,0),numeric_value
     NUMERIC(19,0)) ENGINE=safe
-- scm: (insert (table "memcp-tests" false "scale_zero_native" false) (list "id" "decimal_value"
+- scm: (insert (table "memcp-tests" false "scale_zero_native" false nil) (list "id" "decimal_value"
     "numeric_value") (list (list 1 -9223372036854775808 -9223372036854775808) (list
     2 -9007199254740993 -9007199254740993) (list 3 -1 -1) (list 4 0 0) (list 5 9007199254740993
     9007199254740993) (list 6 9223372036854775807 9223372036854775807) (list 7 nil
     nil)))
 test_cases:
 - name: Scale-zero native columns retain every signed integer and NULL
-  scm: (sort (scan nil (table "memcp-tests" false "scale_zero_native" false) (list)
+  scm: (sort (scan nil (table "memcp-tests" false "scale_zero_native" false nil) (list)
     (list) (list) (lambda () true) (list "id" "decimal_value" "numeric_value") (lambda
     (acc id d n) (cons (list id (if (nil? d) nil (serialize d)) (if (nil? n) nil (serialize
     n))) acc)) (list) (lambda (a b) (merge (list a b)))) (lambda (a b) (< (car a)
@@ -45,14 +45,14 @@ test_cases:
       - null
       - null
 - name: Native update retains an already normalized large integer
-  scm: (scan nil (table "memcp-tests" false "scale_zero_native" false) (list) (list)
+  scm: (scan nil (table "memcp-tests" false "scale_zero_native" false nil) (list) (list)
     (list "id") (lambda (id) (equal? id 3)) (list "$update") (lambda (acc update)
     (begin (update (list "decimal_value" 9007199254740995 "numeric_value" 9007199254740995))
     (+ acc 1))) 0 +)
   expect:
     result: 1
 - name: Complete rows remain exact after the native update
-  scm: (sort (scan nil (table "memcp-tests" false "scale_zero_native" false) (list)
+  scm: (sort (scan nil (table "memcp-tests" false "scale_zero_native" false nil) (list)
     (list) (list) (lambda () true) (list "id" "decimal_value" "numeric_value") (lambda
     (acc id d n) (cons (list id (if (nil? d) nil (serialize d)) (if (nil? n) nil (serialize
     n))) acc)) (list) (lambda (a b) (merge (list a b)))) (lambda (a b) (< (car a)
@@ -81,9 +81,9 @@ test_cases:
       - null
       - null
 - name: Rebuild preserves the complete native values
-  scm: (begin (rebuild (table "memcp-tests" false "scale_zero_native" false) true
+  scm: (begin (rebuild (table "memcp-tests" false "scale_zero_native" false nil) true
     false nil true) (sort (scan nil (table "memcp-tests" false "scale_zero_native"
-    false) (list) (list) (list) (lambda () true) (list "id" "decimal_value" "numeric_value")
+    false nil) (list) (list) (list) (lambda () true) (list "id" "decimal_value" "numeric_value")
     (lambda (acc id d n) (cons (list id (if (nil? d) nil (serialize d)) (if (nil?
     n) nil (serialize n))) acc)) (list) (lambda (a b) (merge (list a b)))) (lambda
     (a b) (< (car a) (car b)))))
@@ -92,7 +92,7 @@ test_cases:
 - name: Restart the owned normal engine after persistence
   sql: SHUTDOWN
 - name: Reload preserves the complete native values
-  scm: (sort (scan nil (table "memcp-tests" false "scale_zero_native" false) (list)
+  scm: (sort (scan nil (table "memcp-tests" false "scale_zero_native" false nil) (list)
     (list) (list) (lambda () true) (list "id" "decimal_value" "numeric_value") (lambda
     (acc id d n) (cons (list id (if (nil? d) nil (serialize d)) (if (nil? n) nil (serialize
     n))) acc)) (list) (lambda (a b) (merge (list a b)))) (lambda (a b) (< (car a)

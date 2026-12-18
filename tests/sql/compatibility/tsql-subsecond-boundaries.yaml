@@ -1,0 +1,306 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Count fractional calendar boundaries at the resolved input precision
+setup: []
+test_cases:
+- name: Typed clock exposes each fraction without rounding to the next unit
+  sql: SELECT DATEPART(ms,v) AS a, DATEPART(microsecond,v) AS b, DATEPART(ns,v) AS c FROM (SELECT CAST('10:20:30.1234567' AS TIME(7)) AS v) AS t
+  expect:
+    rows: 1
+    data: [{a: 123, b: 123456, c: 123456700}]
+- name: Crossing the epoch counts unit boundaries in both directions
+  sql: SELECT DATEDIFF(millisecond,'1969-12-31 23:59:59.9999999','1970-01-01') AS a, DATEDIFF(mcs,'1970-01-01','1969-12-31 23:59:59.9999999') AS b, DATEDIFF_BIG(ns,'1969-12-31 23:59:59.9999999','1970-01-01') AS c
+  expect:
+    rows: 1
+    data: [{a: 1, b: -1, c: 100}]
+- name: Adjacent ticks near year 9999 have no overflowing absolute nanosecond index
+  sql: SELECT DATEDIFF_BIG(nanosecond,'9999-12-31 23:59:59.9999998','9999-12-31 23:59:59.9999999') AS v
+  expect:
+    rows: 1
+    data: [{v: 100}]
+- name: NULL operands propagate in either position
+  sql: SELECT DATEPART(mcs,CAST(NULL AS TIME)) AS a, DATEDIFF(ms,NULL,'2024-01-01') AS b, DATEDIFF_BIG(ns,'2024-01-01',NULL) AS c
+  expect:
+    rows: 1
+    data: [{a: null, b: null, c: null}]
+- name: Millisecond difference exceeds INT
+  sql: SELECT DATEDIFF(ms,'2000-01-01','2000-02-01') AS v
+  expect:
+    error: true
+    contains: integer conversion overflow
+- name: Millisecond difference fits BIGINT
+  sql: SELECT DATEDIFF_BIG(ms,'2000-01-01','2000-02-01') AS v
+  expect:
+    rows: 1
+    data: [{v: 2678400000}]
+- name: Nanosecond difference exceeds BIGINT
+  sql: SELECT DATEDIFF_BIG(ns,'0001-01-01','9999-12-31') AS v
+  expect:
+    error: true
+    contains: integer conversion overflow
+- name: Borrowing one second permits the largest representable hundred nanosecond interval
+  sql: SELECT DATEDIFF_BIG(ns,'1970-01-01 00:00:00.1452242','2262-04-11 23:47:17') AS v
+  expect:
+    rows: 1
+    data: [{v: 9223372036854775800}]
+- name: Borrowing one second also preserves the negative interval
+  sql: SELECT DATEDIFF_BIG(ns,'2262-04-11 23:47:17','1970-01-01 00:00:00.1452242') AS v
+  expect:
+    rows: 1
+    data: [{v: -9223372036854775800}]
+- name: One more tick overflows the positive remainder
+  sql: SELECT DATEDIFF_BIG(ns,'1970-01-01 00:00:00.1452241','2262-04-11 23:47:17') AS v
+  expect:
+    error: true
+    contains: integer conversion overflow
+- name: One more tick overflows the negative remainder
+  sql: SELECT DATEDIFF_BIG(ns,'2262-04-11 23:47:17','1970-01-01 00:00:00.1452241') AS v
+  expect:
+    error: true
+    contains: integer conversion overflow
+- name: Nanosecond shifts round the signed interval before adding it
+  sql: SELECT DATEPART(ns,DATEADD(ns,49,v)) AS a, DATEPART(ns,DATEADD(ns,50,v)) AS b, DATEPART(ns,DATEADD(ns,-50,v)) AS c FROM (SELECT CAST('2000-01-01 10:11:12.1234567' AS DATETIME2(7)) AS v) AS t
+  expect:
+    rows: 1
+    data: [{a: 123456700, b: 123456800, c: 123456600}]
+- name: Microsecond subtraction wraps a typed clock and preserves six digits
+  sql: SELECT CONVERT(VARCHAR(30),DATEADD(mcs,-1,CAST('00:00:00' AS TIME(6))),121) AS v
+  expect:
+    rows: 1
+    data: [{v: '23:59:59.999999'}]
+- name: DATETIME2 milliseconds preserve scale over midnight
+  sql: SELECT CONVERT(VARCHAR(30),DATEADD(ms,2,CAST('1969-12-31 23:59:59.999' AS DATETIME2(3))),121) AS v
+  expect:
+    rows: 1
+    data: [{v: '1970-01-01 00:00:00.001'}]
+- name: Microsecond shifts reject legacy datetime
+  sql: SELECT DATEADD(mcs,1,CAST('2000-01-01' AS DATETIME))
+  expect:
+    error: true
+    contains: requires TIME or DATETIME2
+- name: Date has no millisecond interval
+  sql: SELECT DATEADD(ms,1,CAST('2000-01-01' AS DATE))
+  expect:
+    error: true
+    contains: clock interval is not supported
+- name: Null interval preserves null
+  sql: SELECT DATEADD(ms,NULL,CAST('2000-01-01' AS DATETIME2(3))) AS v
+  expect:
+    rows: 1
+    data: [{v: null}]
+- name: Precision beyond the datetime2 text contract reports a conversion failure
+  sql: SELECT CAST('2001-02-03 04:05:06.123456789' AS DATETIME2(7))
+  expect:
+    error: true
+    contains: temporal text exceeds seven fractional digits
+- name: Rounding beyond the last smalldatetime minute reports overflow
+  sql: SELECT CAST('2079-06-06 23:59:30' AS SMALLDATETIME)
+  expect:
+    error: true
+    contains: small datetime conversion overflow
+- name: Millisecond differences count crossed boundaries rather than elapsed intervals
+  sql: SELECT DATEDIFF(ms,N'2026-03-15 12:00:00.0009999',N'2026-03-15 12:00:00.0010000') AS crossed,DATEDIFF(millisecond,N'2026-03-15
+    12:00:00.0010000',N'2026-03-15 12:00:00.0009999') AS reverse,DATEDIFF(ms,N'2026-03-15 12:00:00.0001000',N'2026-03-15 12:00:00.0009999')
+    AS same_bucket
+  expect:
+    rows: 1
+    data:
+    - crossed: 1
+      reverse: -1
+      same_bucket: 0
+- name: Millisecond indices use floor seconds before the Unix epoch
+  sql: SELECT DATEDIFF(ms,N'1969-12-31 23:59:59.9999999',N'1970-01-01 00:00:00.0000000') AS crossed,DATEDIFF_BIG(MILLISECOND,N'1970-01-01
+    00:00:00.0000000',N'1969-12-31 23:59:59.9999999') AS reverse
+  expect:
+    rows: 1
+    data:
+    - crossed: 1
+      reverse: -1
+- name: Millisecond differences preserve declared DATETIME rounding
+  sql: SELECT DATEDIFF(ms,CAST(N'2026-03-15 12:00:00.000' AS DATETIME),CAST(N'2026-03-15 12:00:00.002' AS DATETIME)) AS legacy,DATEDIFF(ms,CAST(N'2026-03-15
+    12:00:00.000' AS DATETIME2(7)),CAST(N'2026-03-15 12:00:00.002' AS DATETIME2(7))) AS precise
+  expect:
+    rows: 1
+    data:
+    - legacy: 3
+      precise: 2
+- name: Millisecond differences retain TIME and DATE declaration anchoring
+  sql: SELECT DATEDIFF(ms,CAST(N'12:00:00.0009999' AS TIME(7)),CAST(N'12:00:00.0010000' AS TIME(7))) AS clock,DATEDIFF(ms,CAST(N'2026-03-15'
+    AS DATE),CAST(N'2026-03-16' AS DATE)) AS calendar
+  expect:
+    rows: 1
+    data:
+    - clock: 1
+      calendar: 86400000
+- name: Millisecond differences keep NULL operands nullable
+  sql: SELECT DATEDIFF(ms,CAST(NULL AS DATETIME2(7)),N'2026-03-15') AS missing_start,DATEDIFF_BIG(ms,N'2026-03-15',CAST(NULL AS
+    DATETIME2(7))) AS missing_finish
+  expect:
+    rows: 1
+    data:
+    - missing_start: null
+      missing_finish: null
+- name: Millisecond INT differences include both exact signed limits
+  sql: SELECT DATEDIFF(ms,N'2024-01-01',N'2024-01-25 20:31:23.647') AS maximum,DATEDIFF(ms,N'2024-01-25 20:31:23.648',N'2024-01-01')
+    AS minimum
+  expect:
+    rows: 1
+    data:
+    - maximum: 2147483647
+      minimum: -2147483648
+- name: Millisecond positive INT overflow is rejected
+  sql: SELECT DATEDIFF(ms,N'2024-01-01',N'2024-01-25 20:31:23.648') AS value
+  expect:
+    error: true
+    contains: overflow
+- name: Millisecond negative INT overflow is rejected
+  sql: SELECT DATEDIFF(ms,N'2024-01-25 20:31:23.649',N'2024-01-01') AS value
+  expect:
+    error: true
+    contains: overflow
+- name: DATEDIFF_BIG retains a millisecond result wider than INT
+  sql: SELECT DATEDIFF_BIG(ms,N'2024-01-01',N'2024-01-31') AS value
+  expect:
+    rows: 1
+    data:
+    - value: 2592000000
+- name: DATEDIFF_BIG millisecond indices remain exact across the SQL calendar range
+  sql: SELECT DATEDIFF_BIG(ms,CAST(N'0001-01-01' AS DATETIME2(7)),CAST(N'9999-12-31 23:59:59.9999999' AS DATETIME2(7))) AS value
+  expect:
+    rows: 1
+    data:
+    - value: 315537897599999
+- name: Millisecond character inputs obey datetime2 fractional precision
+  sql: SELECT DATEDIFF(ms,N'2026-03-15 12:00:00.00000001',N'2026-03-15 12:00:00.001') AS value
+  expect:
+    error: true
+    contains: seven fractional digits
+- name: Millisecond DATEADD on DATETIME2 retains the declared result
+  sql: SELECT DATEADD(ms,1,CAST(N'2026-03-15' AS DATETIME2(7))) AS value
+  expect:
+    rows: 1
+    data:
+    - value: '2026-03-15 00:00:00.0010000'
+- name: Millisecond DATEPART on DATETIME2 retains the declared result
+  sql: SELECT DATEPART(ms,CAST(N'2026-03-15' AS DATETIME2(7))) AS value
+  expect:
+    rows: 1
+    data:
+    - value: 0
+- name: Millisecond differences execute on stored nullable date columns
+  setup:
+  - sql: CREATE TABLE tsql_ms_boundary_rows(id INT PRIMARY KEY,started DATETIME2(7),finished DATETIME2(7))
+  - sql: INSERT tsql_ms_boundary_rows VALUES(1,N'1969-12-31 23:59:59.9999999',N'1970-01-01 00:00:00'),(2,N'2026-03-15 12:00:00.0001',N'2026-03-15
+      12:00:00.0009'),(3,NULL,N'2026-03-15')
+  sql: SELECT id,DATEDIFF(ms,started,finished) AS elapsed FROM tsql_ms_boundary_rows ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      elapsed: 1
+    - id: 2
+      elapsed: 0
+    - id: 3
+      elapsed: null
+  cleanup:
+  - sql: DROP TABLE IF EXISTS tsql_ms_boundary_rows
+- name: Millisecond differences filter stored nullable date columns
+  setup:
+  - sql: CREATE TABLE tsql_ms_boundary_rows(id INT PRIMARY KEY,started DATETIME2(7),finished DATETIME2(7))
+  - sql: INSERT tsql_ms_boundary_rows VALUES(1,N'1969-12-31 23:59:59.9999999',N'1970-01-01 00:00:00'),(2,N'2026-03-15 12:00:00.0001',N'2026-03-15
+      12:00:00.0009'),(3,NULL,N'2026-03-15')
+  sql: SELECT id FROM tsql_ms_boundary_rows WHERE DATEDIFF(ms,started,finished)=1
+  expect:
+    rows: 1
+    data:
+    - id: 1
+  cleanup:
+  - sql: DROP TABLE IF EXISTS tsql_ms_boundary_rows
+- name: Millisecond procedure guards preserve their early RETURN
+  setup:
+  - sql: CREATE PROCEDURE tsql_ms_boundary_guard @started DATETIME2(7),@finished DATETIME2(7) AS BEGIN IF DATEDIFF(ms,@started,@finished)<1
+      RETURN; SELECT DATEDIFF_BIG(millisecond,@started,@finished) AS elapsed; END
+  sql: EXEC tsql_ms_boundary_guard N'2026-03-15 12:00:00.0001',N'2026-03-15 12:00:00.0009'
+  expect:
+    affected_rows: 0
+  cleanup:
+  - sql: DROP PROCEDURE IF EXISTS tsql_ms_boundary_guard
+- name: Millisecond guards parse when a procedure is defined and execute through its source owner
+  setup:
+  - sql: CREATE PROCEDURE tsql_ms_boundary_guard @started DATETIME2(7),@finished DATETIME2(7) AS BEGIN IF DATEDIFF(ms,@started,@finished)<1
+      RETURN; SELECT DATEDIFF_BIG(millisecond,@started,@finished) AS elapsed; END
+  sql: EXEC tsql_ms_boundary_guard N'1969-12-31 23:59:59.9999999',N'1970-01-01 00:00:00'
+  expect:
+    rows: 1
+    data:
+    - elapsed: 1
+  cleanup:
+  - sql: DROP PROCEDURE IF EXISTS tsql_ms_boundary_guard
+- name: Canonical temporal text retains declared scale independently of ISO zero omission
+  sql: SELECT CONVERT(VARCHAR(30),CAST(N'2026-03-15 12:13:14' AS DATETIME2(7)),121) AS canonical,CONVERT(VARCHAR(30),CAST(N'2026-03-15
+    12:13:14' AS DATETIME2(7)),126) AS iso,CONVERT(VARCHAR(30),CAST(N'2026-03-15 12:13:14' AS DATETIME2(0)),121) AS seconds
+  expect:
+    rows: 1
+    data:
+    - canonical: '2026-03-15 12:13:14.0000000'
+      iso: '2026-03-15T12:13:14'
+      seconds: '2026-03-15 12:13:14'
+- name: Insert rounds each temporal target before extracting stored parts
+  setup: &temporal_assignment
+  - sql: DROP TABLE IF EXISTS clock_assignment
+  - sql: CREATE TABLE clock_assignment(id INT PRIMARY KEY, legacy DATETIME, exact_value DATETIME2(3), tm TIME(2))
+  - sql: INSERT INTO clock_assignment VALUES (1,'2024-01-01 01:02:03.002','2024-01-01 01:02:03.1239','01:02:03.129'),(2,NULL,NULL,NULL)
+  sql: &parts_query SELECT id, DATEPART(ms,legacy) AS a, DATEPART(ns,exact_value) AS b, DATEPART(ms,tm) AS c FROM clock_assignment ORDER BY id
+  expect: &initial_parts
+    rows: 2
+    data:
+    - {id: 1, a: 3, b: 124000000, c: 130}
+    - {id: 2, a: null, b: null, c: null}
+  cleanup: &assignment_cleanup
+  - sql: DROP TABLE IF EXISTS clock_assignment
+- name: Update applies destination precision to the resolved source column
+  setup: *temporal_assignment
+  steps:
+  - sql: UPDATE clock_assignment SET tm=exact_value WHERE id=1
+    expect: {affected_rows: 1}
+  - sql: *parts_query
+    expect:
+      rows: 2
+      data:
+      - {id: 1, a: 3, b: 124000000, c: 120}
+      - {id: 2, a: null, b: null, c: null}
+  cleanup: *assignment_cleanup
+- name: Invalid assignment leaves the prior nullable row intact
+  setup: *temporal_assignment
+  steps:
+  - sql: UPDATE clock_assignment SET exact_value='2024-01-01 01:02:03.123456789' WHERE id=2
+    expect:
+      error: true
+      contains: seven fractional digits
+  - sql: *parts_query
+    expect: *initial_parts
+  cleanup: *assignment_cleanup
+- name: Insert select converts the resolved clock and timestamp before the sink
+  setup: *temporal_assignment
+  steps:
+  - sql: INSERT INTO clock_assignment (id,legacy,exact_value,tm) SELECT id+2,legacy,tm,exact_value FROM clock_assignment WHERE id=1
+    expect: {affected_rows: 1}
+  - sql: SELECT id, DATEPART(ms,legacy) AS a, DATEPART(ns,exact_value) AS b, DATEPART(ms,tm) AS c FROM clock_assignment WHERE id=3
+    expect:
+      rows: 1
+      data: [{id: 3, a: 3, b: 130000000, c: 120}]
+  cleanup: *assignment_cleanup
+- name: A late failed temporal cell rolls back the entire inserted rowset
+  setup: *temporal_assignment
+  steps:
+  - sql: INSERT INTO clock_assignment (id,exact_value) VALUES (3,'2024-01-01'),(4,'9999-12-31 23:59:59.9999')
+    expect:
+      error: true
+      contains: calendar result overflow
+  - sql: *parts_query
+    expect: *initial_parts
+  cleanup: *assignment_cleanup
+cleanup: []

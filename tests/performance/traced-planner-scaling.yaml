@@ -70,15 +70,15 @@ test_cases:
     setup:
       - scm: |
           (begin
-            (rebuild (table "memcp-tests" false "tps_prop" false) true false)
-            (rebuild (table "memcp-tests" false "tps_parent" false) true false)
-            (rebuild (table "memcp-tests" false "tps_assignment" false) true false))
+            (rebuild (table "memcp-tests" false "tps_prop" false nil) true false)
+            (rebuild (table "memcp-tests" false "tps_parent" false nil) true false)
+            (rebuild (table "memcp-tests" false "tps_assignment" false nil) true false))
       - sql: *rebuild_cache_query
       - scm: |
           (begin
-            (rebuild (table "memcp-tests" false "tps_prop" false) true false)
-            (rebuild (table "memcp-tests" false "tps_parent" false) true false)
-            (rebuild (table "memcp-tests" false "tps_assignment" false) true false))
+            (rebuild (table "memcp-tests" false "tps_prop" false nil) true false)
+            (rebuild (table "memcp-tests" false "tps_parent" false nil) true false)
+            (rebuild (table "memcp-tests" false "tps_assignment" false nil) true false))
     warmup: 0
     timing_samples: 1
     threshold_ms: 5000
@@ -456,9 +456,9 @@ test_cases:
           (begin
             (calls "count" (+ (calls "count") 1))
             true)))
-        (cached_parse (newcachemap) (list parse_sql) "memcp-tests"
+        (cached_parse (newcachemap) "sql" (list parse_sql) "memcp-tests"
           "SELECT root.id, (SELECT a.id FROM tps_parent a LIMIT 1), (SELECT b.id FROM tps_parent b LIMIT 1), (SELECT c.id FROM tps_parent c LIMIT 1), (SELECT d.id FROM tps_parent d LIMIT 1) FROM tps_prop root"
-          policy "root" (newsession) false)
+          policy "root" (newsession) false nil)
         (if (equal? (calls "count") 2)
           "ok"
           (error (concat "compile policy calls: " (calls "count")))))
@@ -467,10 +467,10 @@ test_cases:
 
   - name: "Compile catalog does not bypass denied table access"
     scm: |
-      (cached_parse (newcachemap) (list parse_sql) "memcp-tests"
+      (cached_parse (newcachemap) "sql" (list parse_sql) "memcp-tests"
         "SELECT denied.id FROM tps_parent denied"
         (lambda (_schema _table _write) (error "access denied"))
-        "root" (newsession) false)
+        "root" (newsession) false nil)
     expect:
       error: true
 
@@ -598,14 +598,7 @@ test_cases:
       expect:
         affected_rows: 1
   - name: Closed aggregate sharing leaves direct volatile functions independent
-    scm: "(begin\n (define cache (newcachemap))\n (define sess (newsession))\n (define output (newsession))\n (define\
-      \ query \"SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent\
-      \ b) AS right_total,UUID() AS first_uuid,UUID() AS second_uuid\")\n (define formula (cached_parse cache (list\
-      \ parse_sql) \"memcp-tests\" query nil \"root\" sess true nil))\n (sql_execute_formula sess nil formula (lambda\
-      \ (row) (output \"row\" row)) (lambda fields nil))\n (define row (output \"row\"))\n (list (get_assoc row \"\
-      left_total\") (get_assoc row \"right_total\")\n  (not (nil? (get_assoc row \"first_uuid\"))) (not (nil? (get_assoc\
-      \ row \"second_uuid\")))\n  (not (expression_equal? (get_assoc row \"first_uuid\") (get_assoc row \"second_uuid\"\
-      )))))"
+    scm: "(begin\n (define cache (newcachemap))\n (define sess (newsession))\n (define output (newsession))\n (define query \"SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent b) AS right_total,UUID() AS first_uuid,UUID() AS second_uuid\")\n (with_autocommit sess nil 1 \"closed aggregate projection\" (lambda (tx) (begin\n  (define formula (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" query nil \"root\" sess true tx))\n   (sql_execute_formula sess tx formula (lambda (row) (output \"row\" row)) (lambda fields nil) '()))))\n (define row (output \"row\"))\n (list (get_assoc row \"left_total\") (get_assoc row \"right_total\")\n  (not (nil? (get_assoc row \"first_uuid\"))) (not (nil? (get_assoc row \"second_uuid\")))\n  (not (expression_equal? (get_assoc row \"first_uuid\") (get_assoc row \"second_uuid\")))))"
     expect:
       result:
       - 15
@@ -614,13 +607,7 @@ test_cases:
       - true
       - true
   - name: Closed aggregate sharing retains distinct live parameter coordinates
-    scm: "(begin\n (define cache (newcachemap))\n (define sess (newsession))\n (define output (newsession))\n (define\
-      \ query \"SELECT (SELECT SUM(id) FROM tps_parent a WHERE a.owner_id=?) AS left_value,(SELECT SUM(id) FROM tps_parent\
-      \ b WHERE b.owner_id=?) AS right_value\")\n (define run (lambda (first second) (begin\n  (sess \"v1\" first)\
-      \ (sess \"v2\" second)\n  (define formula (cached_parse cache (list parse_sql) \"memcp-tests\" query nil \"\
-      root\" sess true nil))\n  (sql_execute_formula sess nil formula (lambda (row) (output \"row\" row)) (lambda\
-      \ fields nil))\n  (define row (output \"row\"))\n  (list (get_assoc row \"left_value\") (get_assoc row \"right_value\"\
-      )))))\n (list (run 7 8) (run 8 7) (run nil 8)))"
+    scm: "(begin\n (define cache (newcachemap))\n (define sess (newsession))\n (define output (newsession))\n (define query \"SELECT (SELECT SUM(id) FROM tps_parent a WHERE a.owner_id=?) AS left_value,(SELECT SUM(id) FROM tps_parent b WHERE b.owner_id=?) AS right_value\")\n (define run (lambda (first second) (begin\n  (sess \"v1\" first) (sess \"v2\" second)\n  (with_autocommit sess nil 1 \"closed aggregate projection\" (lambda (tx) (begin\n  (define formula (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" query nil \"root\" sess true tx))\n    (sql_execute_formula sess tx formula (lambda (row) (output \"row\" row)) (lambda fields nil) '()))))\n (define row (output \"row\"))\n  (list (get_assoc row \"left_value\") (get_assoc row \"right_value\")))))\n (list (run 7 8) (run 8 7) (run nil 8)))"
     expect:
       result:
       - - 1
@@ -761,14 +748,7 @@ test_cases:
     - sql: INSERT INTO tps_prop SELECT id + 512, CASE WHEN id % 2 = 0 THEN 1 ELSE 2 END, FALSE FROM tps_prop
     - sql: UPDATE tps_parent SET owner_id=8 WHERE id=1
   - name: Closed aggregate sharing keeps independent volatile aggregate producers
-    scm: "(begin\n (define cache (newcachemap))\n (define sess (newsession))\n (define output (newsession))\n (define\
-      \ query \"SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent\
-      \ b) AS right_total,(SELECT MIN(UUID()) FROM tps_parent volatile_a) AS first_uuid,(SELECT MIN(UUID()) FROM tps_parent\
-      \ volatile_b) AS second_uuid\")\n (define formula (cached_parse cache (list parse_sql) \"memcp-tests\" query\
-      \ nil \"root\" sess true nil))\n (sql_execute_formula sess nil formula (lambda (row) (output \"row\" row)) (lambda\
-      \ fields nil))\n (define row (output \"row\"))\n (list (get_assoc row \"left_total\") (get_assoc row \"right_total\"\
-      )\n  (not (nil? (get_assoc row \"first_uuid\"))) (not (nil? (get_assoc row \"second_uuid\")))\n  (not (expression_equal?\
-      \ (get_assoc row \"first_uuid\") (get_assoc row \"second_uuid\")))))"
+    scm: "(begin\n (define cache (newcachemap))\n (define sess (newsession))\n (define output (newsession))\n (define query \"SELECT (SELECT SUM(owner_id) FROM tps_parent a) AS left_total,(SELECT SUM(owner_id) FROM tps_parent b) AS right_total,(SELECT MIN(UUID()) FROM tps_parent volatile_a) AS first_uuid,(SELECT MIN(UUID()) FROM tps_parent volatile_b) AS second_uuid\")\n (with_autocommit sess nil 1 \"closed aggregate projection\" (lambda (tx) (begin\n  (define formula (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" query nil \"root\" sess true tx))\n   (sql_execute_formula sess tx formula (lambda (row) (output \"row\" row)) (lambda fields nil) '()))))\n (define row (output \"row\"))\n (list (get_assoc row \"left_total\") (get_assoc row \"right_total\")\n  (not (nil? (get_assoc row \"first_uuid\"))) (not (nil? (get_assoc row \"second_uuid\")))\n  (not (expression_equal? (get_assoc row \"first_uuid\") (get_assoc row \"second_uuid\")))))"
     expect:
       result:
       - 15

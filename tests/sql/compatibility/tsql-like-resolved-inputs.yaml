@@ -1,0 +1,40 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  description: LIKE resolves the value and pattern declarations independently
+setup:
+  - sql: DROP TABLE IF EXISTS like_operand_types
+  - sql: CREATE TABLE like_operand_types (id INT PRIMARY KEY, v VARCHAR(12), n NVARCHAR(12), pat VARCHAR(12))
+  - sql: INSERT INTO like_operand_types VALUES (1,'A  ',N'A  ','A'),(2,'A',N'A','A '),(3,NULL,NULL,'A'),(4,'A B  ',N'A B  ','%A%B'),(5,'  ',N'  ','')
+test_cases:
+  - name: Column patterns and Unicode values select distinct suffix behavior
+    sql: |
+      SELECT id, CASE WHEN v LIKE pat THEN 1 WHEN v NOT LIKE pat THEN 0 END AS ascii_match,
+        CASE WHEN n LIKE pat THEN 1 WHEN n NOT LIKE pat THEN 0 END AS national_match
+      FROM like_operand_types ORDER BY id
+    expect:
+      rows: 5
+      data:
+        - {id: 1, ascii_match: 1, national_match: 0}
+        - {id: 2, ascii_match: 0, national_match: 0}
+        - {id: 3, ascii_match: null, national_match: null}
+        - {id: 4, ascii_match: 1, national_match: 0}
+        - {id: 5, ascii_match: 1, national_match: 0}
+  - name: A national literal keeps surplus blanks significant
+    sql: SELECT id FROM like_operand_types WHERE v LIKE N'A' ORDER BY id
+    expect: {rows: 1, data: [{id: 2}]}
+  - name: An ordinary literal accepts surplus blanks
+    sql: SELECT id FROM like_operand_types WHERE v LIKE 'A' ORDER BY id
+    expect: {rows: 2, data: [{id: 1}, {id: 2}]}
+  - name: An explicit binary collation retains the input width rule
+    sql: SELECT id FROM like_operand_types WHERE v COLLATE utf8mb4_bin LIKE 'A' ORDER BY id
+    expect: {rows: 2, data: [{id: 1}, {id: 2}]}
+  - name: A wildcard consumes an actual character even when suffixes are allowed
+    sql: SELECT id FROM like_operand_types WHERE v LIKE 'A_' ORDER BY id
+    expect: {rows: 1, data: [{id: 1}]}
+  - name: A terminal wildcard also accepts nonblank suffixes
+    sql: SELECT id FROM like_operand_types WHERE v LIKE 'A%' ORDER BY id
+    expect: {rows: 3, data: [{id: 1}, {id: 2}, {id: 4}]}
+cleanup:
+  - sql: DROP TABLE IF EXISTS like_operand_types

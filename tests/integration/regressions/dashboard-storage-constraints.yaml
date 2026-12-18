@@ -20,7 +20,7 @@ setup:
 - sql: DROP TABLE IF EXISTS dash_storage_metadata
 - sql: CREATE TABLE dash_storage_metadata (id INT PRIMARY KEY, payload TEXT) ENGINE=MEMORY
 - scm: |
-    (insert (table "memcp-tests" false "dash_storage_metadata" false) '("id" "payload")
+    (insert (table "memcp-tests" false "dash_storage_metadata" false nil) '("id" "payload")
       (map (produceN 8192) (lambda (i) (list i (concat "payload-" i)))))
 test_cases:
 - name: Planner constraint metadata stays independent of retained delta payload
@@ -31,7 +31,7 @@ test_cases:
   scm: |
     (begin
       (define results (map (produceN 32) (lambda (i)
-        (source_unique_key_sets (list (string i) "memcp-tests" "dash_storage_metadata" false nil)))))
+        (source_unique_key_sets (sql_capture_source_declarations (list (string i) "memcp-tests" "dash_storage_metadata" false nil nil) nil nil false nil)))))
       (if (and (equal? (count results) 32)
         (reduce results (lambda (ok keys) (and ok (contains? keys '("id")))) true)) true
         (error "planner lost unique constraint metadata")))

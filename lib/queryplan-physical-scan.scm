@@ -49,14 +49,26 @@ callbacks. Local operator optimizer hooks may subsequently transform the plan. *
 		(list? items) (map items scan_plan_lift)
 		_ expr)))
 
+/* Bind only literal construction data here. LIKE access tuples can contain
+nested list constructors after a session value becomes a guarded literal.
+Opaque calls, computed index builders and unbound parameters remain programs. */
+(define scan_plan_literal_binding (lambda (value)
+	(match value
+		((quote quote) literal) (list true literal)
+		(cons (quote list) values) (begin
+			(define bindings (map values scan_plan_literal_binding))
+			(if (reduce bindings (lambda (known binding) (and known (car binding))) true)
+				(list true (map bindings cadr)) (list false nil)))
+		_ (if (or (symbol? value) (list? value))
+			(list false nil) (list true value)))))
+
 (define scan_plan_values (lambda (values)
 	(if (equal? values '()) '()
-		(if (reduce values (lambda (static value)
-			(and static (not (symbol? value))
-				(if (list? value) (match value ((quote quote) _) true _ false) true))) true)
-			(list (quote quote) (map values (lambda (value)
-				(match value ((quote quote) literal) literal _ value))))
-			(cons (quote list) values)))))
+		(begin
+			(define bindings (map values scan_plan_literal_binding))
+			(if (reduce bindings (lambda (known binding) (and known (car binding))) true)
+				(list (quote quote) (map bindings cadr))
+				(cons (quote list) values))))))
 
 (define scan_plan_true (lambda (expr)
 	(or (expression_equal? expr true) (expression_equal? expr (quote true)))))
@@ -418,7 +430,16 @@ index-enforced predicate must stay a dependency without being evaluated twice. *
 				(begin
 					(define bounds (sort (coalesceNil (scan_plan_collect body params columns '()) '()) scan_plan_boundary_order))
 					(define residual (scan_plan_prune body params columns (scan_plan_exact_prefix bounds)))
-					(define used (filter (produceN (count params)) (lambda (idx) (scan_plan_uses residual (list (nth params idx))))))
+					/* No bounds means the original callback survives unchanged. Otherwise
+					index its unquoted symbols once, preserving input order and repeated slots. */
+					(define used (if (equal? bounds '()) '()
+						(begin
+							(define slots (produceN (count params)))
+							(if (and (> (count params) 1) (reduce params (lambda (ok param) (and ok (symbol? param))) true))
+								(begin
+									(define referenced (make_structural_index (queryplan_code_symbols residual) '()))
+									(filter slots (lambda (idx) (not (nil? (referenced (nth params idx)))))))
+								(filter slots (lambda (idx) (scan_plan_uses residual (list (nth params idx)))))))))
 					(define remaining_columns (if (equal? bounds '()) column_expr
 						(list (quote quote) (map used (lambda (idx) (nth columns idx))))))
 					(define remaining_filter (if (equal? bounds '()) filter_expr
@@ -535,7 +556,9 @@ ordinary feedback and the exact predicate, even if a callable is shadowed. */
 
 (define compile_scan_plan (lambda arguments
 	(if (< (count arguments) 5) (error "compile_scan_plan expects an operator, transaction, source, filter columns, and filter callback")
-		(match arguments (merge '(operator tx source columns filter) rest)
+		/* The arity check proves the entire fixed prefix. Bind its tail
+		as a list view using the native cons pattern, without copying it. */
+		(match arguments (cons operator (cons tx (cons source (cons columns (cons filter rest)))))
 			(begin
 				(define source (scan_plan_source_with_tx source tx))
 				(define static (scan_plan_list columns))

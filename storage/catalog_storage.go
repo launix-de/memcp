@@ -95,9 +95,10 @@ type databaseCatalog struct {
 }
 
 type retiredCatalogShard struct {
-	shard      *storageShard
-	generation uint64
-	drained    <-chan struct{}
+	shard        *storageShard
+	generation   uint64
+	drained      <-chan struct{}
+	dependencies []<-chan struct{}
 }
 
 var systemSchemaOnce sync.Once
@@ -132,7 +133,10 @@ func systemSchema() *database {
 			t.Name = relation.name
 			t.PersistencyMode = Safe
 			for _, field := range relation.columns() {
-				c := &column{Name: field.column, Typ: field.kind.sqlType(), AllowNull: true}
+				// The schema and relation identity precede the record fields.
+				// They are mandatory on every row, including historical shards
+				// and replicated input (validateCatalogRowCells).
+				c := &column{Name: field.column, Typ: field.kind.sqlType(), AllowNull: field.key != ""}
 				c.UpdateSanitizer()
 				t.Columns = append(t.Columns, c)
 			}
@@ -177,32 +181,41 @@ func publishCatalogShards(name string, shards *[catalogRelationCount]*storageSha
 		if shards != nil && shards[i] == nil {
 			continue
 		}
-		t.mu.Lock()
-		dimension := t.PDimensions[0]
-		pivots := append([]scm.Scmer(nil), dimension.Pivots...)
-		current := append([]*storageShard(nil), t.PShards...)
-		position := sort.Search(len(pivots), func(j int) bool { return !catalogPivotLess(scm.String(pivots[j]), name) })
-		exists := position < len(pivots) && scm.String(pivots[position]) == name
-		switch {
-		case shards == nil && !exists:
-			t.mu.Unlock()
-			continue
-		case shards == nil:
-			pivots = append(pivots[:position], pivots[position+1:]...)
-			current = append(current[:position], current[position+1:]...)
-		case exists:
-			current[position] = shards[i]
-		default:
-			pivots = append(pivots[:position], append([]scm.Scmer{scm.NewString(name)}, pivots[position:]...)...)
-			current = append(current[:position], append([]*storageShard{shards[i]}, current[position:]...)...)
+		var shard *storageShard
+		if shards != nil {
+			shard = shards[i]
 		}
-		dimension.Pivots = pivots
-		dimension.NumPartitions = len(pivots)
-		t.PDimensions = []shardDimension{dimension}
-		t.PShards = current
-		t.publishTopologyLocked()
+		t.mu.Lock()
+		publishCatalogPartitionLocked(t, name, shard)
 		t.mu.Unlock()
 	}
+}
+
+// Same native topology leaf; caller owns this fixed relation's table mutex.
+// A nil shard removes a partition. Ordinary callers retain their old wrapper.
+func publishCatalogPartitionLocked(t *table, name string, shard *storageShard) {
+	dimension := t.PDimensions[0]
+	pivots := append([]scm.Scmer(nil), dimension.Pivots...)
+	current := append([]*storageShard(nil), t.PShards...)
+	position := sort.Search(len(pivots), func(j int) bool { return !catalogPivotLess(scm.String(pivots[j]), name) })
+	exists := position < len(pivots) && scm.String(pivots[position]) == name
+	switch {
+	case shard == nil && !exists:
+		return
+	case shard == nil:
+		pivots = append(pivots[:position], pivots[position+1:]...)
+		current = append(current[:position], current[position+1:]...)
+	case exists:
+		current[position] = shard
+	default:
+		pivots = append(pivots[:position], append([]scm.Scmer{scm.NewString(name)}, pivots[position:]...)...)
+		current = append(current[:position], append([]*storageShard{shard}, current[position:]...)...)
+	}
+	dimension.Pivots = pivots
+	dimension.NumPartitions = len(pivots)
+	t.PDimensions = []shardDimension{dimension}
+	t.PShards = current
+	t.publishTopologyLocked()
 }
 
 // buildDiskShard writes rows as a new relation shard on the system backend.
@@ -273,21 +286,58 @@ func loadDiskShard(owner, db *database, relation catalogRelationID, id uuid.UUID
 	return shard
 }
 
+// catalogLegacyFieldSource describes ONLY fields introduced by layout6. A
+// present but unreadable predecessor file never receives this compatibility
+// value, and an absent field in a layout6 shard is corruption, not NULL.
+func catalogLegacyFieldSource(relation, name string, version int) (string, bool) {
+	if version < 1 || version >= 6 {
+		return "", false
+	}
+	switch relation {
+	case "tables", "columns":
+		if name == "storage_name" || name == "visible_name" {
+			return "name", true
+		}
+	}
+	switch relation {
+	case "databases":
+		return "", name == "legacy_catalog_version"
+	case "tables":
+		switch name {
+		case "creator_incarnation", "creator_namespace", "catalog_decision", "creator_tx", "catalog_version", "ephemeral", "scoped_schema", "allocator":
+			return "", true
+		}
+	case "columns":
+		return "", name == "computor_definition" || name == "default_deferred" || name == "declaration_properties" || name == "scmer_value_version"
+	case "foreign_keys":
+		return "", name == "untrusted" || name == "disabled"
+	case "triggers":
+		return "", name == "statement_events" || name == "disabled"
+	}
+	return "", false
+}
+
 // catalogShardRecords reads the visible rows of a catalog shard with their
 // record ids, in recid order.
 func catalogShardRecords(tx *TxContext, shard *storageShard, columns []string, tableOwners []string) (recids []uint32, rows [][]scm.Scmer) {
+	diagnosticRequested := shard
 	access := shard.GetRead(tx, false)
 	defer access.Release()
 	shard = access.shard
+	columnInput := shard.t.bindColumnInput(tx)
 	if tableOwners != nil {
 		ownerColumn := "table_name"
 		if shard.t.Name == catalogRelations[catalogTables].name {
-			ownerColumn = "name"
+			ownerColumn = "storage_name"
+			if shard.catalogVersion < 6 {
+				ownerColumn = "name"
+			}
 		}
 		selected := make(map[uint32]bool)
 		for _, owner := range tableOwners {
 			value := scm.NewString(owner)
 			bounds := runtimeScanAccess(analyzedBoundaries{{col: ownerColumn, matcher: EqualMatcher, lower: value, upper: value, lowerInclusive: true, upperInclusive: true}})
+			bounds.columnInput = columnInput
 			part := shard.collectRecSet(bounds, []string{ownerColumn}, scm.NewFunc(func(values ...scm.Scmer) scm.Scmer {
 				return scm.NewBool(values[0].String() == owner)
 			}), tx, SessionStateFromTx(tx))
@@ -314,8 +364,14 @@ func catalogShardRecords(tx *TxContext, shard *storageShard, columns []string, t
 			}
 		}
 	}
+	return recids, catalogShardRecordValues(tx, diagnosticRequested, shard, columns, recids, columnInput)
+}
+
+// Shared DATA decoding over explicit physical IDs. The caller owns its actual
+// input/access; this helper does not choose visibility or acquire native rights.
+func catalogShardRecordValues(tx *TxContext, diagnosticRequested, shard *storageShard, columns []string, recids []uint32, columnInput nativeTableInput) (rows [][]scm.Scmer) {
 	if len(recids) == 0 {
-		return
+		return nil
 	}
 	mainRows := shard.main_count
 	delta := shard.deltaRows()
@@ -336,9 +392,9 @@ func catalogShardRecords(tx *TxContext, shard *storageShard, columns []string, t
 	shard.mu.RUnlock()
 	for i, name := range columns {
 		if mainEnd != 0 {
-			storage := shard.getColumnStorageOrPanic(name, false, tx)
+			storage := shard.getColumnStorageInput(name, false, shard.initializedColumnInput(columnInput), tx)
 			restoreBoolean := catalogBooleanMainColumn(shard.t, name)
-			readers[i] = newCachedColumnReaderTx(storage, tx, false, ReadCompressed)
+			readers[i] = newCachedColumnReaderTx(storage, tx, false, ReadCompressed, shard.t, columnInput)
 			readers[i].GetValueMulti(recids[:mainEnd], values[i:], width)
 			if restoreBoolean {
 				for j := 0; j < mainEnd; j++ {
@@ -356,10 +412,22 @@ func catalogShardRecords(tx *TxContext, shard *storageShard, columns []string, t
 			}
 		}
 	}
+	diagnosticNameReported := false
 	for i := range recids {
-		rows = append(rows, values[i*width:(i+1)*width])
+		row := values[i*width : (i+1)*width]
+		if shard.catalogVersion < catalogFormatVersion {
+			for j, name := range columns {
+				diagnosticNonNil := !row[j].IsNil()
+				diagnosticWasString := row[j].IsString()
+				row[j] = canonicalCatalogStoredCell(shard.catalogVersion, shard.t.Name, name, row[j])
+				if !diagnosticNameReported && diagnosticNonNil && name == "name" && shard.t == systemSchemaTables[catalogTables] {
+					diagnosticNameReported = diagnosticCatalogNameConversion(&row[0], diagnosticRequested, shard, diagnosticWasString, row[j], columns, row)
+				}
+			}
+		}
+		rows = append(rows, row)
 	}
-	return
+	return rows
 }
 
 // catalogRowKey identifies a row by its kind-normalized encoding, so rows
@@ -388,13 +456,19 @@ func appendCatalogRowKey(dst []byte, fields []catalogField, row []scm.Scmer) []b
 		dst = append(dst, 0, 0, 0, 0, 0, 0, 0, 0)
 		switch field.kind {
 		case catalogText, catalogJSON:
-			dst = append(dst, cell.String()...)
+			// The length prefix guarantees a non-nil destination. Decode
+			// fragmented text directly into the key, without an intermediate string.
+			if cell.IsBufferString() {
+				_, dst = cell.AppendString(dst)
+			} else {
+				dst = append(dst, cell.String()...)
+			}
 		case catalogInt:
 			dst = strconv.AppendInt(dst, cell.Int(), 10)
 		case catalogFloat:
 			dst = strconv.AppendFloat(dst, cell.Float(), 'g', -1, 64)
 		case catalogList:
-			dst = append(dst, catalogRaw(field.kind, cell)...)
+			dst = appendCatalogList(dst, cell.Slice())
 		}
 		binary.LittleEndian.PutUint64(dst[length:], uint64(len(dst)-length-8))
 	}
@@ -420,7 +494,8 @@ func catalogFingerprint(relation catalogRelationID, rows [][]scm.Scmer) [32]byte
 // This is a derived declaration epoch, computed only while loading/exporting
 // an entire catalog. Ordinary getters read its published scalar. Physical
 // generations and advisory statistics do not change SQL definitions; row order
-// is immaterial across compaction and peer transfers.
+// is immaterial across compaction and peer transfers. Allocator observations
+// advance with row writes/reservations; their durable state is not a declaration.
 func catalogDefinitionRevision(rows *catalogRows) string {
 	hash := sha256.New()
 	var length [8]byte
@@ -430,7 +505,7 @@ func catalogDefinitionRevision(rows *catalogRows) string {
 		var positions []int
 		for i, field := range fields {
 			switch field.key {
-			case "Shards", "PShards", "PDimensions", "ShardMode", "shard_forwards", "Auto_increment",
+			case "Shards", "PShards", "PDimensions", "ShardMode", "shard_forwards", "Auto_increment", "allocator",
 				"planner_row_estimate", "key_frequencies", "filter_feedback", "PartitioningScore":
 				continue
 			}
@@ -497,17 +572,47 @@ func (state *databaseCatalog) lookupSnapshot() map[uuid.UUID][]string {
 
 // readCatalogRoot extracts the catalog root of a schema.json, if any.
 func readCatalogRoot(data []byte) *catalogRoot {
-	var probe struct {
-		Catalog *catalogRoot `json:"catalog"`
-	}
-	if len(data) == 0 || json.Unmarshal(data, &probe) != nil || probe.Catalog == nil {
+	if len(data) == 0 {
 		return nil
 	}
-	if probe.Catalog.Version < 1 || probe.Catalog.Version > catalogFormatVersion {
-		fmt.Println("warning: unsupported system_schema catalog version", probe.Catalog.Version, "; using the legacy schema")
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		panic(fmt.Errorf("invalid schema document: %w", err))
+	}
+	raw, present := document["catalog"]
+	if !present {
 		return nil
 	}
-	return probe.Catalog
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		panic("recognized catalog root is null")
+	}
+	var root catalogRoot
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&root); err != nil {
+		panic(fmt.Errorf("invalid required catalog root: %w", err))
+	}
+	if root.Version < 1 || root.Version > catalogFormatVersion {
+		panic(fmt.Errorf("unsupported required catalog version %d", root.Version))
+	}
+	if root.Version == catalogFormatVersion && len(root.Shards) != int(catalogRelationCount) {
+		panic("required catalog root has unknown or missing relation owners")
+	}
+	seen := make(map[uuid.UUID]bool)
+	for i, relation := range catalogRelations {
+		if root.Version < 6 && i >= int(catalogChecks) {
+			continue
+		}
+		id, err := uuid.Parse(root.Shards[relation.name])
+		if err != nil || id == uuid.Nil {
+			panic(fmt.Errorf("required catalog relation %s has no valid shard", relation.name))
+		}
+		if root.Version == catalogFormatVersion && seen[id] {
+			panic("required catalog root aliases distinct relation owners")
+		}
+		seen[id] = true
+	}
+	return &root
 }
 
 // stripCatalogRoot selects the legacy declaration envelope for legacy admission.
@@ -540,7 +645,7 @@ func readCatalogRootMember(data []byte) json.RawMessage {
 
 // loadCatalogDocument reads db's catalog shards named by root and returns
 // the equivalent schema document. They become the committed generation.
-func (db *database) loadCatalogDocument(root *catalogRoot, snapshot bool) (document []byte, err error) {
+func (db *database) loadCatalogDocument(root *catalogRoot, snapshot bool, publication catalogNamespacePublication) (document []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("%v", r)
@@ -549,12 +654,21 @@ func (db *database) loadCatalogDocument(root *catalogRoot, snapshot bool) (docum
 	systemSchema()
 	revision := root.Revision
 	db.catalog.revision.Store(&revision)
-	db.restoreCatalogRoutes(root)
+	if publication == catalogNamespaceCurrent {
+		db.restoreCatalogRoutes(root)
+	}
 	var rows catalogRows
-	var committed [catalogRelationCount]*storageShard
-	var fingerprints [catalogRelationCount][32]byte
+	var live, committed [catalogRelationCount]*storageShard
+	var fingerprints, committedFP [catalogRelationCount][32]byte
 	for i := range catalogRelations {
 		relation := catalogRelationID(i)
+		if root.Version < 6 && relation >= catalogChecks {
+			// This relation does not exist in the accepted predecessor root.
+			// Its constructor-private RAM rows are not a committed file owner.
+			live[i] = newCatalogShard(db, relation, nil)
+			fingerprints[i] = catalogFingerprint(relation, nil)
+			continue
+		}
 		id, err := uuid.Parse(root.Shards[catalogRelations[i].name])
 		if err != nil {
 			return nil, fmt.Errorf("catalog relation %s: %v", catalogRelations[i].name, err)
@@ -576,25 +690,37 @@ func (db *database) loadCatalogDocument(root *catalogRoot, snapshot bool) (docum
 				return nil, fmt.Errorf("catalog relation %s holds rows of database %s", catalogRelations[i].name, scm.String(row[0]))
 			}
 		}
+		live[i] = committed[i]
 		fingerprints[i] = catalogFingerprint(relation, rows[i])
+		committedFP[i] = fingerprints[i]
 	}
 	if len(rows[catalogDatabases]) != 1 {
 		return nil, fmt.Errorf("catalog of %s lacks its database declaration", db.Name)
+	}
+	for _, row := range rows[catalogChecks] {
+		for i, field := range catalogRelations[catalogChecks].columns() {
+			if (field.column == "disabled" || field.column == "not_trusted") && (!row[i].IsBool() || row[i].Bool()) {
+				return nil, fmt.Errorf("accepted catalog CHECK requires enabled trusted state")
+			}
+		}
 	}
 	acceptedRevision := catalogDefinitionRevision(&rows)
 	db.catalog.revision.Store(&acceptedRevision)
 	document = catalogDocumentFromRows(db.Name, &rows)
 	if snapshot {
 		for _, shard := range committed {
-			shard.catalogPrivate.Store(false) // published reads still require native MOSI rights
+			if shard != nil {
+				shard.catalogPrivate.Store(false) // persisted reads still require native MOSI rights
+			}
 		}
 	}
 	db.catalogMu.Lock()
 	db.catalog.committed = committed
-	db.catalog.committedFP = fingerprints
-	db.catalog.live = committed
+	db.catalog.committedFP = committedFP
+	db.catalog.live = live
 	db.catalog.liveFP = fingerprints
-	publishCatalogShards(db.Name, &committed)
+	db.catalog.forwards = root.Forwards
+	db.catalog.rootReady.Store(true)
 	db.catalogMu.Unlock()
 	return document, nil
 }
@@ -627,7 +753,7 @@ func (db *database) commitCatalog(rows *catalogRows, live [catalogRelationCount]
 		// history, not an available successor identity. Reusing it for active
 		// publication would disagree with its already-forwarded MOSI resource.
 		historical := distributed && state.committed[i] != nil && manager.canonicalResource(state.committed[i].replicationResource()) != state.committed[i].replicationResource()
-		upgrade := state.committed[i] != nil && ((relation == catalogTables && state.committed[i].catalogVersion < 3) || (relation == catalogDatabases && state.committed[i].catalogVersion < 5))
+		upgrade := state.committed[i] != nil && state.committed[i].catalogVersion < catalogFormatVersion
 		// An accepted native transaction already made its catalog WAL durable.
 		// Keep that ordinary base+WAL generation instead of recompressing every
 		// column after one metadata cell changes. Amortize compaction over a
@@ -655,10 +781,12 @@ func (db *database) commitCatalog(rows *catalogRows, live [catalogRelationCount]
 					}
 				}
 				drained := closedCatalogGeneration
+				var dependencies []<-chan struct{}
 				if topology := previous.generation.Load(); topology != nil {
 					drained = topology.drained
+					dependencies = append([]<-chan struct{}(nil), topology.retirementDependencies...)
 				}
-				state.retired = append(state.retired, retiredCatalogShard{shard: previous, generation: state.generation, drained: drained})
+				state.retired = append(state.retired, retiredCatalogShard{shard: previous, generation: state.generation, drained: drained, dependencies: dependencies})
 			}
 			state.committed[i] = shard
 			state.committedFP[i] = fingerprint
@@ -689,7 +817,7 @@ func (db *database) catalogCommitted(generation uint64) {
 	for _, retired := range db.catalog.retired {
 		if retired.generation <= generation {
 			retiringCatalogGenerations.Store(retired.shard.uuid.String(), retired.shard)
-			removable = append(removable, replacedShardGeneration{shard: retired.shard, drained: retired.drained})
+			removable = append(removable, replacedShardGeneration{shard: retired.shard, drained: retired.drained, dependencies: retired.dependencies})
 		} else {
 			kept = append(kept, retired)
 		}
@@ -718,7 +846,7 @@ func (db *database) loadCatalogTable(name string) *table {
 		return t
 	}
 	var rows catalogRows
-	for i := catalogTables; i < catalogProcedures; i++ {
+	for _, i := range catalogTableRelations {
 		topology := systemSchemaTables[i].activeTopology()
 		position := catalogPartitionIndex(topology.dimensions[0], scm.NewString(db.Name))
 		_, rows[i] = catalogShardRecords(nil, topology.shards[position], catalogRelationColumns(i), []string{name})
@@ -765,10 +893,162 @@ func newCatalogShard(db *database, relation catalogRelationID, rows [][]scm.Scme
 	return shard
 }
 
+// catalogNamespacePublication describes only publication of a loaded namespace.
+// It never selects persisted-row read authority (catalogSnapshot owns that).
+type catalogNamespacePublication uint8
+
+const (
+	catalogNamespacePrivate catalogNamespacePublication = iota
+	catalogNamespaceCurrent
+)
+
+// composeLegacyCatalogSnapshot is used only after the exclusive loader has
+// decoded and recovered a rootless accepted document. It owns no published
+// generation and does not turn the new RAM rows into a durable checkpoint.
+func (db *database) composeLegacyCatalogSnapshot(rows *catalogRows) {
+	if db.catalog.rootReady.Load() {
+		panic("legacy catalog composition already has an admitted root")
+	}
+	var live [catalogRelationCount]*storageShard
+	var fingerprints [catalogRelationCount][32]byte
+	for i := range catalogRelations {
+		if db.catalog.live[i] != nil || db.catalog.committed[i] != nil {
+			panic("legacy catalog composition already has a native generation")
+		}
+		for _, row := range rows[i] {
+			if len(row) != len(catalogRelations[i].columns()) || !row[0].IsString() || row[0].String() != db.Name {
+				panic("legacy catalog composition lost its admitted tenant rows")
+			}
+		}
+		live[i] = newCatalogShard(db, catalogRelationID(i), rows[i])
+		fingerprints[i] = catalogFingerprint(catalogRelationID(i), rows[i])
+	}
+	if len(rows[catalogDatabases]) != 1 {
+		panic("legacy catalog composition lacks its database declaration")
+	}
+	db.catalog.live, db.catalog.liveFP = live, fingerprints
+	revision := catalogDefinitionRevision(rows)
+	db.catalog.revision.Store(&revision)
+	db.catalog.liveVersion.Add(1)
+}
+
+// Only the actual accepted namespace owner may expose a completed load.
+// Persisted native descriptors keep their existing MOSI/read authority; only
+// new constructor-private RAM generations require their first declaration.
+func (db *database) publishInitializedCatalog(root *catalogRoot, adopted []*table) func() {
+	if GetDatabase(db.Name) != db {
+		panic("catalog publication lost its actual tenant namespace")
+	}
+	for i, shard := range db.catalog.live {
+		if shard == nil || shard.catalogOwner != db.Name || shard.t != systemSchemaTables[i] || shard.catalogHome == nil {
+			panic("catalog publication lost its initialized native generation")
+		}
+	}
+	if root != nil {
+		db.restoreCatalogRoutes(root)
+	}
+	for i, shard := range db.catalog.live {
+		if db.catalog.committed[i] == nil {
+			// Absence in the accepted checkpoint identifies RAM constructor
+			// state, not a durable UUID inferred from flags or forwarding.
+			if shard.catalogPrivate.Load() {
+				if shard.coherence.Load() != nil {
+					panic("catalog publication lost its uncommitted constructor")
+				}
+				declareCatalogShard(shard)
+			} else {
+				// Re-publication may retain the same already admitted RAM cut.
+				// Attest its actual published pointer instead of minting rights.
+				topology := systemSchemaTables[i].activeTopology()
+				position := catalogPartitionIndex(topology.dimensions[0], scm.NewString(db.Name))
+				if topology.shards[position] != shard {
+					panic("catalog publication lost its admitted RAM generation")
+				}
+			}
+		}
+	}
+	publishCatalogShards(db.Name, &db.catalog.live)
+	return db.adoptedCacheRegistration(adopted)
+}
+
+func (db *database) adoptedCacheRegistration(adopted []*table) func() {
+	// Registration may run cache eviction. The accepted caller invokes this
+	// completion only after releasing schema ownership, never for a private
+	// replacement or for a retained table's discarded replacement clone.
+	return func() {
+		if GetDatabase(db.Name) != db {
+			return
+		}
+		seen := make(map[*table]bool, len(adopted))
+		for _, table := range adopted {
+			if table == nil || seen[table] {
+				continue
+			}
+			seen[table] = true
+			if table.schema == db && db.tables.Get(table.Name) == table && table.isEphemeralQueryTable() {
+				registerCreatedTable(table)
+			}
+		}
+	}
+}
+
+// A checkpoint only refreshes physical fields of existing declarations.
+// DELETE followed by INSERT would transiently remove an unchanged group
+// key and run nested cache DML under a rebuilding shard's lock or after
+// commit preparation has closed producer admission. Emit one native UPDATE
+// per changed row, preserving actual OLD and NEW for every dependency.
+func refreshCatalogTables(tx *TxContext, shard *storageShard, columns []string, recids []uint32, existing, proposed [][]scm.Scmer) bool {
+	if len(existing) != len(proposed) {
+		panic("catalog checkpoint lost its table declarations")
+	}
+	byName := make(map[string][]scm.Scmer, len(proposed))
+	for _, row := range proposed {
+		byName[catalogTableName(row)] = row
+	}
+	changed := false
+	for j, row := range existing {
+		name := catalogTableName(row)
+		next := byName[name]
+		if next == nil {
+			panic("catalog checkpoint changed table identity")
+		}
+		delete(byName, name)
+		var changes []scm.Scmer
+		for k, column := range columns {
+			if !sameUpdateValue(row[k], next[k]) {
+				changes = append(changes, scm.NewString(column), next[k])
+			}
+		}
+		if len(changes) == 0 {
+			continue
+		}
+		update := shard.updateFunctionBatch(recids[j], true, false, nil, nil, tx, nil, nil, shard.t.columnDeclarations(), nil, nil, false, nil, false, 0, true, scm.NewNil())
+		if !update(scm.NewSlice(changes)).Bool() {
+			panic("catalog checkpoint failed to update its table declaration")
+		}
+		changed = true
+	}
+	return changed
+}
+
+type catalogEditMode uint8
+
+const (
+	catalogReplace catalogEditMode = iota
+	catalogRefresh
+)
+
 // editCatalogLocked atomically applies definition edits through the native
 // transaction owner. It never rebuilds definitions from the runtime directory.
 // The caller owns schemalock.
-func (db *database) editCatalogLocked(tx *TxContext, rows *catalogRows, relations uint16, tableOwners []string) bool {
+func (db *database) editCatalogLocked(tx *TxContext, rows *catalogRows, relations uint16, tableOwners []string, mode catalogEditMode) bool {
+	if mode == catalogRefresh && relations != 1<<catalogTables {
+		panic("catalog refresh requires the table relation")
+	}
+	// A stale/private descriptor must not create or publish tenant partitions.
+	if GetDatabase(db.Name) != db {
+		panic("catalog edit lost its actual tenant relation generation")
+	}
 	owned := tx == nil
 	if owned {
 		tx = NewTxContext(TxACID)
@@ -817,38 +1097,56 @@ func (db *database) editCatalogLocked(tx *TxContext, rows *catalogRows, relation
 			}
 		}
 		relationChanged := false
-		access := db.catalog.live[i].GetWrite(tx)
+		source := db.catalog.live[i]
+		access := source.GetWrite(tx)
 		writes = append(writes, access)
 		shard := access.shard
+		if shard == nil || shard.catalogOwner != db.Name || shard.t != systemSchemaTables[i] ||
+			shard.catalogHome == nil || GetDatabase(db.Name) != db {
+			panic("catalog edit lost its actual tenant relation generation")
+		}
+		if shard != source {
+			cell := source.coherence.Load()
+			if cell == nil || cell.resolved().publishedShard() != shard {
+				panic("catalog edit lost its admitted native generation")
+			}
+		}
+		if !owned && tx.readySchemaLease(db) == nil {
+			panic("catalog edit requires its original tenant schema writer")
+		}
 		db.catalog.live[i] = shard
 		fields := catalogRelations[i].columns()
 		columns := catalogRelationColumns(relation)
-		wanted := make(map[string]int, len(rows[i]))
-		for _, row := range rows[i] {
-			wanted[catalogRowKey(fields, row)]++
-		}
 		recids, existing := catalogShardRecords(tx, shard, columns, tableOwners)
-		for j, row := range existing {
-			key := catalogRowKey(fields, row)
-			if wanted[key] > 0 {
+		if mode == catalogRefresh {
+			relationChanged = refreshCatalogTables(tx, shard, columns, recids, existing, rows[i])
+		} else {
+			wanted := make(map[string]int, len(rows[i]))
+			for _, row := range rows[i] {
+				wanted[catalogRowKey(fields, row)]++
+			}
+			for j, row := range existing {
+				key := catalogRowKey(fields, row)
+				if wanted[key] > 0 {
+					wanted[key]--
+					continue
+				}
+				shard.updateFunctionBatch(recids[j], true, false, nil, nil, tx, nil, nil, shard.t.columnDeclarations(), nil, nil, false, nil, false, 0, true, scm.NewNil())()
+				relationChanged = true
+			}
+			var inserts [][]scm.Scmer
+			for _, row := range rows[i] {
+				key := catalogRowKey(fields, row)
+				if wanted[key] == 0 {
+					continue
+				}
 				wanted[key]--
-				continue
+				inserts = append(inserts, row)
 			}
-			shard.updateFunctionBatch(recids[j], true, false, nil, nil, tx, nil, 0, true)()
-			relationChanged = true
-		}
-		var inserts [][]scm.Scmer
-		for _, row := range rows[i] {
-			key := catalogRowKey(fields, row)
-			if wanted[key] == 0 {
-				continue
+			if len(inserts) > 0 {
+				shard.insertValues(columns, inserts, false, nil, nil, false, tx, nil, true)
+				relationChanged = true
 			}
-			wanted[key]--
-			inserts = append(inserts, row)
-		}
-		if len(inserts) > 0 {
-			shard.insertValues(columns, inserts, false, nil, nil, false, tx, nil, true)
-			relationChanged = true
 		}
 		// This batch invokes native update functions directly, without a scan
 		// reducer's Close. Deletion-only edits must join the same WAL barrier
@@ -895,9 +1193,9 @@ func (db *database) proposeCatalogTablesLocked(tx *TxContext, tables ...*table) 
 		}
 		seen[t.Name] = true
 		owners = append(owners, t.Name)
-		proposal := catalogRowsFromTable(t)
+		proposal := catalogRowsFromTable(t, tx)
 		proposal = db.catalogDefinitionProposal(&proposal)
-		for i := catalogTables; i < catalogProcedures; i++ {
+		for _, i := range catalogTableRelations {
 			rows[i] = append(rows[i], proposal[i]...)
 		}
 	}
@@ -906,14 +1204,14 @@ func (db *database) proposeCatalogTablesLocked(tx *TxContext, tables ...*table) 
 	}
 	// A new compiled callback can share an unchanged persisted declaration.
 	// Keep that runtime state without decoding the same canonical rows again.
-	if !db.editCatalogLocked(tx, &rows, catalogAllRelations&^(1<<catalogDatabases|1<<catalogProcedures), owners) {
+	if !db.editCatalogLocked(tx, &rows, catalogAllRelations&^(1<<catalogDatabases|1<<catalogProcedures), owners, catalogReplace) {
 		return
 	}
 	for _, t := range tables {
 		if t != nil && t.schema == db {
 			for _, row := range rows[catalogTables] {
 				if catalogTableName(row) == t.Name {
-					db.materializeCatalogTableLocked(t, &rows)
+					db.materializeCatalogTableLocked(t, &rows, scm.NewNil())
 					break
 				}
 			}
@@ -942,12 +1240,12 @@ func (db *database) prepareReplicaCatalog() {
 	defer db.schemalock.Unlock()
 	rows := db.catalogRowsLocked(nil)
 	rows = db.catalogDefinitionProposal(&rows)
-	if !db.editCatalogLocked(nil, &rows, catalogAllRelations, nil) {
+	if !db.editCatalogLocked(nil, &rows, catalogAllRelations, nil, catalogReplace) {
 		return
 	}
 	for _, t := range db.tables.GetAll() {
 		if !t.isEphemeralQueryTable() {
-			db.materializeCatalogTableLocked(t, &rows)
+			db.materializeCatalogTableLocked(t, &rows, scm.NewNil())
 		}
 	}
 	document := catalogRecordsFromRows(db.Name, &rows)
@@ -961,17 +1259,25 @@ func (db *database) prepareReplicaCatalog() {
 }
 
 func catalogTableName(row []scm.Scmer) string {
+	var encoded scm.Scmer
 	for i, field := range catalogRelations[catalogTables].columns() {
-		if field.key == "Name" {
+		if field.key == "storage_name" && !row[i].IsNil() {
 			return row[i].String()
 		}
+		if field.key == "Name" {
+			encoded = row[i]
+		}
 	}
-	panic("catalog tables lacks Name")
+	if !encoded.IsNil() {
+		storage, _ := catalogNativeNameParts(json.RawMessage(encoded.String()))
+		return storage
+	}
+	panic("catalog tables lacks its physical name")
 }
 
 func (db *database) dropCatalogTableLocked(tx *TxContext, name string) {
 	rows := db.catalogRowsLocked(tx)
-	for i := catalogTables; i < catalogProcedures; i++ {
+	for _, i := range catalogTableRelations {
 		kept := make([][]scm.Scmer, 0, len(rows[i]))
 		for _, row := range rows[i] {
 			owner := row[1].String()
@@ -984,14 +1290,14 @@ func (db *database) dropCatalogTableLocked(tx *TxContext, name string) {
 		}
 		rows[i] = kept
 	}
-	db.editCatalogLocked(tx, &rows, catalogAllRelations, nil)
+	db.editCatalogLocked(tx, &rows, catalogAllRelations, nil, catalogReplace)
 }
 
 // Rename all owned definitions in one native decision. A reader's snapshot
 // sees either complete name, including its columns, keys and triggers.
 func (db *database) renameCatalogTableLocked(tx *TxContext, oldname, newname string) {
 	rows := db.catalogRowsLocked(tx)
-	for i := catalogTables; i < catalogProcedures; i++ {
+	for _, i := range catalogTableRelations {
 		owner := 1
 		if i == catalogTables {
 			for j, field := range catalogRelations[i].columns() {
@@ -1014,7 +1320,7 @@ func (db *database) renameCatalogTableLocked(tx *TxContext, oldname, newname str
 			}
 		}
 	}
-	db.editCatalogLocked(tx, &rows, catalogAllRelations, nil)
+	db.editCatalogLocked(tx, &rows, catalogAllRelations, nil, catalogReplace)
 }
 
 func (db *database) editCatalogProcedureLocked(tx *TxContext, name string, proposal *ProcedureDescription) *ProcedureDescription {
@@ -1044,7 +1350,7 @@ func (db *database) editCatalogProcedureLocked(tx *TxContext, name string, propo
 		rows.add(catalogProcedures, db.Name, []scm.Scmer{scm.NewInt(int64(i))}, definition)
 	}
 	rows = db.catalogDefinitionProposal(&rows)
-	db.editCatalogLocked(tx, &rows, catalogAllRelations, nil)
+	db.editCatalogLocked(tx, &rows, catalogAllRelations, nil, catalogReplace)
 	if proposal == nil {
 		return nil
 	}
@@ -1057,8 +1363,10 @@ func (db *database) editCatalogProcedureLocked(tx *TxContext, name string, propo
 			panic(err)
 		}
 		if definition.Name == name {
-			definition.compiled.Store(proposal.compiled.Load())
-			return &definition
+			if !bytes.Equal(marshalCatalogValue(&definition), marshalCatalogValue(proposal)) {
+				panic("admitted source declaration changed during native projection")
+			}
+			return proposal
 		}
 	}
 	panic("admitted procedure is missing")
@@ -1114,6 +1422,17 @@ func (db *database) checkpointCatalogLocked(tx *TxContext, tables ...*table) {
 				value = topology.forwards
 			case "Auto_increment":
 				value = atomic.LoadUint64(&t.Auto_increment)
+				if branch := t.transactionAllocator(tx); branch != nil {
+					value = branch.state.Load().High
+				} else if state := t.allocatorSnapshot(); state != nil {
+					value = state.High
+				}
+			case "allocator":
+				if branch := t.transactionAllocator(tx); branch != nil {
+					value = branch.state.Load()
+				} else {
+					value = t.allocatorSnapshot()
+				}
 			case "planner_row_estimate":
 				value = t.PlannerRowEstimate.value.Load()
 			case "key_frequencies":
@@ -1126,17 +1445,19 @@ func (db *database) checkpointCatalogLocked(tx *TxContext, tables ...*table) {
 			row[i] = catalogCell(field.kind, marshalCatalogValue(value))
 		}
 	}
-	db.editCatalogLocked(tx, &rows, 1<<catalogTables, owners)
+	db.editCatalogLocked(tx, &rows, 1<<catalogTables, owners, catalogRefresh)
 }
 
 // materializeCatalogTableLocked publishes a local runtime projection of the
 // admitted rows. Matching column and trigger objects retain their compiled code
 // and cache lifetimes. Definition values themselves are decoded from the catalog.
-func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows) {
+// declarations is nil for every ordinary proposal/recovery materialization.
+// Only the import owner may supply the DATA token of its reattested same cut.
+func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows, declarations scm.Scmer) {
 	var selected catalogRows
 	initializer := t.OnInit.Load()
 	retainInitializer := false
-	for i := catalogTables; i < catalogProcedures; i++ {
+	for _, i := range catalogTableRelations {
 		for _, row := range rows[i] {
 			owner := row[1].String()
 			if i == catalogTables {
@@ -1165,6 +1486,7 @@ func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows) {
 	if err := json.Unmarshal(document.Tables[t.Name], &definition); err != nil {
 		panic(err)
 	}
+	t.projectCatalogCheckHeaders(&definition, &selected)
 	for i, c := range definition.Columns {
 		reused := false
 		for _, candidate := range t.Columns {
@@ -1199,7 +1521,13 @@ func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows) {
 	}
 	t.Columns = definition.Columns
 	t.RuntimeIdentity = definition.RuntimeIdentity
-	t.Unique, t.Foreign = definition.Unique, definition.Foreign
+	t.Unique = definition.Unique
+	t.Foreign = restoreScopedForeignDeclarations(definition.Foreign, t.Foreign)
+	t.LogicalIndexes, t.Checks = definition.LogicalIndexes, definition.Checks
+	t.publishedName.Store(definition.publishedName.Load())
+	t.Allocator = definition.Allocator
+	// Ordinary declaration projection never rewinds a nontransactional
+	// reservation cursor. Explicit epoch selection owns that atomic state.
 	t.DroppedColumns = definition.DroppedColumns
 	if t.PersistencyMode != definition.PersistencyMode {
 		t.PersistencyMode = definition.PersistencyMode
@@ -1210,6 +1538,13 @@ func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows) {
 	}
 	t.mu.Lock()
 	for i, declaration := range definition.Triggers {
+		if declaration.checkDefinition != nil {
+			// CHECK semantics depend on current dependency declarations. Builders
+			// may already have changed them before projection, so current column
+			// equality cannot attest an old compiled predicate's input context.
+			// Keep canonical lazy headers; GetTriggers recompiles outside locks.
+			continue
+		}
 		for _, candidate := range t.Triggers {
 			if candidate.Name == declaration.Name && catalogTriggerDefinitionEqual(candidate, declaration) {
 				definition.Triggers[i] = candidate
@@ -1218,7 +1553,7 @@ func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows) {
 		}
 	}
 	for _, candidate := range t.Triggers {
-		if candidate.cacheTarget == nil && candidate.Acquire == nil && !restoredTriggerRequiresRuntimeTarget(candidate.Name) {
+		if candidate.scopedForeignLifetime == nil && candidate.cacheTarget == nil && candidate.Acquire == nil && !restoredTriggerRequiresRuntimeTarget(candidate.Name) {
 			continue
 		}
 		found := false
@@ -1232,9 +1567,11 @@ func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows) {
 			definition.Triggers = append(definition.Triggers, candidate)
 		}
 	}
-	t.Triggers = definition.Triggers
+	t.replaceSchemaTriggersLocked(definition.Triggers)
 	t.mu.Unlock()
-	t.publishShowColumnsSnapshot(true)
+	t.refreshForeignMemoryLocked()
+	t.refreshCheckMemoryLocked()
+	t.publishShowColumnsSnapshotData(true, declarations)
 }
 
 // commitSchemaLocked exports the legacy document FROM the catalog tables and
@@ -1418,7 +1755,11 @@ func (db *database) detachCatalog() {
 			drained = topology.drained
 		}
 		retiringCatalogGenerations.Store(shard.uuid.String(), shard)
-		retired = append(retired, replacedShardGeneration{shard, drained})
+		var dependencies []<-chan struct{}
+		if topology := shard.generation.Load(); topology != nil {
+			dependencies = append([]<-chan struct{}(nil), topology.retirementDependencies...)
+		}
+		retired = append(retired, replacedShardGeneration{shard: shard, drained: drained, dependencies: dependencies})
 	}
 	db.catalogMu.Unlock()
 	db.catalog.live = [catalogRelationCount]*storageShard{}
@@ -1483,8 +1824,8 @@ func (db *database) catalogShardIDs() []string {
 func (db *database) initializeEmptyCatalog() {
 	systemSchema()
 	var rows catalogRows
-	rows.add(catalogDatabases, db.Name, nil, nil)
-	db.editCatalogLocked(nil, &rows, catalogAllRelations, nil)
+	rows.add(catalogDatabases, db.Name, nil, map[string]json.RawMessage{"incarnation": marshalCatalogValue(db.incarnationID()), "catalog_version": marshalCatalogValue(db.catalogVersion)})
+	db.editCatalogLocked(nil, &rows, catalogAllRelations, nil, catalogReplace)
 }
 
 func foreignCatalogTables(t *table) []*table {
@@ -1505,7 +1846,39 @@ func requireCatalogDML(t *table) {
 
 // bootstrapCatalog attaches persisted shard stubs without loading runtime table
 // definitions or user-data columns. A legacy document is imported once.
-func (db *database) bootstrapCatalog(document []byte) {
+func (db *database) bootstrapCatalog(tx *TxContext, document []byte) *catalogRootRead {
+	if read, ready := db.prepareRootedCatalogRead(tx, document); ready {
+		transferred := false
+		defer func() {
+			if !transferred {
+				read.Close()
+			}
+		}()
+		// A finite refusal must never consume the general bootstrap Once.
+		// The actual publication/catalog owners serialize attachment; an
+		// eventual general callback keeps its existing already-attached guard.
+		if read.install(true) {
+			transferred = true
+			return read
+		}
+		read.Close()
+	}
+	// Profile misses use the SAME actual general load/recovery owner. This is
+	// outside Once: it may itself enter the private bootstrap while loading.
+	// It remains the known general behavior, not an all-metadata-cold claim.
+	db.bootstrapCatalogRuntime(document)
+	return nil
+}
+
+func (db *database) bootstrapCatalogRuntime(document []byte) {
+	if !db.schemaInitializing.Load() && db.srState == COLD {
+		// Public metadata reads must join the original private load/recovery
+		// owner before lazy bootstrap could import a stale legacy checkpoint.
+		db.ensureLoaded()
+		if db.catalog.live[0] != nil {
+			return
+		}
+	}
 	db.catalogBootstrap.Do(func() {
 		if db.catalog.live[0] != nil {
 			return
@@ -1524,6 +1897,11 @@ func (db *database) bootstrapCatalog(document []byte) {
 			db.catalog.forwards = root.Forwards
 			db.restoreCatalogRoutes(root)
 			for i, relation := range catalogRelations {
+				if root.Version < 6 && i >= int(catalogChecks) {
+					shard := newCatalogShard(db, catalogRelationID(i), nil)
+					db.catalog.live[i], db.catalog.committed[i] = shard, nil // no predecessor root/file owns this optional relation
+					continue
+				}
 				id, err := uuid.Parse(root.Shards[relation.name])
 				if err != nil {
 					panic(err)
@@ -1535,7 +1913,9 @@ func (db *database) bootstrapCatalog(document []byte) {
 				shard := loadDiskShard(db, home, catalogRelationID(i), id, root.Version, false)
 				db.catalog.live[i], db.catalog.committed[i] = shard, shard
 			}
-			publishCatalogShards(db.Name, &db.catalog.live)
+			// Only root-backed stubs exist before the complete loader accepts
+			// new optional RAM relations at its publication boundary.
+			publishCatalogShards(db.Name, &db.catalog.committed)
 			return
 		}
 		if len(data) == 0 {
@@ -1543,7 +1923,7 @@ func (db *database) bootstrapCatalog(document []byte) {
 			return
 		}
 		rows := catalogRowsFromDocument(data)
-		db.editCatalogLocked(nil, &rows, catalogAllRelations, nil)
+		db.editCatalogLocked(nil, &rows, catalogAllRelations, nil, catalogReplace)
 	})
 }
 
@@ -1580,19 +1960,16 @@ func retireCatalogGenerations(generations []replacedShardGeneration) {
 	for _, generation := range generations {
 		retiringCatalogGenerations.Store(generation.shard.uuid.String(), generation.shard)
 		cleanup := func() {
-			if failures := cleanupReplacedShardGenerations([]replacedShardGeneration{generation}, "schema catalog"); len(failures) == 0 {
+			if failure := cleanupReplacedShardGeneration(generation, "schema catalog"); failure == nil {
 				retiringCatalogGenerations.Delete(generation.shard.uuid.String())
 			} else {
-				for _, failure := range failures {
-					fmt.Println(failure)
-				}
+				fmt.Println(failure)
 			}
 		}
-		select {
-		case <-generation.drained:
+		if generation.ready() {
 			cleanup()
-		default:
-			go func() { <-generation.drained; cleanup() }()
+		} else {
+			go cleanup()
 		}
 	}
 }
@@ -1624,39 +2001,75 @@ func publishCatalogDatabaseName(name string) {
 	}
 }
 
+// A descriptive lease pins the selected local namespace. Transactional
+// catalog rows additionally require versioned writes until the decision.
+// Neither admission permits reading arbitrary live definition objects.
+func (tx *TxContext) admitCatalogRows(db *database) {
+	tx.admitSchemaDescription(db)
+	tx.schemas.mu.Lock()
+	defer tx.schemas.mu.Unlock()
+	lease := tx.schemaLease(db)
+	if lease == nil {
+		panic("catalog input lost its native schema admission")
+	}
+	if !lease.write && !lease.readLocked.Load() && !lease.catalogRead {
+		db.definitionMu.acquireCatalogRead(tx, db)
+		lease.catalogRead = true
+	}
+	// A writer may have released its lease with an uncertain decision
+	// since namespace admission. The transaction now owns cleanup.
+	if db.schemaRecoveryRequired.Load() {
+		panic("schema checkpoint requires recovery of the uncertain original transaction")
+	}
+}
+
 // scanTopology resolves only the selected database keys before pinning native
 // shard generations. All scan variants retain their existing access schema.
 func (t *table) scanTopology(tx *TxContext, access scanAccess) *tableShardTopology {
 	if !nativeCatalogRelation(t) {
 		return t.activeTopology()
 	}
-	topology := t.activeTopology()
-	dimension := topology.dimensions[0]
-	minimum, maximum := 0, len(dimension.Pivots)-1
-	for i := 0; i < access.len(); i++ {
-		if access.boundaryColumn(i) != "schema_name" {
-			continue
+	for {
+		topology := t.activeTopology()
+		dimension := topology.dimensions[0]
+		minimum, maximum := 0, len(dimension.Pivots)-1
+		for i := 0; i < access.len(); i++ {
+			if access.boundaryColumn(i) != "schema_name" {
+				continue
+			}
+			if lo, hi, usable := partitionAccessInterval(dimension, access, i); usable {
+				minimum, maximum = lo, hi
+				break
+			}
 		}
-		if lo, hi, usable := partitionAccessInterval(dimension, access, i); usable {
-			minimum, maximum = lo, hi
-			break
+		for i := minimum; i <= maximum; i++ {
+			// The operator reads transactional system_schema rows. Only the
+			// installed tenant namespace is needed for an initialized local
+			// partition. Original shard input and row visibility stay with
+			// this scan. Definition consumers retain their own admission.
+			db := databases.Get(dimension.Pivots[i].String())
+			if topology.shards[i] != nil && tx != nil && tx.transactionState != nil && tx.State == TxActive && tx.canDescribeLocally(db) {
+				tx.admitCatalogRows(db)
+			} else {
+				tx.readSchema(db, schemaReadDefinitions, nil, nil)
+			}
+			if topology.shards[i] == nil && db != nil {
+				// A cold legacy import can need its own identity-maintenance
+				// admission. Finish that private load before taking the same
+				// serializable mode pin, still BEFORE input/row admission.
+				read := db.bootstrapCatalog(tx, nil)
+				defer read.Close()
+			}
+			if db != nil {
+				tx.requireSerializableLocal(db)
+			}
 		}
+		if t.activeTopology() == topology {
+			return topology
+		}
+		// Bootstrap or a routing publication can replace the topology. Never
+		// return selected partitions whose actual tenant owners were not visited.
 	}
-	for i := minimum; i <= maximum; i++ {
-		// Ordinary metadata scans retain the logical tenant's effective
-		// definitions. Internal catalog checkpointing uses only the fixed
-		// system_schema layout and its native partition rights, so a sealed
-		// schema handover never waits for its own declaration admission.
-		db := databases.Get(dimension.Pivots[i].String())
-		tx.readSchema(db)
-		if topology.shards[i] != nil {
-			continue
-		}
-		if db != nil {
-			db.bootstrapCatalog(nil)
-		}
-	}
-	return t.activeTopology()
 }
 
 // Partition traffic is advisory runtime state. Equal declaration projections
@@ -1664,6 +2077,9 @@ func (t *table) scanTopology(tx *TxContext, access scanAccess) *tableShardTopolo
 var catalogColumnFields = catalogRecordFields(reflect.TypeOf(column{}), nil, "PartitioningScore")
 
 func catalogColumnDefinitionEqual(a, b *column) bool {
+	if !bytes.Equal(marshalCatalogValue(a.persistedName()), marshalCatalogValue(b.persistedName())) {
+		return false
+	}
 	left, right := make([]scm.Scmer, len(catalogColumnFields)), make([]scm.Scmer, len(catalogColumnFields))
 	for i, field := range catalogColumnFields {
 		left[i] = catalogFieldValue(field, reflect.ValueOf(a))

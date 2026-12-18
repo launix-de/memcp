@@ -430,13 +430,51 @@ func TestPruneScanResidualKeepsSecondRangeColumn(t *testing.T) {
 
 	residualColumns, residualFilter := pruneScanResidual(columns, filter, false)
 	columnItems, ok := scanStaticColumns(residualColumns)
-	if !ok || len(columnItems) != 1 || columnItems[0].String() != "b" {
-		t.Fatalf("residual columns = %s, want only b", scm.SerializeToString(residualColumns, &scm.Globalenv))
+	if !ok || len(columnItems) != 2 || columnItems[0].String() != "a" || columnItems[1].String() != "b" {
+		t.Fatalf("upper-only range lost NULL rejection or second column: %s", scm.SerializeToString(residualColumns, &scm.Globalenv))
 	}
 	_, body, ok := scanLambdaParts(residualFilter)
 	bodyItems, sliced := scmerSlice(body)
-	if !ok || !sliced || len(bodyItems) != 3 || !scanSymbolIs(bodyItems[0], "<=") {
-		t.Fatalf("second range residual = %s, want b <= 1", scm.SerializeToString(residualFilter, &scm.Globalenv))
+	if !ok || !sliced || len(bodyItems) != 3 || !scanSymbolIs(bodyItems[0], "and") {
+		t.Fatalf("upper-only range must retain both scalar predicates: %s", scm.SerializeToString(residualFilter, &scm.Globalenv))
+	}
+	// An upper-only NULL-first index interval does not reject NULL itself.
+	// Keep the original test input and exercise its complete filter semantics.
+	predicate := scm.Eval(residualFilter, &scm.Globalenv)
+	for _, row := range []struct {
+		a, b scm.Scmer
+		keep bool
+	}{
+		{scm.NewNil(), scm.NewInt(0), false},
+		{scm.NewInt(2), scm.NewInt(0), true},
+		{scm.NewInt(3), scm.NewInt(0), false},
+		{scm.NewInt(1), scm.NewInt(2), false},
+		{scm.NewInt(0), scm.NewNil(), false},
+	} {
+		if got := scm.ToBool(scm.Apply(predicate, row.a, row.b)); got != row.keep {
+			t.Fatalf("residual changed row (%v,%v): got %v want %v", row.a, row.b, got, row.keep)
+		}
+	}
+}
+
+func TestPruneLowerRangeStillKeepsSecondRangeColumn(t *testing.T) {
+	columns := scm.Read(t.Name(), `(list "a" "b")`, true)
+	filter := scm.Read(t.Name(), `(lambda (a b) (and (>= a 2) (<= b 1)))`, true)
+	residualColumns, residualFilter := pruneScanResidual(columns, filter, false)
+	columnItems, ok := scanStaticColumns(residualColumns)
+	if !ok || len(columnItems) != 1 || columnItems[0].String() != "b" {
+		t.Fatalf("covered lower bound should leave only the second column: %s", scm.SerializeToString(residualColumns, &scm.Globalenv))
+	}
+	predicate := scm.Eval(residualFilter, &scm.Globalenv)
+	for _, row := range []struct {
+		b    scm.Scmer
+		keep bool
+	}{
+		{scm.NewInt(0), true}, {scm.NewInt(1), true}, {scm.NewInt(2), false}, {scm.NewNil(), false},
+	} {
+		if got := scm.ToBool(scm.Apply(predicate, row.b)); got != row.keep {
+			t.Fatalf("second range residual changed %v: got %v want %v", row.b, got, row.keep)
+		}
 	}
 }
 
@@ -563,7 +601,8 @@ func TestComputedScanAccessReusesCanonicalBinaryIndexOrder(t *testing.T) {
 	}
 	table := &table{Name: "documents", Columns: []*column{{Name: "doc", Collation: "utf8mb4_general_ci"}}}
 	index := &StorageIndex{Cols: []string{computedColumn}, ColOrderMeta: []string{"bin:asc"}}
-	if !indexOrderMatchesScanAccess(table, index, 0, access) {
+	access.columnInput = nativeTableInput{table: table, names: &tableColumnNamesSnapshot{declarations: table.Columns}}
+	if !indexOrderMatchesScanAccess(index, 0, access) {
 		t.Fatal("computed access did not reuse its canonical binary index order")
 	}
 }
@@ -1237,6 +1276,9 @@ func TestRowWithinBoundsUnboundedDoesNotRead(t *testing.T) {
 			access := runtimeScanAccess(boundaries)
 			indexBounds := newScanIndexBounds(access)
 			_, last, sorted, unbounded := idx.boundKernel(access, width)
+			if last != -1 {
+				t.Fatalf("ordering-only index has a constrained slot %d", last)
+			}
 			inRange, beyond := idx.rowWithinBounds(access, &indexBounds, width, last, sorted, unbounded, true, true, func(i int) scm.Scmer {
 				t.Errorf("unbounded column %d was read", i)
 				return scm.NewNil()
@@ -1245,6 +1287,39 @@ func TestRowWithinBoundsUnboundedDoesNotRead(t *testing.T) {
 				t.Fatalf("unbounded row = (%v,%v), want (true,false)", inRange, beyond)
 			}
 		})
+	}
+}
+
+// A real constraint past the mask width must still prevent a full-range scan.
+func TestSortedConstraintBeyondMask(t *testing.T) {
+	const width = 65
+	cols := make([]string, width)
+	boundaries := make(analyzedBoundaries, width)
+	for i := range cols {
+		cols[i] = fmt.Sprint(i)
+		boundaries[i] = analyzedBoundary{col: cols[i], matcher: EqualMatcher, lower: scm.NewInt(1), upper: scm.NewInt(1)}
+	}
+	boundaries[width-1] = analyzedBoundary{col: cols[width-1], matcher: RangeMatcher, lower: scm.NewInt(5)}
+	idx := &StorageIndex{Cols: cols}
+	access := runtimeScanAccess(boundaries)
+	limits := newScanIndexBounds(access)
+	if limits.len() != width {
+		t.Fatalf("usable index width = %d, want %d", limits.len(), width)
+	}
+	_, last, sorted, unbounded := idx.boundKernel(access, limits.len())
+	if last != width-1 {
+		t.Fatalf("last constrained slot = %d, want %d", last, width-1)
+	}
+	for _, value := range []int64{4, 5, 6} {
+		inRange, beyond := idx.rowWithinBounds(access, &limits, width, last, sorted, unbounded, true, true, func(i int) scm.Scmer {
+			if i != width-1 {
+				return scm.NewInt(1)
+			}
+			return scm.NewInt(value)
+		})
+		if inRange != (value >= 5) || beyond {
+			t.Errorf("value %d: inRange=%v, beyond=%v", value, inRange, beyond)
+		}
 	}
 }
 
@@ -1498,4 +1573,39 @@ func TestPreparedCoveredPredicateStillChecksMutationsAndNulls(t *testing.T) {
 			t.Fatalf("residual NULL comparison returned %s, want %s", scm.String(got), scm.String(want))
 		}
 	}
+}
+
+func TestScanAccessKeepsValuesWithTheirBoundarySegments(t *testing.T) {
+	schema, values := testEqualScanAccess("base", scm.NewInt(1))
+	access, ok := scanAccessFromScheme(schema, values, nil)
+	if !ok {
+		t.Fatal("invalid compiled access")
+	}
+	segment := func(name string, value int64) scanAccessSegment {
+		item, slots := testEqualScanAccess(name, scm.NewInt(value))
+		return scanAccessSegment{items: item.Slice()[scanAccessSchemaHeaderSize:], values: slots}
+	}
+	// Every segment addresses its own slot zero.
+	wantValue := map[string]int64{"base": 1, "inserted": 2, "suffix": 3, "extra": 4}
+	check := func(want ...string) {
+		t.Helper()
+		if access.len() != len(want) {
+			t.Fatalf("got %d boundaries for %q", access.len(), want)
+		}
+		for i, name := range want {
+			box, slots := access.boundaryParts(i)
+			if box.column != name || slots[box.lowerSlot].Int() != wantValue[name] {
+				t.Fatalf("wrong column or operand at position %d in %q", i, want)
+			}
+		}
+	}
+	check("base")
+	r := access.ensureRuntime()
+	r.suffix = segment("suffix", 3)
+	r.extra = segment("extra", 4)
+	check("base", "suffix", "extra")
+	r.inserted = segment("inserted", 2)
+	check("inserted", "base", "suffix", "extra")
+	r.insertAt = 1
+	check("base", "inserted", "suffix", "extra")
 }

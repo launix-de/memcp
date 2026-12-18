@@ -97,11 +97,13 @@ func TestDropRefusesInternalObjectsBeforeMutation(t *testing.T) {
 	if db.tables.Get("user") == nil {
 		t.Fatal("protected table was removed")
 	}
-	requirePanic(t, func() { RenameTable(nil, "system", "user", "renamed_user") })
+	requirePanic(t, func() {
+		RenameTable(GetDatabase("system").GetTable("user"), "renamed_user", false, GetDatabase("system").GetTable("user").RuntimeIdentity, nil)
+	})
 	if db.tables.Get("user") == nil || db.tables.Get("renamed_user") != nil {
 		t.Fatal("protected table was renamed")
 	}
-	requirePanic(t, func() { db.tables.Get("user").DropColumn(nil, "admin") })
+	requirePanic(t, func() { db.tables.Get("user").DropColumn(nil, "admin", scm.NewNil(), nil) })
 
 	requirePanic(t, func() { DropDatabase("system", false) })
 	if databases.Get("system") != db {
@@ -112,7 +114,7 @@ func TestDropRefusesInternalObjectsBeforeMutation(t *testing.T) {
 func TestPublishedFoldedTableNames(t *testing.T) {
 	tbl, _ := createDurabilityTestTable(t, "tfoldednames", 0)
 	db := tbl.schema
-	before := db.foldedTableNames.Load()
+	before := db.catalogView().folded
 	created, _ := CreateTable(nil, db.Name, "MixedName", Safe, false)
 	if db.GetTable("mIXEDnAME", true) != created {
 		t.Fatal("shared table lookup did not resolve its folded spelling")
@@ -120,10 +122,10 @@ func TestPublishedFoldedTableNames(t *testing.T) {
 	if db.GetTable("mixedname", false) != nil {
 		t.Fatal("folded lookup changed exact-case namespace semantics")
 	}
-	if _, exists := (*before)["mixedname"]; exists {
+	if _, exists := before["mixedname"]; exists {
 		t.Fatal("namespace publication mutated a retained snapshot")
 	}
-	RenameTable(nil, db.Name, "MixedName", "Renamed")
+	RenameTable(db.GetTable("MixedName"), "Renamed", false, db.GetTable("MixedName").RuntimeIdentity, nil)
 	if db.GetTable("MIXEDNAME", true) != nil {
 		t.Fatal("rename retained an obsolete name")
 	}
@@ -219,13 +221,13 @@ func TestIdentifierDirectoriesKeepDottedIDistinct(t *testing.T) {
 
 	unicodeTable := &table{Name: "Identifierİ", schema: unicodeDB}
 	unicodeDB.tables.Set(unicodeTable.Name, unicodeTable)
-	unicodeDB.publishTableNamesLocked()
+	unicodeDB.publishTableNamesLocked(unicodeDB.catalogView().pendingNames)
 	if unicodeDB.GetTable("identifieri", true) != nil {
 		t.Fatal("table lookup merged dotted I with ASCII i")
 	}
 	asciiTable := &table{Name: "Identifieri", schema: unicodeDB}
 	unicodeDB.tables.Set(asciiTable.Name, asciiTable)
-	unicodeDB.publishTableNamesLocked()
+	unicodeDB.publishTableNamesLocked(unicodeDB.catalogView().pendingNames)
 	if unicodeDB.GetTable("IDENTIFIERİ", true) != unicodeTable || unicodeDB.GetTable("IDENTIFIERI", true) != asciiTable {
 		t.Fatal("distinct table fold classes collided")
 	}
@@ -233,7 +235,7 @@ func TestIdentifierDirectoriesKeepDottedIDistinct(t *testing.T) {
 	columns := showColumnsTestTable(1)
 	columns.Columns[0].Name = "Identifierİ"
 	columns.publishShowColumnsSnapshot(false)
-	if !columns.ShowColumn("identifieri", true).IsNil() {
+	if !columns.ShowColumn("identifieri", true, nil).IsNil() {
 		t.Fatal("column metadata lookup merged dotted I with ASCII i")
 	}
 	if _, exists := columns.ResolveColumnName("identifieri", true); exists {
@@ -242,7 +244,7 @@ func TestIdentifierDirectoriesKeepDottedIDistinct(t *testing.T) {
 	columns.Columns = append(columns.Columns, &column{Name: "Identifieri", Typ: "VARCHAR", AllowNull: true})
 	columns.publishShowColumnsSnapshot(false)
 	for _, name := range []string{"Identifierİ", "Identifieri"} {
-		if got := showColumnProperty(columns.ShowColumn(strings.ToUpper(name), true), "Field"); got.IsNil() || got.String() != name {
+		if got := showColumnProperty(columns.ShowColumn(strings.ToUpper(name), true, nil), "Field"); got.IsNil() || got.String() != name {
 			t.Fatalf("distinct column fold classes collided: lookup %q returned %v", name, got)
 		}
 		if got, exists := columns.ResolveColumnName(strings.ToUpper(name), true); !exists || got != name {
@@ -261,7 +263,7 @@ func TestPersistedTableCallABIUpgradePreservesData(t *testing.T) {
 	original := scm.NewProcStruct(scm.Proc{Params: scm.NewSlice(nil), Body: legacy, En: &scm.Globalenv})
 	restored := upgradePersistedTableCalls(original)
 	body := restored.Proc().Body.Slice()
-	if len(body) != 5 || body[2].Bool() || body[4].Bool() || scm.String(body[3]) != "items" {
+	if len(body) != 6 || body[2].Bool() || body[4].Bool() || !body[5].IsNil() || scm.String(body[3]) != "items" {
 		t.Fatal("stored executable table reference did not migrate to explicit policies")
 	}
 	if len(original.Proc().Body.Slice()) != 3 {
@@ -280,11 +282,11 @@ func TestPersistedTableCallABIUpgradePreservesData(t *testing.T) {
 		Triggers: []TriggerDescription{{Language: "scheme", Source: "(lambda () (table \"memcp-tests\" \"items\"))"}}}
 	definition.OnInit.Store(&original)
 	invalidatePersistedPlannerCodeAfterLoad(definition)
-	if len(definition.OnInit.Load().Proc().Body.Slice()) != 5 {
+	if len(definition.OnInit.Load().Proc().Body.Slice()) != 6 {
 		t.Fatal("load did not upgrade the existing initialization callback")
 	}
 	source := scm.Read("upgraded trigger", definition.Triggers[0].Source, true).WithoutSourceInfo().Slice()
-	if len(source[2].WithoutSourceInfo().Slice()) != 5 {
+	if len(source[2].WithoutSourceInfo().Slice()) != 6 {
 		t.Fatal("load did not upgrade the authoritative Scheme trigger source")
 	}
 }
@@ -309,7 +311,7 @@ func TestPersistedTableCallABIUpgradeRespectsLocalBindings(t *testing.T) {
 
 func TestPersistedTableCallABIUpgradeRetainsNativeBindings(t *testing.T) {
 	en := scm.Env{Vars: scm.Vars{scm.Symbol("table"): scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
-		if len(args) != 4 || args[1].Bool() || args[3].Bool() {
+		if len(args) != 5 || args[1].Bool() || args[3].Bool() || !args[4].IsNil() {
 			t.Fatal("native reference did not receive explicit exact-name policies")
 		}
 		return scm.NewInt(42)
@@ -391,16 +393,29 @@ func TestDatabaseNameBuiltinUsesPublishedDirectory(t *testing.T) {
 }
 
 func TestPersistedNilTransactionTableCallUpgrade(t *testing.T) {
-	legacy := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString("memcp-tests"), scm.NewBool(false), scm.NewString("items"), scm.NewBool(false), scm.NewNil()})
+	legacy := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString("memcp-tests"), scm.NewBool(false), scm.NewString("items"), scm.NewBool(false)})
+	before := scm.String(legacy)
 	restored := upgradePersistedTableCalls(legacy)
-	if !restored.IsSlice() || len(restored.Slice()) != 5 || len(legacy.Slice()) != 6 {
-		t.Fatal("nil transaction constructor did not migrate immutably")
+	if !restored.IsSlice() || len(restored.Slice()) != 6 || len(legacy.Slice()) != 5 || !restored.Slice()[5].IsNil() {
+		t.Fatal("old five-item constructor did not migrate to an explicit nil transaction")
+	}
+	for i, original := range legacy.Slice() {
+		if restored.Slice()[i] != original {
+			t.Fatal("table ABI migration changed an original constructor operand")
+		}
+	}
+	if scm.String(legacy) != before {
+		t.Fatal("table ABI migration mutated its source definition")
+	}
+	current := scm.NewSlice(append(append([]scm.Scmer(nil), legacy.Slice()...), scm.NewNil()))
+	if upgradePersistedTableCalls(current) != current || upgradePersistedTableCalls(restored) != restored {
+		t.Fatal("current explicit nil transaction constructor was rewritten")
 	}
 	quoted := scm.NewSlice([]scm.Scmer{scm.NewSymbol("quote"), legacy})
 	if upgradePersistedTableCalls(quoted) != quoted {
 		t.Fatal("quoted data was rewritten")
 	}
-	dynamic := append([]scm.Scmer(nil), legacy.Slice()...)
+	dynamic := append([]scm.Scmer(nil), current.Slice()...)
 	dynamic[5] = scm.NewSymbol("current_tx")
 	value := scm.NewSlice(dynamic)
 	if upgradePersistedTableCalls(value) != value {
@@ -410,6 +425,9 @@ func TestPersistedNilTransactionTableCallUpgrade(t *testing.T) {
 	if upgradePersistedTableCalls(local) != local {
 		t.Fatal("local function named table was rewritten")
 	}
+	if scm.String(legacy) != before {
+		t.Fatal("table ABI controls mutated their shared original source")
+	}
 }
 
 func TestORCSelfTriggersRestoreWithoutRewritingUserCode(t *testing.T) {
@@ -417,18 +435,25 @@ func TestORCSelfTriggersRestoreWithoutRewritingUserCode(t *testing.T) {
 	db.Name = "restore_orc_metadata"
 	db.tables = NonLockingReadMap.NewReadMap[string, *table]()
 	legacy := scm.NewSymbol("obsolete_generation_attested_code")
-	owner := &table{schema: db, Name: "items", Columns: []*column{{Name: "running", OrcSortCols: []string{"id"}}}, Triggers: []TriggerDescription{
-		{Name: ".orc:items:running|AFTER UPDATE", IsSystem: true, Timing: AfterUpdate, Func: legacy},
+	col := &column{Name: "running", OrcSortCols: []string{"id"}, OrcMapReduceFn: lambdaAst([]string{"acc", "set", "value"}, scm.NewSymbol("acc"))}
+	owner := &table{schema: db, Name: "items", Columns: []*column{col}}
+	oldTarget := scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(db.Name), scm.NewBool(false), scm.NewString(owner.Name), scm.NewBool(false)})
+	owner.Triggers = []TriggerDescription{
+		{Name: ".orc:items:running|AFTER UPDATE", IsSystem: true, Timing: AfterUpdate, Priority: 100, Func: buildFKProc(owner.orcInvalidationTriggerBodyForTarget(col.Name, col, AfterUpdate, oldTarget))},
 		{Name: "user_update", Timing: AfterUpdate, Func: legacy},
-	}}
+	}
+	retained := owner.Triggers[0].Func
 	db.tables.Set(owner.Name, owner)
 	rebuildORCSelfTriggersAfterLoad(db)
 	generated, user := 0, 0
 	for _, trigger := range owner.Triggers {
 		if trigger.IsSystem && strings.HasPrefix(trigger.Name, ".orc:") {
 			generated++
-			if trigger.Func == legacy {
-				t.Fatal("obsolete generated code survived")
+			if trigger.nativeRecipe == nil || trigger.nativeGeneratedBinding != nil {
+				t.Fatal("self declaration lost native recipe or retained an invocation")
+			}
+			if trigger.Timing == AfterUpdate && trigger.Func != retained {
+				t.Fatal("strict decoder replaced retained native codec")
 			}
 		} else if trigger.Name == "user_update" && trigger.Func == legacy {
 			user++
@@ -437,4 +462,7 @@ func TestORCSelfTriggersRestoreWithoutRewritingUserCode(t *testing.T) {
 	if generated != 3 || user != 1 {
 		t.Fatalf("self invalidation=%d user code=%d", generated, user)
 	}
+	owner.Triggers[0].Func = legacy
+	owner.Triggers[0].nativeRecipe = nil
+	generatedExpectRefusal(t, "unsupported persisted native ORC", func() { rebuildORCSelfTriggersAfterLoad(db) })
 }

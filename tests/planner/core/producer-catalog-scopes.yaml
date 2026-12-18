@@ -14,7 +14,7 @@ test_cases:
 - name: Local replacement keeps its immutable parent unchanged
   scm: |-
     (begin
-     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
     (define original (stage "producer" "old_source" (list)))
      (define parent (make_indexed_lowering_catalog (list original) nil))
@@ -29,7 +29,7 @@ test_cases:
 - name: A nested local replacement follows its own declaring scope
   scm: |-
     (begin
-     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
     (define parent (make_indexed_lowering_catalog (list (stage "producer" "old_source" (list))) nil))
      (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "new_source" (list)))))
@@ -44,7 +44,7 @@ test_cases:
 - name: A changed local predicate supersedes the older same-ID definition
   scm: |-
     (begin
-     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
     (define parent (make_indexed_lowering_catalog (list (stage "producer" "same_source" (list (list 'condition true)))) nil))
      (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "same_source" (list (list 'condition false))))))
@@ -57,7 +57,7 @@ test_cases:
 - name: Local replacement preserves independent inherited producers
   scm: |-
     (begin
-     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
     (define parent (make_indexed_lowering_catalog (list (stage "producer" "old_source" (list)) (stage "independent" "kept_source" (list))) nil))
      (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "new_source" (list)))))
@@ -70,7 +70,7 @@ test_cases:
 - name: An unindexed directory has the same local replacement semantics
   scm: |-
     (begin
-     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
     (define parent (list (stage "producer" "old_source" (list))))
      (define child (lowering_catalog_with_local_stages parent (list (stage "producer" "new_source" (list)))))
@@ -82,7 +82,7 @@ test_cases:
 - name: Adding an independent local producer retains its parent lookup
   scm: |-
     (begin
-     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
+     (define stage (lambda (id relation facts) (make_group_stage id (list "s" "memcp-tests" relation false nil nil) (list) (list 1) (list) nil (list) (list) nil nil facts)))
      (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
     (define original (stage "producer" "old_source" (list)))
      (define parent (make_indexed_lowering_catalog (list original) nil))
@@ -97,7 +97,7 @@ test_cases:
   scm: |-
     (begin
       (define stage (lambda (id relation)
-        (make_group_stage id (list "s" "memcp-tests" relation false nil)
+        (make_group_stage id (list "s" "memcp-tests" relation false nil nil)
           (list) (list 1) (list) nil (list) (list) nil nil (list))))
       (define read (lambda (catalog id) (source_relation (gs_input (stage_by_id catalog id)))))
       (map (list 24 25) (lambda (size)
@@ -154,6 +154,70 @@ test_cases:
       total: null
     - id: 3
       total: null
+- name: Inner probes remain local when the enclosing block uses the same lookup
+  scm: |-
+    (begin
+     (define input (make_query_block "memcp-tests" (list) (list "v" 7) true (list) nil (list) 1 nil (list) (list) (list)))
+     (define inner (make_group_stage "nested" input (list) (list) (list) nil (list) (list) 1 nil (list)))
+     (define probe (scalar_first_probe_expr inner "v" (list inner)))
+     (define owner (make_group_stage "outer" (list "s" "memcp-tests" "catalog_scope_inner" false nil nil)
+       (list) (list) (list) nil (list) (list) nil nil (list 'condition probe)))
+     (define markers (list (scalar_aggregate_probe_expr owner "total") (scalar_cardinality_probe_expr owner "v")))
+     (define keys (scalar_query_probe_recipe_keys (list (list inner "v"))))
+     (list (count (car (collect_scalar_query_probe_recipe_entries_acc (cons 'list markers) (list (list) (list)))))
+       (count (car (collect_scalar_query_probe_recipe_entries_acc (cons 'list (cons probe markers)) (list (list) (list)))))
+       (map markers (lambda (expr) (expression_equal? expr (rewrite_scalar_query_probe_recipe_expr expr keys))))
+       (not (expression_equal? probe (rewrite_scalar_query_probe_recipe_expr probe keys)))))
+  expect:
+    result: [0, 1, [true, true], true]
+- name: Nested predicates and sibling projections keep independent bindings sql
+  syntax: sql
+  sql: |
+    SELECT o.id,
+      (SELECT SUM(i.amount) FROM catalog_scope_inner i WHERE i.parent_id=o.id
+       AND (SELECT p.id FROM catalog_scope_outer p WHERE p.id=i.parent_id)=1) AS total,
+      (SELECT COUNT(*) FROM catalog_scope_inner i WHERE i.parent_id=o.id
+       AND (SELECT p.id FROM catalog_scope_outer p WHERE p.id=i.parent_id)=2) AS hits,
+      (SELECT p.id FROM catalog_scope_outer p WHERE p.id=o.id) AS sibling
+    FROM catalog_scope_outer o ORDER BY o.id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, total: 7, hits: 0, sibling: 1}
+    - {id: 2, total: null, hits: 1, sibling: 2}
+    - {id: 3, total: null, hits: 0, sibling: 3}
+- name: Nested predicates and sibling projections keep independent bindings psql
+  syntax: psql
+  sql: |
+    SELECT o.id,
+      (SELECT SUM(i.amount) FROM catalog_scope_inner i WHERE i.parent_id=o.id
+       AND (SELECT p.id FROM catalog_scope_outer p WHERE p.id=i.parent_id)=1) AS total,
+      (SELECT COUNT(*) FROM catalog_scope_inner i WHERE i.parent_id=o.id
+       AND (SELECT p.id FROM catalog_scope_outer p WHERE p.id=i.parent_id)=2) AS hits,
+      (SELECT p.id FROM catalog_scope_outer p WHERE p.id=o.id) AS sibling
+    FROM catalog_scope_outer o ORDER BY o.id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, total: 7, hits: 0, sibling: 1}
+    - {id: 2, total: null, hits: 1, sibling: 2}
+    - {id: 3, total: null, hits: 0, sibling: 3}
+- name: Nested predicates and sibling projections keep independent bindings tsql
+  syntax: tsql
+  sql: |
+    SELECT o.id,
+      (SELECT SUM(i.amount) FROM catalog_scope_inner i WHERE i.parent_id=o.id
+       AND (SELECT p.id FROM catalog_scope_outer p WHERE p.id=i.parent_id)=1) AS total,
+      (SELECT COUNT(*) FROM catalog_scope_inner i WHERE i.parent_id=o.id
+       AND (SELECT p.id FROM catalog_scope_outer p WHERE p.id=i.parent_id)=2) AS hits,
+      (SELECT p.id FROM catalog_scope_outer p WHERE p.id=o.id) AS sibling
+    FROM catalog_scope_outer o ORDER BY o.id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, total: 7, hits: 0, sibling: 1}
+    - {id: 2, total: null, hits: 1, sibling: 2}
+    - {id: 3, total: null, hits: 0, sibling: 3}
 cleanup:
 - sql: DROP TABLE catalog_scope_inner
 - sql: DROP TABLE catalog_scope_outer
