@@ -92,7 +92,7 @@ test_cases:
       (tx_rollback s) (tx_rollback foreign)
       (and unknown duplicate denied unchanged (nil? (table "memcp-tests" false "native_key_aborted" false nil))))
   expect: {result: true}
-- name: Adding a private key after row access is explicitly rejected before metadata changes
+- name: A validated key after private row access enforces uniqueness until savepoint rollback
   scm: |
     (begin
       (define s (newsession)) (s "username" "root") (tx_begin s)
@@ -102,12 +102,19 @@ test_cases:
       (define target (table "memcp-tests" false "native_key_aborted" false tx))
       (insert target '("id") (list (list 1)) '() nil false nil tx)
       (define before (show target "constraints" tx))
-      (define denied (try (lambda () (begin (createkey target "ix_late" true '("id") tx) false))
-        (lambda (failure) (strlike (concat failure) "%must precede native row access%"))))
-      (define unchanged (equal? before (show target "constraints" tx)))
-      (tx_rollback s) (and denied unchanged))
-  expect: {result: true}
-- name: A cursor-stable private owner leaves public unique declarations unchanged
+      (define boundary (tx_savepoint tx))
+      (define added (createkey target "ix_late" true '("id") tx))
+      (define keys ((show target "constraints" tx) "Unique"))
+      (define denied (try (lambda () (begin
+        (insert target '("id") (list (list 1)) '() nil false nil tx) false))
+        (lambda (failure) (strlike (concat failure) "%Duplicate%"))))
+      (tx_rollback_to_savepoint tx boundary)
+      (define restored (equal? before (show target "constraints" tx)))
+      (tx_rollback s)
+      (list added (count keys) ((car keys) "Id") ((car keys) "Cols") denied restored
+        (nil? (table "memcp-tests" false "native_key_aborted" false nil))))
+  expect: {result: [true, 1, ix_late, [id], true, true, true]}
+- name: A private constructor and public key share rollback while published declarations remain unchanged
   scm: |
     (begin
       (define s (newsession)) (s "username" "root") (tx_begin s)
@@ -116,11 +123,14 @@ test_cases:
         (list "engine" "safe") false tx)
       (define target (table "memcp-tests" false "native_key_public" false nil))
       (define before (show target "constraints"))
-      (define denied (try (lambda () (begin (createkey target "ix_public" true '("id") tx) false))
-        (lambda (failure) (strlike (concat failure) "%public unique declaration requires a local committed native table%"))))
+      (define added (createkey target "ix_public" true '("id") tx))
+      (define keys ((show target "constraints" tx) "Unique"))
       (define unchanged (equal? before (show target "constraints")))
-      (tx_rollback s) (and denied unchanged))
-  expect: {result: true}
+      (tx_rollback s)
+      (list added (count keys) ((car keys) "Id") ((car keys) "Cols") unchanged
+        (equal? before (show target "constraints"))
+        (nil? (table "memcp-tests" false "native_key_aborted" false nil))))
+  expect: {result: [true, 1, ix_public, [id], true, true, true]}
 - name: A resource constructor cannot retire private declaration history before publishing
   scm: |
     (begin
