@@ -2178,7 +2178,7 @@ outer joins. */
 					(list (quote !begin) (nth scalar_order_cache 4) recmap_plan)))
 				(define lowered_plan (if (empty_list? invariant_probe_bindings)
 					lookup_cached_plan
-					(cons (quote !begin) (merge (list invariant_probe_bindings (list lookup_cached_plan))))))
+					(cons (quote begin) (merge (list invariant_probe_bindings (list lookup_cached_plan))))))
 				(if (not (nil? observed_key)) (planner_queryplan_observation_read_expr observed_key)
 					(if (nil? base_group_into_plan)
 						lowered_plan
