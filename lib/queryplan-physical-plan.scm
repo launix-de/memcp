@@ -15213,50 +15213,38 @@ carry their literal values. Both are fixed before request binding. */
 			nil)
 		_ nil)))
 
-(define collect_query_invariant_presence_memos (lambda (expr entries)
-	(begin
-		(define parts (query_invariant_presence_memo_parts expr))
-		(define found (if (nil? parts) entries (set_assoc entries (nth parts 0) expr)))
-		(match expr
-			((symbol quote) _value) found
-			((quote quote) _value) found
-			(cons head tail) (reduce tail (lambda (acc item)
-				(collect_query_invariant_presence_memos item acc))
-				(collect_query_invariant_presence_memos head found))
-			_ found))))
-
-(define query_invariant_presence_value_symbol (lambda (key)
-	(symbol (concat "__query_presence_value_" (fnv_hash key)))))
-
-(define rewrite_query_invariant_presence_memos (lambda (expr)
-	(begin
-		(define parts (query_invariant_presence_memo_parts expr))
-		(if (not (nil? parts))
-			(query_invariant_presence_value_symbol (nth parts 0))
-			(match expr
-				((symbol quote) _value) expr
-				((quote quote) _value) expr
-				(cons head tail) (cons
-					(rewrite_query_invariant_presence_memos head)
-					(map tail rewrite_query_invariant_presence_memos))
-				_ expr)))))
-
-/* Presence probes have bounded boolean semantics, so evaluating their
-query-invariant producers at the physical boundary cannot introduce scalar
-cardinality errors. Share one lexical value across every lowered consumer;
-this also prevents optimizer inlining from moving the producer back into a
-row callback. */
+/* A query-scoped memo can still depend on a surrounding lambda. In
+particular, group and UNION inputs bind the current actor before evaluating
+their presence probes. Keep captured probes at their memoized call site. */
 (define consolidate_query_invariant_presence_memos (lambda (plan)
-	(begin
-		(define entries (collect_query_invariant_presence_memos plan '()))
-		(if (empty_list? entries)
-			plan
-			(cons (quote !begin) (merge (list
-				(extract_assoc entries (lambda (key expr)
-					(list (quote define)
-						(query_invariant_presence_value_symbol key)
-						expr)))
-				(list (rewrite_query_invariant_presence_memos plan)))))))))
+	(if (equal? (expression_call_depth plan (list (physical_query_session_symbol)) 1) 0) plan
+		(begin
+			(define entries (newsession))
+			(entries "values" '())
+			(define rewrite (lambda (expr bound) (match expr
+				((symbol quote) _value) expr
+				((symbol lambda) params body)
+				(list 'lambda params (rewrite body (query_invariant_probe_scope bound params)))
+				((symbol lambda) params body arity)
+				(list 'lambda params (rewrite body (query_invariant_probe_scope bound params)) arity)
+				(cons head tail) (begin
+					(define parts (query_invariant_presence_memo_parts expr))
+					(if (nil? parts)
+						(cons (rewrite head bound) (map tail (lambda (item) (rewrite item bound))))
+						(and (not (empty_list? bound))
+							(reduce (queryplan_code_symbols expr) (lambda (used name)
+								(or used (contains? bound name))) false))
+						expr
+						(begin
+							(define key (car parts))
+							(define name (symbol (concat "__query_presence_value_" (fnv_hash key))))
+							(entries "values" (set_assoc (entries "values") key (list 'define name expr)))
+							name)))
+				_ expr)))
+			(define body (rewrite plan '()))
+			(define values (entries "values"))
+			(if (empty_list? values) plan
+				(cons '!begin (append (extract_assoc values (lambda (_key definition) definition)) body)))))))
 
 /* Fuse only after physical lowering. The carrier keeps its producer and
 prepare bindings; no key enumeration or storage artifact enters logical IR. */
