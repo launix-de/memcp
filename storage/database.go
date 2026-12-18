@@ -3358,7 +3358,19 @@ func dropTableIdentity(sourceTx *TxContext, schema, name string, ifexists bool, 
 	if expected != nil && expected.schema == db && expected.transitionRelation != nil {
 		publication = expected.transitionRelation.retirementInvocation(expected)
 	}
-	schemaAccess := db.GetWrite(publication)
+	// The lifetime owner of a fresh local input retires only that generation.
+	// Pin the actual database and mode through cleanup. A distributed schema,
+	// explicit DROP or unrelated generation still needs the publication owner.
+	var inputLease *databaseLocalDeclarationLease
+	if expected != nil && expected.relationInput && expected.schema == db {
+		inputLease, _ = db.tryAdmitSelectedLocalSchema(false)
+	}
+	var schemaAccess WriteAccess
+	if inputLease != nil {
+		schemaAccess = WriteAccess{release: func() { _ = inputLease.Close() }}
+	} else {
+		schemaAccess = db.GetWrite(publication)
+	}
 	defer func() { schemaAccess.Release() }()
 	db.persistenceLifecycle.RLock()
 	persistenceLifecycleLocked := true
@@ -3400,6 +3412,10 @@ func dropTableIdentity(sourceTx *TxContext, schema, name string, ifexists bool, 
 			return // silentfail
 		}
 		panic("Table " + schema + "." + name + " does not exist")
+	}
+	if inputLease != nil && (t != expected || !t.RuntimeOnly || !t.isHiddenFromShowTables() || !t.hasTransientSchemaLifetime(expected)) {
+		db.schemalock.Unlock()
+		panic("relation input retirement lost its private generation")
 	}
 	if retirement != nil {
 		retirement.pruneProjections([]*table{t})

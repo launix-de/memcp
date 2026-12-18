@@ -763,6 +763,7 @@ type table struct {
 	RuntimeIdentity                string                           `json:"runtime_identity,omitempty"`
 	transitionRelation             *nativeTransitionRelation        // runtime-owned result lifetime, never schema authority
 	dataOwner                      *relationScope                   // explicitly independent private MEMORY data; native lifetime only
+	relationInput                  bool                             // fresh caller-owned physical input, never a public schema generation
 	relationLifetime               *relationScope                   // actual lexical MEMORY identity owner, including caller-owned query scratch
 	mutationReadOnly               bool                             // immutable native result relation; only its owning scope may retire it
 	ScopedSchema                   bool                             `json:"scoped_schema,omitempty"`

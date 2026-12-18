@@ -267,3 +267,31 @@ func TestStaleScopeCannotRetirePublicMemoryReplacement(t *testing.T) {
 		t.Fatal("stale scope removed the replacement's durable declaration")
 	}
 }
+
+func TestScopedInputIsPrivateAndNeverARegisteredCache(t *testing.T) {
+	public, _ := createDurabilityTestTable(t, "scope-input-only", 0)
+	db := public.schema
+	scope := scopedCheckpointScope(t)
+	tx := NewTxContext(TxACID)
+	defer tx.Rollback()
+	create := func(definition ...scm.Scmer) *table {
+		columns := scm.NewSlice([]scm.Scmer{scm.NewSlice(definition)})
+		return TableFromScmer(newRelationInput(txContextScmer(tx), scm.NewString(db.Name), scm.NewAny(scope), columns))
+	}
+	if failure := schemaDescriptionFailure(func() {
+		create(scm.NewString("foreign"), scm.NewString("fk"), scm.NewSlice(nil), scm.NewString(public.Name))
+	}); failure == nil || !strings.Contains(fmt.Sprint(failure), "physical columns") {
+		t.Fatalf("unexpected foreign declaration result: %v", failure)
+	}
+	input := create(scm.NewString("column"), scm.NewString("id"), scm.NewString("INT"), scm.NewSlice(nil), scm.NewSlice(nil))
+	if !scope.owns(input) || !input.RuntimeOnly || !input.Ephemeral || db.tables.Get(input.Name) != input {
+		t.Fatal("expected a registered scoped generation")
+	}
+	if tx.hasSchemaWriter(db) || db.sharedRuntimeCache(scm.NewString(input.Name), tx) != nil {
+		t.Fatal("scoped input obtained durable writer or shared cache authority")
+	}
+	scope.close()
+	if db.tables.Get(input.Name) != nil || db.tables.Get(public.Name) != public {
+		t.Fatal("scope must retire only its own generation")
+	}
+}
