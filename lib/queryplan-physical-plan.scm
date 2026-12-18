@@ -10508,8 +10508,14 @@ keeps one ON-match bit and the caller's accumulator, including NULL extension. *
 			(join_operand_tuple_reduce_expr row_reduce reduces) (list 'list false neutral)
 			(join_operand_tuple_reduce_expr shard_reduce reduces)))
 		(define state (symbol (concat "__join_operand_state:" alias)))
-		(define scan (cons '!begin (merge (list (nth prepared 0)
-			(list (list 'define state scan)) (nth prepared 2) (list state)))))
+		/* The consumer already binds the result exactly once. Only cleanup
+		needs a local copy across its effects. Never publish that temporary
+		in the surrounding invocation from an argument expression. */
+		(define scan (if (empty_list? (nth prepared 2))
+			(if (empty_list? (nth prepared 0)) scan
+				(cons 'begin (merge (nth prepared 0) (list scan))))
+			(cons 'begin (merge (list (nth prepared 0)
+				(list (list 'define state scan)) (nth prepared 2) (list state))))))
 		(define missing (cons (list 'lambda params consumer) (map names (lambda (_name) nil))))
 		(define missing (if reduces (list row_reduce neutral missing) missing))
 		(list (list 'lambda (list state)
