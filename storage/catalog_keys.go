@@ -111,11 +111,9 @@ func (tx *TxContext) createCatalogKey(t *table, key uniqueKey) bool {
 	return createTableKey(t, key, tx)
 }
 
-// Both constructor-owned durable and scoped MEMORY generations use the same
-// native key declaration. Caller owns schema/DDL publication and has established
-// that the unpublished generation has no rows or concurrent native writer.
-func declareUnpublishedKey(current *table, key uniqueKey) bool {
-	current.requireStoredUniqueKey(key)
+// A key declaration must name each coordinate once, whether the table
+// is still under construction or already contains rows to validate.
+func requireKeyCoordinates(key uniqueKey) {
 	if key.Id == "" || len(key.Cols) == 0 {
 		panic("unique declaration requires a name and columns")
 	}
@@ -125,6 +123,16 @@ func declareUnpublishedKey(current *table, key uniqueKey) bool {
 			panic("duplicate unique declaration column: " + name)
 		}
 		seen[name] = true
+	}
+}
+
+// Both constructor-owned durable and scoped MEMORY generations use the same
+// native key declaration. Caller owns schema/DDL publication and has established
+// that the unpublished generation has no rows or concurrent native writer.
+func declareUnpublishedKey(current *table, key uniqueKey) bool {
+	current.requireStoredUniqueKey(key)
+	requireKeyCoordinates(key)
+	for _, name := range key.Cols {
 		if column := catalogColumnInView(current, name, nil, nil); column == nil {
 			panic("unknown unique declaration column: " + name)
 		}

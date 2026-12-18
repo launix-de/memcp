@@ -6586,6 +6586,12 @@ func uniqueKeyOptions(key uniqueKey, options scm.Scmer) uniqueKey {
 // createTableKey publishes validated uniqueness metadata. Callers enforce user
 // maintenance policy; the fixed bootstrap key list is initialized before serving.
 func createTableKey(t *table, key uniqueKey, currentTx *TxContext) bool {
+	// A foreign constructor cannot become an input by waiting for its
+	// owner to publish. Leave committed endpoint validation to schemaMutation.
+	if t.foreignPrivateConstructor(currentTx) {
+		panic("declaration amendment requires its active native catalog owner")
+	}
+	requireKeyCoordinates(key)
 	return schemaMutation(currentTx, []*table{t}, schemaMutationDefinitions, func(currentTx *TxContext) bool {
 
 		if logicalIndexPosition(t.logicalIndexesForTx(currentTx), key.Id) >= 0 {

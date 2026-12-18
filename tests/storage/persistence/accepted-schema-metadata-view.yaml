@@ -124,3 +124,33 @@ test_cases:
     rows: 1
     data:
     - id: 1
+- name: A private key rejects foreign handles and repeated coordinates before publication
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root")
+      (define other (newsession)) (other "username" "root")
+      (tx_begin owner) (tx_begin other)
+      (define tx (owner "__memcp_tx"))
+      (define result (try (lambda () (begin
+        (createtable "memcp-tests" "metadata_key_owner"
+          (list (list "column" "id" "INT" (list) (list))
+                (list "column" "part" "INT" (list) (list))) (list "engine" "safe") false tx)
+        (define target (table "memcp-tests" false "metadata_key_owner" false tx))
+        (define before (show target "constraints" tx))
+        (define denied (lambda (binding)
+          (try (lambda () (begin (createkey target "foreign_key_attempt" true '("id") binding) false))
+            (lambda (failure) (strlike (concat failure) "%native catalog owner%")))))
+        (define foreign (denied (other "__memcp_tx")))
+        (define absent (denied nil))
+        (define repeated (try
+          (lambda () (begin (createkey target "duplicate_part" true '("id" "part" "id") tx) false))
+          (lambda (failure) (strlike (concat failure) "%duplicate unique declaration column: id%"))))
+        (define intact (equal? before (show target "constraints" tx)))
+        (define added (createkey target "valid_key" true '("id" "part") tx))
+        (define keys ((show target "constraints" tx) "Unique"))
+        (list foreign absent repeated intact added (count keys) ((car keys) "Id") ((car keys) "Cols"))))
+        (lambda (failure) (concat failure))))
+      (tx_rollback other) (tx_rollback owner)
+      (list result (nil? (table "memcp-tests" false "metadata_key_owner" false nil))))
+  expect:
+    result: [[true, true, true, true, true, 1, valid_key, [id, part]], true]
