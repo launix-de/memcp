@@ -1027,7 +1027,7 @@ output coordinate or aggregate. Explicit transactions still use the producer. */
 				(define planning_session (qassoc_get (gs_facts stage) (quote physical_planning_session) nil))
 				(define simplified_input (group_input_without_dead_scalar_sources
 					stage keyed_input planning_session))
-				(define range_candidates (if (or (equal? contribution_mode (quote full)) (equal? contribution_mode (quote delta)) (equal? contribution_mode (quote direct)))
+				(define range_candidates (if (or (equal? contribution_mode (quote direct_and_full)) (equal? contribution_mode (quote delta)) (equal? contribution_mode (quote direct)))
 					(map (group_range_recmap_candidate all_stages stage simplified_input)
 						(lambda (candidate) (if (equal? contribution_mode (quote delta))
 							(contribution_bounded_recmap candidate (cadr (qassoc_get (gs_facts stage) (quote contribution-domain) nil)) (quote __contribution_keys))
@@ -1073,32 +1073,39 @@ output coordinate or aggregate. Explicit transactions still use the producer. */
 					(not (contains? property_prepared (gs_id item))))))
 				/* Build callback ASTs as data. Parsed SourceInfo nodes can otherwise
 				be rebound while later preparation-recipe walkers inspect the plan. */
-				(define contribution_result (or (equal? contribution_mode (quote full)) (equal? contribution_mode (quote delta))))
-				(define proof (qassoc_get (gs_facts stage) (quote contribution-domain) nil))
-				(define probe_expr (if contribution_result
-					(lower_query_block_as_dataset_reduce prepared_input
-						(list "__key" (list (quote get_column) (source_alias (car proof)) false (nth proof 1) false) "__value" mapped_value)
-						'('lambda '('__key '__value) '('list '__key '__value))
-						'('lambda '('acc 'row) '('set_assoc 'acc '('car 'row) '('cadr 'row)))
-						'('list)
-						'('lambda '('a 'b) '('merge_assoc 'a 'b '('lambda '('old 'new) 'new))))
+				/* Direct evaluation and full state construction read exactly the
+				same input. Share their immutable preparation syntax, leaving
+				independent runtime callbacks and distinct result reductions.
+				Delta has its own restricted input and its own preparation. */
+				(define prepares (merge (list
+					(if (nil? property_cover) '() (list (invariant_property_cover_binding all_stages property_cover)))
+					(map range_candidates group_range_recmap_binding)
+					(lazy_stage_prepare_bindings nested_stages (filter nested_stages group_stage?))
+					(map nested_stages (lambda (nested_stage)
+						(if (group_stage? nested_stage)
+							(stage_prepare_call_expr nested_stage)
+							(lower_stage_prepare_using nested_stages nested_stages nested_stage true))))
+					(lower_stage_materialize_all nested_stages))))
+				(define emit (lambda (body)
+					(if (empty_list? prepares) body
+						(cons (quote !begin) (merge (list prepares (list body)))))))
+				(define direct (lambda () (emit
 					(lower_query_block_as_dataset_reduce prepared_input
 						(list "__value" mapped_value)
 						(list (quote lambda) (list (quote __value)) (quote __value))
-						reduce_expr neutral_expr nil)))
-				(if (and (nil? property_cover) (empty_list? nested_stages) (empty_list? range_candidates))
-					probe_expr
-					(cons (quote !begin)
-						(merge (list
-							(if (nil? property_cover) '() (list (invariant_property_cover_binding all_stages property_cover)))
-							(map range_candidates group_range_recmap_binding)
-							(lazy_stage_prepare_bindings nested_stages (filter nested_stages group_stage?))
-							(map nested_stages (lambda (nested_stage)
-								(if (group_stage? nested_stage)
-									(stage_prepare_call_expr nested_stage)
-									(lower_stage_prepare_using nested_stages nested_stages nested_stage true))))
-							(lower_stage_materialize_all nested_stages)
-							(list probe_expr))))))))))
+						reduce_expr neutral_expr nil))))
+				(define collect (lambda () (begin
+					(define proof (qassoc_get (gs_facts stage) (quote contribution-domain) nil))
+					(emit
+						(lower_query_block_as_dataset_reduce prepared_input
+							(list "__key" (list (quote get_column) (source_alias (car proof)) false (nth proof 1) false) "__value" mapped_value)
+							'('lambda '('__key '__value) '('list '__key '__value))
+							'('lambda '('acc 'row) '('set_assoc 'acc '('car 'row) '('cadr 'row)))
+							'('list)
+							'('lambda '('a 'b) '('merge_assoc 'a 'b '('lambda '('old 'new) 'new))))))))
+				(if (equal? contribution_mode (quote direct_and_full)) (list (direct) (collect))
+					(equal? contribution_mode (quote delta)) (collect)
+					(direct)))))))
 
 /* Query-input scalar probes can occur in many projected fields after their
 logical stages have merged. Emit the physical probe recipe once per block and
@@ -10492,13 +10499,14 @@ old snapshot cells intact; only the new disjoint children need new state. */
 		(define direct (lambda (target)
 			(lower_scalar_aggregate_query_probe_expr
 				all_stages target value_expr keys lookup_keys reduce_expr neutral_expr (quote direct))))
-		(define cell_direct (direct cell_stage))
+		(define cell_forms (lower_scalar_aggregate_query_probe_expr
+			all_stages cell_stage value_expr keys lookup_keys reduce_expr neutral_expr (quote direct_and_full)))
+		(define cell_direct (car cell_forms))
 		(define probe (list (quote snapshot_group_cache) (list (quote quote) cache)
 			payload cell_fixed (physical_query_tx_symbol) axis
 			(list (quote scan_estimate) (source_table_expr driver))
 			sources
-			(list (quote lambda) '() (lower_scalar_aggregate_query_probe_expr
-				all_stages cell_stage value_expr keys lookup_keys reduce_expr neutral_expr (quote full)))
+			(list (quote lambda) '() (cadr cell_forms))
 			changes
 			(list (quote lambda) (list (quote __contribution_keys)) (lower_scalar_aggregate_query_probe_expr
 				all_stages cell_stage value_expr keys lookup_keys reduce_expr neutral_expr (quote delta)))
