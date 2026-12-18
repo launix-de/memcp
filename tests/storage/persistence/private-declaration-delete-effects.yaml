@@ -1,0 +1,434 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Private declaration DELETE retains trigger failure undo, remaining
+    and retired FK programs, exact rollback and committed recovery
+setup:
+- sql: DROP TABLE IF EXISTS private_delete_fk_child
+- sql: DROP TABLE IF EXISTS private_delete_fk_parent
+- sql: DROP TABLE IF EXISTS private_delete_trigger_rows
+- sql: DROP TABLE IF EXISTS private_delete_audit_rows
+- sql: DROP TABLE IF EXISTS private_delete_progress
+- sql: DROP TABLE IF EXISTS private_delete_durable
+- sql: DROP TABLE IF EXISTS private_delete_checked_sink
+- sql: CREATE TABLE private_delete_trigger_rows(id INT PRIMARY KEY,value INT)
+- sql: INSERT private_delete_trigger_rows VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE private_delete_audit_rows(id INT,value INT)
+- sql: CREATE TABLE private_delete_progress(id INT PRIMARY KEY,value INT)
+- sql: INSERT private_delete_progress VALUES(1,50)
+- sql: CREATE TABLE private_delete_fk_parent(id INT PRIMARY KEY,value INT)
+- sql: INSERT private_delete_fk_parent VALUES(1,10),(2,20)
+- sql: CREATE TABLE private_delete_fk_child(id INT PRIMARY KEY,parent_id INT,CONSTRAINT
+    private_delete_reference FOREIGN KEY(parent_id) REFERENCES private_delete_fk_parent(id))
+- sql: INSERT private_delete_fk_child VALUES(1,1)
+- sql: CREATE TABLE private_delete_durable(id INT NOT NULL,value FLOAT NULL)
+- sql: INSERT private_delete_durable VALUES(1,10),(2,20),(3,30)
+- sql: CREATE TABLE private_delete_checked_sink(id INT PRIMARY KEY,value INT)
+- sql: ALTER TABLE private_delete_checked_sink ADD CONSTRAINT private_delete_effect_check
+    CHECK(value>=0)
+- sql: CREATE TRIGGER private_delete_log ON dbo.private_delete_trigger_rows AFTER
+    DELETE AS BEGIN SET XACT_ABORT OFF; INSERT INTO private_delete_audit_rows(id,value)
+    SELECT id,value FROM deleted; IF EXISTS(SELECT 1 FROM deleted WHERE id=2) BEGIN
+    INSERT private_delete_checked_sink(id,value) VALUES(2,1); INSERT private_delete_checked_sink(id,value)
+    VALUES(2,2); END; IF EXISTS(SELECT 1 FROM deleted WHERE id=3) INSERT private_delete_checked_sink(id,value)
+    VALUES(3,-1); END
+cleanup:
+- sql: DROP TABLE IF EXISTS private_delete_fk_child
+- sql: DROP TABLE IF EXISTS private_delete_fk_parent
+- sql: DROP TABLE IF EXISTS private_delete_trigger_rows
+- sql: DROP TABLE IF EXISTS private_delete_audit_rows
+- sql: DROP TABLE IF EXISTS private_delete_progress
+- sql: DROP TABLE IF EXISTS private_delete_durable
+- sql: DROP TABLE IF EXISTS private_delete_checked_sink
+test_cases:
+- name: Native CHECK and UNIQUE failures in DELETE completion restore every target
+    and audit row while preserving earlier private work
+  tds:
+    statements:
+    - connection: owner
+      sql: SET XACT_ABORT OFF
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE private_delete_progress SET value=51 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE private_delete_trigger_rows ADD stamp INT NOT NULL DEFAULT(7)
+    - connection: owner
+      sql: SAVE TRANSACTION before_delete
+    - connection: owner
+      sql: DELETE FROM private_delete_trigger_rows WHERE id IN(1,3)
+      expect:
+        error: true
+        contains:
+        - private_delete_effect_check
+    - connection: owner
+      sql: SELECT id,value,stamp FROM private_delete_trigger_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+          stamp: 7
+        - id: 2
+          value: 20
+          stamp: 7
+        - id: 3
+          value: 30
+          stamp: 7
+    - connection: owner
+      sql: SELECT id,value FROM private_delete_audit_rows ORDER BY id
+      expect:
+        rows: 0
+        data: []
+    - connection: owner
+      sql: SELECT value FROM private_delete_progress WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 51
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 1
+          state: 1
+    - connection: observer
+      sql: SELECT id,value FROM private_delete_trigger_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 30
+    - connection: owner
+      sql: DELETE FROM private_delete_trigger_rows WHERE id=2
+      expect:
+        error: true
+        contains:
+        - Duplicate entry
+    - connection: owner
+      sql: SELECT id,value,stamp FROM private_delete_trigger_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+          stamp: 7
+        - id: 2
+          value: 20
+          stamp: 7
+        - id: 3
+          value: 30
+          stamp: 7
+    - connection: owner
+      sql: SELECT id,value FROM private_delete_audit_rows ORDER BY id
+      expect:
+        rows: 0
+        data: []
+    - connection: owner
+      sql: SELECT id,value FROM private_delete_checked_sink ORDER BY id
+      expect:
+        rows: 0
+        data: []
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 1
+          state: 1
+    - connection: owner
+      sql: DELETE FROM private_delete_trigger_rows WHERE id=1
+    - connection: owner
+      sql: SELECT id,value,stamp FROM private_delete_trigger_rows ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 2
+          value: 20
+          stamp: 7
+        - id: 3
+          value: 30
+          stamp: 7
+    - connection: owner
+      sql: SELECT id,value FROM private_delete_audit_rows ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 10
+    - connection: owner
+      sql: ROLLBACK TRANSACTION before_delete
+    - connection: owner
+      sql: SELECT id,value,stamp FROM private_delete_trigger_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+          stamp: 7
+        - id: 2
+          value: 20
+          stamp: 7
+        - id: 3
+          value: 30
+          stamp: 7
+    - connection: owner
+      sql: SELECT id,value FROM private_delete_audit_rows ORDER BY id
+      expect:
+        rows: 0
+        data: []
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,value FROM private_delete_trigger_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 30
+    - connection: observer
+      sql: SELECT id,value FROM private_delete_audit_rows ORDER BY id
+      expect:
+        rows: 0
+        data: []
+    - connection: observer
+      sql: SELECT value FROM private_delete_progress WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 50
+- name: Remaining FK programs restrict DELETE and exact pending FK retirement permits
+    it through savepoint rewind
+  tds:
+    statements:
+    - connection: owner
+      sql: SET XACT_ABORT OFF
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE private_delete_progress SET value=51 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE private_delete_fk_parent ADD stamp INT NOT NULL DEFAULT(7)
+    - connection: owner
+      sql: SAVE TRANSACTION before_fk_drop
+    - connection: owner
+      sql: DELETE FROM private_delete_fk_parent WHERE id=1
+      expect:
+        error: true
+        contains:
+        - private_delete_reference
+    - connection: owner
+      sql: SELECT id,value,stamp FROM private_delete_fk_parent ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+          stamp: 7
+        - id: 2
+          value: 20
+          stamp: 7
+    - connection: owner
+      sql: SELECT id,parent_id FROM private_delete_fk_child ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          parent_id: 1
+    - connection: owner
+      sql: ALTER TABLE private_delete_fk_child DROP CONSTRAINT private_delete_reference
+    - connection: owner
+      sql: DELETE FROM private_delete_fk_parent WHERE id=1
+    - connection: owner
+      sql: SELECT id,value,stamp FROM private_delete_fk_parent ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 2
+          value: 20
+          stamp: 7
+    - connection: owner
+      sql: SELECT id,parent_id FROM private_delete_fk_child ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          parent_id: 1
+    - connection: owner
+      sql: SELECT COUNT(*) AS n FROM sys.foreign_keys WHERE name=N'private_delete_reference'
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - connection: observer
+      sql: SELECT id,value FROM private_delete_fk_parent ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+    - connection: observer
+      sql: SELECT COUNT(*) AS n FROM sys.foreign_keys WHERE name=N'private_delete_reference'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION before_fk_drop
+    - connection: owner
+      sql: SELECT id,value,stamp FROM private_delete_fk_parent ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+          stamp: 7
+        - id: 2
+          value: 20
+          stamp: 7
+    - connection: owner
+      sql: SELECT COUNT(*) AS n FROM sys.foreign_keys WHERE name=N'private_delete_reference'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,value FROM private_delete_fk_parent ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+    - connection: observer
+      sql: SELECT value FROM private_delete_progress WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 50
+- name: Validated type initialized column and primary key compose with DELETE in one
+    original commit
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE private_delete_progress SET value=51 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE private_delete_durable ALTER COLUMN value FLOAT NOT NULL
+    - connection: owner
+      sql: ALTER TABLE private_delete_durable ADD stamp INT NOT NULL DEFAULT(9)
+    - connection: owner
+      sql: ALTER TABLE private_delete_durable ADD CONSTRAINT private_delete_durable_pk
+        PRIMARY KEY(id)
+    - connection: owner
+      sql: DELETE FROM private_delete_durable WHERE id IN(1,3)
+    - connection: owner
+      sql: SELECT id,value,stamp FROM private_delete_durable ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 2
+          value: 20
+          stamp: 9
+    - connection: observer
+      sql: SELECT id,value FROM private_delete_durable ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 30
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: SELECT id,value,stamp FROM private_delete_durable ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 2
+          value: 20
+          stamp: 9
+    - connection: observer
+      sql: SELECT COUNT(*) AS n FROM sys.key_constraints WHERE name=N'private_delete_durable_pk'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+- name: Committed private declaration DELETE crosses the existing restart owner
+  syntax: mysql
+  sql: SHUTDOWN
+  restart_timeout: 60
+  expect:
+    rows: 0
+- name: Restart retains complete rows defaults primary enforcement and prior committed
+    work
+  tds:
+    statements:
+    - connection: owner
+      sql: SELECT id,value,stamp FROM private_delete_durable ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 2
+          value: 20
+          stamp: 9
+    - connection: owner
+      sql: SELECT value FROM private_delete_progress WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 51
+    - connection: owner
+      sql: SELECT COUNT(*) AS n FROM sys.key_constraints WHERE name=N'private_delete_durable_pk'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+    - connection: owner
+      sql: INSERT private_delete_durable(id,value) VALUES(2,99)
+      expect:
+        error: true
+        contains:
+        - Duplicate entry
+    - connection: owner
+      sql: SELECT id,value,stamp FROM private_delete_durable ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 2
+          value: 20
+          stamp: 9
+    - connection: owner
+      sql: INSERT private_delete_durable(id,value) VALUES(4,40)
+    - connection: owner
+      sql: SELECT id,value,stamp FROM private_delete_durable ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 2
+          value: 20
+          stamp: 9
+        - id: 4
+          value: 40
+          stamp: 9

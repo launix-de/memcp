@@ -535,6 +535,37 @@ test_cases:
       - {table_name: cat_tx_progress, ordinal: 0, column_name: id}
       - {table_name: cat_tx_progress, ordinal: 1, column_name: value}
       - {table_name: cat_tx_progress, ordinal: 2, column_name: note}
+  - name: T-SQL data and relational catalog joins use the same pending definition (explicit WITH VALUES)
+    syntax: tsql
+    sql: |
+      BEGIN TRANSACTION;
+      UPDATE dbo.cat_tx_progress SET value = 45 WHERE id = 1;
+      ALTER TABLE dbo.cat_tx_progress ADD note INT DEFAULT 7 WITH VALUES;
+      SELECT id, value, note FROM dbo.cat_tx_progress ORDER BY id;
+      SELECT t.visible_name AS table_name, c.ordinal, c.visible_name AS column_name
+      FROM system_schema.tables t JOIN system_schema.[columns] c
+        ON c.schema_name = t.schema_name AND c.table_name = t.storage_name
+      WHERE t.schema_name = 'memcp-tests' AND t.visible_name = 'cat_tx_progress'
+      ORDER BY c.ordinal;
+      ROLLBACK TRANSACTION;
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        value: 45
+        note: 7
+      - id: 2
+        value: 22
+        note: 7
+      - table_name: cat_tx_progress
+        ordinal: 0
+        column_name: id
+      - table_name: cat_tx_progress
+        ordinal: 1
+        column_name: value
+      - table_name: cat_tx_progress
+        ordinal: 2
+        column_name: note
   - name: T-SQL rollback restores data seen by the other SQL frontend
     sql: SELECT id, value FROM cat_tx_progress ORDER BY id
     expect: {rows: 2, data: [{id: 1, value: 32}, {id: 2, value: 22}]}
@@ -624,6 +655,778 @@ test_cases:
   - name: Restart restores every column of the rolled-back joined source
     sql: "SELECT c.ordinal, c.visible_name AS name FROM system_schema.columns c JOIN system_schema.tables t ON t.schema_name = c.schema_name AND t.storage_name = c.table_name WHERE t.schema_name = 'memcp-tests' AND t.visible_name = 'cat_aggregate_owner' ORDER BY c.ordinal"
     expect: {rows: 2, data: [{ordinal: 0, name: id}, {ordinal: 1, name: value}]}
+  - name: Scoped partition checkpoint publishes its physical layout
+    setup:
+      - scm: '(settings "PartitionMaxDimensions" 1)'
+      - sql: DROP TABLE IF EXISTS cat_physical_checkpoint
+      - sql: CREATE TABLE cat_physical_checkpoint (id INT PRIMARY KEY, value TEXT) ENGINE=SAFE
+      - sql: INSERT INTO cat_physical_checkpoint VALUES (1, 'first'), (20, 'middle'), (40, 'last')
+    scm: |
+      (begin
+        (define relation (table "memcp-tests" false "cat_physical_checkpoint" false nil))
+        (rebuild relation true false)
+        (and (partitiontable relation (list "id" (list 15 30)))
+          (equal? (table_shard_count relation) 3)))
+    timeout: 5
+    expect: {data: [true]}
+    cleanup:
+      - scm: '(settings "PartitionMaxDimensions" 10)'
+  - name: Scoped checkpoint preserves every accepted row
+    sql: SELECT id, value FROM cat_physical_checkpoint ORDER BY id
+    expect: {rows: 3, data: [{id: 1, value: first}, {id: 20, value: middle}, {id: 40, value: last}]}
+  - name: Restart after a scoped physical catalog checkpoint
+    action: restart
+  - name: Scoped checkpoint restores the partition layout
+    scm: "(table_shard_count (table \"memcp-tests\" false \"cat_physical_checkpoint\" false nil))"
+    expect: {data: [3]}
+  - name: Scoped checkpoint restores every accepted row
+    sql: SELECT id, value FROM cat_physical_checkpoint ORDER BY id
+    expect: {rows: 3, data: [{id: 1, value: first}, {id: 20, value: middle}, {id: 40, value: last}]}
+  - name: Common standalone DROP INDEX keeps original transaction for created_rollback
+    session_id: drop_tx_standalone_created_rollback_owner
+    setup:
+    - sql: DROP TABLE IF EXISTS drop_tx_standalone_created_rollback
+    - sql: CREATE TABLE drop_tx_standalone_created_rollback(id INT PRIMARY KEY,value
+        INT DEFAULT 1)
+    - sql: INSERT INTO drop_tx_standalone_created_rollback(id,value) VALUES(1,10),(2,20)
+    steps:
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: DROP INDEX drop_tx_standalone_created_rollback_value_key_absent ON drop_tx_standalone_created_rollback
+      expect:
+        error: true
+        contains: drop_tx_standalone_created_rollback_value_key_absent
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: START ACID TRANSACTION
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: UPDATE drop_tx_standalone_created_rollback SET value=13 WHERE id=1
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: SAVEPOINT before_declarations
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: CREATE UNIQUE INDEX drop_tx_standalone_created_rollback_value_key ON drop_tx_standalone_created_rollback(value)
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: ALTER TABLE drop_tx_standalone_created_rollback ALTER COLUMN value SET DEFAULT
+        9
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_created_rollback'
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: PRIMARY
+        - id: drop_tx_standalone_created_rollback_value_key
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: DROP INDEX drop_tx_standalone_created_rollback_value_key ON drop_tx_standalone_created_rollback
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: INSERT INTO drop_tx_standalone_created_rollback(id) VALUES(3)
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: INSERT INTO drop_tx_standalone_created_rollback(id,value) VALUES(4,13)
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: SELECT id,value FROM drop_tx_standalone_created_rollback ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+        - id: 3
+          value: 9
+        - id: 4
+          value: 13
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: ROLLBACK TO SAVEPOINT before_declarations
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: SELECT id,value FROM drop_tx_standalone_created_rollback ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_created_rollback'
+        ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: PRIMARY
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: INSERT INTO drop_tx_standalone_created_rollback(id) VALUES(3)
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: SELECT id,value FROM drop_tx_standalone_created_rollback ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+        - id: 3
+          value: 1
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: ROLLBACK
+    - session_id: drop_tx_standalone_created_rollback_observer
+      sql: SELECT id,value FROM drop_tx_standalone_created_rollback ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+    - session_id: drop_tx_standalone_created_rollback_observer
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_created_rollback'
+        ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: PRIMARY
+    - session_id: drop_tx_standalone_created_rollback_owner
+      sql: INSERT INTO drop_tx_standalone_created_rollback(id,value) VALUES(3,10)
+    - session_id: drop_tx_standalone_created_rollback_observer
+      sql: SELECT id,value FROM drop_tx_standalone_created_rollback ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 10
+    cleanup:
+    - sql: ROLLBACK
+    - sql: DROP TABLE IF EXISTS drop_tx_standalone_created_rollback
+  - name: Common standalone DROP INDEX keeps original transaction for existing_rollback
+    session_id: drop_tx_standalone_existing_rollback_owner
+    setup:
+    - sql: DROP TABLE IF EXISTS drop_tx_standalone_existing_rollback
+    - sql: CREATE TABLE drop_tx_standalone_existing_rollback(id INT PRIMARY KEY,value
+        INT DEFAULT 1)
+    - sql: INSERT INTO drop_tx_standalone_existing_rollback(id,value) VALUES(1,10),(2,20)
+    steps:
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: CREATE UNIQUE INDEX drop_tx_standalone_existing_rollback_value_key ON drop_tx_standalone_existing_rollback(value)
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: DROP INDEX drop_tx_standalone_existing_rollback_value_key_absent ON drop_tx_standalone_existing_rollback
+      expect:
+        error: true
+        contains: drop_tx_standalone_existing_rollback_value_key_absent
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: START ACID TRANSACTION
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: UPDATE drop_tx_standalone_existing_rollback SET value=13 WHERE id=1
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: SAVEPOINT before_declarations
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: ALTER TABLE drop_tx_standalone_existing_rollback ALTER COLUMN value SET DEFAULT
+        9
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_existing_rollback'
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: PRIMARY
+        - id: drop_tx_standalone_existing_rollback_value_key
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: DROP INDEX drop_tx_standalone_existing_rollback_value_key ON drop_tx_standalone_existing_rollback
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: INSERT INTO drop_tx_standalone_existing_rollback(id) VALUES(3)
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: INSERT INTO drop_tx_standalone_existing_rollback(id,value) VALUES(4,13)
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: SELECT id,value FROM drop_tx_standalone_existing_rollback ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+        - id: 3
+          value: 9
+        - id: 4
+          value: 13
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: ROLLBACK TO SAVEPOINT before_declarations
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: SELECT id,value FROM drop_tx_standalone_existing_rollback ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_existing_rollback'
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: PRIMARY
+        - id: drop_tx_standalone_existing_rollback_value_key
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: INSERT INTO drop_tx_standalone_existing_rollback(id) VALUES(3)
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: SELECT id,value FROM drop_tx_standalone_existing_rollback ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+        - id: 3
+          value: 1
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: ROLLBACK
+    - session_id: drop_tx_standalone_existing_rollback_observer
+      sql: SELECT id,value FROM drop_tx_standalone_existing_rollback ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+    - session_id: drop_tx_standalone_existing_rollback_observer
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_existing_rollback'
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: PRIMARY
+        - id: drop_tx_standalone_existing_rollback_value_key
+    - session_id: drop_tx_standalone_existing_rollback_owner
+      sql: INSERT INTO drop_tx_standalone_existing_rollback(id,value) VALUES(3,10)
+      expect:
+        error: true
+        contains: Duplicate entry
+    - session_id: drop_tx_standalone_existing_rollback_observer
+      sql: SELECT id,value FROM drop_tx_standalone_existing_rollback ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+    cleanup:
+    - sql: ROLLBACK
+    - sql: DROP TABLE IF EXISTS drop_tx_standalone_existing_rollback
+  - name: Common standalone DROP INDEX keeps original transaction for committed
+    session_id: drop_tx_standalone_committed_owner
+    setup:
+    - sql: DROP TABLE IF EXISTS drop_tx_standalone_committed
+    - sql: CREATE TABLE drop_tx_standalone_committed(id INT PRIMARY KEY,value INT DEFAULT
+        1)
+    - sql: INSERT INTO drop_tx_standalone_committed(id,value) VALUES(1,10),(2,20)
+    steps:
+    - session_id: drop_tx_standalone_committed_owner
+      sql: DROP INDEX drop_tx_standalone_committed_value_key_absent ON drop_tx_standalone_committed
+      expect:
+        error: true
+        contains: drop_tx_standalone_committed_value_key_absent
+    - session_id: drop_tx_standalone_committed_owner
+      sql: START ACID TRANSACTION
+    - session_id: drop_tx_standalone_committed_owner
+      sql: UPDATE drop_tx_standalone_committed SET value=13 WHERE id=1
+    - session_id: drop_tx_standalone_committed_owner
+      sql: SAVEPOINT before_declarations
+    - session_id: drop_tx_standalone_committed_owner
+      sql: CREATE UNIQUE INDEX drop_tx_standalone_committed_value_key ON drop_tx_standalone_committed(value)
+    - session_id: drop_tx_standalone_committed_owner
+      sql: ALTER TABLE drop_tx_standalone_committed ALTER COLUMN value SET DEFAULT 9
+    - session_id: drop_tx_standalone_committed_owner
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_committed'
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: PRIMARY
+        - id: drop_tx_standalone_committed_value_key
+    - session_id: drop_tx_standalone_committed_owner
+      sql: DROP INDEX drop_tx_standalone_committed_value_key ON drop_tx_standalone_committed
+    - session_id: drop_tx_standalone_committed_owner
+      sql: INSERT INTO drop_tx_standalone_committed(id,value) VALUES(3,13)
+    - session_id: drop_tx_standalone_committed_owner
+      sql: INSERT INTO drop_tx_standalone_committed(id) VALUES(4)
+    - session_id: drop_tx_standalone_committed_owner
+      sql: COMMIT
+    - session_id: drop_tx_standalone_committed_observer
+      sql: SELECT id,value FROM drop_tx_standalone_committed ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+        - id: 3
+          value: 13
+        - id: 4
+          value: 9
+    - session_id: drop_tx_standalone_committed_observer
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_standalone_committed'
+        ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: PRIMARY
+    - session_id: drop_tx_standalone_committed_owner
+      sql: DELETE FROM drop_tx_standalone_committed WHERE id=3
+    - session_id: drop_tx_standalone_committed_owner
+      sql: CREATE UNIQUE INDEX drop_tx_standalone_committed_value_key ON drop_tx_standalone_committed(value)
+    - session_id: drop_tx_standalone_committed_owner
+      sql: INSERT INTO drop_tx_standalone_committed(id,value) VALUES(5,13)
+      expect:
+        error: true
+        contains: Duplicate entry
+    - session_id: drop_tx_standalone_committed_observer
+      sql: SELECT id,value FROM drop_tx_standalone_committed ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+        - id: 4
+          value: 9
+    cleanup:
+    - sql: ROLLBACK
+    - sql: DROP TABLE IF EXISTS drop_tx_standalone_committed
+  - name: Common alter DROP INDEX keeps original transaction for created_rollback
+    session_id: drop_tx_alter_created_rollback_owner
+    setup:
+    - sql: DROP TABLE IF EXISTS drop_tx_alter_created_rollback
+    - sql: CREATE TABLE drop_tx_alter_created_rollback(id INT PRIMARY KEY,value INT
+        DEFAULT 1)
+    - sql: INSERT INTO drop_tx_alter_created_rollback(id,value) VALUES(1,10),(2,20)
+    steps:
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: ALTER TABLE drop_tx_alter_created_rollback DROP INDEX drop_tx_alter_created_rollback_value_key_absent
+      expect:
+        error: true
+        contains: drop_tx_alter_created_rollback_value_key_absent
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: START ACID TRANSACTION
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: UPDATE drop_tx_alter_created_rollback SET value=13 WHERE id=1
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: SAVEPOINT before_declarations
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: CREATE UNIQUE INDEX drop_tx_alter_created_rollback_value_key ON drop_tx_alter_created_rollback(value)
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: ALTER TABLE drop_tx_alter_created_rollback ALTER COLUMN value SET DEFAULT
+        9
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_created_rollback'
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: PRIMARY
+        - id: drop_tx_alter_created_rollback_value_key
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: ALTER TABLE drop_tx_alter_created_rollback DROP INDEX drop_tx_alter_created_rollback_value_key
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: INSERT INTO drop_tx_alter_created_rollback(id) VALUES(3)
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: INSERT INTO drop_tx_alter_created_rollback(id,value) VALUES(4,13)
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: SELECT id,value FROM drop_tx_alter_created_rollback ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+        - id: 3
+          value: 9
+        - id: 4
+          value: 13
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: ROLLBACK TO SAVEPOINT before_declarations
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: SELECT id,value FROM drop_tx_alter_created_rollback ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_created_rollback'
+        ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: PRIMARY
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: INSERT INTO drop_tx_alter_created_rollback(id) VALUES(3)
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: SELECT id,value FROM drop_tx_alter_created_rollback ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+        - id: 3
+          value: 1
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: ROLLBACK
+    - session_id: drop_tx_alter_created_rollback_observer
+      sql: SELECT id,value FROM drop_tx_alter_created_rollback ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+    - session_id: drop_tx_alter_created_rollback_observer
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_created_rollback'
+        ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: PRIMARY
+    - session_id: drop_tx_alter_created_rollback_owner
+      sql: INSERT INTO drop_tx_alter_created_rollback(id,value) VALUES(3,10)
+    - session_id: drop_tx_alter_created_rollback_observer
+      sql: SELECT id,value FROM drop_tx_alter_created_rollback ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 10
+    cleanup:
+    - sql: ROLLBACK
+    - sql: DROP TABLE IF EXISTS drop_tx_alter_created_rollback
+  - name: Common alter DROP INDEX keeps original transaction for existing_rollback
+    session_id: drop_tx_alter_existing_rollback_owner
+    setup:
+    - sql: DROP TABLE IF EXISTS drop_tx_alter_existing_rollback
+    - sql: CREATE TABLE drop_tx_alter_existing_rollback(id INT PRIMARY KEY,value INT
+        DEFAULT 1)
+    - sql: INSERT INTO drop_tx_alter_existing_rollback(id,value) VALUES(1,10),(2,20)
+    steps:
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: CREATE UNIQUE INDEX drop_tx_alter_existing_rollback_value_key ON drop_tx_alter_existing_rollback(value)
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: ALTER TABLE drop_tx_alter_existing_rollback DROP INDEX drop_tx_alter_existing_rollback_value_key_absent
+      expect:
+        error: true
+        contains: drop_tx_alter_existing_rollback_value_key_absent
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: START ACID TRANSACTION
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: UPDATE drop_tx_alter_existing_rollback SET value=13 WHERE id=1
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: SAVEPOINT before_declarations
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: ALTER TABLE drop_tx_alter_existing_rollback ALTER COLUMN value SET DEFAULT
+        9
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_existing_rollback'
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: PRIMARY
+        - id: drop_tx_alter_existing_rollback_value_key
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: ALTER TABLE drop_tx_alter_existing_rollback DROP INDEX drop_tx_alter_existing_rollback_value_key
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: INSERT INTO drop_tx_alter_existing_rollback(id) VALUES(3)
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: INSERT INTO drop_tx_alter_existing_rollback(id,value) VALUES(4,13)
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: SELECT id,value FROM drop_tx_alter_existing_rollback ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+        - id: 3
+          value: 9
+        - id: 4
+          value: 13
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: ROLLBACK TO SAVEPOINT before_declarations
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: SELECT id,value FROM drop_tx_alter_existing_rollback ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_existing_rollback'
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: PRIMARY
+        - id: drop_tx_alter_existing_rollback_value_key
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: INSERT INTO drop_tx_alter_existing_rollback(id) VALUES(3)
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: SELECT id,value FROM drop_tx_alter_existing_rollback ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+        - id: 3
+          value: 1
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: ROLLBACK
+    - session_id: drop_tx_alter_existing_rollback_observer
+      sql: SELECT id,value FROM drop_tx_alter_existing_rollback ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+    - session_id: drop_tx_alter_existing_rollback_observer
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_existing_rollback'
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: PRIMARY
+        - id: drop_tx_alter_existing_rollback_value_key
+    - session_id: drop_tx_alter_existing_rollback_owner
+      sql: INSERT INTO drop_tx_alter_existing_rollback(id,value) VALUES(3,10)
+      expect:
+        error: true
+        contains: Duplicate entry
+    - session_id: drop_tx_alter_existing_rollback_observer
+      sql: SELECT id,value FROM drop_tx_alter_existing_rollback ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+    cleanup:
+    - sql: ROLLBACK
+    - sql: DROP TABLE IF EXISTS drop_tx_alter_existing_rollback
+  - name: Common alter DROP INDEX keeps original transaction for committed
+    session_id: drop_tx_alter_committed_owner
+    setup:
+    - sql: DROP TABLE IF EXISTS drop_tx_alter_committed
+    - sql: CREATE TABLE drop_tx_alter_committed(id INT PRIMARY KEY,value INT DEFAULT
+        1)
+    - sql: INSERT INTO drop_tx_alter_committed(id,value) VALUES(1,10),(2,20)
+    steps:
+    - session_id: drop_tx_alter_committed_owner
+      sql: ALTER TABLE drop_tx_alter_committed DROP INDEX drop_tx_alter_committed_value_key_absent
+      expect:
+        error: true
+        contains: drop_tx_alter_committed_value_key_absent
+    - session_id: drop_tx_alter_committed_owner
+      sql: START ACID TRANSACTION
+    - session_id: drop_tx_alter_committed_owner
+      sql: UPDATE drop_tx_alter_committed SET value=13 WHERE id=1
+    - session_id: drop_tx_alter_committed_owner
+      sql: SAVEPOINT before_declarations
+    - session_id: drop_tx_alter_committed_owner
+      sql: CREATE UNIQUE INDEX drop_tx_alter_committed_value_key ON drop_tx_alter_committed(value)
+    - session_id: drop_tx_alter_committed_owner
+      sql: ALTER TABLE drop_tx_alter_committed ALTER COLUMN value SET DEFAULT 9
+    - session_id: drop_tx_alter_committed_owner
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_committed'
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: PRIMARY
+        - id: drop_tx_alter_committed_value_key
+    - session_id: drop_tx_alter_committed_owner
+      sql: ALTER TABLE drop_tx_alter_committed DROP INDEX drop_tx_alter_committed_value_key
+    - session_id: drop_tx_alter_committed_owner
+      sql: INSERT INTO drop_tx_alter_committed(id,value) VALUES(3,13)
+    - session_id: drop_tx_alter_committed_owner
+      sql: INSERT INTO drop_tx_alter_committed(id) VALUES(4)
+    - session_id: drop_tx_alter_committed_owner
+      sql: COMMIT
+    - session_id: drop_tx_alter_committed_observer
+      sql: SELECT id,value FROM drop_tx_alter_committed ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+        - id: 3
+          value: 13
+        - id: 4
+          value: 9
+    - session_id: drop_tx_alter_committed_observer
+      sql: SELECT id FROM system_schema.`keys` WHERE schema_name='memcp-tests' AND table_name='drop_tx_alter_committed'
+        ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: PRIMARY
+    - session_id: drop_tx_alter_committed_owner
+      sql: DELETE FROM drop_tx_alter_committed WHERE id=3
+    - session_id: drop_tx_alter_committed_owner
+      sql: CREATE UNIQUE INDEX drop_tx_alter_committed_value_key ON drop_tx_alter_committed(value)
+    - session_id: drop_tx_alter_committed_owner
+      sql: INSERT INTO drop_tx_alter_committed(id,value) VALUES(5,13)
+      expect:
+        error: true
+        contains: Duplicate entry
+    - session_id: drop_tx_alter_committed_observer
+      sql: SELECT id,value FROM drop_tx_alter_committed ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 13
+        - id: 2
+          value: 20
+        - id: 4
+          value: 9
+    cleanup:
+    - sql: ROLLBACK
+    - sql: DROP TABLE IF EXISTS drop_tx_alter_committed
+
+  - name: Raw CS callback escape still refuses declaration without losing prior rows or callback authority
+    scm: "(begin\n  (define owner (newsession)) (owner \"username\" \"root\")\n  (define source (table \"memcp-tests\"\
+      \ false \"cs_frame_raw\" false nil))\n  (define rows (lambda (tx)\n    (sort (scan tx source (list) (list) (list)\
+      \ (lambda () true) (list \"id\" \"value\" \"spare\")\n      (lambda (acc id value spare) (cons (list id value\
+      \ spare) acc)) (list)\n      (lambda (left right) (merge (list left right))))\n      (lambda (left right) (<\
+      \ (car left) (car right))))))\n  (tx_begin owner) (define tx (owner \"__memcp_tx\"))\n  (try (lambda () (begin\n\
+      \    (define callback (scan tx source (list) (list) (list \"id\") (lambda (id) (equal? id 1))\n      (list \"\
+      $update\") (lambda (_ update) update) nil (lambda (_ update) update)))\n    (callback (list \"value\" 19))\n\
+      \    (define before (rows tx))\n    (define rejected (try (lambda () (begin (dropcolumn source \"spare\" tx)\
+      \ false))\n      (lambda (cause) (strlike (string (failure_value cause)) \"%retained unframed mutation callbacks%\"\
+      ))))\n    (define intact (rows tx))\n    (define declaration_present (not (nil? (show source \"column\" \"spare\"\
+      \ false tx))))\n    (define state (tx_state tx))\n    (callback (list \"value\" 21))\n    (define after (rows\
+      \ tx))\n    (tx_rollback owner)\n    (list rejected state declaration_present before intact after (rows nil))))\n\
+      \    (lambda (cause) (begin (tx_rollback owner) (error cause)))))"
+    expect:
+      result:
+      - true
+      - active
+      - true
+      - - - 1
+          - 19
+          - 71
+        - - 2
+          - 29
+          - 72
+      - - - 1
+          - 19
+          - 71
+        - - 2
+          - 29
+          - 72
+      - - - 1
+          - 21
+          - 71
+        - - 2
+          - 29
+          - 72
+      - - - 1
+          - 17
+          - 71
+        - - 2
+          - 29
+          - 72
+    setup:
+    - sql: DROP TABLE IF EXISTS cs_frame_raw
+    - &id001
+      sql: CREATE TABLE cs_frame_raw(id INT PRIMARY KEY, value INT, spare INT)
+    - &id002
+      sql: INSERT INTO cs_frame_raw VALUES (1,17,71),(2,29,72)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS cs_frame_raw
+  - name: A bounded original CS request reaches DROP before failure and restores all source and cache rows
+    setup:
+    - sql: DROP TABLE IF EXISTS cs_frame_source
+    - sql: DROP TABLE IF EXISTS cs_frame_anchor
+    - sql: DROP TABLE IF EXISTS cs_frame_raw
+    - sql: CREATE TABLE cs_frame_anchor(id INT PRIMARY KEY, value INT)
+    - sql: INSERT INTO cs_frame_anchor VALUES (1,32),(2,22)
+    - sql: CREATE TABLE cs_frame_source(id INT PRIMARY KEY, value INT)
+    - sql: INSERT INTO cs_frame_source VALUES (2,9)
+    - *id001
+    - *id002
+    steps:
+    - sql: SELECT p.id, p.value, SUM(a.value) AS total FROM cs_frame_anchor p LEFT JOIN cs_frame_source a ON a.id
+        = p.id GROUP BY p.id, p.value ORDER BY p.id
+      expect:
+        rows: 2
+        data: &id003
+        - id: 1
+          value: 32
+          total: null
+        - id: 2
+          value: 22
+          total: 9
+    - scm: "(begin\n  (define owner (newsession)) (owner \"username\" \"root\")\n  (define source (table \"memcp-tests\"\
+        \ false \"cs_frame_source\" false nil))\n  (define observed (newsession))\n  (tx_begin owner)\n  (define failure\
+        \ (try (lambda ()\n    (with_query_request owner nil 0 \"bounded CS update/drop/failure\" \"cursor-stability\"\
+        \n      (lambda (statement) (statement \"bounded CS update/drop/failure\" false (lambda (tx) (begin\n    \
+        \    (with_table_mutation (list source) (list \"update\" (list \"value\")) tx owner\n          (lambda (bound)\
+        \ (scan bound source (list) (list) (list \"id\") (lambda (id) (equal? id 2))\n            (list \"$update\"\
+        ) (lambda (count update) (begin (update (list \"value\" 88)) (+ count 1))) 0 +)))\n        (droptable \"memcp-tests\"\
+        \ \"cs_frame_source\" false tx)\n        (observed \"dropped\" (nil? (table \"memcp-tests\" false \"cs_frame_source\"\
+        \ false tx)))\n        (error \"controlled failure after real native source DROP\")))))))\n    (lambda (cause)\
+        \ (failure_value cause))))\n  (tx_rollback owner)\n  (list failure (observed \"dropped\")))"
+      expect:
+        result:
+        - controlled failure after real native source DROP
+        - true
+    - sql: SELECT p.id, p.value, SUM(a.value) AS total FROM cs_frame_anchor p LEFT JOIN cs_frame_source a ON a.id
+        = p.id GROUP BY p.id, p.value ORDER BY p.id
+      expect:
+        rows: 2
+        data: *id003
+    - sql: UPDATE cs_frame_raw SET value = 18 WHERE id = 1
+      expect:
+        affected_rows: 1
+    - sql: SELECT id, value, spare FROM cs_frame_raw ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 18
+          spare: 71
+        - id: 2
+          value: 29
+          spare: 72
+    cleanup:
+    - sql: DROP TABLE IF EXISTS cs_frame_source
+    - sql: DROP TABLE IF EXISTS cs_frame_anchor
+    - sql: DROP TABLE IF EXISTS cs_frame_raw
   - name: ACID column backfill publishes its definition and values only with commit
     setup:
       - sql: DROP TABLE IF EXISTS cat_column_visibility
@@ -691,33 +1494,32 @@ test_cases:
     expect: {data: [true]}
     cleanup:
       - sql: DROP TABLE IF EXISTS cat_column_visibility
-  - name: Scoped partition checkpoint publishes its physical layout
+  - name: Native ACID missing-index failure requires rollback and preserves committed rows
+    session_id: drop_tx_error_owner
     setup:
-      - scm: '(settings "PartitionMaxDimensions" 1)'
-      - sql: DROP TABLE IF EXISTS cat_physical_checkpoint
-      - sql: CREATE TABLE cat_physical_checkpoint (id INT PRIMARY KEY, value TEXT) ENGINE=SAFE
-      - sql: INSERT INTO cat_physical_checkpoint VALUES (1, 'first'), (20, 'middle'), (40, 'last')
-    scm: |
-      (begin
-        (define relation (table "memcp-tests" false "cat_physical_checkpoint" false nil))
-        (rebuild relation true false)
-        (and (partitiontable relation (list "id" (list 15 30)))
-          (equal? (table_shard_count relation) 3)))
-    timeout: 5
-    expect: {data: [true]}
+    - sql: DROP TABLE IF EXISTS drop_tx_error_probe
+    - sql: CREATE TABLE drop_tx_error_probe(id INT PRIMARY KEY,value INT)
+    - sql: INSERT INTO drop_tx_error_probe VALUES(1,10)
+    steps:
+    - sql: START ACID TRANSACTION
+    - sql: UPDATE drop_tx_error_probe SET value=20 WHERE id=1
+    - sql: DROP INDEX drop_tx_error_missing ON drop_tx_error_probe
+      expect:
+        error: true
+        contains: drop_tx_error_missing
+    - sql: SELECT id,value FROM drop_tx_error_probe ORDER BY id
+      expect:
+        error: true
+        contains: transaction is aborted; ROLLBACK required
+    - sql: ROLLBACK
+    - sql: SELECT id,value FROM drop_tx_error_probe ORDER BY id
+      expect:
+        rows: 1
+        data: [{id: 1,value: 10}]
     cleanup:
-      - scm: '(settings "PartitionMaxDimensions" 10)'
-  - name: Scoped checkpoint preserves every accepted row
-    sql: SELECT id, value FROM cat_physical_checkpoint ORDER BY id
-    expect: {rows: 3, data: [{id: 1, value: first}, {id: 20, value: middle}, {id: 40, value: last}]}
-  - name: Restart after a scoped physical catalog checkpoint
-    action: restart
-  - name: Scoped checkpoint restores the partition layout
-    scm: "(table_shard_count (table \"memcp-tests\" false \"cat_physical_checkpoint\" false nil))"
-    expect: {data: [3]}
-  - name: Scoped checkpoint restores every accepted row
-    sql: SELECT id, value FROM cat_physical_checkpoint ORDER BY id
-    expect: {rows: 3, data: [{id: 1, value: first}, {id: 20, value: middle}, {id: 40, value: last}]}
+    - sql: ROLLBACK
+    - sql: DROP TABLE IF EXISTS drop_tx_error_probe
+
 cleanup:
   - sql: DROP TABLE IF EXISTS cat_allocator_epoch
   - sql: DROP TABLE IF EXISTS cat_physical_checkpoint
