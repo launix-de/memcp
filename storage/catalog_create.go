@@ -47,25 +47,24 @@ func newRelationInput(args ...scm.Scmer) scm.Scmer {
 		scm.NewString("engine"), scm.NewString("memory"), scm.NewString("ephemeral"), scm.NewBool(true),
 		scm.NewString("scope"), args[2],
 	})
-	return createNativeTable(&nativeTableConstruction{relationInput: true}, args[1],
-		scm.NewString("."+uuid.NewString()+"#input"), args[3], options, scm.NewBool(false), args[0])
+	return createNativeTable(nativeTableConstruction{relationInput: true}, args[0], args[1],
+		scm.NewString("."+uuid.NewString()+"#input"), args[3], options)
 }
 
 func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
-	return createNativeTable(nil, a...)
-}
-
-func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) scm.Scmer {
-	ifnotexists := len(a) > 4 && scm.ToBool(a[4])
 	currentTx := scm.NewNil()
 	if len(a) > 5 {
 		currentTx = a[5]
+		a = a[:5]
 	}
-	tx := scmerToTxContext(currentTx)
-	if construction == nil {
-		construction = &nativeTableConstruction{implicit: tx == nil}
-	}
+	return createNativeTable(nativeTableConstruction{implicit: scmerToTxContext(currentTx) == nil}, currentTx, a...)
+}
 
+// Re-enter admission with the actual statement binding. The declaration
+// arguments and the original caller's ownership stay unchanged.
+func createNativeTable(construction nativeTableConstruction, currentTx scm.Scmer, a ...scm.Scmer) scm.Scmer {
+	ifnotexists := len(a) > 4 && scm.ToBool(a[4])
+	tx := scmerToTxContext(currentTx)
 	db := GetDatabase(scm.String(a[0]))
 	if db == nil {
 		panic("database " + scm.String(a[0]) + " does not exist")
@@ -85,7 +84,7 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 	// result stays race-free under concurrent creators.
 	if ifnotexists && db.tables.Get(tblName) != nil {
 		if existing := db.GetTableForTx(tblName, false, tx); existing != nil {
-			if !existing.Ephemeral && (existing.OnInit.Load() != nil || existing.onInitComplete.Load()) && scmerToTxContext(currentTx).retainQueryTable(existing) {
+			if !existing.Ephemeral && (existing.OnInit.Load() != nil || existing.onInitComplete.Load()) && tx.retainQueryTable(existing) {
 				// This also reruns persisted oninit for data-empty MEMORY/CACHE
 				// tables after restart. The local barrier affects no other table.
 				existing.awaitCreationInitialization(currentTx)
@@ -194,12 +193,7 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 		if tx == nil {
 			var result scm.Scmer
 			schemaAutocommit(func(current *TxContext) {
-				args := append([]scm.Scmer(nil), a...)
-				for len(args) <= 5 {
-					args = append(args, scm.NewNil())
-				}
-				args[5] = txContextScmer(current)
-				result = createNativeTable(construction, args...)
+				result = createNativeTable(construction, txContextScmer(current), a...)
 			})
 			return result
 		}
@@ -209,12 +203,7 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 				effect = schemaMutationSystemPrograms
 			}
 			return withSchemaStatement(tx, []*database{db}, effect, func(binding *TxContext) scm.Scmer {
-				args := append([]scm.Scmer(nil), a...)
-				for len(args) <= 5 {
-					args = append(args, scm.NewNil())
-				}
-				args[5] = txContextScmer(binding)
-				return createNativeTable(construction, args...)
+				return createNativeTable(construction, txContextScmer(binding), a...)
 			})
 		}
 		finish := tx.beginCatalogConstruction(catalogDeclarationConstruction, nil)
@@ -476,7 +465,7 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 			db.schemalock.Unlock()
 			panic("relation scope does not own the existing relation")
 		}
-		if !scmerToTxContext(currentTx).retainQueryTable(existing) {
+		if !tx.retainQueryTable(existing) {
 			db.schemalock.Unlock()
 			panic("cache table retired during creation")
 		}
@@ -571,7 +560,7 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 	}
 	// Retain the unpublished carrier before cache registration can offer
 	// it for eviction. The caller still has initialization work to do.
-	scmerToTxContext(currentTx).retainQueryTable(newTable)
+	tx.retainQueryTable(newTable)
 	newTable.creationMu.Lock()
 	guardCreation := scopedChange != nil || construction.relationInput
 	if guardCreation {
