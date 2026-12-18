@@ -10454,7 +10454,7 @@ key lists as well as the optional-access workload that selects its producer. */
 
 (define join_truth_access_source (lambda (stages src input candidates)
 	(if (empty_list? candidates) input
-		(list (quote !begin)
+		(list (quote begin)
 			(list (quote define) (quote __join_truth_carriers)
 				(list (quote filter) (cons (quote list) candidates)
 					(list (quote lambda) (list (quote carrier)) (list (quote not) (list (quote nil?) (quote carrier))))))
