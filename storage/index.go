@@ -2344,6 +2344,12 @@ func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValu
 		}
 		if options != nil {
 			preferRecSet = orderedRecSetDominates(rows, int64(recsetPart.universe), indexSpanRows, options.orderedLimit)
+			if preferRecSet && !stateActive && !forceBuild {
+				// The cold path sorts only the selected IDs. Credit at most
+				// that work in full-scan units, using the same conversion as
+				// the crossover above. The full shard is never visited here.
+				usageWeight = min(usageWeight, float64(orderedRecSetSwitchRows(rows))/float64(indexSpanRows))
+			}
 		} else {
 			preferRecSet = unorderedRecSetDominates(rows, indexSpanRows)
 		}
