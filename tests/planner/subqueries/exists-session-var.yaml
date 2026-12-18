@@ -121,6 +121,36 @@ test_cases:
         - ID: 1
           title: "Item A"
 
+
+  - name: Bind an actor before evaluating grouped UNION presence
+    session_id: esv_union
+    sql: SET @actor_id = 2
+  - name: Only the second branch sees the bound actor
+    session_id: esv_union
+    sql: &esv_union_query |
+      SELECT COUNT(*) AS n FROM (
+        SELECT ID FROM esv_items WHERE EXISTS (
+          SELECT 1 FROM esv_users WHERE ID=COALESCE(@actor_id,1) AND ID=1)
+        UNION ALL
+        SELECT ID FROM esv_access WHERE ID=2 AND EXISTS (
+          SELECT 1 FROM esv_users WHERE ID=COALESCE(@actor_id,1) AND ID=2)
+      ) visible
+    expect: {rows: 1, data: [{n: 1}]}
+  - name: Change the actor without changing the grouped UNION
+    session_id: esv_union
+    sql: SET @actor_id = 3
+  - name: No branch sees the unknown actor on reuse
+    session_id: esv_union
+    sql: *esv_union_query
+    expect: {rows: 1, data: [{n: 0}]}
+  - name: Clear the actor to select the expression default
+    session_id: esv_union
+    sql: SET @actor_id = NULL
+  - name: The first branch sees the default only for a NULL input
+    session_id: esv_union
+    sql: *esv_union_query
+    expect: {rows: 1, data: [{n: 2}]}
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS esv_access"
   - sql: "DROP TABLE IF EXISTS esv_items"
