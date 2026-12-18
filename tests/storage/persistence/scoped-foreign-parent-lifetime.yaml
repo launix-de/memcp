@@ -1,0 +1,121 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: mysql
+  isolated: true
+  description: Actual scoped foreign obligations enforce only during their native lifetime
+setup:
+- sql: DROP TABLE IF EXISTS scoped_fk_durable_child
+- sql: DROP TABLE IF EXISTS scoped_fk_parent
+- sql: CREATE TABLE scoped_fk_parent(id INT PRIMARY KEY,payload TEXT) ENGINE=SAFE
+- sql: INSERT INTO scoped_fk_parent VALUES(1,'permanent-one')
+cleanup:
+- scm: |
+    (begin
+      (define scope (globalvars "__scoped_fk_restart_scope"))
+      (if (nil? scope) true (close_relation_scope scope))
+      (globalvars "__scoped_fk_restart_scope" nil))
+- sql: DROP TABLE IF EXISTS scoped_fk_durable_child
+- sql: DROP TABLE IF EXISTS scoped_fk_parent
+test_cases:
+- name: A live scope enforces its complete FK while the durable parent can be amended
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root")
+      (createtable "memcp-tests" "scoped_fk_durable_child"
+        (list (list "column" "id" "INT" (list) (list))
+              (list "column" "payload" "TEXT" (list) (list))
+              (list "foreign" "FK_permanent_memory" (list "id") "scoped_fk_parent" (list "id")))
+        (list "engine" "memory") false nil)
+      (define scope (new_relation_scope owner))
+      (globalvars "__scoped_fk_restart_scope" scope)
+      (createtable "memcp-tests" ".scoped_fk_active"
+        (list (list "column" "id" "INT" (list) (list))
+              (list "column" "payload" "TEXT" (list) (list))
+              (list "foreign" "FK_scoped_active" (list "id") "scoped_fk_parent" (list "id")))
+        (list "engine" "memory" "ephemeral" true "scope" scope) false nil)
+      (define child (table "memcp-tests" false ".scoped_fk_active" false nil))
+      (insert child (list "id" "payload") (list (list 1 "valid-parent")))
+      (define rejected (try (lambda () (begin
+        (insert child (list "id" "payload") (list (list 2 "missing-parent"))) false))
+        (lambda (cause) (strlike (string (failure_value cause)) "%foreign key constraint FK_scoped_active failed%"))))
+      (list rejected (scan nil child (list) (list) (list) (lambda () true)
+        (list "id" "payload") (lambda (_ id payload) (list id payload)) nil (lambda (_ value) value))))
+  expect:
+    result: [true, [1, valid-parent]]
+- name: Unrelated durable metadata joins its real native owner while scope enforcement remains active
+  critical: true
+  max_time: 5
+  sql: ALTER TABLE scoped_fk_parent ADD note VARCHAR(20) DEFAULT 'retained'
+- name: Restart abandons the actual invocation scope without creating durable FK obligations
+  action: restart
+  critical: true
+  max_time: 5
+- name: Complete permanent rows and amendment survive the real restart
+  critical: true
+  max_time: 5
+  sql: SELECT id,payload,note FROM scoped_fk_parent ORDER BY id
+  expect:
+    rows: 1
+    data: [{id: 1, payload: permanent-one, note: retained}]
+- name: No lost scoped child or uncallable runtime parent program remains after restart
+  critical: true
+  max_time: 5
+  scm: |
+    (begin
+      (define parent (table "memcp-tests" false "scoped_fk_parent" false nil))
+      (define foreign ((show parent "constraints" nil) "ForeignKeys"))
+      (list (nil? (table "memcp-tests" false ".scoped_fk_active" false nil))
+        (list? foreign) (count foreign)
+        (count (show_triggers "memcp-tests" "scoped_fk_parent"))))
+  expect:
+    result: [true, true, 1, 0]
+- name: Ordinary MEMORY declaration and its full empty row shape survive restart
+  critical: true
+  max_time: 5
+  sql: SELECT id,payload FROM scoped_fk_durable_child ORDER BY id
+  expect:
+    rows: 0
+    data: []
+- name: Recovered ordinary MEMORY FK still rejects a missing permanent parent
+  critical: true
+  max_time: 5
+  sql: INSERT INTO scoped_fk_durable_child VALUES(2,'missing-parent')
+  expect:
+    error: true
+    contains: foreign key constraint FK_permanent_memory failed
+- name: Recovered ordinary MEMORY FK accepts its real parent
+  critical: true
+  max_time: 5
+  sql: INSERT INTO scoped_fk_durable_child VALUES(1,'ordinary-one')
+- name: Recovered permanent-parent callback is callable and still protects its ordinary child
+  critical: true
+  max_time: 5
+  sql: DELETE FROM scoped_fk_parent WHERE id=1
+  expect:
+    error: true
+    contains: foreign key constraint FK_permanent_memory failed
+- name: Complete ordinary child rows remain after the rejected parent delete
+  critical: true
+  max_time: 5
+  sql: SELECT id,payload FROM scoped_fk_durable_child ORDER BY id
+  expect:
+    rows: 1
+    data: [{id: 1, payload: ordinary-one}]
+- name: Retire the ordinary row through its real storage owner
+  critical: true
+  max_time: 5
+  sql: DELETE FROM scoped_fk_durable_child WHERE id=1
+- name: Ordinary permanent-row mutation remains callable after the invocation disappeared
+  critical: true
+  max_time: 5
+  sql: DELETE FROM scoped_fk_parent WHERE id=1
+- name: The complete permanent relation is empty after its real delete
+  critical: true
+  max_time: 5
+  sql: SELECT id,payload,note FROM scoped_fk_parent ORDER BY id
+  expect:
+    rows: 0
+    data: []
