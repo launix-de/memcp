@@ -763,12 +763,12 @@ type table struct {
 	RuntimeIdentity                string                           `json:"runtime_identity,omitempty"`
 	transitionRelation             *nativeTransitionRelation        // runtime-owned result lifetime, never schema authority
 	dataOwner                      *relationScope                   // explicitly independent private MEMORY data; native lifetime only
-	relationInput                  bool                             // fresh caller-owned physical input, never a public schema generation
 	relationLifetime               *relationScope                   // actual lexical MEMORY identity owner, including caller-owned query scratch
 	mutationReadOnly               bool                             // immutable native result relation; only its owning scope may retire it
 	ScopedSchema                   bool                             `json:"scoped_schema,omitempty"`
 	Ephemeral                      bool                             `json:"ephemeral,omitempty"`
 	PersistencyMode                PersistencyMode                  /* 0 = safe (default), 1 = sloppy, 2 = memory */
+	relationInput                  bool                             // fresh caller-owned physical input, never a public schema generation
 	OnInit                         atomicTableInitializer           `json:"oninit,omitempty"` // immutable closed callback, atomically published
 	cacheUsers                     int64                            // atomic; -1 while/after CacheManager eviction, otherwise active trigger users
 	// Immutable reverse dependency list, published by registration with CAS.
