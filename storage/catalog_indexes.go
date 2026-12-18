@@ -314,12 +314,7 @@ func mutateLogicalIndex(t *table, index logicalIndexDeclaration, op string, tx *
 	if t.ScopedSchema {
 		return tx.mutateScopedLogicalIndex(t, index, op)
 	}
-	// A live zero-version constructor is private under both native visibility
-	// profiles. Refuse its foreign caller before waiting on that creator's
-	// definition writer. Positive/inconclusive states still need the old M
-	// refresh and complete endpoint validation below; this grants no access.
-	creator := t.creator.Load()
-	if creator != nil && t.CatalogVersion.Load() == 0 && (tx == nil || tx.transactionState != creator) {
+	if t.foreignPrivateConstructor(tx) {
 		panic("catalog declaration requires its original native endpoint owner")
 	}
 	return schemaMutation(tx, []*table{t}, schemaMutationDefinitions, func(tx *TxContext) bool {
