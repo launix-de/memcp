@@ -1682,7 +1682,13 @@ func asSlice(v Scmer, ctx string) []Scmer {
 	if v.IsSlice() {
 		return v.Slice()
 	}
-	panic(fmt.Sprintf("%s expects a list, got %s", ctx, v.String()))
+	// Empty strings and empty symbols render identically. Keep the
+	// operand type visible when there is no printable value.
+	value := v.String()
+	if value == "" {
+		panic(fmt.Sprintf("%s expects a list, got %s (tag=%d)", ctx, value, v.GetTag()))
+	}
+	panic(fmt.Sprintf("%s expects a list, got %s", ctx, value))
 }
 
 // jitAsSlice keeps the generated Go-call ABI compact. The surrounding builtin

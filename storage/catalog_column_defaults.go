@@ -52,6 +52,9 @@ func columnDefaultOperation(operation string) bool {
 }
 
 func (tx *TxContext) alterPublicStoredColumn(t *table, name, operation string, value scm.Scmer) scm.Scmer {
+	if t.foreignPrivateConstructor(tx) {
+		panic("declaration amendment requires its active native catalog owner")
+	}
 	comparisonChanged := false
 	defer func() {
 		if comparisonChanged {

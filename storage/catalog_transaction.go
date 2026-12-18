@@ -56,6 +56,15 @@ func (db *database) catalogTablesSnapshot() (*catalogSnapshot, []*table) {
 		return view, tables
 	}
 }
+
+// A live zero-version constructor is private under both native visibility
+// profiles. Reject a foreign handle before waiting for its creator's schema
+// writer. A negative answer grants no rights and still requires full binding.
+func (t *table) foreignPrivateConstructor(tx *TxContext) bool {
+	creator := t.creator.Load()
+	return creator != nil && t.CatalogVersion.Load() == 0 && (tx == nil || tx.transactionState != creator)
+}
+
 func (t *table) committedAt(version uint64) bool {
 	if t.droppedAt(version) {
 		return false

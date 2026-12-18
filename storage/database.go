@@ -749,6 +749,22 @@ func RebuildTable(tbl *table, all bool, repartition bool, tx *TxContext) tableRe
 			return tableRebuildResult{err: fmt.Errorf("table rebuild storage is busy; retry maintenance")}
 		}
 	} else {
+		// Match database-wide maintenance admission. A fresh declaration
+		// can wait here, before taking its writer and claiming table layout.
+		// Explicit callers above may already own the writer themselves.
+		if !tbl.isEphemeralQueryTable() {
+			db := tbl.schema
+			// Repairing an incomplete legacy blob directory may need DDL.
+			// Finish it before entering the shared definition lease.
+			if tbl.PersistencyMode != Memory && tbl.PersistencyMode != Cache && db.tables.Get(".blobs") != nil && db.blobRefState().table.Load() == nil {
+				db.ensureBlobTable()
+			}
+			db.definitionMu.RLock()
+			defer db.definitionMu.RUnlock()
+			if db.tables.Get(tbl.Name) != tbl {
+				panic("cannot rebuild a stale table handle")
+			}
+		}
 		tbl.schema.persistenceLifecycle.RLock()
 	}
 	defer tbl.schema.persistenceLifecycle.RUnlock()

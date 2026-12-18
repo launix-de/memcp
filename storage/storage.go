@@ -6745,6 +6745,14 @@ func nativeCreateColumn(a ...scm.Scmer) scm.Scmer {
 		return scm.NewBool(queryTx.appendPublicColumn(t, colname, typename, dimensions, typeparams))
 	}
 	if !temporary && !t.RuntimeOnly && !t.ScopedSchema && queryTx == nil {
+		// Plain stored declarations use the same admission as direct callers.
+		// CreateColumn decides under the schema writer whether an in-flight
+		// INSERT can revalidate the extended header. Computed columns still
+		// need the shared declaration and computation scope below.
+		if len(orcSortCols) == 0 && (len(a) <= 6 || a[6].IsNil()) {
+			t.requireCatalogDataVisibility(nil)
+			return scm.NewBool(t.CreateColumn(nil, colname, typename, dimensions, typeparams))
+		}
 		var result scm.Scmer
 		schemaAutocommit(func(current *TxContext) {
 			args := append([]scm.Scmer(nil), a...)

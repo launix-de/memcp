@@ -48,11 +48,15 @@ func TestSourceCoverageRegistrySupportsConcurrentCompilation(t *testing.T) {
 	const registrations = 100
 	var done sync.WaitGroup
 	done.Add(workers)
-	for range workers {
+	for worker := range workers {
 		go func() {
 			defer done.Done()
 			for index := range registrations {
-				NewSourceInfo(SourceInfo{source: source, line: index + 1, col: 1, value: NewNil()})
+				first := NewSourceInfo(SourceInfo{source: source, line: index + 1, col: worker + 1, value: NewNil()})
+				repeated := NewSourceInfo(SourceInfo{source: source, line: index + 1, col: worker + 1, value: NewInt(1)})
+				if first.SourceInfo().coverage == nil || first.SourceInfo().coverage != repeated.SourceInfo().coverage {
+					t.Errorf("coordinate (%d, %d) did not retain a single coverage point", index+1, worker+1)
+				}
 				_ = sourceCoverageSnapshot()
 			}
 		}()
@@ -65,7 +69,7 @@ func TestSourceCoverageRegistrySupportsConcurrentCompilation(t *testing.T) {
 		}
 	}
 	if count != workers*registrations {
-		t.Fatalf("registered coverage points = %d, want %d", count, workers*registrations)
+		t.Fatalf("unique registered coverage points = %d, want %d", count, workers*registrations)
 	}
 }
 

@@ -2178,7 +2178,7 @@ outer joins. */
 					(list (quote !begin) (nth scalar_order_cache 4) recmap_plan)))
 				(define lowered_plan (if (empty_list? invariant_probe_bindings)
 					lookup_cached_plan
-					(cons (quote !begin) (merge (list invariant_probe_bindings (list lookup_cached_plan))))))
+					(cons (quote begin) (merge (list invariant_probe_bindings (list lookup_cached_plan))))))
 				(if (not (nil? observed_key)) (planner_queryplan_observation_read_expr observed_key)
 					(if (nil? base_group_into_plan)
 						lowered_plan
@@ -10454,7 +10454,7 @@ key lists as well as the optional-access workload that selects its producer. */
 
 (define join_truth_access_source (lambda (stages src input candidates)
 	(if (empty_list? candidates) input
-		(list (quote !begin)
+		(list (quote begin)
 			(list (quote define) (quote __join_truth_carriers)
 				(list (quote filter) (cons (quote list) candidates)
 					(list (quote lambda) (list (quote carrier)) (list (quote not) (list (quote nil?) (quote carrier))))))
@@ -10508,8 +10508,14 @@ keeps one ON-match bit and the caller's accumulator, including NULL extension. *
 			(join_operand_tuple_reduce_expr row_reduce reduces) (list 'list false neutral)
 			(join_operand_tuple_reduce_expr shard_reduce reduces)))
 		(define state (symbol (concat "__join_operand_state:" alias)))
-		(define scan (cons '!begin (merge (list (nth prepared 0)
-			(list (list 'define state scan)) (nth prepared 2) (list state)))))
+		/* The consumer already binds the result exactly once. Only cleanup
+		needs a local copy across its effects. Never publish that temporary
+		in the surrounding invocation from an argument expression. */
+		(define scan (if (empty_list? (nth prepared 2))
+			(if (empty_list? (nth prepared 0)) scan
+				(cons 'begin (merge (nth prepared 0) (list scan))))
+			(cons 'begin (merge (list (nth prepared 0)
+				(list (list 'define state scan)) (nth prepared 2) (list state))))))
 		(define missing (cons (list 'lambda params consumer) (map names (lambda (_name) nil))))
 		(define missing (if reduces (list row_reduce neutral missing) missing))
 		(list (list 'lambda (list state)

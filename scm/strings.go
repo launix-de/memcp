@@ -16,30 +16,30 @@ Copyright (C) 2023-2026  Carl-Philip Hänsch
 */
 package scm
 
-import "io"
-import "fmt"
-import "html"
-import "sync"
-import "bytes"
-import "regexp"
-import "unsafe"
-import "net/url"
-import "strings"
-import "unicode"
-import "crypto/md5"
-import "crypto/sha1"
-import crand "crypto/rand"
-import "encoding/hex"
-import "unicode/utf8"
-import "crypto/sha256"
-import "encoding/json"
-import "encoding/base64"
-import "github.com/google/uuid"
-import "golang.org/x/text/collate"
-import "golang.org/x/text/language"
+import (
+	"bytes"
+	"crypto/md5"
+	crand "crypto/rand"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"github.com/google/uuid"
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
+	"html"
+	"io"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
+	"unsafe"
+)
 
-// CaseFoldKey chooses one representative per Unicode SimpleFold class, matching
-// strings.EqualFold without locale-dependent lowercasing or numeric folding.
 func CaseFoldKey(name string) string {
 	for i := 0; i < len(name); i++ {
 		if name[i] >= utf8.RuneSelf {
@@ -899,6 +899,7 @@ func init_strings() {
 	initTextPositions()
 	initTextSearch()
 	init_uuid()
+	// Formatting is independent of SQL types, padding, width and rounding policy.
 	// Encode one scalar value independently of any frontend character type or
 	// collation. Frontends select their own ranges before calling this operator.
 	Declare(&Globalenv, &Declaration{
@@ -18851,6 +18852,689 @@ func init_strings() {
 		},
 	})
 
+	// Expose only metadata owned by a canonical native relation. Inspecting a
+	// foreign callable must neither invoke it nor compile a Scheme procedure.
+	Declare(&Globalenv, &Declaration{
+		Name: "collation_info",
+		Fn: func(a ...Scmer) Scmer {
+			value := a[0].WithoutSourceInfo()
+			if value.GetTag() != tagFunc {
+				return NewNil()
+			}
+			name, reverse, known := LookupCollate(value.Func())
+			if !known {
+				return NewNil()
+			}
+			return NewSlice([]Scmer{NewString("name"), NewString(name), NewString("reverse"), NewBool(reverse)})
+		},
+		Type: &TypeDescriptor{Kind: "func", Description: "returns immutable metadata for a canonical collation relation, or nil for other values",
+			Params: []*TypeDescriptor{{Kind: "any", Label: "relation"}},
+			Return: &TypeDescriptor{Kind: "any", Label: "metadata"}, Const: true,
+			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				declaration := declarations["collation_info"]
+				if !jitGeneratedEmitterInline(ctx, declaration, args) {
+					ctx.Coverage.NativeCalls++
+					return jitEmitGeneratedCallBoundary(ctx, declaration, sourceArgs, args, result)
+				}
+				var d0 JITValueDesc
+				_ = d0
+				var d1 JITValueDesc
+				_ = d1
+				var phiBase3 int32
+				_ = phiBase3
+				var d4 JITValueDesc
+				_ = d4
+				var d5 JITValueDesc
+				_ = d5
+				var d6 JITValueDesc
+				_ = d6
+				var d7 JITValueDesc
+				_ = d7
+				var d8 JITValueDesc
+				_ = d8
+				var d9 JITValueDesc
+				_ = d9
+				var d10 JITValueDesc
+				_ = d10
+				var d12 JITValueDesc
+				_ = d12
+				var d13 JITValueDesc
+				_ = d13
+				var d14 JITValueDesc
+				_ = d14
+				var d15 JITValueDesc
+				_ = d15
+				var d16 JITValueDesc
+				_ = d16
+				var d17 JITValueDesc
+				_ = d17
+				var d34 JITValueDesc
+				_ = d34
+				var d35 JITValueDesc
+				_ = d35
+				var d37 JITValueDesc
+				_ = d37
+				var d38 JITValueDesc
+				_ = d38
+				var d39 JITValueDesc
+				_ = d39
+				var d40 JITValueDesc
+				_ = d40
+				var d63 JITValueDesc
+				_ = d63
+				var stackArray64 int32
+				var d65 JITValueDesc
+				_ = d65
+				var d66 JITValueDesc
+				_ = d66
+				var d67 JITValueDesc
+				_ = d67
+				var d68 JITValueDesc
+				_ = d68
+				var d70 JITValueDesc
+				_ = d70
+				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
+				branchSerial := ctx.branchSerial
+				_ = branchSerial
+				returnType := uint8(JITTypeUnknown)
+				returnTypeSeen := false
+				mergeReturnType := func(t uint8) {
+					if !returnTypeSeen {
+						returnType, returnTypeSeen = t, true
+					} else if returnType != t {
+						returnType = JITTypeUnknown
+					}
+				}
+				var bbs [5]BBDescriptor
+				for i := range args {
+					ctx.StabilizeDescForControlFlow(&args[i])
+				}
+				if result.Loc == LocAny {
+					result = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: ctx.AllocReg(), Reg2: ctx.AllocReg()}
+					ctx.BindReg(result.Reg, &result)
+					ctx.BindReg(result.Reg2, &result)
+				}
+				resultRegsProtected := result.Loc == LocRegPair
+				if resultRegsProtected {
+					ctx.ProtectReg(result.Reg)
+					ctx.ProtectReg(result.Reg2)
+				}
+				lbl0 := ctx.ReserveLabel()
+				bbpos_0_0 := int32(-1)
+				_ = bbpos_0_0
+				lbl1 := ctx.ReserveLabel()
+				_ = lbl1
+				bbpos_0_1 := int32(-1)
+				_ = bbpos_0_1
+				lbl2 := ctx.ReserveLabel()
+				_ = lbl2
+				bbpos_0_2 := int32(-1)
+				_ = bbpos_0_2
+				lbl3 := ctx.ReserveLabel()
+				_ = lbl3
+				bbpos_0_3 := int32(-1)
+				_ = bbpos_0_3
+				lbl4 := ctx.ReserveLabel()
+				_ = lbl4
+				bbpos_0_4 := int32(-1)
+				_ = bbpos_0_4
+				lbl5 := ctx.ReserveLabel()
+				_ = lbl5
+				bbs[0].Render = func() JITValueDesc {
+					if bbs[0].Rendered {
+						ctx.EmitJmp(lbl1)
+						return result
+					}
+					bbs[0].Rendered = true
+					ctx.FlushRegisterMoves()
+					bbpos_0_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+					ctx.MarkLabel(lbl1)
+					ctx.ResolveFixups()
+					ctx.ReclaimUntrackedRegs()
+					d0 = args[0]
+					d0.ID = 0
+					ctx.EnsureDesc(&d0)
+					d1 = d0
+					_ = d1
+					ctx.StabilizeDescForControlFlow(&d1)
+					inlineHome2 := d1
+					inlineHome2.ID = 0
+					phiBase3 = ctx.AllocStack(int32(16))
+					d4 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(phiBase3) + int32(0)}
+					ctx.PrepareScmerStackTarget(int32(phiBase3) + int32(0))
+					_ = d4
+					lbl6 := ctx.ReserveLabel()
+					bbpos_1_0 := int32(-1)
+					_ = bbpos_1_0
+					lbl7 := ctx.ReserveLabel()
+					_ = lbl7
+					bbpos_1_1 := int32(-1)
+					_ = bbpos_1_1
+					lbl8 := ctx.ReserveLabel()
+					_ = lbl8
+					bbpos_1_2 := int32(-1)
+					_ = bbpos_1_2
+					lbl9 := ctx.ReserveLabel()
+					_ = lbl9
+					bbpos_1_3 := int32(-1)
+					_ = bbpos_1_3
+					lbl10 := ctx.ReserveLabel()
+					_ = lbl10
+					bbpos_1_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+					ctx.MarkLabel(lbl7)
+					ctx.ResolveFixups()
+					d1 = inlineHome2
+					d4 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(phiBase3) + int32(0)}
+					ctx.ReclaimUntrackedRegs()
+					ctx.ReclaimUntrackedRegs()
+					ctx.SyncDesc(&d1)
+					if d1.Loc == LocReg || d1.Loc == LocFPReg {
+						ctx.ProtectReg(d1.Reg)
+					} else if d1.Loc == LocRegPair {
+						ctx.ProtectReg(d1.Reg)
+						ctx.ProtectReg(d1.Reg2)
+					}
+					d5 = d1
+					if d5.Loc == LocNone {
+						panic("jit: phi source has no location")
+					}
+					ctx.SyncDesc(&d5)
+					if d5.Loc == LocStackPair {
+						ctx.EmitCopyStackWords(d5, int32(phiBase3)+int32(0), 2)
+					} else if d5.Loc == LocInputPair {
+						ctx.EnsureDesc(&d5)
+						ctx.EmitStoreScmerToStack(d5, int32(phiBase3)+int32(0))
+					} else if d5.Loc == LocRegPair || d5.Loc == LocImm {
+						ctx.EmitStoreScmerToStack(d5, int32(phiBase3)+int32(0))
+					} else {
+						ctx.EnsureDesc(&d5)
+						ctx.EmitStoreToStack(d5, int32(phiBase3)+int32(0))
+						ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Imm: NewInt(0)}, (int32(phiBase3)+int32(0))+8)
+					}
+					if d1.Loc == LocReg || d1.Loc == LocFPReg {
+						ctx.UnprotectReg(d1.Reg)
+					} else if d1.Loc == LocRegPair {
+						ctx.UnprotectReg(d1.Reg)
+						ctx.UnprotectReg(d1.Reg2)
+					}
+					bbpos_1_3 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+					ctx.MarkLabel(lbl10)
+					ctx.ResolveFixups()
+					d1 = inlineHome2
+					d4 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(phiBase3) + int32(0)}
+					ctx.ReclaimUntrackedRegs()
+					ctx.ReclaimUntrackedRegs()
+					ctx.StabilizeDescForControlFlow(&d4)
+					ctx.ReclaimUntrackedRegs()
+					d4 = JITPrepareScmerGoArg(ctx, d4)
+					ctx.SyncDesc(&d4)
+					d6 = ctx.EmitGoCallScalar(jitGoABI_cacdf88c2a1b386d, []JITValueDesc{d4}, 1)
+					d6.NoHeapPointer = true
+					ctx.EmitAndRegImm32(d6.Reg, 1)
+					d6.Type = tagBool
+					ctx.BindReg(d6.Reg, &d6)
+					ctx.ReclaimUntrackedRegs()
+					d7 = d6
+					ctx.EnsureDesc(&d7)
+					if d7.Loc != LocImm && d7.Loc != LocReg {
+						panic("jit: If condition is neither LocImm nor LocReg")
+					}
+					lbl11 := ctx.ReserveLabel()
+					lbl12 := ctx.ReserveLabel()
+					if d7.Loc == LocImm {
+						if d7.Imm.Bool() {
+							ctx.MarkLabel(lbl11)
+							ctx.EmitJmp(lbl8)
+						} else {
+							ctx.MarkLabel(lbl12)
+							ctx.EmitJmp(lbl9)
+						}
+					} else {
+						ctx.EmitCmpRegImm32(d7.Reg, 0)
+						ctx.EmitJump(CondNotEqual, lbl11)
+						ctx.EmitJmp(lbl12)
+						ctx.MarkLabel(lbl11)
+						ctx.EmitJmp(lbl8)
+						ctx.MarkLabel(lbl12)
+						ctx.EmitJmp(lbl9)
+					}
+					ctx.FreeDesc(&d6)
+					bbpos_1_2 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+					ctx.MarkLabel(lbl9)
+					ctx.ResolveFixups()
+					d1 = inlineHome2
+					d4 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(phiBase3) + int32(0)}
+					ctx.ReclaimUntrackedRegs()
+					ctx.ReclaimUntrackedRegs()
+					r0 := ctx.AllocReg()
+					r1 := ctx.AllocRegExcept(r0)
+					d8 = JITValueDesc{Loc: LocRegPair, Reg: r0, Reg2: r1}
+					ctx.BindReg(r0, &d8)
+					ctx.BindReg(r1, &d8)
+					ctx.EmitMovPairToResult(&d4, &d8)
+					ctx.EmitJmp(lbl6)
+					bbpos_1_1 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+					ctx.MarkLabel(lbl8)
+					ctx.ResolveFixups()
+					d1 = inlineHome2
+					d4 = JITValueDesc{Loc: LocStackPair, Type: JITTypeUnknown, StackOff: int32(phiBase3) + int32(0)}
+					ctx.ReclaimUntrackedRegs()
+					ctx.ReclaimUntrackedRegs()
+					d4 = JITPrepareScmerGoArg(ctx, d4)
+					ctx.SyncDesc(&d4)
+					d9 = ctx.EmitGoCallScalar(jitGoABI_5448f1469a815846, []JITValueDesc{d4}, 1)
+					d9.NoHeapPointer = false
+					ctx.BindReg(d9.Reg, &d9)
+					ctx.ReclaimUntrackedRegs()
+					ctx.ReclaimUntrackedRegs()
+					ctx.EnsureDesc(&d9)
+					if d9.Loc == LocImm {
+						fieldAddr := uintptr(d9.Imm.Int()) + 32
+						r2 := ctx.AllocReg()
+						r3 := ctx.AllocRegExcept(r2)
+						ctx.EmitMovRegMem64(r2, fieldAddr)
+						ctx.EmitMovRegMem64(r3, fieldAddr+8)
+						d10 = JITValueDesc{Loc: LocRegPair, Reg: r2, Reg2: r3}
+						ctx.BindReg(r2, &d10)
+						ctx.BindReg(r3, &d10)
+					} else {
+						off := int32(32)
+						baseReg := d9.Reg
+						r4 := ctx.AllocRegExcept(baseReg)
+						r5 := ctx.AllocRegExcept(baseReg, r4)
+						ctx.EmitMovRegMem(r4, baseReg, off)
+						ctx.EmitMovRegMem(r5, baseReg, off+8)
+						d10 = JITValueDesc{Loc: LocRegPair, Reg: r4, Reg2: r5}
+						ctx.BindReg(r4, &d10)
+						ctx.BindReg(r5, &d10)
+					}
+					ctx.FreeDesc(&d9)
+					ctx.StabilizeDescForControlFlow(&d10)
+					inlineHome11 := d10
+					inlineHome11.ID = 0
+					ctx.ReclaimUntrackedRegs()
+					ctx.SyncDesc(&d10)
+					if d10.Loc == LocReg || d10.Loc == LocFPReg {
+						ctx.ProtectReg(d10.Reg)
+					} else if d10.Loc == LocRegPair {
+						ctx.ProtectReg(d10.Reg)
+						ctx.ProtectReg(d10.Reg2)
+					}
+					d12 = d10
+					if d12.Loc == LocNone {
+						panic("jit: phi source has no location")
+					}
+					ctx.SyncDesc(&d12)
+					if d12.Loc == LocStackPair {
+						ctx.EmitCopyStackWords(d12, int32(phiBase3)+int32(0), 2)
+					} else if d12.Loc == LocInputPair {
+						ctx.EnsureDesc(&d12)
+						ctx.EmitStoreScmerToStack(d12, int32(phiBase3)+int32(0))
+					} else if d12.Loc == LocRegPair || d12.Loc == LocImm {
+						ctx.EmitStoreScmerToStack(d12, int32(phiBase3)+int32(0))
+					} else {
+						ctx.EnsureDesc(&d12)
+						ctx.EmitStoreToStack(d12, int32(phiBase3)+int32(0))
+						ctx.EmitStoreToStack(JITValueDesc{Loc: LocImm, Imm: NewInt(0)}, (int32(phiBase3)+int32(0))+8)
+					}
+					if d10.Loc == LocReg || d10.Loc == LocFPReg {
+						ctx.UnprotectReg(d10.Reg)
+					} else if d10.Loc == LocRegPair {
+						ctx.UnprotectReg(d10.Reg)
+						ctx.UnprotectReg(d10.Reg2)
+					}
+					ctx.EmitJmp(lbl10)
+					ctx.MarkLabel(lbl6)
+					d13 = JITValueDesc{Loc: LocRegPair, Type: JITTypeUnknown, Reg: r0, Reg2: r1}
+					ctx.BindReg(r0, &d13)
+					ctx.BindReg(r1, &d13)
+					ctx.BindReg(r0, &d13)
+					ctx.BindReg(r1, &d13)
+					ctx.StabilizeDescForControlFlow(&d13)
+					ctx.FreeDesc(&d0)
+					d14 = d13
+					d14.ID = 0
+					d15 = ctx.EmitGetTagDesc(&d14, JITValueDesc{Loc: LocAny})
+					ctx.EnsureDesc(&d15)
+					if d15.Loc == LocImm {
+						d16 = JITValueDesc{Loc: LocImm, Type: tagBool, Imm: NewBool(uint64(d15.Imm.Int()) != uint64(0x8))}
+					} else {
+						r6 := ctx.AllocReg()
+						ctx.EmitCmpRegImm32(d15.Reg, 8)
+						d16 = JITValueDesc{Loc: LocFlags, Type: tagBool, Reg: r6, Condition: CondNotEqual}
+						ctx.BindReg(r6, &d16)
+					}
+					ctx.FreeDesc(&d15)
+					d17 = d16
+					ctx.SyncDesc(&d17)
+					if d17.Loc != LocImm && d17.Loc != LocFlags {
+						panic("jit: fused If condition is neither LocImm nor LocFlags")
+					}
+					if d17.Loc == LocImm {
+						if d17.Imm.Bool() {
+							return bbs[1].Render()
+						}
+						return bbs[2].Render()
+					}
+					ctx.EmitJump(d17.Condition, lbl2)
+					if bbs[2].Rendered {
+						ctx.EmitJmp(lbl3)
+					}
+					ctx.FreeDesc(&d16)
+					ctx.FlushRegisterMoves()
+					if !bbs[2].Rendered {
+						snap18 := d0
+						snap19 := d1
+						snap20 := d4
+						snap21 := d5
+						snap22 := d6
+						snap23 := d7
+						snap24 := d8
+						snap25 := d9
+						snap26 := d10
+						snap27 := d12
+						snap28 := d13
+						snap29 := d14
+						snap30 := d15
+						snap31 := d16
+						snap32 := d17
+						alloc33 := ctx.SnapshotAllocState()
+						bbs[2].Render()
+						ctx.RestoreAllocState(alloc33)
+						d0 = snap18
+						d1 = snap19
+						d4 = snap20
+						d5 = snap21
+						d6 = snap22
+						d7 = snap23
+						d8 = snap24
+						d9 = snap25
+						d10 = snap26
+						d12 = snap27
+						d13 = snap28
+						d14 = snap29
+						d15 = snap30
+						d16 = snap31
+						d17 = snap32
+					}
+					if !bbs[1].Rendered {
+						return bbs[1].Render()
+					}
+					return result
+					return result
+				}
+				bbs[1].Render = func() JITValueDesc {
+					if bbs[1].Rendered {
+						ctx.EmitJmp(lbl2)
+						return result
+					}
+					bbs[1].Rendered = true
+					ctx.FlushRegisterMoves()
+					bbpos_0_1 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+					ctx.MarkLabel(lbl2)
+					ctx.ResolveFixups()
+					ctx.ReclaimUntrackedRegs()
+					d34 = JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
+					ctx.SyncDesc(&d34)
+					if d34.Loc == LocRegPair || d34.Loc == LocStackPair || d34.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d34, &result)
+						result.Type = d34.Type
+					} else {
+						switch d34.Type {
+						case tagBool:
+							ctx.EmitMakeBool(result, d34)
+							result.Type = tagBool
+						case tagInt:
+							ctx.EmitMakeInt(result, d34)
+							result.Type = tagInt
+						case tagFloat:
+							ctx.EmitMakeFloat(result, d34)
+							result.Type = tagFloat
+						case tagNil:
+							ctx.EmitMakeNil(result)
+							result.Type = tagNil
+						default:
+							ctx.EmitMovPairToResult(&d34, &result)
+							result.Type = d34.Type
+						}
+					}
+					mergeReturnType(result.Type)
+					ctx.EmitJmp(lbl0)
+					return result
+				}
+				bbs[2].Render = func() JITValueDesc {
+					if bbs[2].Rendered {
+						ctx.EmitJmp(lbl3)
+						return result
+					}
+					bbs[2].Rendered = true
+					ctx.FlushRegisterMoves()
+					bbpos_0_2 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+					ctx.MarkLabel(lbl3)
+					ctx.ResolveFixups()
+					ctx.ReclaimUntrackedRegs()
+					d13 = JITPrepareScmerGoArg(ctx, d13)
+					ctx.SyncDesc(&d13)
+					d35 = ctx.EmitGoCallScalar(jitGoABI_90a1eea90c9a9559, []JITValueDesc{d13}, 1)
+					d35.NoHeapPointer = false
+					ctx.BindReg(d35.Reg, &d35)
+					if d35.Loc == LocRegPair || d35.Loc == LocStackPair || d35.Loc == LocRegTriple || d35.Loc == LocStackTriple {
+						panic("jit: generic call arg expects 1-word value")
+					}
+					ctx.SyncDesc(&d35)
+					callResults36 := JITEmitGoCallResults(ctx, GoFuncAddr(LookupCollate), []JITValueDesc{d35})
+					d37 = callResults36[0]
+					_ = d37
+					d38 = callResults36[1]
+					_ = d38
+					d39 = callResults36[2]
+					_ = d39
+					ctx.StabilizeDescForControlFlow(&d37)
+					ctx.StabilizeDescForControlFlow(&d38)
+					d40 = d39
+					ctx.EnsureDesc(&d40)
+					if d40.Loc != LocImm && d40.Loc != LocReg {
+						panic("jit: If condition is neither LocImm nor LocReg")
+					}
+					if d40.Loc == LocImm {
+						if d40.Imm.Bool() {
+							return bbs[4].Render()
+						}
+						return bbs[3].Render()
+					}
+					ctx.EmitCmpRegImm32(d40.Reg, 0)
+					ctx.EmitJump(CondNotEqual, lbl5)
+					if bbs[3].Rendered {
+						ctx.EmitJmp(lbl4)
+					}
+					ctx.FlushRegisterMoves()
+					if !bbs[3].Rendered {
+						snap41 := d0
+						snap42 := d1
+						snap43 := d4
+						snap44 := d5
+						snap45 := d6
+						snap46 := d7
+						snap47 := d8
+						snap48 := d9
+						snap49 := d10
+						snap50 := d12
+						snap51 := d13
+						snap52 := d14
+						snap53 := d15
+						snap54 := d16
+						snap55 := d17
+						snap56 := d34
+						snap57 := d35
+						snap58 := d37
+						snap59 := d38
+						snap60 := d39
+						snap61 := d40
+						alloc62 := ctx.SnapshotAllocState()
+						bbs[3].Render()
+						ctx.RestoreAllocState(alloc62)
+						d0 = snap41
+						d1 = snap42
+						d4 = snap43
+						d5 = snap44
+						d6 = snap45
+						d7 = snap46
+						d8 = snap47
+						d9 = snap48
+						d10 = snap49
+						d12 = snap50
+						d13 = snap51
+						d14 = snap52
+						d15 = snap53
+						d16 = snap54
+						d17 = snap55
+						d34 = snap56
+						d35 = snap57
+						d37 = snap58
+						d38 = snap59
+						d39 = snap60
+						d40 = snap61
+					}
+					if !bbs[4].Rendered {
+						return bbs[4].Render()
+					}
+					return result
+					ctx.FreeDesc(&d39)
+					return result
+				}
+				bbs[3].Render = func() JITValueDesc {
+					if bbs[3].Rendered {
+						ctx.EmitJmp(lbl4)
+						return result
+					}
+					bbs[3].Rendered = true
+					ctx.FlushRegisterMoves()
+					bbpos_0_3 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+					ctx.MarkLabel(lbl4)
+					ctx.ResolveFixups()
+					ctx.ReclaimUntrackedRegs()
+					d63 = JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}
+					ctx.SyncDesc(&d63)
+					if d63.Loc == LocRegPair || d63.Loc == LocStackPair || d63.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d63, &result)
+						result.Type = d63.Type
+					} else {
+						switch d63.Type {
+						case tagBool:
+							ctx.EmitMakeBool(result, d63)
+							result.Type = tagBool
+						case tagInt:
+							ctx.EmitMakeInt(result, d63)
+							result.Type = tagInt
+						case tagFloat:
+							ctx.EmitMakeFloat(result, d63)
+							result.Type = tagFloat
+						case tagNil:
+							ctx.EmitMakeNil(result)
+							result.Type = tagNil
+						default:
+							ctx.EmitMovPairToResult(&d63, &result)
+							result.Type = d63.Type
+						}
+					}
+					mergeReturnType(result.Type)
+					ctx.EmitJmp(lbl0)
+					return result
+				}
+				bbs[4].Render = func() JITValueDesc {
+					if bbs[4].Rendered {
+						ctx.EmitJmp(lbl5)
+						return result
+					}
+					bbs[4].Rendered = true
+					ctx.FlushRegisterMoves()
+					bbpos_0_4 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+					ctx.MarkLabel(lbl5)
+					ctx.ResolveFixups()
+					ctx.ReclaimUntrackedRegs()
+					stackArray64 = ctx.AllocStack(int32(64))
+					_ = stackArray64
+					d65 = JITValueDesc{Loc: LocImm, Type: tagString, Imm: NewString("name")}
+					ctx.SyncDesc(&d65)
+					ctx.EmitStoreScmerToStack(d65, int32(stackArray64)+int32(0))
+					ctx.FreeDesc(&d65)
+					ctx.EnsureDesc(&d37)
+					ctx.SyncDesc(&d37)
+					ctx.EmitStoreScmerToStack(d37, int32(stackArray64)+int32(16))
+					d66 = JITValueDesc{Loc: LocImm, Type: tagString, Imm: NewString("reverse")}
+					ctx.SyncDesc(&d66)
+					ctx.EmitStoreScmerToStack(d66, int32(stackArray64)+int32(32))
+					ctx.FreeDesc(&d66)
+					ctx.SyncDesc(&d38)
+					ctx.SyncDesc(&d38)
+					ctx.EnsureDesc(&d38)
+					ctx.EmitStoreTypedScmerToStack(d38, tagBool, int32(stackArray64)+int32(48))
+					d67 = JITValueDesc{Loc: LocVirtualSlice, Type: tagSlice, KnownSliceLen: int32(4), KnownSliceCap: int32(4), SliceSizeKnown: true}
+					_ = d67
+					r7 := ctx.AllocReg()
+					r8 := ctx.AllocRegExcept(r7)
+					r9 := ctx.AllocRegExcept(r7, r8)
+					d68 = JITValueDesc{Loc: LocRegTriple, Type: JITTypeUnknown, Reg: r7, Reg2: r8, Reg3: r9}
+					ctx.BindReg(r7, &d68)
+					ctx.BindReg(r8, &d68)
+					ctx.BindReg(r9, &d68)
+					ctx.BindReg(r7, &d68)
+					ctx.BindReg(r8, &d68)
+					ctx.BindReg(r9, &d68)
+					ctx.EmitLeaRegMem(d68.Reg, ctx.StackReg, int32(stackArray64))
+					ctx.EmitMovRegImm64(d68.Reg2, uint64(4))
+					ctx.EmitMovRegImm64(d68.Reg3, uint64(4))
+					callResults69 := JITEmitGoCallResults(ctx, jitGoABI_29abd3df0c217df9, []JITValueDesc{d68})
+					d70 = callResults69[0]
+					ctx.SyncDesc(&d70)
+					if d70.Loc == LocRegPair || d70.Loc == LocStackPair || d70.Loc == LocInputPair {
+						ctx.EmitMovPairToResult(&d70, &result)
+						result.Type = d70.Type
+					} else {
+						switch d70.Type {
+						case tagBool:
+							ctx.EmitMakeBool(result, d70)
+							result.Type = tagBool
+						case tagInt:
+							ctx.EmitMakeInt(result, d70)
+							result.Type = tagInt
+						case tagFloat:
+							ctx.EmitMakeFloat(result, d70)
+							result.Type = tagFloat
+						case tagNil:
+							ctx.EmitMakeNil(result)
+							result.Type = tagNil
+						default:
+							ctx.EmitMovPairToResult(&d70, &result)
+							result.Type = d70.Type
+						}
+					}
+					mergeReturnType(result.Type)
+					ctx.EmitJmp(lbl0)
+					return result
+				}
+				returned := bbs[0].Render()
+				if ctx.hasBooleanFlags(returned) {
+					if resultRegsProtected {
+						ctx.UnprotectReg(result.Reg2)
+						ctx.UnprotectReg(result.Reg)
+					}
+					return returned
+				}
+				ctx.MarkLabel(lbl0)
+				ctx.ResolveFixups()
+				if resultRegsProtected {
+					ctx.UnprotectReg(result.Reg2)
+					ctx.UnprotectReg(result.Reg)
+				}
+				result.Type = returnType
+				result.ReturnTypeMerged = returnTypeSeen
+				return result
+			},
+			JITInlineCost: 41,
+		},
+	})
+
 	/* escaping functions similar to PHP */
 	Declare(&Globalenv, &Declaration{
 		Name: "htmlentities",
@@ -19275,7 +19959,7 @@ func init_strings() {
 		Name: "json_encode",
 
 		Fn: func(a ...Scmer) Scmer {
-			b, err := json.Marshal(a[0])
+			b, err := a[0].marshalJSON(jsonProcedure)
 			if err != nil {
 				panic(err)
 			}
@@ -19360,50 +20044,20 @@ func init_strings() {
 					ctx.ReclaimUntrackedRegs()
 					d0 = args[0]
 					d0.ID = 0
-					ctx.EnsureDesc(&d0)
-					d1 = ctx.EmitGoCallScalar(jitGoABI_00564e4e5f9ced6f, []JITValueDesc{d0}, 2)
-					ctx.FreeDesc(&d0)
-					ctx.EnsureDesc(&d1)
-					if d1.Loc == LocImm {
-						tmpPair := JITValueDesc{Loc: LocRegPair, Type: d1.Type, Reg: ctx.AllocReg(), Reg2: ctx.AllocReg()}
-						if d1.Imm.GetTag() == tagBool {
-							ctx.EmitMakeBool(tmpPair, d1)
-						} else if d1.Imm.GetTag() == tagInt {
-							ctx.EmitMakeInt(tmpPair, d1)
-						} else if d1.Imm.GetTag() == tagFloat {
-							ctx.EmitMakeFloat(tmpPair, d1)
-						} else if d1.Imm.GetTag() == tagNil {
-							ctx.EmitMakeNil(tmpPair)
-						} else {
-							ptrWord, auxWord := d1.Imm.RawWords()
-							ctx.EmitMovRegImm64(tmpPair.Reg, uint64(ptrWord))
-							ctx.EmitMovRegImm64(tmpPair.Reg2, auxWord)
-						}
-						d1 = tmpPair
-					} else if d1.Loc == LocReg {
-						tmpPair := JITValueDesc{Loc: LocRegPair, Type: d1.Type, Reg: ctx.AllocRegExcept(d1.Reg), Reg2: ctx.AllocRegExcept(d1.Reg)}
-						switch d1.Type {
-						case tagBool:
-							ctx.EmitMakeBool(tmpPair, d1)
-						case tagInt:
-							ctx.EmitMakeInt(tmpPair, d1)
-						case tagFloat:
-							ctx.EmitMakeFloat(tmpPair, d1)
-						default:
-							panic("jit: generic call arg scalar type unknown for 2-word value")
-						}
-						ctx.FreeDesc(&d1)
-						d1 = tmpPair
+					d0 = JITPrepareScmerGoArg(ctx, d0)
+					d1 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(2)}
+					if d1.Loc == LocRegPair || d1.Loc == LocStackPair || d1.Loc == LocRegTriple || d1.Loc == LocStackTriple {
+						panic("jit: generic call arg expects 1-word value")
 					}
-					if d1.Loc != LocRegPair && d1.Loc != LocStackPair && d1.Loc != LocInputPair {
-						panic("jit: generic call arg expects 2-word value (json.Marshal arg0)")
-					}
+					ctx.SyncDesc(&d0)
 					ctx.SyncDesc(&d1)
-					callResults2 := JITEmitGoCallResults(ctx, jitGoABI_a380a68045304092, []JITValueDesc{d1})
+					callResults2 := JITEmitGoCallResults(ctx, jitGoABI_b09d965e33330297, []JITValueDesc{d0, d1})
+					ctx.FreeDesc(&d1)
 					d3 = callResults2[0]
 					_ = d3
 					d4 = callResults2[1]
 					_ = d4
+					ctx.FreeDesc(&d0)
 					ctx.StabilizeDescForControlFlow(&d3)
 					ctx.StabilizeDescForControlFlow(&d4)
 					ctx.EnsureDesc(&d4)
@@ -19517,7 +20171,7 @@ func init_strings() {
 				return result
 			},
 			JITVirtualArgs: true,
-			JITInlineCost:  13,
+			JITInlineCost:  12,
 		},
 	})
 	Declare(&Globalenv, &Declaration{
@@ -20559,7 +21213,7 @@ func init_strings() {
 
 		Fn: func(a ...Scmer) Scmer {
 			var result Scmer
-			err := json.Unmarshal([]byte(String(a[0])), &result)
+			err := result.unmarshalJSON([]byte(String(a[0])), jsonProcedure)
 			if err != nil {
 				panic(err)
 			}
@@ -20679,53 +21333,25 @@ func init_strings() {
 					callResults5 := JITEmitGoCallResults(ctx, jitGoABI_01b45a9058be3e41, []JITValueDesc{d2})
 					d4 = callResults5[0]
 					d4.Type = tagSlice
-					ctx.EnsureDesc(&d0)
-					d6 = ctx.EmitGoCallScalar(jitGoABI_a6ad7a751af5e1aa, []JITValueDesc{d0}, 2)
+					if d0.Loc == LocRegPair || d0.Loc == LocStackPair || d0.Loc == LocRegTriple || d0.Loc == LocStackTriple {
+						panic("jit: generic call arg expects 1-word value")
+					}
 					d4 = JITPrepareGoSliceArg(ctx, d4)
 					if d4.Loc != LocRegTriple && d4.Loc != LocStackTriple {
-						panic("jit: generic call arg expects 3-word Go slice (json.Unmarshal arg0)")
+						panic("jit: generic call arg expects 3-word Go slice ((*Scmer).unmarshalJSON arg1)")
 					}
-					ctx.EnsureDesc(&d6)
-					if d6.Loc == LocImm {
-						tmpPair := JITValueDesc{Loc: LocRegPair, Type: d6.Type, Reg: ctx.AllocReg(), Reg2: ctx.AllocReg()}
-						if d6.Imm.GetTag() == tagBool {
-							ctx.EmitMakeBool(tmpPair, d6)
-						} else if d6.Imm.GetTag() == tagInt {
-							ctx.EmitMakeInt(tmpPair, d6)
-						} else if d6.Imm.GetTag() == tagFloat {
-							ctx.EmitMakeFloat(tmpPair, d6)
-						} else if d6.Imm.GetTag() == tagNil {
-							ctx.EmitMakeNil(tmpPair)
-						} else {
-							ptrWord, auxWord := d6.Imm.RawWords()
-							ctx.EmitMovRegImm64(tmpPair.Reg, uint64(ptrWord))
-							ctx.EmitMovRegImm64(tmpPair.Reg2, auxWord)
-						}
-						d6 = tmpPair
-					} else if d6.Loc == LocReg {
-						tmpPair := JITValueDesc{Loc: LocRegPair, Type: d6.Type, Reg: ctx.AllocRegExcept(d6.Reg), Reg2: ctx.AllocRegExcept(d6.Reg)}
-						switch d6.Type {
-						case tagBool:
-							ctx.EmitMakeBool(tmpPair, d6)
-						case tagInt:
-							ctx.EmitMakeInt(tmpPair, d6)
-						case tagFloat:
-							ctx.EmitMakeFloat(tmpPair, d6)
-						default:
-							panic("jit: generic call arg scalar type unknown for 2-word value")
-						}
-						ctx.FreeDesc(&d6)
-						d6 = tmpPair
+					d6 = JITValueDesc{Loc: LocImm, Type: tagInt, Imm: NewInt(2)}
+					if d6.Loc == LocRegPair || d6.Loc == LocStackPair || d6.Loc == LocRegTriple || d6.Loc == LocStackTriple {
+						panic("jit: generic call arg expects 1-word value")
 					}
-					if d6.Loc != LocRegPair && d6.Loc != LocStackPair && d6.Loc != LocInputPair {
-						panic("jit: generic call arg expects 2-word value (json.Unmarshal arg1)")
-					}
+					ctx.SyncDesc(&d0)
 					ctx.SyncDesc(&d4)
 					ctx.SyncDesc(&d6)
-					d7 = ctx.EmitGoCallScalar(jitGoABI_c899bf4def76efba, []JITValueDesc{d4, d6}, 2)
+					d7 = ctx.EmitGoCallScalar(jitGoABI_c2e49ed4e8a2592b, []JITValueDesc{d0, d4, d6}, 2)
 					d7.NoHeapPointer = false
 					ctx.BindReg(d7.Reg, &d7)
 					ctx.BindReg(d7.Reg2, &d7)
+					ctx.FreeDesc(&d6)
 					ctx.StabilizeDescForControlFlow(&d7)
 					ctx.EnsureDesc(&d7)
 					if d7.Loc == LocImm {
@@ -20860,7 +21486,7 @@ func init_strings() {
 				return result
 			},
 			JITVirtualArgs: true,
-			JITInlineCost:  13,
+			JITInlineCost:  12,
 		},
 	})
 
@@ -24541,7 +25167,7 @@ func init_strings() {
 			return NewString(re.ReplaceAllString(String(a[0]), String(a[2])))
 		},
 		Type: &TypeDescriptor{Kind: "func", Description: "replaces matches of a regex pattern in a string; the replacement may be a string ($1 expansion) or a function called with each match",
-			Params: []*TypeDescriptor{&TypeDescriptor{Kind: "string", Label: "str", Description: "input string"}, &TypeDescriptor{Kind: "string", Label: "pattern", Description: "regex pattern"}, &TypeDescriptor{Kind: "any", Label: "replacement", Description: "replacement string ($1 expansion) or function (match) -> string"}},
+			Params: []*TypeDescriptor{&TypeDescriptor{Kind: "string", Label: "str", Description: "input string"}, &TypeDescriptor{Kind: "string", Label: "pattern", Description: "regex pattern"}, &TypeDescriptor{Kind: "func|any", Label: "replacement", Description: "replacement string ($1 expansion) or function (match) -> string"}},
 			Return: &TypeDescriptor{Kind: "string"},
 			Const:  true,
 
@@ -28543,13 +29169,21 @@ func optimizeRegexpReplace(v []Scmer, oc *OptimizerContext, useResult bool) (Scm
 	// symbol to the callable it names so the emitter sees the lambda body.
 	replacement := rv[3]
 	if sym, ok := scmerSymbol(replacement.WithoutSourceInfo()); ok && oc != nil && oc.Env != nil {
-		if binding := oc.Env.FindRead(sym); binding != nil {
-			if bound, exists := binding.Vars[sym]; exists {
-				replacement = bound
+		// Named invocation slots may survive default optimization. Their lexical
+		// owner takes precedence over a same-spelled callable in the environment.
+		_, replaced := oc.Ome.variableReplacement[sym]
+		_, typed := oc.Ome.variableTypes[sym]
+		if !replaced && !typed {
+			if binding := oc.Env.FindRead(sym); binding != nil {
+				if bound, exists := binding.Vars[sym]; exists {
+					replacement = bound
+				}
 			}
 		}
 	}
-	return NewSlice([]Scmer{NewSymbol(jitConstantRegexpReplaceName), NewRegex(re), replacement, rv[1]}), td
+	// The pattern is immutable. Keep the two runtime operands in source order:
+	// input before replacement, including failures and callback construction.
+	return NewSlice([]Scmer{NewSymbol(jitConstantRegexpReplaceName), NewRegex(re), rv[1], replacement}), td
 }
 
 // optimizeRegexpTest precompiles the regex when the pattern argument is a constant string.
@@ -28581,7 +29215,6 @@ func optimizeRegexpTest(v []Scmer, oc *OptimizerContext, useResult bool) (Scmer,
 }
 
 // BEGIN jitgen prepared Go ABI entries
-var jitGoABI_00564e4e5f9ced6f uint64
 var jitGoABI_01a63e27dbf3374b uint64
 var jitGoABI_01b45a9058be3e41 uint64
 var jitGoABI_096cf33aced69298 uint64
@@ -28594,6 +29227,7 @@ var jitGoABI_12f5dbe32c1462db uint64
 var jitGoABI_13852dcc17c06846 uint64
 var jitGoABI_1b7f0a93332b1c54 uint64
 var jitGoABI_1f822c238b99b1a9 uint64
+var jitGoABI_29abd3df0c217df9 uint64
 var jitGoABI_2d44ced5713434d0 uint64
 var jitGoABI_334818bf4be01560 uint64
 var jitGoABI_3468d5dad719fc59 uint64
@@ -28607,6 +29241,7 @@ var jitGoABI_4af03274ff62e461 uint64
 var jitGoABI_4e13f0e18efed408 uint64
 var jitGoABI_4e8cb3b0695cda23 uint64
 var jitGoABI_524016cedfb68745 uint64
+var jitGoABI_5448f1469a815846 uint64
 var jitGoABI_574bd2d6f2d94300 uint64
 var jitGoABI_65f2853b74c16107 uint64
 var jitGoABI_6a4578489bf5cd90 uint64
@@ -28628,11 +29263,10 @@ var jitGoABI_90a1eea90c9a9559 uint64
 var jitGoABI_9338a0bafb638cb8 uint64
 var jitGoABI_a135c81275f64614 uint64
 var jitGoABI_a263308f01c427e1 uint64
-var jitGoABI_a380a68045304092 uint64
 var jitGoABI_a59a20ffede8fc45 uint64
-var jitGoABI_a6ad7a751af5e1aa uint64
 var jitGoABI_a6df313aaa7d4f5d uint64
 var jitGoABI_a97b018d6ed987c4 uint64
+var jitGoABI_b09d965e33330297 uint64
 var jitGoABI_b27b69f735c5670f uint64
 var jitGoABI_b3c0b8b8197f1143 uint64
 var jitGoABI_b62ecaeee92c4866 uint64
@@ -28644,10 +29278,12 @@ var jitGoABI_ba97d45bf13e8e72 uint64
 var jitGoABI_bfdc704c04ad4b5c uint64
 var jitGoABI_c0e514e0367f96ae uint64
 var jitGoABI_c120f198eaf72e56 uint64
+var jitGoABI_c2e49ed4e8a2592b uint64
 var jitGoABI_c323a0ae852b5d03 uint64
 var jitGoABI_c874f6f749f20852 uint64
 var jitGoABI_c899bf4def76efba uint64
 var jitGoABI_c91e204b95bbdb15 uint64
+var jitGoABI_cacdf88c2a1b386d uint64
 var jitGoABI_cc59d47caab52db9 uint64
 var jitGoABI_d148205e02658696 uint64
 var jitGoABI_d5649c48ce9a4eaf uint64
@@ -28661,7 +29297,6 @@ var jitGoABI_f14e05500d0387e3 uint64
 var jitGoABI_f6aff333e9c5357d uint64
 
 func init() {
-	jitGoABI_00564e4e5f9ced6f = GoFuncAddr(func(value Scmer) any { return value })
 	jitGoABI_01a63e27dbf3374b = GoFuncAddr(func() *bytes.Buffer { return new(bytes.Buffer) })
 	jitGoABI_01b45a9058be3e41 = GoFuncAddr(jitStringToBytes)
 	jitGoABI_096cf33aced69298 = GoFuncAddr(compressedTextCase)
@@ -28674,6 +29309,7 @@ func init() {
 	jitGoABI_13852dcc17c06846 = GoFuncAddr(compressedTextTrim)
 	jitGoABI_1b7f0a93332b1c54 = GoFuncAddr(DecodeLikePattern)
 	jitGoABI_1f822c238b99b1a9 = GoFuncAddr(decodeBufferBase64)
+	jitGoABI_29abd3df0c217df9 = GoFuncAddr(JITNewSliceCopy)
 	jitGoABI_2d44ced5713434d0 = GoFuncAddr(strings.HasSuffix)
 	jitGoABI_334818bf4be01560 = GoFuncAddr(strings.ReplaceAll)
 	jitGoABI_3468d5dad719fc59 = GoFuncAddr(strings.TrimSuffix)
@@ -28687,6 +29323,7 @@ func init() {
 	jitGoABI_4e13f0e18efed408 = GoFuncAddr(Scmer.Int)
 	jitGoABI_4e8cb3b0695cda23 = GoFuncAddr(matchLikeValue)
 	jitGoABI_524016cedfb68745 = GoFuncAddr(jitMakeScmerSlice)
+	jitGoABI_5448f1469a815846 = GoFuncAddr((Scmer).SourceInfo)
 	jitGoABI_574bd2d6f2d94300 = GoFuncAddr(encodeTextHex)
 	jitGoABI_65f2853b74c16107 = GoFuncAddr(bufferReplace)
 	jitGoABI_6a4578489bf5cd90 = GoFuncAddr(regexp.Compile)
@@ -28708,11 +29345,10 @@ func init() {
 	jitGoABI_9338a0bafb638cb8 = GoFuncAddr((*json.Encoder).Encode)
 	jitGoABI_a135c81275f64614 = GoFuncAddr(strings.TrimSpace)
 	jitGoABI_a263308f01c427e1 = GoFuncAddr((*json.Encoder).SetEscapeHTML)
-	jitGoABI_a380a68045304092 = GoFuncAddr(json.Marshal)
 	jitGoABI_a59a20ffede8fc45 = GoFuncAddr(strings.ContainsAny)
-	jitGoABI_a6ad7a751af5e1aa = GoFuncAddr(func(value *Scmer) any { return value })
 	jitGoABI_a6df313aaa7d4f5d = GoFuncAddr(jitBytesToString)
 	jitGoABI_a97b018d6ed987c4 = GoFuncAddr((*bytes.Buffer).String)
+	jitGoABI_b09d965e33330297 = GoFuncAddr((Scmer).marshalJSON)
 	jitGoABI_b27b69f735c5670f = GoFuncAddr(NewBString)
 	jitGoABI_b3c0b8b8197f1143 = GoFuncAddr(func(dst, src *[32]byte) { *dst = *src })
 	jitGoABI_b62ecaeee92c4866 = GoFuncAddr(strings.Repeat)
@@ -28724,10 +29360,12 @@ func init() {
 	jitGoABI_bfdc704c04ad4b5c = GoFuncAddr(Simplify)
 	jitGoABI_c0e514e0367f96ae = GoFuncAddr((Scmer).IsCString)
 	jitGoABI_c120f198eaf72e56 = GoFuncAddr((*regexp.Regexp).FindAllString)
+	jitGoABI_c2e49ed4e8a2592b = GoFuncAddr((*Scmer).unmarshalJSON)
 	jitGoABI_c323a0ae852b5d03 = GoFuncAddr(html.EscapeString)
 	jitGoABI_c874f6f749f20852 = GoFuncAddr(cstringSubstring)
 	jitGoABI_c899bf4def76efba = GoFuncAddr(json.Unmarshal)
 	jitGoABI_c91e204b95bbdb15 = GoFuncAddr(jitAssertString)
+	jitGoABI_cacdf88c2a1b386d = GoFuncAddr((Scmer).IsSourceInfo)
 	jitGoABI_cc59d47caab52db9 = GoFuncAddr(hex.EncodeToString)
 	jitGoABI_d148205e02658696 = GoFuncAddr(encodeBufferBase64)
 	jitGoABI_d5649c48ce9a4eaf = GoFuncAddr(WriteStringValue)
