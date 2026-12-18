@@ -8917,8 +8917,17 @@ until the caller has selected this physical alternative. */
 					(define index (+ offset_index 1))
 					(define base_rows (nth source_rows index))
 					(define matching_rows (nth filtered_rows index))
-					(* acceptance (if (<= base_rows 0) 0
-						(min 1 (/ matching_rows base_rows)))))) 1)
+					/* A lookup row can cover at most one driver row when the
+					equality spans a unique driver key. Bound acceptance by
+					that coverage as well as by local lookup selectivity. */
+					(define driver_keys (map (filter (nth joins offset_index)
+						(lambda (clause) (equal? (car clause) 0))) cadr))
+					(define population (if (and (> (car filtered_rows) base_rows)
+						(not (empty_list? driver_keys))
+						(planner_columns_unique? (car sources) driver_keys))
+						(car filtered_rows) base_rows))
+					(* acceptance (if (<= population 0) 0
+						(min 1 (/ matching_rows population)))))) 1)
 			nil))
 		(define accepted_driver_target (if (and (number? inner_acceptance)
 			(> inner_acceptance 0))
