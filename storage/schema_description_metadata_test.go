@@ -110,6 +110,13 @@ func TestSchemaDescriptionMissingProcedureDoesNotBorrowPrivateWriter(t *testing.
 		t.Fatal("actual original source is missing")
 	}
 	compiled := definition.compiled.Load()
+	if !describeProcedure(observer, target.schema.Name, "private_source").IsNil() {
+		t.Fatal("an observer saw an uncommitted procedure")
+	}
+	header := describeProcedure(owner, target.schema.Name, "private_source").Slice()
+	if len(header) != 6 || header[1].String() != "private_source" || header[3].String() != "description-absent-procedure-language" || header[4].String() != "parameters" || !header[5].IsNil() {
+		t.Fatal("the owner requires exactly the private header without source or callable")
+	}
 	failure := schemaDescriptionFailure(func() { Procedure(target.schema.Name, "private_source", true, observer) })
 	if failure == nil || !strings.Contains(fmt.Sprint(failure), "procedure does not exist") {
 		t.Fatalf("an invisible source did not report native absence: %v", failure)
@@ -123,5 +130,32 @@ func TestSchemaDescriptionMissingProcedureDoesNotBorrowPrivateWriter(t *testing.
 	owner.Rollback()
 	if target.schema.visibleProcedure("private_source", observer) != nil {
 		t.Fatal("rollback published an abandoned source")
+	}
+}
+
+func TestProcedureInvocationPinsOnlyAcceptedSourceDuringReplacement(t *testing.T) {
+	target, _ := createDurabilityTestTable(t, "invocation-predecessor", 1)
+	db := target.schema
+	const language = "invocation-predecessor-language"
+	sourceReceiptLanguage(language)
+	CreateProcedure(db.Name, "p", language, "accepted", scm.NewString("first"), false)
+	owner := NewTxContext(TxACID)
+	defer owner.Rollback()
+	observer := NewTxContext(TxCursorStability)
+	observer.autoCommit = true
+	defer observer.Rollback()
+	CreateProcedure(db.Name, "p", language, "private", scm.NewString("second"), true, sourceProcedureOptions{transaction: owner})
+	got := procedureDefinition(db.Name, "p", observer, true)
+	if got == nil || got.Parameters.String() != "first" || scm.Apply(got.callable(db.Name)).String() != "accepted" {
+		t.Fatal("invocation did not retain the accepted source and parameter pair")
+	}
+	if lease := observer.schemaLease(db); lease == nil || lease.write || lease.readLocked.Load() || lease.description.Load() == nil {
+		t.Fatal("snapshot granted full definition access")
+	}
+	if schemaDescriptionFailure(func() { SourceDefinition(observer, db.Name, "p") }) == nil {
+		t.Fatal("snapshot authorized a replacement receipt")
+	}
+	if own := procedureDefinition(db.Name, "p", owner, true); own == nil || own.Parameters.String() != "second" {
+		t.Fatal("writer lost its own private declaration")
 	}
 }

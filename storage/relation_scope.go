@@ -429,6 +429,9 @@ func newRelationScope(owner *relationScopeOwner, parent *relationScope, policy r
 }
 
 func initRelationScopes(en *scm.Env) {
+	scm.Declare(en, &scm.Declaration{Name: "new_relation_input", Fn: newRelationInput,
+		Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true, Description: "construct and return a fresh physical relation owned by the caller scope",
+			Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}, {Kind: "any", Label: "scope"}, {Kind: "list", Label: "columns"}}, Return: &scm.TypeDescriptor{Kind: "any"}}})
 	initRelationSchema(en)
 	scm.Declare(en, &scm.Declaration{Name: "new_relation_scope", Fn: func(a ...scm.Scmer) scm.Scmer {
 		if len(a) < 1 || len(a) > 3 {

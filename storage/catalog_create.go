@@ -14,23 +14,60 @@ import "github.com/launix-de/memcp/scm"
 
 // This private context describes the actual outer API entry, not admission.
 // A nil-entry constructor is not returned until its owning autocommit succeeds.
-type nativeTableConstruction struct{ implicit bool }
-
-func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
-	return createNativeTable(nil, a...)
+type nativeTableConstruction struct {
+	implicit      bool
+	relationInput bool
 }
 
-func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) scm.Scmer {
-	ifnotexists := len(a) > 4 && scm.ToBool(a[4])
+// newRelationInput owns its fresh name and returns the generation directly.
+// Only ordinary physical columns and table-local unique keys can enter this
+// scope. Source programs, foreign endpoints and user DDL keep full admission.
+func newRelationInput(args ...scm.Scmer) scm.Scmer {
+	if len(args) != 4 || !args[1].IsString() {
+		panic("new_relation_input requires transaction, database, scope and columns")
+	}
+	scope := relationScopeFromValue(args[2])
+	if scope.transactionalSchema || scope.dataPolicy != relationCallerData {
+		panic("relation input requires a caller-owned scope")
+	}
+	for _, item := range mustScmerSlice(args[3], "columns") {
+		fields := mustScmerSlice(item, "column definition")
+		if len(fields) == 3 && fields[0].String() == "unique" {
+			continue
+		}
+		if len(fields) != 5 || fields[0].String() != "column" {
+			panic("relation input requires physical columns or local keys")
+		}
+		options := mustScmerSlice(fields[4], "column options")
+		if len(options) != 0 && (len(options) != 2 || options[0].String() != "collate" || !options[1].IsString()) {
+			panic("relation input supports only a column collation")
+		}
+	}
+	options := scm.NewSlice([]scm.Scmer{
+		scm.NewString("engine"), scm.NewString("memory"), scm.NewString("ephemeral"), scm.NewBool(true),
+		scm.NewString("scope"), args[2],
+	})
+	return createNativeTable(&nativeTableConstruction{relationInput: true}, args[0], args[1],
+		scm.NewString("."+uuid.NewString()+"#input"), args[3], options)
+}
+
+func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 	currentTx := scm.NewNil()
 	if len(a) > 5 {
 		currentTx = a[5]
+		a = a[:5]
 	}
+	return createNativeTable(nil, currentTx, a...)
+}
+
+// Re-enter admission with the actual statement binding. The declaration
+// arguments and the original caller's ownership stay unchanged.
+func createNativeTable(construction *nativeTableConstruction, currentTx scm.Scmer, a ...scm.Scmer) scm.Scmer {
+	ifnotexists := len(a) > 4 && scm.ToBool(a[4])
 	tx := scmerToTxContext(currentTx)
 	if construction == nil {
 		construction = &nativeTableConstruction{implicit: tx == nil}
 	}
-
 	db := GetDatabase(scm.String(a[0]))
 	if db == nil {
 		panic("database " + scm.String(a[0]) + " does not exist")
@@ -140,8 +177,15 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 	// lifecycle/publication owners, independently of user definition Undo.
 	// All private/scoped and ordinary declarations retain their original lease.
 	sharedQueryCache := queryCache && !ephemeral && relationOwner == nil && scopeKey == ""
+	if construction.relationInput && (!scopedMemory || declarationEffects || !oninit.IsNil()) {
+		panic("relation input cannot publish schema effects")
+	}
 	if sharedQueryCache {
 		db.GetRead(tx).Release()
+	} else if construction.relationInput && tx != nil && tx.canDescribeLocally(db) {
+		// Pin the namespace only. The new relation belongs to its scope;
+		// this read does not authorize opening an existing table.
+		tx.admitSchemaDescription(db)
 	} else {
 		tx.readSchema(db, schemaReadDefinitions, nil, nil)
 	}
@@ -152,12 +196,7 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 		if tx == nil {
 			var result scm.Scmer
 			schemaAutocommit(func(current *TxContext) {
-				args := append([]scm.Scmer(nil), a...)
-				for len(args) <= 5 {
-					args = append(args, scm.NewNil())
-				}
-				args[5] = txContextScmer(current)
-				result = createNativeTable(construction, args...)
+				result = createNativeTable(construction, txContextScmer(current), a...)
 			})
 			return result
 		}
@@ -167,12 +206,7 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 				effect = schemaMutationSystemPrograms
 			}
 			return withSchemaStatement(tx, []*database{db}, effect, func(binding *TxContext) scm.Scmer {
-				args := append([]scm.Scmer(nil), a...)
-				for len(args) <= 5 {
-					args = append(args, scm.NewNil())
-				}
-				args[5] = txContextScmer(binding)
-				return createNativeTable(construction, args...)
+				return createNativeTable(construction, txContextScmer(binding), a...)
 			})
 		}
 		finish := tx.beginCatalogConstruction(catalogDeclarationConstruction, nil)
@@ -284,6 +318,7 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 	newTable.PersistencyMode = pm
 	newTable.Ephemeral = ephemeral
 	newTable.relationLifetime = relationOwner
+	newTable.relationInput = construction.relationInput
 	if scopedChange != nil {
 		newTable.ScopedSchema = true
 		newTable.CreatorTxID = tx.durableID()
@@ -530,7 +565,8 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 	// it for eviction. The caller still has initialization work to do.
 	scmerToTxContext(currentTx).retainQueryTable(newTable)
 	newTable.creationMu.Lock()
-	if scopedChange != nil {
+	guardCreation := scopedChange != nil || construction.relationInput
+	if guardCreation {
 		createTableTriggerMu.Lock()
 		for _, registration := range Settings.CreateTableTriggers {
 			if registration.Schema == db.Name && registration.Table == tblName {
@@ -556,7 +592,7 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 		newTable.runtimeCacheDatabase, newTable.runtimeCacheIncarnation = db, db.incarnationID()
 	}
 	if prev := db.tables.Set(newTable.Name, newTable); prev != nil {
-		if scopedChange != nil {
+		if guardCreation {
 			createTableTriggerMu.Unlock()
 		}
 		newTable.creationMu.Unlock()
@@ -584,7 +620,7 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 	if !newTable.isHiddenFromShowTables() {
 		db.publishTableNamesLocked(db.catalogView().pendingNames)
 	}
-	if scopedChange != nil {
+	if guardCreation {
 		createTableTriggerMu.Unlock()
 	}
 	if relationOwner != nil {
@@ -675,7 +711,7 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 			scm.Apply(oninit, currentTx)
 		}
 		newTable.onInitComplete.Store(true)
-		if scopedChange == nil {
+		if !guardCreation {
 			executeRegisteredCreateTableTriggers(newTable, tx)
 		}
 	}()
@@ -688,5 +724,8 @@ func createNativeTable(construction *nativeTableConstruction, a ...scm.Scmer) sc
 		tx.schemas.mu.Unlock()
 	}
 	scopedComplete = true
+	if construction.relationInput {
+		return NewTableScmer(newTable)
+	}
 	return scm.NewBool(true)
 }

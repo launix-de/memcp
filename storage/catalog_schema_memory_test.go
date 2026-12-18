@@ -564,3 +564,45 @@ func TestSchemaCreateMemoryRetainsSelectedAllocatorBranch(t *testing.T) {
 		t.Fatal("allocator/schema charge did not drain")
 	}
 }
+
+func TestForeignStateRewindReleasesUndoPayloads(t *testing.T) {
+	child, _ := createDurabilityTestTable(t, "foreign_state_memory", 0)
+	parent, _ := CreateTable(nil, child.schema.Name, "state_parent", Safe, false)
+	parent.CreateColumn(nil, "payload", "TEXT", nil, nil)
+	createTableKey(parent, uniqueKey{Id: "parent_unique", Cols: []string{"payload"}}, nil)
+	db := child.schema
+	baseline := db.metadataMemoryBytes.Load()
+	tx := NewTxContext(TxACID)
+	defer tx.Rollback()
+	fk := foreignKey{Id: "state_fk", Tbl1: child.Name, Cols1: []string{"payload"}, Tbl2: parent.Name, Cols2: []string{"payload"}, Updatemode: RESTRICT, Deletemode: RESTRICT}
+	tx.stageCatalogForeign(child, parent, fk, nil, true, foreignUniqueReference)
+	point := tx.CreateSavepoint()
+	schemaMemoryAssertFullReference(t, tx)
+	staged := db.metadataMemoryBytes.Load()
+	tx.stageConstraintState(child, []string{fk.Id}, false, false, false)
+	tx.stageConstraintState(child, []string{fk.Id}, false, true, true)
+	schemaMemoryAssertFullReference(t, tx)
+	grown := db.metadataMemoryBytes.Load()
+	if grown <= staged {
+		t.Fatalf("state history was not charged: %d -> %d", staged, grown)
+	}
+	tx.RollbackToSavepoint(point)
+	// The backing array can keep its capacity. Only live projections may
+	// own payloads, and the complete owner graph must agree at each step.
+	schemaMemoryAssertFullReference(t, tx)
+	if restored := db.metadataMemoryBytes.Load(); restored >= grown {
+		t.Fatalf("rewind did not release state history: %d -> %d", grown, restored)
+	}
+	tx.schemas.mu.Lock()
+	for _, entry := range tx.schemas.undo[len(tx.schemas.undo):cap(tx.schemas.undo)] {
+		if entry.table != nil || entry.procedure != nil || entry.columns != nil {
+			tx.schemas.mu.Unlock()
+			t.Fatal("foreign state survived in a discarded projection")
+		}
+	}
+	tx.schemas.mu.Unlock()
+	tx.Rollback()
+	if got := db.metadataMemoryBytes.Load(); got != baseline {
+		t.Fatalf("foreign undo charge survived rollback: %d, baseline %d", got, baseline)
+	}
+}

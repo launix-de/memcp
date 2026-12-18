@@ -768,6 +768,7 @@ type table struct {
 	ScopedSchema                   bool                             `json:"scoped_schema,omitempty"`
 	Ephemeral                      bool                             `json:"ephemeral,omitempty"`
 	PersistencyMode                PersistencyMode                  /* 0 = safe (default), 1 = sloppy, 2 = memory */
+	relationInput                  bool                             // fresh caller-owned physical input, never a public schema generation
 	OnInit                         atomicTableInitializer           `json:"oninit,omitempty"` // immutable closed callback, atomically published
 	cacheUsers                     int64                            // atomic; -1 while/after CacheManager eviction, otherwise active trigger users
 	// Immutable reverse dependency list, published by registration with CAS.
