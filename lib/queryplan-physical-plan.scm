@@ -3000,6 +3000,22 @@ physical decision: the logical window-stage remains independent of scan/ORC. */
 										(list (list 'lambda (list 'final_state) completion) scan_expr)))))))
 				_ nil))
 		_ nil)))
+/* Only a single, unpartitioned rank has a global upper bound. The
+ordered scan counts accepted inputs, so it may stop at that bound. Keep
+the lower bound in the continuation to preserve the original numbering. */
+(define row_number_scan_limit (lambda (block partitioncount rank_filter)
+	(if (or (nil? rank_filter) (not (equal? partitioncount 0))
+			(not (nil? (qb_limit block))) (not (nil? (qb_offset block))))
+		(coalesceNil (qb_limit block) -1)
+		(reduce (car rank_filter) (lambda (limit bound)
+			(begin
+				(define value (cadr bound))
+				(if (and (equal? (car bound) (quote <=))
+						(> value 0) (equal? value (floor value))
+						(or (< limit 0) (< value limit)))
+					value
+					limit))) -1))))
+
 (define lower_fused_row_number_block (lambda (block result_consumer)
 	(match (qb_stages block)
 		(cons stage rest) (if (or (not (empty_list? rest)) (not (row_number_stage? stage)))
@@ -3089,7 +3105,7 @@ physical decision: the logical window-stage remains independent of scan/ORC. */
 												(cons (quote list) (window_scan_dirs src sortcols sortdirs))
 												0
 												(coalesceNil (qb_offset block) 0)
-												(coalesceNil (qb_limit block) -1)
+												(row_number_scan_limit block partitioncount (extract_row_number_filter src col condition))
 												(cons (quote list) scan_mapcols)
 												mapreduce_expr
 												(if (nil? result_consumer) (list 'list nil 0)
@@ -8005,31 +8021,30 @@ the physical read set so a predicate never runs before that source is bound. */
 		((quote get_column) tblvar tbl_ignorecase column _col_ignorecase) (and (equal? column col) (source_alias_matches? src (source_alias src) tblvar tbl_ignorecase))
 		_ false)))
 
+/* OFFSET and LIMIT can contribute two bounds to one rank. Keep every
+matching conjunct on the rank consumer. The source scan may only evaluate
+the remaining input predicates, before the row number exists. */
 (define extract_row_number_filter (lambda (src col condition)
-	(match (coalesceNil condition true)
-		(cons (symbol and) terms) (if (empty_list? terms) nil (begin
-			/* Frontends share the same conjunction semantics but may emit any
-			arity. Keep every unconsumed term in its original relative order. */
-			(define left (car terms))
-			(define right (combine_where_terms (cdr terms) true))
-			(define left_match (extract_row_number_filter src col left))
-			(if (nil? left_match)
-				(begin
-					(define right_match (extract_row_number_filter src col right))
-					(if (nil? right_match)
-						nil
-						(list (nth right_match 0) (nth right_match 1) (combine_where left (nth right_match 2)))))
-				(list (nth left_match 0) (nth left_match 1) (combine_where (nth left_match 2) right)))))
-		(cons (quote and) terms)
-		(extract_row_number_filter src col (cons (quote and) terms))
-		'(op expr limit) (if (and (number? limit) (row_number_condition_expr? src col expr))
-			(if (equal? op (quote <=))
-				(list (quote le) limit true)
-				(if (or (equal? op (quote equal??)) (equal? op (quote equal?)))
-					(list (quote eq) limit true)
-					nil))
-			nil)
-		_ nil)))
+	(begin
+		(define parts (reduce (split_and_terms condition) (lambda (acc term)
+			(begin
+				(define bound (match term
+					'(op expr limit)
+					(if (and (number? limit) (row_number_condition_expr? src col expr))
+						(if (or (equal? op (quote <=)) (equal? op (quote >)))
+							(list op limit)
+							(if (or (equal? op (quote equal??)) (equal? op (quote equal?)))
+								(list (quote equal?) limit)
+								nil))
+						nil)
+					_ nil))
+				(if (nil? bound)
+					(list (car acc) (cons term (cadr acc)))
+					(list (cons bound (car acc)) (cadr acc)))))
+			(list '() '())))
+		(if (empty_list? (car parts))
+			nil
+			(list (reverse (car parts)) (build_and_terms (reverse (cadr parts))))))))
 
 (define row_number_stage_for_source (lambda (stages src condition)
 	(reduce (coalesceNil stages '()) (lambda (found stage)
