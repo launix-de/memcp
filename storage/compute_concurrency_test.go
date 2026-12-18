@@ -1074,3 +1074,21 @@ func TestComputedColumnEvictionRetainsRecipeAndReader(t *testing.T) {
 		t.Fatal("repaired value was not cached")
 	}
 }
+
+func TestComputedContextLexicalBindings(t *testing.T) {
+	for _, tc := range []struct {
+		expression string
+		implicit   bool
+	}{
+		{"(lambda (tx) (lambda (session __memcp_tx) (list tx session __memcp_tx)))", false},
+		{"(lambda (tx) (lambda (session) (list tx session __memcp_tx)))", true},
+		{"(lambda (session) (list (lambda (tx) tx) tx))", true},
+		{"(lambda (__memcp_tx) (list (lambda (session) session) session))", true},
+		{"(lambda tx (list tx (quote session)))", false},
+		{"(lambda (value) (quote (session tx __memcp_tx)))", false},
+	} {
+		if got := hasImplicitComputeContext(scm.Read(t.Name(), tc.expression, false)); got != tc.implicit {
+			t.Errorf("%s: implicit context = %v, want %v", tc.expression, got, tc.implicit)
+		}
+	}
+}

@@ -55,10 +55,10 @@ func hasSessionRead(expr scm.Scmer) bool {
 // values must be materialized as ordinary input columns and passed as callback
 // parameters instead.
 func hasImplicitComputeContext(expr scm.Scmer) bool {
-	return hasImplicitComputeContextUsing(expr, nil)
+	return hasImplicitComputeContextUsing(expr, 0)
 }
 
-func hasImplicitComputeContextUsing(expr scm.Scmer, bound map[string]bool) bool {
+func hasImplicitComputeContextUsing(expr scm.Scmer, bound computeContextBindings) bool {
 	if expr.IsSourceInfo() {
 		return hasImplicitComputeContextUsing(expr.WithoutSourceInfo(), bound)
 	}
@@ -67,8 +67,7 @@ func hasImplicitComputeContextUsing(expr scm.Scmer, bound map[string]bool) bool 
 		return hasImplicitComputeContextUsing(proc.Body, bindComputeParams(bound, proc.Params))
 	}
 	if expr.IsSymbol() {
-		name := expr.String()
-		return isComputeContextSymbol(name) && !bound[name]
+		return computeContextBinding(expr.String())&^bound != 0
 	}
 	if !expr.IsSlice() {
 		return false
@@ -88,27 +87,35 @@ func hasImplicitComputeContextUsing(expr scm.Scmer, bound map[string]bool) bool 
 	return false
 }
 
-func isComputeContextSymbol(name string) bool {
-	return name == "session" || name == "tx" || name == "__memcp_tx"
+// Only these three names can be implicit execution inputs. Passing their
+// binding set by value isolates sibling lambdas without cloning a parameter
+// map at every nested callback during computed column preparation.
+type computeContextBindings uint8
+
+func computeContextBinding(name string) computeContextBindings {
+	switch name {
+	case "session":
+		return 1
+	case "tx":
+		return 2
+	case "__memcp_tx":
+		return 4
+	}
+	return 0
 }
 
-func bindComputeParams(bound map[string]bool, params scm.Scmer) map[string]bool {
-	result := make(map[string]bool, len(bound)+4)
-	for name, present := range bound {
-		result[name] = present
-	}
+func bindComputeParams(bound computeContextBindings, params scm.Scmer) computeContextBindings {
 	if params.IsSymbol() {
-		result[params.String()] = true
-		return result
+		return bound | computeContextBinding(params.String())
 	}
 	if params.IsSlice() {
 		for _, param := range params.Slice() {
 			if param.IsSymbol() {
-				result[param.String()] = true
+				bound |= computeContextBinding(param.String())
 			}
 		}
 	}
-	return result
+	return bound
 }
 
 // containsNthLocalVar reports whether expr contains at least one optimizer-local
