@@ -1,0 +1,83 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Parsed recovery diagnostics inspect an actually aborted serializable owner without admitting data work
+setup:
+  - sql: CREATE TABLE serializable_recovery_rows(id INT PRIMARY KEY,value INT)
+  - sql: CREATE TABLE serializable_recovery_sink(id INT PRIMARY KEY,value INT)
+cleanup:
+  - sql: DROP TABLE IF EXISTS serializable_recovery_sink
+  - sql: DROP TABLE IF EXISTS serializable_recovery_rows
+test_cases:
+  - name: Real phantom failure retains status and safe control predicates until full rollback
+    max_time: 5
+    tds:
+      statements:
+        - connection: reader
+          sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRANSACTION; SELECT id FROM serializable_recovery_rows WHERE id=101
+          expect: {rows: 0}
+        - connection: writer
+          sql: INSERT serializable_recovery_rows VALUES(101,22)
+        - connection: reader
+          sql: COMMIT TRANSACTION
+          expect: {error: true, contains: ['41325', serializable validation failure]}
+        - connection: reader
+          sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+          expect: {rows: 1, data: [{state: -1, depth: 1}]}
+        - connection: reader
+          sql: IF XACT_STATE()=-1 SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth ELSE SELECT 99 AS state,99 AS depth
+          expect: {rows: 1, data: [{state: -1, depth: 1}]}
+        - connection: reader
+          sql: IF XACT_STATE()=-1 ROLLBACK TRANSACTION; SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+          expect: {rows: 1, data: [{state: 0, depth: 0}]}
+        - connection: writer
+          sql: SELECT id,value FROM serializable_recovery_rows WHERE id=101
+          expect: {rows: 1, data: [{id: 101, value: 22}]}
+  - name: Terminal inspection cannot admit stored reads subqueries volatile calls arithmetic or mutation
+    max_time: 5
+    tds:
+      statements:
+        - connection: reader
+          sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRANSACTION; SELECT id FROM serializable_recovery_rows WHERE id=102
+          expect: {rows: 0}
+        - connection: writer
+          sql: INSERT serializable_recovery_rows VALUES(102,33)
+        - connection: reader
+          sql: COMMIT TRANSACTION
+          expect: {error: true, contains: ['41325', serializable validation failure]}
+        - connection: reader
+          sql: SELECT id,value FROM serializable_recovery_rows WHERE id=102
+          expect: {error: true, contains: ['transaction is aborted', 'ROLLBACK required']}
+        - connection: reader
+          sql: SELECT (SELECT COUNT(*) FROM serializable_recovery_rows) AS hidden_rows
+          expect: {error: true, contains: ['transaction is aborted', 'ROLLBACK required']}
+        - connection: reader
+          sql: SELECT NEWID() AS fresh_value
+          expect: {error: true, contains: ['transaction is aborted', 'ROLLBACK required']}
+        - connection: reader
+          sql: SELECT XACT_STATE()+1 AS unadmitted_arithmetic
+          expect: {error: true, contains: ['transaction is aborted', 'ROLLBACK required']}
+        - connection: reader
+          sql: INSERT serializable_recovery_sink VALUES(1,99)
+          expect: {error: true, contains: ['transaction is aborted', 'ROLLBACK required']}
+        - connection: reader
+          sql: UPDATE serializable_recovery_rows SET value=99 WHERE id=102
+          expect: {error: true, contains: ['transaction is aborted', 'ROLLBACK required']}
+        - connection: reader
+          sql: DELETE FROM serializable_recovery_rows WHERE id=102
+          expect: {error: true, contains: ['transaction is aborted', 'ROLLBACK required']}
+        - connection: reader
+          sql: SELECT 1 AS literal_value,XACT_STATE() AS state,@@TRANCOUNT AS depth
+          expect: {rows: 1, data: [{literal_value: 1, state: -1, depth: 1}]}
+        - connection: reader
+          sql: ROLLBACK TRANSACTION; SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+          expect: {rows: 1, data: [{state: 0, depth: 0}]}
+        - connection: writer
+          sql: SELECT id,value FROM serializable_recovery_rows WHERE id=102
+          expect: {rows: 1, data: [{id: 102, value: 33}]}
+        - connection: writer
+          sql: SELECT id,value FROM serializable_recovery_sink
+          expect: {rows: 0, data: []}

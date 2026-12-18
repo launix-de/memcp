@@ -115,7 +115,7 @@ test_cases:
           (cached_parse cache "sql" (list parse_sql) "memcp-tests"
             "SELECT SQL_CALC_FOUND_ROWS ID FROM wpcompat_posts WHERE post_type = 'post' ORDER BY ID LIMIT 2"
             nil "root" sess true nil))
-        (sql_execute_formula sess nil formula (lambda (_row) true) (lambda (_fields) nil) '())
+        (sql_execute_formula sess nil formula (lambda (_row) true) (lambda (_fields) nil) (list))
         (if (equal? (sess "found_rows") 3)
           "ok"
           (error (concat "unexpected found_rows: " (sess "found_rows")))))

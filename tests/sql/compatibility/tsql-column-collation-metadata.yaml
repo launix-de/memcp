@@ -1,0 +1,1342 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Canonical sys columns comparison metadata preserves native tuple identity and original transaction scope
+setup:
+- sql: DROP TABLE IF EXISTS sys_collation_rows
+- sql: CREATE TABLE sys_collation_rows(id INT NOT NULL PRIMARY KEY,ident INT NOT NULL IDENTITY(11,1),v VARCHAR(8) COLLATE
+    Latin1_General_CI_AS NULL,n NVARCHAR(12) COLLATE Latin1_General_CI_AS NOT NULL,b VARBINARY(4) NULL,g UNIQUEIDENTIFIER
+    NULL ROWGUIDCOL)
+- sql: INSERT sys_collation_rows(id,v,n,b,g) VALUES(1,'AbC',N'Grün',0x0102,'00000000-0000-4000-8000-000000000001'),(2,NULL,N'Zwei',NULL,NULL)
+- scm: "(begin\n  (define restore_metadata_query (lambda (codec text runtime_actor columns)\n    (begin\n      (define s (newsession))\
+    \ (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n      (define output (newsession)) (output \"rows\" (list))\n\
+    \      (with_autocommit s nil nil text (lambda (tx) (begin\n        (define compiled (sql_queryplan_compile_formula tx\
+    \ (parse_tsql \"memcp-tests\" text nil s tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs)))\n  \
+    \      (define names (list 'tsql_metadata_visible? 'tsql_permission? 'tsql_actor_value\n          'tsql_object_registry_id\
+    \ 'tsql_catalog_native_selected? 'info_schema_name_matches\n          'tsql_catalog_native_column 'tsql_catalog_native_length\
+    \ 'info_schema_column_collation\n          'information_schema_rows 'tsql_catalog_runtime_rows 'tsql_catalog_declaration_runtime_rows))\n\
+    \        (define source_lists (lambda (node)\n          (match node '() '() (cons head tail) (cons (source_lists head)\
+    \ (source_lists tail)) _ node)))\n        (define code (list 'lambda names (close_procedure compiled)))\n        (define\
+    \ decoded (if (equal? codec \"json\") (json_decode_scmer (json_encode code))\n          (apply (eval (optimize (list 'lambda\
+    \ (list) (source_lists (scheme (serialize code)))))) (list))))\n        (define restored (apply decoded (map names (lambda\
+    \ (name)\n          (lambda args (error (concat \"unbound metadata helper: \" name)))))))\n        (define executing (newsession))\
+    \ (executing \"username\" (car runtime_actor))\n        (executing \"__tsql_principal_id\" (cadr runtime_actor)) (executing\
+    \ \"schema\" \"memcp-tests\")\n        (sql_execute_formula executing tx restored\n          (lambda (row) (output \"\
+    rows\" (append (output \"rows\")\n            (map columns (lambda (name) (row name)))))) (lambda fields true) (list)))))\n\
+    \      (output \"rows\"))))\n  (globalvars \"__restore_collation_metadata_query\" (close_procedure restore_metadata_query))\
+    \ true)"
+test_cases:
+- name: Both modern native catalogs expose complete ten field metadata including actual character and NULL noncharacter policy
+  tds:
+    statements:
+    - connection: owner
+      sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+        FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+      expect:
+        rows: 6
+        data:
+        - object_matches: 1
+          name: id
+          column_id: 1
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: ident
+          column_id: 2
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: true
+          collation_name: null
+        - object_matches: 1
+          name: v
+          column_id: 3
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 8
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: n
+          column_id: 4
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 24
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: b
+          column_id: 5
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: g
+          column_id: 6
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 16
+          is_rowguidcol: true
+          is_identity: false
+          collation_name: null
+    - connection: owner
+      sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+        FROM sys.all_columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+      expect:
+        rows: 6
+        data:
+        - object_matches: 1
+          name: id
+          column_id: 1
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: ident
+          column_id: 2
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: true
+          collation_name: null
+        - object_matches: 1
+          name: v
+          column_id: 3
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 8
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: n
+          column_id: 4
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 24
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: b
+          column_id: 5
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: g
+          column_id: 6
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 16
+          is_rowguidcol: true
+          is_identity: false
+          collation_name: null
+- name: Original-T TDS collation savepoint and full rollback retain all complete field oracles
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE sys_collation_rows SET n=N'Neu' WHERE id=2; SAVE TRANSACTION before_comparison; ALTER
+        TABLE sys_collation_rows ALTER COLUMN v VARCHAR(8) COLLATE utf8mb4_general_ci NULL
+    - connection: owner
+      sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+        FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+      expect:
+        rows: 6
+        data:
+        - object_matches: 1
+          name: id
+          column_id: 1
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: ident
+          column_id: 2
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: true
+          collation_name: null
+        - object_matches: 1
+          name: v
+          column_id: 3
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 8
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: utf8mb4_general_ci
+        - object_matches: 1
+          name: n
+          column_id: 4
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 24
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: b
+          column_id: 5
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: g
+          column_id: 6
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 16
+          is_rowguidcol: true
+          is_identity: false
+          collation_name: null
+    - connection: owner
+      sql: ROLLBACK TRANSACTION before_comparison
+    - connection: owner
+      sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+        FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+      expect:
+        rows: 6
+        data:
+        - object_matches: 1
+          name: id
+          column_id: 1
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: ident
+          column_id: 2
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: true
+          collation_name: null
+        - object_matches: 1
+          name: v
+          column_id: 3
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 8
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: n
+          column_id: 4
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 24
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: b
+          column_id: 5
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: g
+          column_id: 6
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 16
+          is_rowguidcol: true
+          is_identity: false
+          collation_name: null
+    - connection: owner
+      sql: SELECT id,v,n,@@TRANCOUNT AS depth FROM sys_collation_rows ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          n: Grün
+          depth: 1
+        - id: 2
+          v: null
+          n: Neu
+          depth: 1
+    - connection: owner
+      sql: ALTER TABLE sys_collation_rows ALTER COLUMN v VARCHAR(8) COLLATE utf8mb4_general_ci NULL
+    - connection: owner
+      sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+        FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+      expect:
+        rows: 6
+        data:
+        - object_matches: 1
+          name: id
+          column_id: 1
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: ident
+          column_id: 2
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: true
+          collation_name: null
+        - object_matches: 1
+          name: v
+          column_id: 3
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 8
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: utf8mb4_general_ci
+        - object_matches: 1
+          name: n
+          column_id: 4
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 24
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: b
+          column_id: 5
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: g
+          column_id: 6
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 16
+          is_rowguidcol: true
+          is_identity: false
+          collation_name: null
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+        FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+      expect:
+        rows: 6
+        data:
+        - object_matches: 1
+          name: id
+          column_id: 1
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: ident
+          column_id: 2
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: true
+          collation_name: null
+        - object_matches: 1
+          name: v
+          column_id: 3
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 8
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: n
+          column_id: 4
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 24
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: b
+          column_id: 5
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: g
+          column_id: 6
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 16
+          is_rowguidcol: true
+          is_identity: false
+          collation_name: null
+    - connection: observer
+      sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+        FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+      expect:
+        rows: 6
+        data:
+        - object_matches: 1
+          name: id
+          column_id: 1
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: ident
+          column_id: 2
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: true
+          collation_name: null
+        - object_matches: 1
+          name: v
+          column_id: 3
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 8
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: n
+          column_id: 4
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 24
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: b
+          column_id: 5
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: g
+          column_id: 6
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 16
+          is_rowguidcol: true
+          is_identity: false
+          collation_name: null
+    - connection: observer
+      sql: SELECT id,v,n FROM sys_collation_rows ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          n: Grün
+        - id: 2
+          v: null
+          n: Zwei
+- name: Accepted metadata only comparison publishes actual target without changing other field ordinals or identity
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE sys_collation_rows ALTER COLUMN v VARCHAR(8) COLLATE utf8mb4_general_ci NULL; COMMIT
+        TRANSACTION
+    - connection: observer
+      sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+        FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+      expect:
+        rows: 6
+        data:
+        - object_matches: 1
+          name: id
+          column_id: 1
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: ident
+          column_id: 2
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: true
+          collation_name: null
+        - object_matches: 1
+          name: v
+          column_id: 3
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 8
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: utf8mb4_general_ci
+        - object_matches: 1
+          name: n
+          column_id: 4
+          graph_type: null
+          default_object_id: 0
+          is_nullable: false
+          max_length: 24
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: Latin1_General_CI_AS
+        - object_matches: 1
+          name: b
+          column_id: 5
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 4
+          is_rowguidcol: false
+          is_identity: false
+          collation_name: null
+        - object_matches: 1
+          name: g
+          column_id: 6
+          graph_type: null
+          default_object_id: 0
+          is_nullable: true
+          max_length: 16
+          is_rowguidcol: true
+          is_identity: false
+          collation_name: null
+    - connection: observer
+      sql: SELECT collation_name,max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'sys_collation_rows')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_general_ci
+          max_length: 8
+          is_nullable: true
+- name: Repeated standard catalog reflection cannot allocate identity values
+  sql: INSERT sys_collation_rows(id,v,n) VALUES(3,'D',N'Drei'); SELECT id,ident,v,n FROM sys_collation_rows ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      ident: 11
+      v: AbC
+      n: Grün
+    - id: 2
+      ident: 12
+      v: null
+      n: Zwei
+    - id: 3
+      ident: 13
+      v: D
+      n: Drei
+- name: Virtual sys columns self schema reflects all ten real declarations and their own text policy
+  sql: SELECT name,column_id,graph_type,default_object_id,is_nullable,max_length,is_rowguidcol,is_identity,collation_name
+    FROM sys.all_columns WHERE object_id=OBJECT_ID(N'sys.columns') ORDER BY column_id
+  expect:
+    rows: 10
+    data:
+    - name: object_id
+      column_id: 1
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 4
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: name
+      column_id: 2
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 256
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: utf8mb4_general_ci
+    - name: column_id
+      column_id: 3
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 4
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: graph_type
+      column_id: 4
+      graph_type: null
+      default_object_id: 0
+      is_nullable: true
+      max_length: 4
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: default_object_id
+      column_id: 5
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 4
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: is_nullable
+      column_id: 6
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 1
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: max_length
+      column_id: 7
+      graph_type: null
+      default_object_id: 0
+      is_nullable: true
+      max_length: 2
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: is_rowguidcol
+      column_id: 8
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 1
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: is_identity
+      column_id: 9
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 1
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: collation_name
+      column_id: 10
+      graph_type: null
+      default_object_id: 0
+      is_nullable: true
+      max_length: 256
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: utf8mb4_general_ci
+- name: Virtual sys all_columns self schema reflects all ten real declarations and their own text policy
+  sql: SELECT name,column_id,graph_type,default_object_id,is_nullable,max_length,is_rowguidcol,is_identity,collation_name
+    FROM sys.all_columns WHERE object_id=OBJECT_ID(N'sys.all_columns') ORDER BY column_id
+  expect:
+    rows: 10
+    data:
+    - name: object_id
+      column_id: 1
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 4
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: name
+      column_id: 2
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 256
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: utf8mb4_general_ci
+    - name: column_id
+      column_id: 3
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 4
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: graph_type
+      column_id: 4
+      graph_type: null
+      default_object_id: 0
+      is_nullable: true
+      max_length: 4
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: default_object_id
+      column_id: 5
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 4
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: is_nullable
+      column_id: 6
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 1
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: max_length
+      column_id: 7
+      graph_type: null
+      default_object_id: 0
+      is_nullable: true
+      max_length: 2
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: is_rowguidcol
+      column_id: 8
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 1
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: is_identity
+      column_id: 9
+      graph_type: null
+      default_object_id: 0
+      is_nullable: false
+      max_length: 1
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: null
+    - name: collation_name
+      column_id: 10
+      graph_type: null
+      default_object_id: 0
+      is_nullable: true
+      max_length: 256
+      is_rowguidcol: false
+      is_identity: false
+      collation_name: utf8mb4_general_ci
+- name: Existing runtime column declaration reports its own comparison without scanning values
+  steps:
+  - scm: (createcolumn (table "memcp-tests" false "sys_collation_rows" false nil) "cached_text" "VARCHAR" (list 8) (list "temp"
+      true "collate" "utf8mb4_bin" "null" true) (list "v") (lambda (v) v))
+  - sql: SELECT name,column_id,graph_type,default_object_id,is_nullable,max_length,is_rowguidcol,is_identity,collation_name
+      FROM sys.columns WHERE object_id=OBJECT_ID(N'sys_collation_rows') AND name=N'cached_text'
+    expect:
+      rows: 1
+      data:
+      - name: cached_text
+        column_id: 7
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 8
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: utf8mb4_bin
+- name: Owned scoped native input tuple contract retains actual T identity width nullability and comparison
+  scm: "(begin\n (define owner (newsession)) (owner \"username\" \"root\")\n (define scope (new_relation_scope owner nil \"\
+    transactional\"))\n (tx_begin_acid owner) (define tx (owner \"__memcp_tx\"))\n (define physical (concat \".sys-columns-collation:\"\
+    \ (uuid)))\n (createtable \"memcp-tests\" physical\n  (list (list \"column\" \"id\" \"INT\" (list) (list \"null\" false))\n\
+    \   (list \"column\" \"word\" \"VARCHAR\" (list 9) (list \"null\" true \"collate\" \"Latin1_General_CI_AS\"))\n   (list\
+    \ \"column\" \"bytes\" \"VARBINARY\" (list 4) (list \"null\" true)))\n  (list \"engine\" \"memory\" \"ephemeral\" true\
+    \ \"scope\" scope \"scope_key\" \"catalog\") false tx)\n (define handle (table \"memcp-tests\" false physical false tx))\n\
+    \ (define rows (mapIndex (show handle) (lambda (index column)\n  (list 42 (column \"Field\") (+ index 1) nil 0 (column\
+    \ \"Null\")\n   (tsql_declared_byte_length column) false false (info_schema_column_collation column)))))\n (if (identical?\
+    \ tx (owner \"__memcp_tx\")) true (error \"lost scoped input transaction\"))\n (tx_rollback owner) (close_relation_scope\
+    \ scope)\n rows)"
+  expect:
+    result:
+    - - 42
+      - id
+      - 1
+      - null
+      - 0
+      - false
+      - 4
+      - false
+      - false
+      - null
+    - - 42
+      - word
+      - 2
+      - null
+      - 0
+      - true
+      - 9
+      - false
+      - false
+      - Latin1_General_CI_AS
+    - - 42
+      - bytes
+      - 3
+      - null
+      - 0
+      - true
+      - 4
+      - false
+      - false
+      - null
+- name: Shared information schema policy owner retains explicit text comparison and rejects numeric or binary generic collation
+  scm: (list (info_schema_column_collation (list "RawType" "NVARCHAR" "Collation" "Latin1_General_CI_AS")) (info_schema_column_collation
+    (list "RawType" "VARCHAR" "Collation" "utf8mb4_bin")) (info_schema_column_collation (list "RawType" "INT" "Collation"
+    "utf8mb4_general_ci")) (info_schema_column_collation (list "RawType" "VARBINARY" "Collation" "utf8mb4_general_ci")))
+  expect:
+    result:
+    - Latin1_General_CI_AS
+    - utf8mb4_bin
+    - null
+    - null
+- name: json restored virtual metadata producer retains closed comparison owners under hostile lexical bindings
+  scm: ((globalvars "__restore_collation_metadata_query") "json" "SELECT name,collation_name FROM sys.all_columns WHERE object_id=OBJECT_ID(N'sys.columns')
+    ORDER BY column_id" (tsql_session_actor session) (list "name" "collation_name"))
+  expect:
+    result:
+    - - object_id
+      - null
+    - - name
+      - utf8mb4_general_ci
+    - - column_id
+      - null
+    - - graph_type
+      - null
+    - - default_object_id
+      - null
+    - - is_nullable
+      - null
+    - - max_length
+      - null
+    - - is_rowguidcol
+      - null
+    - - is_identity
+      - null
+    - - collation_name
+      - utf8mb4_general_ci
+- name: source restored virtual metadata producer retains closed comparison owners under hostile lexical bindings
+  scm: ((globalvars "__restore_collation_metadata_query") "source" "SELECT name,collation_name FROM sys.all_columns WHERE
+    object_id=OBJECT_ID(N'sys.columns') ORDER BY column_id" (tsql_session_actor session) (list "name" "collation_name"))
+  expect:
+    result:
+    - - object_id
+      - null
+    - - name
+      - utf8mb4_general_ci
+    - - column_id
+      - null
+    - - graph_type
+      - null
+    - - default_object_id
+      - null
+    - - is_nullable
+      - null
+    - - max_length
+      - null
+    - - is_rowguidcol
+      - null
+    - - is_identity
+      - null
+    - - collation_name
+      - utf8mb4_general_ci
+- name: Concurrent metadata reader drains only after full original-T rollback
+  session_id: collation_wait_owner
+  steps:
+  - session_id: collation_wait_owner
+    sql: BEGIN TRANSACTION; UPDATE sys_collation_rows SET n=N'Neu' WHERE id=2; SAVE TRANSACTION before_comparison; ALTER TABLE
+      sys_collation_rows ALTER COLUMN v VARCHAR(8) COLLATE utf8mb4_general_ci NULL
+  - session_id: collation_wait_owner
+    sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+      FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+    expect:
+      rows: 6
+      data:
+      - object_matches: 1
+        name: id
+        column_id: 1
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: null
+      - object_matches: 1
+        name: ident
+        column_id: 2
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: true
+        collation_name: null
+      - object_matches: 1
+        name: v
+        column_id: 3
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 8
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: utf8mb4_general_ci
+      - object_matches: 1
+        name: n
+        column_id: 4
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 24
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: Latin1_General_CI_AS
+      - object_matches: 1
+        name: b
+        column_id: 5
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: null
+      - object_matches: 1
+        name: g
+        column_id: 6
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 16
+        is_rowguidcol: true
+        is_identity: false
+        collation_name: null
+  - session_id: collation_wait_reader
+    sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+      FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+    expect:
+      rows: 6
+      data:
+      - object_matches: 1
+        name: id
+        column_id: 1
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: null
+      - object_matches: 1
+        name: ident
+        column_id: 2
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: true
+        collation_name: null
+      - object_matches: 1
+        name: v
+        column_id: 3
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 8
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: Latin1_General_CI_AS
+      - object_matches: 1
+        name: n
+        column_id: 4
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 24
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: Latin1_General_CI_AS
+      - object_matches: 1
+        name: b
+        column_id: 5
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: null
+      - object_matches: 1
+        name: g
+        column_id: 6
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 16
+        is_rowguidcol: true
+        is_identity: false
+        collation_name: null
+    background: true
+    timeout: 30
+  - scm: "(begin\n (define wait_for_metadata_reader (lambda (remaining)\n  (if (not (empty_list? (filter (show_processlist\
+      \ true) (lambda (row)\n    (and (equal? (get_assoc row \"Command\") \"Query\")\n      (equal? (get_assoc row \"Info\"\
+      ) \"SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name\
+      \ FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id\"))))))\n   true\n   (if\
+      \ (<= remaining 0) false\n    (begin (sleep 0.01) (wait_for_metadata_reader (- remaining 1)))))))\n (wait_for_metadata_reader\
+      \ 300))"
+    timeout: 5
+    expect:
+      result: true
+  - session_id: collation_wait_owner
+    sql: ROLLBACK TRANSACTION before_comparison
+  - session_id: collation_wait_owner
+    sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+      FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+    expect:
+      rows: 6
+      data:
+      - object_matches: 1
+        name: id
+        column_id: 1
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: null
+      - object_matches: 1
+        name: ident
+        column_id: 2
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: true
+        collation_name: null
+      - object_matches: 1
+        name: v
+        column_id: 3
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 8
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: Latin1_General_CI_AS
+      - object_matches: 1
+        name: n
+        column_id: 4
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 24
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: Latin1_General_CI_AS
+      - object_matches: 1
+        name: b
+        column_id: 5
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: null
+      - object_matches: 1
+        name: g
+        column_id: 6
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 16
+        is_rowguidcol: true
+        is_identity: false
+        collation_name: null
+  - session_id: collation_wait_owner
+    sql: SELECT id,v,n,@@TRANCOUNT AS depth FROM sys_collation_rows ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        v: AbC
+        n: Grün
+        depth: 1
+      - id: 2
+        v: null
+        n: Neu
+        depth: 1
+  - session_id: collation_wait_owner
+    sql: ALTER TABLE sys_collation_rows ALTER COLUMN v VARCHAR(8) COLLATE utf8mb4_general_ci NULL
+  - session_id: collation_wait_owner
+    sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+      FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+    expect:
+      rows: 6
+      data:
+      - object_matches: 1
+        name: id
+        column_id: 1
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: null
+      - object_matches: 1
+        name: ident
+        column_id: 2
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: true
+        collation_name: null
+      - object_matches: 1
+        name: v
+        column_id: 3
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 8
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: utf8mb4_general_ci
+      - object_matches: 1
+        name: n
+        column_id: 4
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 24
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: Latin1_General_CI_AS
+      - object_matches: 1
+        name: b
+        column_id: 5
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: null
+      - object_matches: 1
+        name: g
+        column_id: 6
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 16
+        is_rowguidcol: true
+        is_identity: false
+        collation_name: null
+  - scm: "(begin\n (define wait_for_metadata_reader (lambda (remaining)\n  (if (not (empty_list? (filter (show_processlist\
+      \ true) (lambda (row)\n    (and (equal? (get_assoc row \"Command\") \"Query\")\n      (equal? (get_assoc row \"Info\"\
+      ) \"SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name\
+      \ FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id\"))))))\n   true\n   (if\
+      \ (<= remaining 0) false\n    (begin (sleep 0.01) (wait_for_metadata_reader (- remaining 1)))))))\n (wait_for_metadata_reader\
+      \ 300))"
+    timeout: 5
+    expect:
+      result: true
+  - session_id: collation_wait_owner
+    sql: ROLLBACK TRANSACTION
+  - wait_for_background: true
+    timeout: 30
+  - session_id: collation_wait_reader
+    sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
+      FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
+    expect:
+      rows: 6
+      data:
+      - object_matches: 1
+        name: id
+        column_id: 1
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: null
+      - object_matches: 1
+        name: ident
+        column_id: 2
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: true
+        collation_name: null
+      - object_matches: 1
+        name: v
+        column_id: 3
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 8
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: Latin1_General_CI_AS
+      - object_matches: 1
+        name: n
+        column_id: 4
+        graph_type: null
+        default_object_id: 0
+        is_nullable: false
+        max_length: 24
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: Latin1_General_CI_AS
+      - object_matches: 1
+        name: b
+        column_id: 5
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 4
+        is_rowguidcol: false
+        is_identity: false
+        collation_name: null
+      - object_matches: 1
+        name: g
+        column_id: 6
+        graph_type: null
+        default_object_id: 0
+        is_nullable: true
+        max_length: 16
+        is_rowguidcol: true
+        is_identity: false
+        collation_name: null
+  - session_id: collation_wait_reader
+    sql: SELECT id,v,n FROM sys_collation_rows ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        v: AbC
+        n: Grün
+      - id: 2
+        v: null
+        n: Zwei
+  cleanup:
+  - sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+  setup:
+  - sql: DROP TABLE IF EXISTS sys_collation_rows
+  - sql: CREATE TABLE sys_collation_rows(id INT NOT NULL PRIMARY KEY,ident INT NOT NULL IDENTITY(11,1),v VARCHAR(8) COLLATE
+      Latin1_General_CI_AS NULL,n NVARCHAR(12) COLLATE Latin1_General_CI_AS NOT NULL,b VARBINARY(4) NULL,g UNIQUEIDENTIFIER
+      NULL ROWGUIDCOL)
+  - sql: INSERT sys_collation_rows(id,v,n,b,g) VALUES(1,'AbC',N'Grün',0x0102,'00000000-0000-4000-8000-000000000001'),(2,NULL,N'Zwei',NULL,NULL)
+cleanup:
+- scm: (globalvars "__restore_collation_metadata_query" nil)
+- sql: DROP TABLE IF EXISTS sys_collation_rows

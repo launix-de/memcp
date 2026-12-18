@@ -1,0 +1,260 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  description: Restored protected SQL NULL has one typed identity without merging callables
+setup:
+- sql: DROP VIEW IF EXISTS null_identity_casts
+- sql: DROP VIEW IF EXISTS null_identity_second
+- sql: DROP VIEW IF EXISTS null_identity_first
+- sql: DROP TABLE IF EXISTS null_identity_rows
+- sql: DROP TABLE IF EXISTS null_identity_callers
+- sql: CREATE TABLE null_identity_callers(id INT PRIMARY KEY)
+- sql: INSERT INTO null_identity_callers VALUES(1),(2),(3),(4),(5)
+- sql: CREATE TABLE null_identity_rows(id INT PRIMARY KEY,group_id INT,amount INT,include_flag INT)
+- sql: INSERT INTO null_identity_rows VALUES(1,1,3,1),(2,1,4,1),(3,1,NULL,1),(4,2,NULL,1),(5,3,9,0),(6,4,-2,1),(7,4,5,1)
+- sql: CREATE VIEW null_identity_first AS SELECT group_id,SUM(CASE WHEN include_flag=1 THEN amount ELSE NULL END) AS first_total,SUM(CASE WHEN include_flag=1 THEN amount ELSE NULL END) AS second_total,COUNT(CASE WHEN include_flag=1 THEN amount ELSE NULL END) AS nonnull FROM null_identity_rows GROUP BY group_id
+- sql: CREATE VIEW null_identity_second AS SELECT group_id,SUM(CASE WHEN include_flag=1 THEN amount ELSE NULL END) AS first_total,SUM(CASE WHEN include_flag=1 THEN amount ELSE NULL END) AS second_total,COUNT(CASE WHEN include_flag=1 THEN amount ELSE NULL END) AS nonnull FROM null_identity_rows GROUP BY group_id
+- sql: CREATE VIEW null_identity_casts AS SELECT group_id,SUM(CAST(amount AS INTEGER)) AS first_total,SUM(CAST(amount AS INTEGER)) AS second_total,SUM(CAST(amount AS DECIMAL(8,2))) AS decimal_total FROM null_identity_rows GROUP BY group_id
+  syntax: sql
+test_cases:
+- name: Independent persisted NULL procedure copies regain one protected typed identity
+  scm: |-
+    (begin
+    (define original (sql_null_literal))
+    (define first (json_decode_scmer (json_encode original)))
+    (define second (json_decode_scmer (json_encode original)))
+    (define first_info (sql_expr_info (list) first))
+    (define second_info (sql_expr_info (list) second))
+    (list (eval (sql_info_formula first_info)) (eval (sql_info_formula second_info))
+      (sql_info_type first_info) (sql_info_type second_info)
+      (expression_equal? (sql_info_formula first_info) original)
+      (expression_equal? (sql_info_formula first_info) (sql_info_formula second_info))))
+  expect:
+    result: [null, null, "NULL", "NULL", true, true]
+- name: Restored CASE NULL arms keep aggregate values and their existing published column
+  scm: |-
+    (begin
+    (define first_null (json_decode_scmer (json_encode (sql_null_literal))))
+    (define second_null (json_decode_scmer (json_encode (sql_null_literal))))
+    (define typed_value (list 'sql_type_expr 7 "INT" nil))
+    (define first (list 'if true typed_value first_null))
+    (define second (list 'if true typed_value second_null))
+    (define first_formula (sql_info_formula (sql_expr_info (list) first)))
+    (define second_formula (sql_info_formula (sql_expr_info (list) second)))
+    (define first_ag (list first_formula 'sql_sum_reduce nil))
+    (define second_ag (list second_formula 'sql_sum_reduce nil))
+    (define source (list "v" "memcp-tests" "null_identity_rows" false true nil))
+    (define old_ag (list (list 'if true 7 first_null) 'sql_sum_reduce nil))
+    (list (eval first_formula) (eval second_formula)
+      (eval (sql_info_formula (sql_expr_info (list) (list 'if false typed_value first_null))))
+      (expression_equal? first_formula second_formula)
+      (equal? (aggregate_col_name_using source old_ag) (aggregate_col_name_using source first_ag))
+      (count (dedupe_aggregates_by_col (list first_ag second_ag)))))
+  expect:
+    result: [7, 7, null, true, true, 1]
+- name: Equal printed captured callables retain independent values and aggregate identities
+  scm: |-
+    (begin
+    (define make_read (lambda (value) (lambda () value)))
+    (define first (make_read 7))
+    (define second (make_read 9))
+    (define first_info (sql_expr_info (list) (list first)))
+    (define second_info (sql_expr_info (list) (list second)))
+    (define first_ag (list (sql_info_formula first_info) 'sql_sum_reduce nil))
+    (define second_ag (list (sql_info_formula second_info) 'sql_sum_reduce nil))
+    (list (eval (sql_info_formula first_info)) (eval (sql_info_formula second_info))
+      (equal? (serialize first) (serialize second))
+      (logical_sql_null_literal? (list first)) (logical_sql_null_literal? (list second))
+      (expression_equal? (canonical_aggregate_recipe first_ag) (canonical_aggregate_recipe second_ag))
+      (count (dedupe_aggregates_by_col (list first_ag second_ag)))))
+  expect:
+    result: [7, 9, true, false, false, false, 2]
+- name: Typing zero argument effectful callables executes neither captured effect
+  scm: |-
+    (begin
+    (define observed (newsession))
+    (observed "calls" 0)
+    (define make_read (lambda (value) (lambda () (begin
+      (observed "calls" (+ (observed "calls") 1)) value))))
+    (define first (make_read 7))
+    (define second (make_read 9))
+    (define first_formula (sql_info_formula (sql_expr_info (list) (list first))))
+    (define second_formula (sql_info_formula (sql_expr_info (list) (list second))))
+    (define before (observed "calls"))
+    (define first_value (eval first_formula))
+    (define second_value (eval second_formula))
+    (list before first_value second_value (observed "calls")
+      (count (dedupe_aggregates_by_col
+        (list (list first_formula 'sql_sum_reduce nil) (list second_formula 'sql_sum_reduce nil))))))
+  expect:
+    result: [0, 7, 9, 2, 2]
+- name: Quoted NULL call syntax remains data with its original callable
+  scm: |-
+    (begin
+    (define restored (json_decode_scmer (json_encode (sql_null_literal))))
+    (define quoted (list 'quote restored))
+    (define info (sql_expr_info (list) quoted))
+    (define value (eval (sql_info_formula info)))
+    (list (sql_info_type info) (count value)
+      (identical? (car value) (car restored))
+      (expression_equal? (sql_info_formula info) quoted)))
+  expect:
+    result: ["any", 1, true, true]
+- name: Stored repeated CASE aggregates preserve NULL and bag values in TSQL
+  sql: SELECT c.id,v.first_total,v.second_total,v.nonnull FROM null_identity_callers c LEFT JOIN null_identity_first v ON v.group_id=c.id ORDER BY c.id
+  expect:
+    rows: 5
+    data: [{id: 1, first_total: 7, second_total: 7, nonnull: 2}, {id: 2, first_total: null, second_total: null, nonnull: 0}, {id: 3, first_total: null, second_total: null, nonnull: 0}, {id: 4, first_total: 3, second_total: 3, nonnull: 2}, {id: 5, first_total: null, second_total: null, nonnull: null}]
+- name: Stored repeated CASE aggregates preserve NULL and bag values in SQL
+  syntax: sql
+  sql: SELECT c.id,v.first_total,v.second_total,v.nonnull FROM null_identity_callers c LEFT JOIN null_identity_first v ON v.group_id=c.id ORDER BY c.id
+  expect:
+    rows: 5
+    data: [{id: 1, first_total: 7, second_total: 7, nonnull: 2}, {id: 2, first_total: null, second_total: null, nonnull: 0}, {id: 3, first_total: null, second_total: null, nonnull: 0}, {id: 4, first_total: 3, second_total: 3, nonnull: 2}, {id: 5, first_total: null, second_total: null, nonnull: null}]
+- name: Stored repeated CASE aggregates preserve NULL and bag values in PSQL
+  syntax: psql
+  sql: SELECT c.id,v.first_total,v.second_total,v.nonnull FROM null_identity_callers c LEFT JOIN null_identity_first v ON v.group_id=c.id ORDER BY c.id
+  expect:
+    rows: 5
+    data: [{id: 1, first_total: 7, second_total: 7, nonnull: 2}, {id: 2, first_total: null, second_total: null, nonnull: 0}, {id: 3, first_total: null, second_total: null, nonnull: 0}, {id: 4, first_total: 3, second_total: 3, nonnull: 2}, {id: 5, first_total: null, second_total: null, nonnull: null}]
+- name: Independent stored declarations retain matching complete NULL-bearing groups
+  sql: SELECT c.id,a.first_total AS first_value,b.second_total AS second_value FROM null_identity_callers c LEFT JOIN null_identity_first a ON a.group_id=c.id LEFT JOIN null_identity_second b ON b.group_id=c.id ORDER BY c.id
+  expect:
+    rows: 5
+    data: [{id: 1, first_value: 7, second_value: 7}, {id: 2, first_value: null, second_value: null}, {id: 3, first_value: null, second_value: null}, {id: 4, first_value: 3, second_value: 3}, {id: 5, first_value: null, second_value: null}]
+- name: NULL retains explicit CAST and lazy CASE result contracts in TSQL
+  sql: SELECT CAST(NULL AS DECIMAL(8,2)) AS amount,CASE WHEN 1=1 THEN CAST(NULL AS INTEGER) ELSE 9 END AS chosen,CASE WHEN 1=0 THEN 'unexpected' ELSE CAST(NULL AS VARCHAR(8)) END AS label
+  expect:
+    rows: 1
+    data: [{amount: null, chosen: null, label: null}]
+- name: NULL retains explicit CAST and lazy CASE result contracts in SQL
+  syntax: sql
+  sql: SELECT CAST(NULL AS DECIMAL(8,2)) AS amount,CASE WHEN 1=1 THEN CAST(NULL AS INTEGER) ELSE 9 END AS chosen,CASE WHEN 1=0 THEN 'unexpected' ELSE CAST(NULL AS VARCHAR(8)) END AS label
+  expect:
+    rows: 1
+    data: [{amount: null, chosen: null, label: null}]
+- name: NULL retains explicit CAST and lazy CASE result contracts in PSQL
+  syntax: psql
+  sql: SELECT CAST(NULL AS INTEGER) AS amount,CASE WHEN 1=1 THEN CAST(NULL AS INTEGER) ELSE 9 END AS chosen,CASE WHEN 1=0 THEN 'unexpected' ELSE CAST(NULL AS VARCHAR(8)) END AS label
+  expect:
+    rows: 1
+    data: [{amount: null, chosen: null, label: null}]
+- name: WHERE NULL equality remains UNKNOWN rather than absent in TSQL
+  sql: SELECT COUNT(*) AS n FROM null_identity_callers WHERE NULL = NULL
+  expect:
+    rows: 1
+    data: [{n: 0}]
+- name: WHERE NULL equality remains UNKNOWN rather than absent in SQL
+  syntax: sql
+  sql: SELECT COUNT(*) AS n FROM null_identity_callers WHERE NULL = NULL
+  expect:
+    rows: 1
+    data: [{n: 0}]
+- name: WHERE NULL equality remains UNKNOWN rather than absent in PSQL
+  syntax: psql
+  sql: SELECT COUNT(*) AS n FROM null_identity_callers WHERE NULL = NULL
+  expect:
+    rows: 1
+    data: [{n: 0}]
+- name: A NULL CASE arm does not hide an invalid unselected column
+  sql: SELECT CASE WHEN 1=1 THEN CAST(NULL AS INT) ELSE missing_null_identity_column END AS value FROM null_identity_callers
+  expect: {error: true}
+- name: Shared SQL casts preserve nullable column integer decimal and text results
+  syntax: sql
+  sql: SELECT id,CAST(amount AS INTEGER) AS integer_value,CAST(amount AS DECIMAL(8,2)) AS decimal_value,CAST(amount AS VARCHAR(8)) AS text_value FROM null_identity_rows ORDER BY id
+  expect:
+    rows: 7
+    data: [{id: 1, integer_value: 3, decimal_value: 3, text_value: '3'}, {id: 2, integer_value: 4, decimal_value: 4, text_value: '4'}, {id: 3, integer_value: null, decimal_value: null, text_value: null}, {id: 4, integer_value: null, decimal_value: null, text_value: null}, {id: 5, integer_value: 9, decimal_value: 9, text_value: '9'}, {id: 6, integer_value: -2, decimal_value: -2, text_value: '-2'}, {id: 7, integer_value: 5, decimal_value: 5, text_value: '5'}]
+- name: Shared PSQL casts preserve nullable column integer and text results
+  syntax: psql
+  sql: SELECT id,CAST(amount AS INTEGER) AS integer_value,CAST(amount AS VARCHAR(8)) AS text_value FROM null_identity_rows ORDER BY id
+  expect:
+    rows: 7
+    data: [{id: 1, integer_value: 3, text_value: '3'}, {id: 2, integer_value: 4, text_value: '4'}, {id: 3, integer_value: null, text_value: null}, {id: 4, integer_value: null, text_value: null}, {id: 5, integer_value: 9, text_value: '9'}, {id: 6, integer_value: -2, text_value: '-2'}, {id: 7, integer_value: 5, text_value: '5'}]
+- name: Runtime CAST sources execute once and keep zero distinct from NULL
+  scm: |-
+    (begin
+    (define observed (newsession))
+    (observed "calls" 0)
+    (define read_value (lambda () (begin
+      (observed "calls" (+ (observed "calls") 1)) (observed "value"))))
+    (define input (sql_info (list read_value) "INT" nil))
+    (define integer_info ((sql_cast_compiler "BIGINT" (list)) (list input)))
+    (define text_info ((sql_cast_compiler "VARCHAR" (list 8)) (list input)))
+    (define before (observed "calls"))
+    (observed "value" nil)
+    (define absent (eval (sql_info_formula integer_info)))
+    (define after_absent (observed "calls"))
+    (observed "value" 7)
+    (define seven (eval (sql_info_formula integer_info)))
+    (define after_seven (observed "calls"))
+    (observed "value" 0)
+    (define zero (eval (sql_info_formula integer_info)))
+    (define after_zero (observed "calls"))
+    (observed "value" nil)
+    (define absent_text (eval (sql_info_formula text_info)))
+    (define after_absent_text (observed "calls"))
+    (observed "value" 12)
+    (define text (eval (sql_info_formula text_info)))
+    (define boolean_info ((sql_cast_compiler "BIGINT" (list)) (list (sql_info false "BOOLEAN" nil))))
+    (list before absent after_absent seven after_seven zero after_zero
+      absent_text after_absent_text text (observed "calls") (eval (sql_info_formula boolean_info))))
+  expect:
+    result: [0, null, 1, 7, 2, 0, 3, null, 4, '12', 5, 0]
+- name: Declared NULL sources retain their effects and target declaration
+  scm: |-
+    (begin
+    (define observed (newsession))
+    (observed "calls" 0)
+    (define read_value (lambda () (begin
+      (observed "calls" (+ (observed "calls") 1)) nil)))
+    (define info ((sql_cast_compiler "BIGINT" (list)) (list (sql_info (list read_value) "NULL" nil))))
+    (define before (observed "calls"))
+    (define value (eval (sql_info_formula info)))
+    (list before value (observed "calls") (sql_info_type info) (sql_info_collation info)))
+  expect:
+    result: [0, null, 1, BIGINT, null]
+- name: Shared CAST keeps lexical source values and explicit datatype dimensions collation
+  scm: |-
+    (begin
+    (define parameter (symbol "__published_callables0"))
+    (define decimal_info ((sql_cast_compiler "DECIMAL" (list 8 2))
+      (list (sql_info parameter "INT" nil))))
+    (define text_info ((sql_cast_compiler "VARCHAR" (list 8))
+      (list (sql_info parameter "VARCHAR" (list "utf8mb4_general_ci" 4)))))
+    (define run (lambda (info value)
+      (eval (list (list 'lambda (list parameter) (sql_info_formula info)) value))))
+    (list (run decimal_info 13) (run decimal_info nil)
+      (sql_info_type decimal_info) (sql_info_dimensions decimal_info) (sql_info_collation decimal_info)
+      (run text_info "A") (sql_info_type text_info) (sql_info_dimensions text_info) (sql_info_collation text_info)))
+  expect:
+    result: [13, null, DECIMAL, [8, 2], null, A, VARCHAR, [8], [utf8mb4_general_ci, 4]]
+- name: CAST preserves enclosing lazy selection and an actual source failure
+  scm: |-
+    (begin
+    (define info ((sql_cast_compiler "BIGINT" (list))
+      (list (sql_info (list 'error "cast-source-failed") "INT" nil))))
+    (define formula (sql_info_formula info))
+    (define skipped (eval (list 'if false formula 11)))
+    (define failure (try (lambda () (begin (eval formula) false))
+      (lambda (message) (equal? message "cast-source-failed"))))
+    (list skipped failure))
+  expect:
+    result: [11, true]
+- name: A literal NULL source does not bypass invalid DECIMAL declaration validation
+  scm: ((sql_cast_compiler "DECIMAL" (list 2 3)) (list (sql_info (sql_null_literal) "NULL" nil)))
+  expect: {error: true}
+- name: Stored SQL repeated nullable CAST aggregates retain one complete column producer
+  syntax: sql
+  sql: SELECT c.id,v.first_total,v.second_total,v.decimal_total FROM null_identity_callers c LEFT JOIN null_identity_casts v ON v.group_id=c.id ORDER BY c.id
+  expect:
+    rows: 5
+    data: [{id: 1, first_total: 7, second_total: 7, decimal_total: 7}, {id: 2, first_total: null, second_total: null, decimal_total: null}, {id: 3, first_total: 9, second_total: 9, decimal_total: 9}, {id: 4, first_total: 3, second_total: 3, decimal_total: 3}, {id: 5, first_total: null, second_total: null, decimal_total: null}]
+
+cleanup:
+- sql: DROP VIEW IF EXISTS null_identity_casts
+- sql: DROP VIEW IF EXISTS null_identity_second
+- sql: DROP VIEW IF EXISTS null_identity_first
+- sql: DROP TABLE IF EXISTS null_identity_rows
+- sql: DROP TABLE IF EXISTS null_identity_callers

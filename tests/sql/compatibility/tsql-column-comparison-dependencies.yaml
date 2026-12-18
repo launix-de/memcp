@@ -1,0 +1,616 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Effective key FK CHECK logical index and declared runtime ORC dependencies
+    retain their original transaction
+setup:
+- sql: DROP TABLE IF EXISTS comparison_dep_unique
+- sql: DROP TABLE IF EXISTS comparison_dep_fk
+- sql: DROP TABLE IF EXISTS comparison_dep_parent
+- sql: DROP TABLE IF EXISTS comparison_dep_check
+- sql: DROP TABLE IF EXISTS comparison_dep_index
+- sql: DROP TABLE IF EXISTS comparison_dep_include
+- sql: DROP TABLE IF EXISTS comparison_dep_computed
+- sql: DROP TABLE IF EXISTS comparison_dep_runtime
+- sql: DROP TABLE IF EXISTS comparison_dep_orc
+- sql: DROP TABLE IF EXISTS comparison_dep_pending_index
+- sql: DROP TABLE IF EXISTS comparison_dep_pending_check
+- sql: CREATE TABLE comparison_dep_unique(id INT PRIMARY KEY,v VARCHAR(8) COLLATE
+    utf8mb4_bin NULL,stamp INT)
+- sql: INSERT comparison_dep_unique VALUES(1,'AbC',0),(2,'Zwei',0)
+- sql: CREATE TABLE comparison_dep_fk(id INT PRIMARY KEY,v VARCHAR(8) COLLATE utf8mb4_bin
+    NULL,stamp INT)
+- sql: INSERT comparison_dep_fk VALUES(1,'AbC',0),(2,'Zwei',0)
+- sql: CREATE TABLE comparison_dep_parent(id INT PRIMARY KEY,v VARCHAR(8) COLLATE
+    utf8mb4_bin NULL,stamp INT)
+- sql: INSERT comparison_dep_parent VALUES(1,'AbC',0),(2,'Zwei',0)
+- sql: CREATE TABLE comparison_dep_check(id INT PRIMARY KEY,v VARCHAR(8) COLLATE utf8mb4_bin
+    NULL,stamp INT)
+- sql: INSERT comparison_dep_check VALUES(1,'AbC',0),(2,'Zwei',0)
+- sql: CREATE TABLE comparison_dep_index(id INT PRIMARY KEY,v VARCHAR(8) COLLATE utf8mb4_bin
+    NULL,stamp INT)
+- sql: INSERT comparison_dep_index VALUES(1,'AbC',0),(2,'Zwei',0)
+- sql: CREATE TABLE comparison_dep_include(id INT PRIMARY KEY,v VARCHAR(8) COLLATE
+    utf8mb4_bin NULL,stamp INT)
+- sql: INSERT comparison_dep_include VALUES(1,'AbC',0),(2,'Zwei',0)
+- sql: CREATE TABLE comparison_dep_computed(id INT PRIMARY KEY,v VARCHAR(8) COLLATE
+    utf8mb4_bin NULL,stamp INT,copied_v AS (CAST(v AS VARCHAR(8))))
+- sql: INSERT comparison_dep_computed(id,v,stamp) VALUES(1,'AbC',0),(2,'Zwei',0)
+- sql: CREATE TABLE comparison_dep_runtime(id INT PRIMARY KEY,v VARCHAR(8) COLLATE
+    utf8mb4_bin NULL,stamp INT)
+- sql: INSERT comparison_dep_runtime VALUES(1,'AbC',0),(2,'Zwei',0)
+- sql: CREATE TABLE comparison_dep_orc(id INT PRIMARY KEY,v VARCHAR(8) COLLATE utf8mb4_bin
+    NULL,stamp INT,ranked INT)
+- sql: INSERT comparison_dep_orc(id,v,stamp) VALUES(1,'AbC',0),(2,'Zwei',0)
+- sql: CREATE TABLE comparison_dep_pending_index(id INT PRIMARY KEY,v VARCHAR(8) COLLATE
+    utf8mb4_bin NULL,stamp INT)
+- sql: INSERT comparison_dep_pending_index VALUES(1,'AbC',0),(2,'Zwei',0)
+- sql: CREATE TABLE comparison_dep_pending_check(id INT PRIMARY KEY,v VARCHAR(8) COLLATE
+    utf8mb4_bin NULL,stamp INT)
+- sql: INSERT comparison_dep_pending_check VALUES(1,'AbC',0),(2,'Zwei',0)
+- sql: ALTER TABLE comparison_dep_unique ADD CONSTRAINT UQ_comparison_dep_v UNIQUE(v)
+- sql: ALTER TABLE comparison_dep_parent ADD CONSTRAINT UQ_comparison_dep_parent_v
+    UNIQUE(v)
+- sql: ALTER TABLE comparison_dep_fk ADD CONSTRAINT FK_comparison_dep_v FOREIGN KEY(v)
+    REFERENCES comparison_dep_parent(v)
+- sql: ALTER TABLE comparison_dep_check ADD CONSTRAINT CK_comparison_dep_v CHECK(v
+    IS NULL OR LEN(v)>0)
+- sql: CREATE INDEX IX_comparison_dep_v ON comparison_dep_index(v)
+- sql: CREATE INDEX IX_comparison_dep_include ON comparison_dep_include(stamp) INCLUDE(v)
+- scm: (createcolumn (table "memcp-tests" false "comparison_dep_runtime" false nil)
+    "cached_length" "INT" (list) (list "temp" true) (list "v") (lambda (v) (strlen
+    v)))
+- scm: (createcolumn (table "memcp-tests" false "comparison_dep_orc" false nil) "ranked"
+    "INT" (list) (list "sortcols" (list "v") "sortdirs" (list false) "partitioncount"
+    0 "mapcols" (list "v") "mapreducefn" (lambda (acc set_value v) (begin (set_value
+    (+ acc 1)) (+ acc 1))) "reduceinit" 0))
+test_cases:
+- name: Effective unique dependency rejects before comparison effects and preserves
+    original work
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_dep_unique SET stamp=31 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE comparison_dep_unique ALTER COLUMN v VARCHAR(8) COLLATE utf8mb4_general_ci
+        NULL
+      expect:
+        error: true
+    - connection: owner
+      sql: SELECT id,v,stamp,@@TRANCOUNT AS depth FROM comparison_dep_unique ORDER
+        BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 31
+          depth: 1
+        - id: 2
+          v: Zwei
+          stamp: 0
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_dep_unique')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_bin
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,stamp FROM comparison_dep_unique ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 0
+        - id: 2
+          v: Zwei
+          stamp: 0
+- name: Effective fk dependency rejects before comparison effects and preserves original
+    work
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_dep_fk SET stamp=31 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE comparison_dep_fk ALTER COLUMN v VARCHAR(8) COLLATE utf8mb4_general_ci
+        NULL
+      expect:
+        error: true
+    - connection: owner
+      sql: SELECT id,v,stamp,@@TRANCOUNT AS depth FROM comparison_dep_fk ORDER BY
+        id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 31
+          depth: 1
+        - id: 2
+          v: Zwei
+          stamp: 0
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_dep_fk')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_bin
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,stamp FROM comparison_dep_fk ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 0
+        - id: 2
+          v: Zwei
+          stamp: 0
+- name: Effective check dependency rejects before comparison effects and preserves
+    original work
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_dep_check SET stamp=31 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE comparison_dep_check ALTER COLUMN v VARCHAR(8) COLLATE utf8mb4_general_ci
+        NULL
+      expect:
+        error: true
+    - connection: owner
+      sql: SELECT id,v,stamp,@@TRANCOUNT AS depth FROM comparison_dep_check ORDER
+        BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 31
+          depth: 1
+        - id: 2
+          v: Zwei
+          stamp: 0
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_dep_check')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_bin
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,stamp FROM comparison_dep_check ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 0
+        - id: 2
+          v: Zwei
+          stamp: 0
+- name: Effective index dependency rejects before comparison effects and preserves
+    original work
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_dep_index SET stamp=31 WHERE id=1
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE comparison_dep_index ALTER COLUMN v VARCHAR(8) COLLATE
+        utf8mb4_general_ci NULL; END TRY BEGIN CATCH SELECT ERROR_MESSAGE() AS message,@@TRANCOUNT
+        AS depth; END CATCH
+      expect:
+        rows: 1
+        data:
+        - message: 'column comparison is required by a declared index: v'
+          depth: 1
+    - connection: owner
+      sql: SELECT id,v,stamp,@@TRANCOUNT AS depth FROM comparison_dep_index ORDER
+        BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 31
+          depth: 1
+        - id: 2
+          v: Zwei
+          stamp: 0
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_dep_index')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_bin
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,stamp FROM comparison_dep_index ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 0
+        - id: 2
+          v: Zwei
+          stamp: 0
+- name: Effective include dependency rejects before comparison effects and preserves
+    original work
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_dep_include SET stamp=31 WHERE id=1
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE comparison_dep_include ALTER COLUMN v VARCHAR(8)
+        COLLATE utf8mb4_general_ci NULL; END TRY BEGIN CATCH SELECT ERROR_MESSAGE()
+        AS message,@@TRANCOUNT AS depth; END CATCH
+      expect:
+        rows: 1
+        data:
+        - message: 'column comparison is required by a declared index: v'
+          depth: 1
+    - connection: owner
+      sql: SELECT id,v,stamp,@@TRANCOUNT AS depth FROM comparison_dep_include ORDER
+        BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 31
+          depth: 1
+        - id: 2
+          v: Zwei
+          stamp: 0
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_dep_include')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_bin
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,stamp FROM comparison_dep_include ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 0
+        - id: 2
+          v: Zwei
+          stamp: 0
+- name: Effective computed dependency rejects before comparison effects and preserves
+    original work
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_dep_computed SET stamp=31 WHERE id=1
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE comparison_dep_computed ALTER COLUMN v VARCHAR(8)
+        COLLATE utf8mb4_general_ci NULL; END TRY BEGIN CATCH SELECT ERROR_MESSAGE()
+        AS message,@@TRANCOUNT AS depth; END CATCH
+      expect:
+        rows: 1
+        data:
+        - message: 'column comparison is required by a native computation: v'
+          depth: 1
+    - connection: owner
+      sql: SELECT id,v,stamp,@@TRANCOUNT AS depth FROM comparison_dep_computed ORDER
+        BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 31
+          depth: 1
+        - id: 2
+          v: Zwei
+          stamp: 0
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_dep_computed')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_bin
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,stamp FROM comparison_dep_computed ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 0
+        - id: 2
+          v: Zwei
+          stamp: 0
+- name: Effective runtime dependency rejects before comparison effects and preserves
+    original work
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_dep_runtime SET stamp=31 WHERE id=1
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE comparison_dep_runtime ALTER COLUMN v VARCHAR(8)
+        COLLATE utf8mb4_general_ci NULL; END TRY BEGIN CATCH SELECT ERROR_MESSAGE()
+        AS message,@@TRANCOUNT AS depth; END CATCH
+      expect:
+        rows: 1
+        data:
+        - message: 'column comparison is required by a native computation: v'
+          depth: 1
+    - connection: owner
+      sql: SELECT id,v,stamp,@@TRANCOUNT AS depth FROM comparison_dep_runtime ORDER
+        BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 31
+          depth: 1
+        - id: 2
+          v: Zwei
+          stamp: 0
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_dep_runtime')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_bin
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,stamp FROM comparison_dep_runtime ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 0
+        - id: 2
+          v: Zwei
+          stamp: 0
+- name: Effective orc dependency rejects before comparison effects and preserves original
+    work
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_dep_orc SET stamp=31 WHERE id=1
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE comparison_dep_orc ALTER COLUMN v VARCHAR(8) COLLATE
+        utf8mb4_general_ci NULL; END TRY BEGIN CATCH SELECT ERROR_MESSAGE() AS message,@@TRANCOUNT
+        AS depth; END CATCH
+      expect:
+        rows: 1
+        data:
+        - message: 'column comparison is required by a native computation: v'
+          depth: 1
+    - connection: owner
+      sql: SELECT id,v,stamp,@@TRANCOUNT AS depth FROM comparison_dep_orc ORDER BY
+        id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 31
+          depth: 1
+        - id: 2
+          v: Zwei
+          stamp: 0
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_dep_orc')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_bin
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,stamp FROM comparison_dep_orc ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 0
+        - id: 2
+          v: Zwei
+          stamp: 0
+- name: Effective pending index dependency rejects before comparison effects and preserves
+    original work
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_dep_pending_index SET stamp=31 WHERE
+        id=1
+    - connection: owner
+      sql: CREATE INDEX IX_comparison_dep_pending ON comparison_dep_pending_index(v)
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE comparison_dep_pending_index ALTER COLUMN v VARCHAR(8)
+        COLLATE utf8mb4_general_ci NULL; END TRY BEGIN CATCH SELECT ERROR_MESSAGE()
+        AS message,@@TRANCOUNT AS depth; END CATCH
+      expect:
+        rows: 1
+        data:
+        - message: 'column comparison is required by a declared index: v'
+          depth: 1
+    - connection: owner
+      sql: SELECT id,v,stamp,@@TRANCOUNT AS depth FROM comparison_dep_pending_index
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 31
+          depth: 1
+        - id: 2
+          v: Zwei
+          stamp: 0
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_dep_pending_index')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_bin
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,stamp FROM comparison_dep_pending_index ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 0
+        - id: 2
+          v: Zwei
+          stamp: 0
+    - connection: observer
+      sql: SELECT name FROM sys.indexes WHERE object_id=OBJECT_ID(N'comparison_dep_pending_index')
+        AND name=N'IX_comparison_dep_pending'
+      expect:
+        rows: 0
+        data: []
+- name: Effective pending check dependency rejects before comparison effects and preserves
+    original work
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_dep_pending_check SET stamp=31 WHERE
+        id=1
+    - connection: owner
+      sql: ALTER TABLE comparison_dep_pending_check ADD CONSTRAINT CK_comparison_dep_pending
+        CHECK(v IS NULL OR LEN(v)>0)
+    - connection: owner
+      sql: ALTER TABLE comparison_dep_pending_check ALTER COLUMN v VARCHAR(8) COLLATE
+        utf8mb4_general_ci NULL
+      expect:
+        error: true
+    - connection: owner
+      sql: SELECT id,v,stamp,@@TRANCOUNT AS depth FROM comparison_dep_pending_check
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 31
+          depth: 1
+        - id: 2
+          v: Zwei
+          stamp: 0
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_dep_pending_check')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: utf8mb4_bin
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,stamp FROM comparison_dep_pending_check ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 0
+        - id: 2
+          v: Zwei
+          stamp: 0
+    - connection: observer
+      sql: SELECT name FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'comparison_dep_pending_check')
+        AND name=N'CK_comparison_dep_pending'
+      expect:
+        rows: 0
+        data: []
+- name: Rejected declared computation keeps its complete dependent values
+  sql: SELECT id,v,copied_v,stamp FROM comparison_dep_computed ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      v: AbC
+      copied_v: AbC
+      stamp: 0
+    - id: 2
+      v: Zwei
+      copied_v: Zwei
+      stamp: 0
+- name: Rejected runtime and ordered computation inputs retain their complete results
+  tds:
+    statements:
+    - connection: owner
+      sql: SELECT id,v,cached_length,stamp FROM comparison_dep_runtime ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          cached_length: 3
+          stamp: 0
+        - id: 2
+          v: Zwei
+          cached_length: 4
+          stamp: 0
+    - connection: owner
+      sql: SELECT id,v,ranked,stamp FROM comparison_dep_orc ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          ranked: 1
+          stamp: 0
+        - id: 2
+          v: Zwei
+          ranked: 2
+          stamp: 0
+cleanup:
+- sql: DROP TABLE IF EXISTS comparison_dep_unique
+- sql: DROP TABLE IF EXISTS comparison_dep_fk
+- sql: DROP TABLE IF EXISTS comparison_dep_parent
+- sql: DROP TABLE IF EXISTS comparison_dep_check
+- sql: DROP TABLE IF EXISTS comparison_dep_index
+- sql: DROP TABLE IF EXISTS comparison_dep_include
+- sql: DROP TABLE IF EXISTS comparison_dep_computed
+- sql: DROP TABLE IF EXISTS comparison_dep_runtime
+- sql: DROP TABLE IF EXISTS comparison_dep_orc
+- sql: DROP TABLE IF EXISTS comparison_dep_pending_index
+- sql: DROP TABLE IF EXISTS comparison_dep_pending_check

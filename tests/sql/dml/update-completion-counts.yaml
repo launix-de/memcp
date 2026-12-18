@@ -5,12 +5,27 @@ metadata:
   syntax: mysql
   isolated: true
 setup:
+- sql: DROP TABLE IF EXISTS update_count_keys
 - sql: DROP TABLE IF EXISTS update_count_values
 - sql: DROP TABLE IF EXISTS update_count_source
 - sql: CREATE TABLE update_count_values(id INT PRIMARY KEY, payload INT)
 - sql: CREATE TABLE update_count_source(id INT PRIMARY KEY, desired INT)
 - sql: INSERT INTO update_count_values VALUES(1,10),(2,20),(3,30)
 - sql: INSERT INTO update_count_source VALUES(1,10),(2,21)
+- sql: DROP TABLE IF EXISTS update_count_many
+- sql: DROP TABLE IF EXISTS update_count_targets
+- sql: CREATE TABLE update_count_targets(id INT PRIMARY KEY, payload INT)
+- sql: CREATE TABLE update_count_many(k INT, enabled INT)
+- sql: INSERT INTO update_count_targets VALUES(1,10),(2,20),(3,30)
+- sql: INSERT INTO update_count_many VALUES(1,1),(1,1),(2,0),(2,1),(3,0),(NULL,1)
+- sql: DROP TABLE IF EXISTS update_case_source
+- sql: DROP TABLE IF EXISTS update_case_target
+- syntax: tsql
+  sql: CREATE TABLE update_case_source(code VARCHAR(20) COLLATE Latin1_General_BIN2 PRIMARY KEY,amount INT)
+- syntax: tsql
+  sql: CREATE TABLE update_case_target(id INT PRIMARY KEY,code VARCHAR(20),total INT)
+- sql: INSERT INTO update_case_source VALUES('row',5),('ROW',8)
+- sql: INSERT INTO update_case_target VALUES(1,'Row',10),(2,'row',20),(3,'missing',30),(4,NULL,40)
 test_cases:
 - name: MySQL unchanged assignments return no changes
   sql: UPDATE update_count_values SET payload=payload WHERE id=1
@@ -52,6 +67,183 @@ test_cases:
   expect:
     rows: 3
     data: [{id: 1, payload: 10}, {id: 2, payload: 10}, {id: 3, payload: 30}]
+- name: MySQL multiple-table UPDATE changes each target once
+  sql: UPDATE update_count_targets t, update_count_many s SET t.payload=t.payload+1 WHERE t.id=s.k AND s.enabled=1
+  expect: {affected_rows: 2}
+- name: MySQL counts changes when assigning unchanged values
+  sql: UPDATE update_count_targets t, update_count_many s SET t.payload=t.payload WHERE t.id=s.k AND s.enabled=1
+  expect: {affected_rows: 0}
+- name: MySQL applies the increment once to the duplicate match
+  sql: SELECT id,payload FROM update_count_targets ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, payload: 11}, {id: 2, payload: 21}, {id: 3, payload: 30}]
+- name: PostgreSQL UPDATE FROM lists only the source after FROM
+  syntax: psql
+  sql: UPDATE update_count_targets AS t SET payload=t.payload+1 FROM update_count_many AS s WHERE t.id=s.k AND s.enabled=1
+  expect: {affected_rows: 2}
+- name: PostgreSQL counts updated targets even when values stay unchanged
+  syntax: psql
+  sql: UPDATE update_count_targets AS t SET payload=t.payload FROM update_count_many AS s WHERE t.id=s.k AND s.enabled=1
+  expect: {affected_rows: 2}
+- name: PostgreSQL applies one further increment to both matching targets
+  syntax: psql
+  sql: SELECT id,payload FROM update_count_targets ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, payload: 12}, {id: 2, payload: 22}, {id: 3, payload: 30}]
+- name: TSQL UPDATE FROM names the target in the join
+  syntax: tsql
+  sql: UPDATE t SET payload=t.payload+1 FROM update_count_targets t JOIN update_count_many s ON t.id=s.k WHERE s.enabled=1
+  expect: {affected_rows: 2}
+- name: TSQL counts matching targets even when values stay unchanged
+  syntax: tsql
+  sql: UPDATE t SET payload=t.payload FROM update_count_targets t JOIN update_count_many s ON t.id=s.k WHERE s.enabled=1
+  expect: {affected_rows: 2}
+- name: TSQL increments each matched target once and preserves the filtered row
+  syntax: tsql
+  sql: SELECT id,payload FROM update_count_targets ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, payload: 13}, {id: 2, payload: 23}, {id: 3, payload: 30}]
+- name: Add a source with one match per target
+  syntax: tsql
+  sql: CREATE TABLE update_count_keys(id INT PRIMARY KEY,k INT,CONSTRAINT update_key_once UNIQUE(k))
+  expect: {affected_rows: 0}
+- name: Seed two matches and leave the third target unmatched
+  sql: INSERT INTO update_count_keys VALUES(1,1),(2,2)
+  expect: {affected_rows: 2}
+- name: mysql updates both targets once with a unique source
+  syntax: mysql
+  sql: UPDATE update_count_targets t, update_count_keys s SET t.payload=t.payload+1 WHERE t.id=s.k
+  expect: {affected_rows: 2}
+- name: mysql preserves every target value except the two increments with a unique source
+  sql: SELECT id,payload FROM update_count_targets ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, payload: 14}, {id: 2, payload: 24}, {id: 3, payload: 30}]
+- name: psql updates both targets once with a unique source
+  syntax: psql
+  sql: UPDATE update_count_targets AS t SET payload=t.payload+1 FROM update_count_keys AS s WHERE t.id=s.k
+  expect: {affected_rows: 2}
+- name: psql preserves every target value except the two increments with a unique source
+  sql: SELECT id,payload FROM update_count_targets ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, payload: 15}, {id: 2, payload: 25}, {id: 3, payload: 30}]
+- name: tsql updates both targets once with a unique source
+  syntax: tsql
+  sql: UPDATE t SET payload=t.payload+1 FROM update_count_targets t JOIN update_count_keys s ON t.id=s.k
+  expect: {affected_rows: 2}
+- name: tsql preserves every target value except the two increments with a unique source
+  sql: SELECT id,payload FROM update_count_targets ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, payload: 16}, {id: 2, payload: 26}, {id: 3, payload: 30}]
+- name: Remove uniqueness without changing the joined statements
+  syntax: tsql
+  sql: ALTER TABLE update_count_keys DROP CONSTRAINT update_key_once
+  expect: {affected_rows: 0}
+- name: Only the first target now has two source matches
+  sql: INSERT INTO update_count_keys VALUES(3,1)
+  expect: {affected_rows: 1}
+- name: mysql updates both targets once after dropping the source constraint
+  syntax: mysql
+  sql: UPDATE update_count_targets t, update_count_keys s SET t.payload=t.payload+1 WHERE t.id=s.k
+  expect: {affected_rows: 2}
+- name: mysql preserves every target value except the two increments after dropping the source constraint
+  sql: SELECT id,payload FROM update_count_targets ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, payload: 17}, {id: 2, payload: 27}, {id: 3, payload: 30}]
+- name: psql updates both targets once after dropping the source constraint
+  syntax: psql
+  sql: UPDATE update_count_targets AS t SET payload=t.payload+1 FROM update_count_keys AS s WHERE t.id=s.k
+  expect: {affected_rows: 2}
+- name: psql preserves every target value except the two increments after dropping the source constraint
+  sql: SELECT id,payload FROM update_count_targets ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, payload: 18}, {id: 2, payload: 28}, {id: 3, payload: 30}]
+- name: tsql updates both targets once after dropping the source constraint
+  syntax: tsql
+  sql: UPDATE t SET payload=t.payload+1 FROM update_count_targets t JOIN update_count_keys s ON t.id=s.k
+  expect: {affected_rows: 2}
+- name: tsql preserves every target value except the two increments after dropping the source constraint
+  sql: SELECT id,payload FROM update_count_targets ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, payload: 19}, {id: 2, payload: 29}, {id: 3, payload: 30}]
+- name: mysql assigns a value from a matching source after uniqueness is removed
+  syntax: mysql
+  sql: UPDATE update_count_targets t, update_count_keys s SET t.payload=100+s.id WHERE t.id=s.k
+  expect: {affected_rows: 2}
+- name: mysql accepts either matching value only for the target with two matches
+  syntax: mysql
+  sql: |
+    SELECT id, CASE WHEN id=1 AND payload IN (101,103) THEN 1 WHEN id=1 THEN 0 ELSE payload END AS checked_value
+    FROM update_count_targets ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, checked_value: 1}, {id: 2, checked_value: 102}, {id: 3, checked_value: 30}]
+- name: psql assigns a value from a matching source after uniqueness is removed
+  syntax: psql
+  sql: UPDATE update_count_targets AS t SET payload=200+s.id FROM update_count_keys AS s WHERE t.id=s.k
+  expect: {affected_rows: 2}
+- name: psql accepts either matching value only for the target with two matches
+  syntax: psql
+  sql: |
+    SELECT id, CASE WHEN id=1 AND payload IN (201,203) THEN 1 WHEN id=1 THEN 0 ELSE payload END AS checked_value
+    FROM update_count_targets ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, checked_value: 1}, {id: 2, checked_value: 202}, {id: 3, checked_value: 30}]
+- name: tsql assigns a value from a matching source after uniqueness is removed
+  syntax: tsql
+  sql: UPDATE t SET payload=300+s.id FROM update_count_targets t JOIN update_count_keys s ON t.id=s.k
+  expect: {affected_rows: 2}
+- name: tsql accepts either matching value only for the target with two matches
+  syntax: tsql
+  sql: |
+    SELECT id, CASE WHEN id=1 AND payload IN (301,303) THEN 1 WHEN id=1 THEN 0 ELSE payload END AS checked_value
+    FROM update_count_targets ORDER BY id
+  expect:
+    rows: 3
+    data: [{id: 1, checked_value: 1}, {id: 2, checked_value: 302}, {id: 3, checked_value: 30}]
+- name: TSQL binary source identity permits two spellings under one folded join
+  syntax: tsql
+  sql: |
+    SELECT t.id,COUNT(s.code) AS hits
+    FROM update_case_target t LEFT JOIN update_case_source s ON t.code=s.code COLLATE DATABASE_DEFAULT
+    GROUP BY t.id ORDER BY t.id
+  expect:
+    rows: 4
+    data: [{id: 1, hits: 2}, {id: 2, hits: 2}, {id: 3, hits: 0}, {id: 4, hits: 0}]
+- name: TSQL counts and increments each matched target only once under the database comparison
+  syntax: tsql
+  sql: UPDATE t SET total=t.total+1 FROM update_case_target t JOIN update_case_source s ON t.code=s.code COLLATE DATABASE_DEFAULT
+  expect: {affected_rows: 2}
+- name: TSQL leaves both absent and NULL keys alone
+  syntax: tsql
+  sql: SELECT id,total FROM update_case_target ORDER BY id
+  expect:
+    rows: 4
+    data: [{id: 1, total: 11}, {id: 2, total: 21}, {id: 3, total: 30}, {id: 4, total: 40}]
+- name: TSQL explicit binary comparison selects the exact spelling and its payload
+  syntax: tsql
+  sql: UPDATE t SET total=t.total+s.amount FROM update_case_target t JOIN update_case_source s ON t.code COLLATE Latin1_General_BIN2=s.code
+  expect: {affected_rows: 1}
+- name: TSQL binary and folded updates retain their own comparison rules
+  syntax: tsql
+  sql: SELECT id,total FROM update_case_target ORDER BY id
+  expect:
+    rows: 4
+    data: [{id: 1, total: 11}, {id: 2, total: 26}, {id: 3, total: 30}, {id: 4, total: 40}]
 cleanup:
+- sql: DROP TABLE IF EXISTS update_case_source
+- sql: DROP TABLE IF EXISTS update_case_target
 - sql: DROP TABLE IF EXISTS update_count_values
 - sql: DROP TABLE IF EXISTS update_count_source
+- sql: DROP TABLE IF EXISTS update_count_many
+- sql: DROP TABLE IF EXISTS update_count_targets
+- sql: DROP TABLE IF EXISTS update_count_keys
