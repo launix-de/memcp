@@ -47,7 +47,7 @@ func newRelationInput(args ...scm.Scmer) scm.Scmer {
 		scm.NewString("engine"), scm.NewString("memory"), scm.NewString("ephemeral"), scm.NewBool(true),
 		scm.NewString("scope"), args[2],
 	})
-	return createNativeTable(nativeTableConstruction{relationInput: true}, args[0], args[1],
+	return createNativeTable(&nativeTableConstruction{relationInput: true}, args[0], args[1],
 		scm.NewString("."+uuid.NewString()+"#input"), args[3], options)
 }
 
@@ -57,14 +57,17 @@ func nativeCreateTable(a ...scm.Scmer) scm.Scmer {
 		currentTx = a[5]
 		a = a[:5]
 	}
-	return createNativeTable(nativeTableConstruction{implicit: scmerToTxContext(currentTx) == nil}, currentTx, a...)
+	return createNativeTable(nil, currentTx, a...)
 }
 
 // Re-enter admission with the actual statement binding. The declaration
 // arguments and the original caller's ownership stay unchanged.
-func createNativeTable(construction nativeTableConstruction, currentTx scm.Scmer, a ...scm.Scmer) scm.Scmer {
+func createNativeTable(construction *nativeTableConstruction, currentTx scm.Scmer, a ...scm.Scmer) scm.Scmer {
 	ifnotexists := len(a) > 4 && scm.ToBool(a[4])
 	tx := scmerToTxContext(currentTx)
+	if construction == nil {
+		construction = &nativeTableConstruction{implicit: tx == nil}
+	}
 	db := GetDatabase(scm.String(a[0]))
 	if db == nil {
 		panic("database " + scm.String(a[0]) + " does not exist")
@@ -84,7 +87,7 @@ func createNativeTable(construction nativeTableConstruction, currentTx scm.Scmer
 	// result stays race-free under concurrent creators.
 	if ifnotexists && db.tables.Get(tblName) != nil {
 		if existing := db.GetTableForTx(tblName, false, tx); existing != nil {
-			if !existing.Ephemeral && (existing.OnInit.Load() != nil || existing.onInitComplete.Load()) && tx.retainQueryTable(existing) {
+			if !existing.Ephemeral && (existing.OnInit.Load() != nil || existing.onInitComplete.Load()) && scmerToTxContext(currentTx).retainQueryTable(existing) {
 				// This also reruns persisted oninit for data-empty MEMORY/CACHE
 				// tables after restart. The local barrier affects no other table.
 				existing.awaitCreationInitialization(currentTx)
@@ -465,7 +468,7 @@ func createNativeTable(construction nativeTableConstruction, currentTx scm.Scmer
 			db.schemalock.Unlock()
 			panic("relation scope does not own the existing relation")
 		}
-		if !tx.retainQueryTable(existing) {
+		if !scmerToTxContext(currentTx).retainQueryTable(existing) {
 			db.schemalock.Unlock()
 			panic("cache table retired during creation")
 		}
@@ -560,7 +563,7 @@ func createNativeTable(construction nativeTableConstruction, currentTx scm.Scmer
 	}
 	// Retain the unpublished carrier before cache registration can offer
 	// it for eviction. The caller still has initialization work to do.
-	tx.retainQueryTable(newTable)
+	scmerToTxContext(currentTx).retainQueryTable(newTable)
 	newTable.creationMu.Lock()
 	guardCreation := scopedChange != nil || construction.relationInput
 	if guardCreation {
