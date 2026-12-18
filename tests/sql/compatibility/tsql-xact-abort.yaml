@@ -16,10 +16,48 @@ setup:
         IF @strict=1 SET XACT_ABORT ON ELSE SET XACT_ABORT OFF;
         THROW 50127,N'procedure diagnostic',7;
       END;
+  - sql: CREATE TABLE xact_trigger_rows(id INT PRIMARY KEY,value INT)
+  - sql: CREATE TABLE xact_trigger_audit(id INT)
+  - sql: |
+      CREATE TRIGGER xact_trigger_failure ON xact_trigger_rows AFTER INSERT AS BEGIN
+        INSERT xact_trigger_audit SELECT id FROM inserted;
+        UPDATE xact_trigger_rows SET value=8/0 WHERE id IN(SELECT id FROM inserted);
+      END;
+  - sql: |
+      CREATE PROCEDURE xact_option_module AS BEGIN
+        SET XACT_ABORT ON;
+        SELECT @@OPTIONS&16384 AS option_bit;
+      END;
 cleanup:
-  - sql: DROP PROCEDURE IF EXISTS xact_nested_raise
+  - sql: DROP TRIGGER IF EXISTS xact_trigger_failure
+  - sql: DROP TABLE IF EXISTS xact_trigger_audit
+  - sql: DROP TABLE IF EXISTS xact_trigger_rows
+  - sql: DROP PROCEDURE IF EXISTS xact_option_module
   - sql: DROP TABLE IF EXISTS xact_option_rows
+  - sql: DROP PROCEDURE IF EXISTS xact_nested_raise
 test_cases:
+  - name: Ordinary sessions default to XACT_ABORT OFF
+    sql: SELECT @@OPTIONS&16384 AS option_bit
+    expect: {rows: 1, data: [{option_bit: 0}]}
+  - name: Runtime option lists retain the transaction error bit
+    sql: |
+      SET ANSI_WARNINGS,XACT_ABORT ON;
+      SELECT @@OPTIONS&16384 AS enabled;
+      SET XACT_ABORT OFF;
+      SELECT @@OPTIONS&16384 AS disabled;
+    expect: {rows: 2, data: [{enabled: 16384}, {disabled: 0}]}
+  - name: A false branch does not enable transaction error handling
+    sql: IF 1=0 SET XACT_ABORT ON; SELECT @@OPTIONS&16384 AS option_bit
+    expect: {rows: 1, data: [{option_bit: 0}]}
+  - name: Stored procedure options restore their caller
+    sql: SET XACT_ABORT OFF; EXEC xact_option_module; SELECT @@OPTIONS&16384 AS option_bit
+    expect: {rows: 2, data: [{option_bit: 16384}, {option_bit: 0}]}
+  - name: Dynamic options restore their caller
+    sql: |
+      SET XACT_ABORT OFF;
+      EXEC(N'SET XACT_ABORT ON; SELECT @@OPTIONS&16384 AS option_bit;');
+      SELECT @@OPTIONS&16384 AS option_bit;
+    expect: {rows: 2, data: [{option_bit: 16384}, {option_bit: 0}]}
   - name: XACT_ABORT OFF preserves earlier work after a caught THROW
     sql: |
       SET XACT_ABORT OFF;
@@ -95,6 +133,16 @@ test_cases:
         ROLLBACK TRANSACTION;
       END CATCH;
     expect: {rows: 2, data: [{number: 50000, state: -1, depth: 1}, {id: 108, value: 18}]}
+  - name: Compile failures in a lower dynamic scope do not doom the caller
+    sql: |
+      SET XACT_ABORT ON;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(109,19);
+      BEGIN TRY EXEC(N'SELECT missing_column FROM xact_option_rows'); END TRY
+      BEGIN CATCH SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth; END CATCH;
+      SELECT id,value FROM xact_option_rows WHERE id=109;
+      ROLLBACK TRANSACTION;
+    expect: {rows: 2, data: [{state: 1, depth: 1}, {id: 109, value: 19}]}
   - name: Savepoint rollback cannot rehabilitate an uncommittable transaction
     sql: |
       SET XACT_ABORT ON;
@@ -132,6 +180,43 @@ test_cases:
       END CATCH;
       SELECT COUNT(*) AS remaining FROM xact_option_rows WHERE id IN(112,113);
     expect: {rows: 3, data: [{number: 3930, state: -1, depth: 1}, {id: 112, value: 22}, {remaining: 0}]}
+  - name: A caught module failure uses its actual inner option and restores the caller
+    sql: |
+      SET XACT_ABORT OFF;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(114,24);
+      BEGIN TRY EXEC(N'SET XACT_ABORT ON; THROW 50114,N''inner failure'',1;'); END TRY
+      BEGIN CATCH
+        SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth,@@OPTIONS&16384 AS caller_option;
+        SELECT id,value FROM xact_option_rows WHERE id=114;
+        ROLLBACK TRANSACTION;
+      END CATCH;
+    expect: {rows: 2, data: [{number: 50114, state: -1, depth: 1, caller_option: 0}, {id: 114, value: 24}]}
+  - name: A module that disables XACT_ABORT can preserve a strict outer caller
+    sql: |
+      SET XACT_ABORT ON;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(115,25);
+      BEGIN TRY EXEC(N'SET XACT_ABORT OFF; THROW 50115,N''inner failure'',1;'); END TRY
+      BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth,@@OPTIONS&16384 AS caller_option; END CATCH;
+      COMMIT TRANSACTION;
+      SELECT id,value FROM xact_option_rows WHERE id=115;
+      DELETE xact_option_rows WHERE id=115;
+    expect: {rows: 2, data: [{number: 50115, state: 1, depth: 1, caller_option: 16384}, {id: 115, value: 25}]}
+  - name: Trigger default XACT_ABORT dooms an OFF caller after complete statement undo
+    sql: |
+      SET XACT_ABORT OFF;
+      BEGIN TRANSACTION;
+      INSERT xact_option_rows VALUES(116,26);
+      BEGIN TRY INSERT xact_trigger_rows VALUES(116,1); END TRY
+      BEGIN CATCH
+        SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth,@@OPTIONS&16384 AS caller_option;
+        SELECT id,value FROM xact_option_rows WHERE id=116;
+        SELECT COUNT(*) AS trigger_rows FROM xact_trigger_rows WHERE id=116;
+        SELECT COUNT(*) AS audit_rows FROM xact_trigger_audit WHERE id=116;
+        ROLLBACK TRANSACTION;
+      END CATCH;
+    expect: {rows: 4, data: [{number: 8134, state: -1, depth: 1, caller_option: 0}, {id: 116, value: 26}, {trigger_rows: 0}, {audit_rows: 0}]}
   - name: Failed assignment leaves its target unchanged and preserves a committable transaction
     sql: |
       SET XACT_ABORT OFF;
@@ -143,7 +228,14 @@ test_cases:
       COMMIT TRANSACTION;
       SELECT id,value FROM xact_option_rows WHERE id=121;
       DELETE xact_option_rows WHERE id=121;
-    expect: {rows: 2, data: [{number: 245, state: 1, value: 7}, {id: 121, value: 31}]}
+    expect:
+      rows: 2
+      data:
+      - number: 245
+        state: 1
+        value: 7
+      - id: 121
+        value: 31
   - name: A runtime conversion failure in an initializer requires full rollback under XACT_ABORT
     sql: |
       SET XACT_ABORT ON;
@@ -157,7 +249,15 @@ test_cases:
         ROLLBACK TRANSACTION;
       END CATCH;
       SELECT COUNT(*) AS remaining FROM xact_option_rows WHERE id=122;
-    expect: {rows: 3, data: [{number: 245, state: -1, depth: 1}, {id: 122, value: 32}, {remaining: 0}]}
+    expect:
+      rows: 3
+      data:
+      - number: 245
+        state: -1
+        depth: 1
+      - id: 122
+        value: 32
+      - remaining: 0
   - name: Strict dynamic batch marks the calling transaction and restores the outer option
     sql: |
       SET XACT_ABORT OFF;
@@ -168,7 +268,13 @@ test_cases:
       BEGIN TRY THROW 50124,N'outer',1; END TRY
       BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state; END CATCH;
       COMMIT TRANSACTION;
-    expect: {rows: 2, data: [{number: 50123, state: -1}, {number: 50124, state: 1}]}
+    expect:
+      rows: 2
+      data:
+      - number: 50123
+        state: -1
+      - number: 50124
+        state: 1
   - name: A dynamic batch can turn off XACT_ABORT without changing its strict caller
     sql: |
       SET XACT_ABORT ON;
@@ -182,7 +288,15 @@ test_cases:
       BEGIN TRY THROW 50126,N'outer',1; END TRY
       BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state; ROLLBACK TRANSACTION; END CATCH;
       DELETE xact_option_rows WHERE id=125;
-    expect: {rows: 3, data: [{number: 50125, state: 1}, {id: 125, value: 35}, {number: 50126, state: -1}]}
+    expect:
+      rows: 3
+      data:
+      - number: 50125
+        state: 1
+      - id: 125
+        value: 35
+      - number: 50126
+        state: -1
   - name: A strict procedure restores its caller and preserves the original message and state
     sql: |
       SET XACT_ABORT OFF;
@@ -201,9 +315,14 @@ test_cases:
     expect:
       rows: 3
       data:
-        - {number: 50127, message: procedure diagnostic, code: 7, state: -1}
-        - {id: 127, value: 37}
-        - {number: 50128, state: 1}
+      - number: 50127
+        message: procedure diagnostic
+        code: 7
+        state: -1
+      - id: 127
+        value: 37
+      - number: 50128
+        state: 1
   - name: A permissive procedure preserves caller work and the caller restores strict mode
     sql: |
       SET XACT_ABORT ON;
@@ -217,7 +336,15 @@ test_cases:
       BEGIN TRY THROW 50129,N'caller',9; END TRY
       BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state; ROLLBACK TRANSACTION; END CATCH;
       DELETE xact_option_rows WHERE id=129;
-    expect: {rows: 3, data: [{number: 50127, state: 1}, {id: 129, value: 39}, {number: 50129, state: -1}]}
+    expect:
+      rows: 3
+      data:
+      - number: 50127
+        state: 1
+      - id: 129
+        value: 39
+      - number: 50129
+        state: -1
   - name: Bare THROW uses the current transaction option while retaining the original diagnostic
     sql: |
       SET XACT_ABORT ON;
@@ -236,5 +363,9 @@ test_cases:
     expect:
       rows: 2
       data:
-        - {number: 50127, state: 1}
-        - {number: 50127, message: procedure diagnostic, code: 7, state: -1}
+      - number: 50127
+        state: 1
+      - number: 50127
+        message: procedure diagnostic
+        code: 7
+        state: -1

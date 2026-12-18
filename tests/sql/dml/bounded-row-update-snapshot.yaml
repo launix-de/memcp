@@ -1,0 +1,218 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  syntax: tsql
+  isolated: true
+  description: Native immutable ROW assignment input retains original transaction, physical identities and full
+    selected tuples
+setup:
+- sql: DROP TABLE IF EXISTS bounded_self_target
+- sql: DROP TABLE IF EXISTS bounded_unkeyed_target
+- sql: DROP TABLE IF EXISTS bounded_unkeyed_source
+test_cases:
+- name: Bounded UPDATE freezes self-read assignment values before the first target effect
+  setup:
+  - sql: CREATE TABLE bounded_self_target(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO bounded_self_target VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET amount=q.amount+1 FROM bounded_self_target t CROSS APPLY (SELECT TOP(1) s.amount FROM bounded_self_target
+      s WHERE s.id<=t.id ORDER BY s.id ASC) q
+  - sql: SELECT id,amount FROM bounded_self_target ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 11
+      - id: 2
+        amount: 11
+      - id: 3
+        amount: 11
+  - sql: SET XACT_ABORT OFF
+    session_id: bounded_self_owner
+  - sql: BEGIN TRANSACTION
+    session_id: bounded_self_owner
+  - sql: UPDATE t SET amount=q.amount+1 FROM bounded_self_target t CROSS APPLY (SELECT TOP(1) s.amount FROM bounded_self_target
+      s WHERE s.id<=t.id ORDER BY s.id ASC) q
+    session_id: bounded_self_owner
+  - sql: SELECT id,amount FROM bounded_self_target ORDER BY id
+    session_id: bounded_self_owner
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 12
+      - id: 2
+        amount: 12
+      - id: 3
+        amount: 12
+  - sql: SELECT id,amount FROM bounded_self_target ORDER BY id
+    session_id: bounded_self_observer
+    expect:
+      rows: 3
+      data: &id001
+      - id: 1
+        amount: 11
+      - id: 2
+        amount: 11
+      - id: 3
+        amount: 11
+  - sql: ROLLBACK TRANSACTION
+    session_id: bounded_self_owner
+  - sql: SELECT id,amount FROM bounded_self_target ORDER BY id
+    session_id: bounded_self_observer
+    expect:
+      rows: 3
+      data: *id001
+  cleanup:
+  - scm: (begin (if (not (nil? (session "__memcp_tx"))) (tx_rollback session) true) true)
+  - sql: DROP TABLE IF EXISTS bounded_self_target
+  session_id: bounded_self_owner
+- name: Bounded UPDATE retains every unkeyed native target record without SQL-key deduplication
+  setup:
+  - sql: CREATE TABLE bounded_unkeyed_target(k INT,amount INT)
+  - sql: CREATE TABLE bounded_unkeyed_source(k INT,seq INT,amount INT)
+  - sql: INSERT INTO bounded_unkeyed_target VALUES(1,0),(1,0),(2,7)
+  - sql: INSERT INTO bounded_unkeyed_source VALUES(1,1,4),(1,2,9)
+  steps:
+  - sql: UPDATE t SET amount=q.amount FROM bounded_unkeyed_target t CROSS APPLY (SELECT TOP(1) s.amount FROM bounded_unkeyed_source
+      s WHERE s.k=t.k ORDER BY s.seq DESC) q
+  - sql: SELECT k,amount FROM bounded_unkeyed_target ORDER BY k,amount
+    expect:
+      rows: 3
+      data:
+      - k: 1
+        amount: 9
+      - k: 1
+        amount: 9
+      - k: 2
+        amount: 7
+  cleanup:
+  - sql: DROP TABLE IF EXISTS bounded_unkeyed_target
+  - sql: DROP TABLE IF EXISTS bounded_unkeyed_source
+- name: Frozen CROSS input preserves a target whose source row is absent
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+  - sql: CREATE TABLE frozen_row_boundary(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO frozen_row_boundary VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET amount=COALESCE(q.amount,98)+1 FROM frozen_row_boundary t CROSS APPLY (SELECT TOP(1) s.amount
+      FROM frozen_row_boundary s WHERE s.id<t.id ORDER BY s.id ASC) q
+  - sql: SELECT id,amount FROM frozen_row_boundary ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 10
+      - id: 2
+        amount: 11
+      - id: 3
+        amount: 11
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+- name: Frozen OUTER input reads the same old values before NULL-extension assignment
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+  - sql: CREATE TABLE frozen_row_boundary(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO frozen_row_boundary VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET amount=COALESCE(q.amount,98)+1 FROM frozen_row_boundary t OUTER APPLY (SELECT TOP(1) s.amount
+      FROM frozen_row_boundary s WHERE s.id<t.id ORDER BY s.id ASC) q
+  - sql: SELECT id,amount FROM frozen_row_boundary ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 99
+      - id: 2
+        amount: 11
+      - id: 3
+        amount: 11
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+- name: WHERE on missing OUTER row never converts rejected matched rows into missing rows
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+  - sql: CREATE TABLE frozen_row_boundary(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO frozen_row_boundary VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET amount=COALESCE(q.amount,98)+1 FROM frozen_row_boundary t OUTER APPLY (SELECT TOP(1) s.amount
+      FROM frozen_row_boundary s WHERE s.id<t.id ORDER BY s.id ASC) q WHERE q.amount IS NULL
+  - sql: SELECT id,amount FROM frozen_row_boundary ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 99
+      - id: 2
+        amount: 20
+      - id: 3
+        amount: 30
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+- name: Target predicate remains before the row choice and post-row predicate retains its scope
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+  - sql: CREATE TABLE frozen_row_boundary(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO frozen_row_boundary VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET amount=COALESCE(q.amount,98)+1 FROM frozen_row_boundary t CROSS APPLY (SELECT TOP(1) s.amount
+      FROM frozen_row_boundary s WHERE s.id<=t.id ORDER BY s.id ASC) q WHERE t.id>=2 AND q.amount=10
+  - sql: SELECT id,amount FROM frozen_row_boundary ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 10
+      - id: 2
+        amount: 11
+      - id: 3
+        amount: 11
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+- name: Frozen read admission preserves the target domain-key mutation refusal
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+  - sql: CREATE TABLE frozen_row_boundary(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO frozen_row_boundary VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET id=t.id+10 FROM frozen_row_boundary t CROSS APPLY (SELECT TOP(1) s.amount FROM frozen_row_boundary
+      s WHERE s.id<=t.id ORDER BY s.id ASC) q
+    expect:
+      error: true
+      error_contains: joined UPDATE cannot change its target join columns yet
+  - sql: SELECT id,amount FROM frozen_row_boundary ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 10
+      - id: 2
+        amount: 20
+      - id: 3
+        amount: 30
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+- name: One frozen whole-row choice supplies every assignment in the target tuple
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_tuple_boundary
+  - sql: CREATE TABLE frozen_tuple_boundary(id INT PRIMARY KEY,amount INT,chosen INT)
+  - sql: INSERT INTO frozen_tuple_boundary VALUES(1,10,NULL),(2,20,NULL),(3,30,NULL)
+  steps:
+  - sql: UPDATE t SET amount=q.amount+1,chosen=q.source_id FROM frozen_tuple_boundary t CROSS APPLY (SELECT TOP(1)
+      s.id AS source_id,s.amount FROM frozen_tuple_boundary s WHERE s.id<=t.id ORDER BY s.id ASC) q
+  - sql: SELECT id,amount,chosen FROM frozen_tuple_boundary ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 11
+        chosen: 1
+      - id: 2
+        amount: 11
+        chosen: 1
+      - id: 3
+        amount: 11
+        chosen: 1
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_tuple_boundary

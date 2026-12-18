@@ -1,0 +1,505 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Shared emitted callables preserve lexical captures and explicit execution inputs
+setup:
+- sql: CREATE TABLE callable_publication_input(id INT PRIMARY KEY,guarded INT)
+- sql: INSERT INTO callable_publication_input VALUES(5,42)
+cleanup:
+- sql: DROP TABLE IF EXISTS callable_publication_input
+- sql: DROP TABLE IF EXISTS publication_insert_target
+- sql: DROP TABLE IF EXISTS publication_insert_source
+test_cases:
+- name: Published callbacks receive every execution input and retain captures
+  scm: "(begin\n  (define callback (close_procedure ((lambda (increment)\n    (lambda (value) (+ increment value))) 7)))\n\
+    \  (register_queryplan_callables (list callback))\n  (define code (publish_queryplan_callables\n    (list (quote resultfields)\
+    \ (list (quote resultrow)\n      (list callback (list (quote +) (quote session) (quote tx))))) '()))\n  (define run (close_procedure\
+    \ (eval (optimize (list (quote lambda)\n    (list (quote session) (quote tx) (quote resultrow) (quote resultfields)) code)))))\n\
+    \  (equal? (run 2 5 (lambda (value) (+ value 1)) (lambda (value) (* value 3))) 45))"
+  expect:
+    result: true
+- name: Nested callbacks keep their own shadowed lexical bindings
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (+ value 4))))\n  (register_queryplan_callables (list\
+    \ callback))\n  (define code (publish_queryplan_callables\n    (list (list (quote lambda) (list (quote __published_callables_0))\n\
+    \      (list callback (quote __published_callables_0))) 9) '()))\n  (define run (close_procedure (eval (optimize (list\
+    \ (quote lambda)\n    (list (quote session) (quote tx) (quote resultrow) (quote resultfields)) code)))))\n  (equal? (run\
+    \ nil nil nil nil) 13))"
+  expect:
+    result: true
+- name: Publication keeps callable identity and quoted symbols unchanged
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (+ value 4))))\n  (register_queryplan_callables (list\
+    \ callback))\n  (define code (publish_queryplan_callables\n    (list (quote list) (list (quote identical?) callback callback)\n\
+    \      (list (quote quote) (list (quote __published_callables_0) (quote session)))) '()))\n  (define run (close_procedure\
+    \ (eval (optimize (list (quote lambda)\n    (list (quote session) (quote tx) (quote resultrow) (quote resultfields)) code)))))\n\
+    \  (equal? (run nil nil nil nil) (list true (list (quote __published_callables_0) (quote session)))))"
+  expect:
+    result: true
+- name: Published closed programs survive portable procedure serialization
+  scm: "(begin\n  (define callback (close_procedure ((lambda (increment)\n    (lambda (value) (+ increment value))) 7)))\n\
+    \  (register_queryplan_callables (list callback))\n  (define code (publish_queryplan_callables\n    (list (quote resultfields)\
+    \ (list callback (quote tx))) '()))\n  (define run (close_procedure (eval (optimize (list (quote lambda)\n    (list (quote\
+    \ session) (quote tx) (quote resultrow) (quote resultfields)) code)))))\n  (define restored (eval (scheme (serialize run))))\n\
+    \  (equal? (restored nil 5 nil (lambda (value) (* value 3))) 36))"
+  expect:
+    result: true
+- name: Composed publishers preserve invocation count and stateful captures
+  scm: "(begin\n  (define counter (newsession))\n  (counter \"count\" 0)\n  (define callback (close_procedure ((lambda (state)\n\
+    \    (lambda () (begin (state \"count\" (+ (state \"count\") 1)) (state \"count\")))) counter)))\n  (register_queryplan_callables\
+    \ (list callback))\n  (define once (publish_queryplan_callables (list (quote +) (list callback) (list callback)) '()))\n\
+    \  (define twice (publish_queryplan_callables once '()))\n  (define run (close_procedure (eval (optimize (list (quote\
+    \ lambda)\n    (list (quote session) (quote tx) (quote resultrow) (quote resultfields)) twice)))))\n  (and (equal? (run\
+    \ nil nil nil nil) 3) (equal? (counter \"count\") 2)))"
+  expect:
+    result: true
+- name: Quoted source symbols and list forms remain inert through the text codec
+  scm: "(begin\n  (define value (list (quote list) (quote session) (list (quote lambda) (list (quote tx)) (quote tx))))\n\
+    \  (define restored (eval (scheme (serialize (list (quote quote) value)))))\n  (expression_equal? value restored))\n"
+  expect:
+    result: true
+- name: Stateless published callbacks keep a shadowed session binding local
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (+ value 7))))\n  (register_queryplan_callables (list\
+    \ callback))\n  (define code (publish_queryplan_callables\n    (list 'lambda (list 'id)\n      (list (list 'lambda (list\
+    \ 'session) (list callback 'session)) 'id)) '()))\n  (define compute (eval code))\n  (createcolumn (table \"memcp-tests\"\
+    \ false \"callable_publication_input\" false nil)\n    \"derived\" \"INT\" '() '() '(\"id\") compute)\n  true)"
+  expect:
+    result: true
+- name: Published stateless callbacks compute their actual native column values
+  sql: SELECT id,derived FROM callable_publication_input
+  expect:
+    rows: 1
+    data:
+    - id: 5
+      derived: 12
+- name: Publication retains the guard against actual implicit query input
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (+ value 7))))\n  (register_queryplan_callables (list\
+    \ callback))\n  (define code (publish_queryplan_callables\n    (list 'lambda (list 'id)\n      (list '+ (list callback\
+    \ 'id) (list 'session \"offset\"))) '()))\n  (define compute (eval code))\n  (createcolumn (table \"memcp-tests\" false\
+    \ \"callable_publication_input\" false nil)\n    \"guarded\" \"INT\" '() '() '(\"id\") compute))"
+  expect:
+    error: true
+    contains: must not read tx or session implicitly
+- name: A rejected context callback preserves the native column and its row
+  sql: SELECT id,guarded FROM callable_publication_input
+  expect:
+    rows: 1
+    data:
+    - id: 5
+      guarded: 42
+- name: Free binding uses the shared lexical binding owner
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "session") (list (quote session) (quote tx))) (list (quote
+    session)))
+
+    '
+  expect:
+    result: true
+- name: Quoted data uses the shared lexical binding owner
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(quote (session tx))") (list (quote session) (quote tx)))
+    (list ))
+
+    '
+  expect:
+    result: true
+- name: Unknown lambda callee conservatively retains the caller bindings
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(lambda (session) (session \"x\"))") (list (quote session)
+    (quote tx))) (list (quote session) (quote tx)))
+
+    '
+  expect:
+    result: true
+- name: Unknown free lambda callee conservatively retains caller bindings
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(lambda (value) (session \"x\"))") (list (quote session)
+    (quote tx))) (list (quote session) (quote tx)))
+
+    '
+  expect:
+    result: true
+- name: Variadic shadow uses the shared lexical binding owner
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(lambda session (car session))") (list (quote session)
+    (quote tx))) (list ))
+
+    '
+  expect:
+    result: true
+- name: Sequential definition uses the shared lexical binding owner
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(begin (define session (lambda args args)) (session \"x\"))")
+    (list (quote session) (quote tx))) (list ))
+
+    '
+  expect:
+    result: true
+- name: Recursive definition uses the shared lexical binding owner
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(begin (define session (lambda (n) (if (equal? n 0) 1
+    (session (- n 1))))) (session 2))") (list (quote session) (quote tx))) (list ))
+
+    '
+  expect:
+    result: true
+- name: Conditional lexical publication uses the shared lexical binding owner
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(begin (if false (define session 1) nil) (session \"x\"))")
+    (list (quote session) (quote tx))) (list (quote session) (quote tx)))
+
+    '
+  expect:
+    result: true
+- name: Match binding shadow uses the shared lexical binding owner
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(match (quote (1)) (cons session rest) session _ nil)")
+    (list (quote session) (quote tx))) (list ))
+
+    '
+  expect:
+    result: true
+- name: Unknown match input callee conservatively retains the caller bindings
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(match (session \"x\") (cons value rest) value _ nil)")
+    (list (quote session) (quote tx))) (list (quote session) (quote tx)))
+
+    '
+  expect:
+    result: true
+- name: Delayed evaluation uses the shared lexical binding owner
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(eval (quote 1))") (list (quote session) (quote tx)))
+    (list (quote session) (quote tx)))
+
+    '
+  expect:
+    result: true
+- name: Quoted delayed evaluation uses the shared lexical binding owner
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(quote (eval (session \"x\")))") (list (quote session)
+    (quote tx))) (list ))
+
+    '
+  expect:
+    result: true
+- name: Delayed parser uses the shared lexical binding owner
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(parser nil true)") (list (quote session) (quote tx)))
+    (list (quote session) (quote tx)))
+
+    '
+  expect:
+    result: true
+- name: Nested source metadata preserves symbol order and duplicate candidates
+  scm: '(begin (define symbol (source "inner" 1 1 (quote session))) (define expression (source "outer" 1 1 symbol)) (expression_equal?
+    (expression_referenced_bindings expression (list (quote tx) symbol symbol)) (list (quote session) (quote session))))
+
+    '
+  expect:
+    result: true
+- name: An empty candidate list stays empty under delayed syntax
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(eval 1)") (list)) (list))
+
+    '
+  expect:
+    result: true
+- name: Opaque callable values retain their own captured environment
+  scm: '(begin (define session (newsession)) (session "offset" 7) (define callable (close_procedure (lambda () (session "offset"))))
+    (expression_equal? (expression_referenced_bindings callable (list (quote session) (quote tx))) (list)))
+
+    '
+  expect:
+    result: true
+- name: Candidate strings are rejected before conservative delayed retention
+  scm: '(expression_referenced_bindings (scheme "(eval 1)") (list "session"))
+
+    '
+  expect:
+    error: true
+    contains: requires binding symbols
+- name: A non-list candidate argument is rejected as an invalid contract
+  scm: '(expression_referenced_bindings (scheme "(eval 1)") "session")
+
+    '
+  expect:
+    error: true
+- name: Computed eval heads retain quoted caller reads
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "((if true eval eval) (quote (session \"x\")))") (list
+    (quote session) (quote tx))) (list (quote session) (quote tx)))
+
+    '
+  expect:
+    result: true
+- name: Unknown callable heads retain the caller environment
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(unknown_operator (quote (session \"x\")))") (list (quote
+    session) (quote tx))) (list (quote session) (quote tx)))
+
+    '
+  expect:
+    result: true
+- name: Lexical callable arguments shadow native declaration names
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(lambda (+) (+ (quote (session \"x\"))))") (list (quote
+    session) (quote tx))) (list (quote session) (quote tx)))
+
+    '
+  expect:
+    result: true
+- name: Lexical syntax names cannot be mistaken for opaque quote
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(lambda (quote) (quote (quote session)))") (list (quote
+    session) (quote tx))) (list (quote session) (quote tx)))
+
+    '
+  expect:
+    result: true
+- name: A quoted computed eval program remains inert data
+  scm: '(expression_equal? (expression_referenced_bindings (scheme "(quote ((if true eval eval) (session \"x\")))") (list
+    (quote session) (quote tx))) (list ))
+
+    '
+  expect:
+    result: true
+- name: Actual special-form values expose their caller-environment capability
+  scm: '(expression_equal? (expression_referenced_bindings (list (list (quote if) true eval eval) (list (quote quote) (list
+    (quote session) "x"))) (list (quote session) (quote tx))) (list (quote session) (quote tx)))
+
+    '
+  expect:
+    result: true
+- name: Known actual procedures keep their own frame without caller captures
+  scm: '(begin (define callback (close_procedure (lambda (value) (+ value 7)))) (expression_equal? (expression_referenced_bindings
+    (list callback 1) (list (quote session) (quote tx))) (list)))
+
+    '
+  expect:
+    result: true
+- name: Published computed eval preserves the actual caller session value
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (+ value 7))))\n  (register_queryplan_callables (list\
+    \ callback))\n  (define read (list (list 'if true eval eval)\n    (list 'quote (list 'session \"x\"))))\n  (define code\
+    \ (publish_queryplan_callables (list 'list read (list callback 1)) '()))\n  (define run (eval (optimize (list 'lambda\n\
+    \    (list 'session 'tx 'resultrow 'resultfields) code))))\n  (define session (newsession)) (session \"x\" 27)\n  (expression_equal?\
+    \ (run session nil nil nil) (list 27 8)))"
+  expect:
+    result: true
+- name: Published unknown operator input can resolve its quoted caller bindings
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (+ value 7))))\n  (register_queryplan_callables (list\
+    \ callback))\n  (define code (publish_queryplan_callables (list 'lambda (list 'operation)\n    (list 'list (list 'operation\
+    \ (list 'quote (list 'session \"x\"))) (list callback 1))) '()))\n  (define factory (eval (optimize (list 'lambda\n  \
+    \  (list 'session 'tx 'resultrow 'resultfields) code))))\n  (define session (newsession)) (session \"x\" 27)\n  (define\
+    \ run (factory session nil nil nil))\n  (expression_equal? (run eval) (list 27 8)))"
+  expect:
+    result: true
+- name: Registered calls preserve quoted symbol data as ordinary values
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (list value value))))\n  (register_queryplan_callables\
+    \ (list callback))\n  (define datum (list (quote session) (list (quote lambda) (list (quote tx)) (quote tx))))\n  (define\
+    \ code (publish_queryplan_callables (list callback (list (quote quote) datum)) '()))\n  (define run (close_procedure (eval\
+    \ (optimize (list (quote lambda) (list) code)))))\n  (expression_equal? (run) (list datum datum)))"
+  expect:
+    result: true
+- name: Registered nested arithmetic retains each invocation's bound scalar
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (+ value 7))))\n  (register_queryplan_callables (list\
+    \ callback))\n  (define code (publish_queryplan_callables\n    (list callback (list callback (list (quote +) (quote tx)\
+    \ 3))) '()))\n  (define run (close_procedure (eval (optimize (list (quote lambda)\n    (list (quote tx)) code)))))\n \
+    \ (and (equal? (run 2) 19) (equal? (run 11) 28)))"
+  expect:
+    result: true
+- name: Publication preserves declared ordinary lexical inputs across invocations
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (+ value 5))))\n  (register_queryplan_callables (list\
+    \ callback))\n  (define code (publish_queryplan_callables\n    (list callback (list '+ 'ordinary_input 1)) (list 'ordinary_input)))\n\
+    \  (define run (close_procedure (eval (optimize (list 'lambda (list 'ordinary_input) code)))))\n  (and (equal? (run 7)\
+    \ 13) (equal? (run 11) 17)))"
+  expect:
+    result: true
+- name: Publication input names cannot collide with its callable vector
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (+ value 5))))\n  (register_queryplan_callables (list\
+    \ callback))\n  (define code (publish_queryplan_callables\n    (list callback '__published_callables_0) (list '__published_callables_0)))\n\
+    \  (define run (close_procedure (eval (optimize (list 'lambda (list '__published_callables_0) code)))))\n  (and (equal?\
+    \ (run 7) 12) (equal? (run 11) 16)))"
+  expect:
+    result: true
+- name: Publication keeps an inner source binding local when its name is also a candidate
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (+ value 5))))\n  (register_queryplan_callables (list\
+    \ callback))\n  (define code (publish_queryplan_callables\n    (list (list 'lambda (list 'ordinary_input) (list callback\
+    \ 'ordinary_input)) 2)\n    (list 'ordinary_input)))\n  (define run (close_procedure (eval (optimize (list 'lambda (list\
+    \ 'ordinary_input) code)))))\n  (define restored (eval (scheme (serialize run))))\n  (and (equal? (restored 7) 7) (equal?\
+    \ (restored 11) 7)))"
+  expect:
+    result: true
+- name: Shared closed name predicates retain complete value semantics after serialization
+  scm: "(begin\n  (define code (publish_queryplan_callables\n    (list 'lambda (list 'value) (list internal_column_name? 'value))\
+    \ '()))\n  (define run (close_procedure (eval code)))\n  (define restored (eval (scheme (serialize run))))\n  (list (restored\
+    \ \".cache\") (restored \"$hidden\") (restored \"__orc_rank\")\n    (restored \"ordinary\") (restored nil)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - false
+    - false
+- name: Shared padded predicates preserve case padding and unknown IN results
+  scm: "(begin\n  (define code (publish_queryplan_callables\n    (list 'lambda (list 'left 'right 'probe)\n      (list 'list\n\
+    \        (list tsql_padded_text_equal 'left 'right \"utf8mb4_general_ci\")\n        (list tsql_padded_text_in (list 'quote\
+    \ (list nil \"a\")) 'probe \"utf8mb4_general_ci\"))) '()))\n  (define run (eval code))\n  (list (run \"a \" \"A\" \"missing\"\
+    ) (run \"a\" \"b\" \"a\")))"
+  expect:
+    result:
+    - - true
+      - null
+    - - false
+      - true
+- name: Shared text casts evaluate their original argument once
+  scm: "(begin\n  (define calls (newsession)) (calls \"count\" 0)\n  (define code (publish_queryplan_callables\n    (list\
+    \ 'lambda (list 'supplier)\n      (list tsql_cast_text (list 'supplier) 3 false \"utf-8\")) '()))\n  (define run (eval\
+    \ code))\n  (define value (run (lambda () (begin (calls \"count\" (+ (calls \"count\") 1)) \"ab  \"))))\n  (list value\
+    \ (calls \"count\")))"
+  expect:
+    result:
+    - 'ab '
+    - 1
+- name: Shared predicate identities inside quoted data remain ordinary data
+  scm: "(begin\n  (define datum (list internal_column_name? \".quoted\"))\n  (define code (publish_queryplan_callables (list\
+    \ 'quote datum) '()))\n  (expression_equal? (eval code) datum))"
+  expect:
+    result: true
+- name: Emitted binding identities evaluate the original supplier once
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (+ value 7))))\n  (register_queryplan_callables (list\
+    \ callback))\n  (define calls (newsession)) (calls \"count\" 0)\n  (define code (publish_queryplan_callables\n    (list\
+    \ 'lambda (list 'supplier)\n      (list callback (list relational_iteration_parameter (list 'supplier)))) '()))\n  (define\
+    \ run (eval code))\n  (define value (run (lambda () (begin (calls \"count\" (+ (calls \"count\") 1)) 5))))\n  (list value\
+    \ (calls \"count\")))"
+  expect:
+    result:
+    - 12
+    - 1
+- name: Emitted binding identities preserve NULL separately from zero
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (list value value))))\n  (register_queryplan_callables\
+    \ (list callback))\n  (define code (publish_queryplan_callables\n    (list 'lambda (list 'value)\n      (list callback\
+    \ (list relational_iteration_parameter 'value))) '()))\n  (define run (eval code))\n  (list (run nil) (run 0)))"
+  expect:
+    result:
+    - - null
+      - null
+    - - 0
+      - 0
+- name: A lexical callee with the binding adapter name keeps its own behavior
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) (+ value 7))))\n  (register_queryplan_callables (list\
+    \ callback))\n  (define code (publish_queryplan_callables\n    (list 'lambda (list 'relational_iteration_parameter)\n\
+    \      (list callback (list 'relational_iteration_parameter 5))) '()))\n  (define run (eval code))\n  (run (lambda (value)\
+    \ (+ value 20))))"
+  expect:
+    result: 32
+- name: Quoted binding adapters remain callable data
+  scm: "(begin\n  (define callback (close_procedure (lambda (value) value)))\n  (register_queryplan_callables (list callback))\n\
+    \  (define datum (list relational_iteration_parameter 7))\n  (define code (publish_queryplan_callables (list callback\
+    \ (list 'quote datum)) '()))\n  (expression_equal? (eval code) datum))"
+  expect:
+    result: true
+- name: MySQL cached INSERT SELECT rebinds a recreated source generation
+  scm: "(begin\n  (define cache (newcachemap))\n  (define input (newsession))\n  (input \"username\" \"root\")\n  (input \"\
+    schema\" \"memcp-tests\")\n  (define run (lambda (query) (begin\n    (define answer (newsession))\n    (answer \"rows\"\
+    \ '())\n    (sql_execute_formula input nil\n      (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\"\n     \
+    \   query nil \"root\" input true nil)\n      (lambda (row) (answer \"rows\"\n        (append (answer \"rows\") (list\
+    \ (row \"id\") (row \"payload\")))))\n      (lambda (_fields) true) (list))\n    (answer \"rows\"))))\n  (run \"DROP TABLE\
+    \ IF EXISTS publication_insert_target\")\n  (run \"DROP TABLE IF EXISTS publication_insert_source\")\n  (run \"CREATE\
+    \ TABLE publication_insert_source(id INT,payload INT)\")\n  (run \"CREATE TABLE publication_insert_target(id INT PRIMARY\
+    \ KEY,payload INT)\")\n  (run \"INSERT INTO publication_insert_source VALUES(1,11)\")\n  (define statement \"INSERT INTO\
+    \ publication_insert_target(id,payload) SELECT id,payload FROM publication_insert_source\")\n  (run statement)\n  (define\
+    \ before (run \"SELECT id,payload FROM publication_insert_target ORDER BY id\"))\n  (run \"DROP TABLE publication_insert_source\"\
+    )\n  (run \"CREATE TABLE publication_insert_source(payload INT,id INT)\")\n  (run \"INSERT INTO publication_insert_source(payload,id)\
+    \ VALUES(22,2)\")\n  (run statement)\n  (list before (run \"SELECT id,payload FROM publication_insert_target ORDER BY\
+    \ id\")))"
+  expect:
+    result:
+    - - - 1
+        - 11
+    - - - 1
+        - 11
+      - - 2
+        - 22
+- name: PostgreSQL cached INSERT SELECT rebinds a recreated source generation
+  scm: "(begin\n  (define cache (newcachemap))\n  (define input (newsession))\n  (input \"username\" \"root\")\n  (input \"\
+    schema\" \"memcp-tests\")\n  (define run (lambda (query) (begin\n    (define answer (newsession))\n    (answer \"rows\"\
+    \ '())\n    (sql_execute_formula input nil\n      (cached_parse cache \"psql\" (list parse_psql) \"memcp-tests\"\n   \
+    \     query nil \"root\" input false nil)\n      (lambda (row) (answer \"rows\"\n        (append (answer \"rows\") (list\
+    \ (row \"id\") (row \"payload\")))))\n      (lambda (_fields) true) (list))\n    (answer \"rows\"))))\n  (run \"DROP TABLE\
+    \ IF EXISTS publication_insert_target\")\n  (run \"DROP TABLE IF EXISTS publication_insert_source\")\n  (run \"CREATE\
+    \ TABLE publication_insert_source(id INT,payload INT)\")\n  (run \"CREATE TABLE publication_insert_target(id INT PRIMARY\
+    \ KEY,payload INT)\")\n  (run \"INSERT INTO publication_insert_source VALUES(1,11)\")\n  (define statement \"INSERT INTO\
+    \ publication_insert_target(id,payload) SELECT id,payload FROM publication_insert_source\")\n  (run statement)\n  (define\
+    \ before (run \"SELECT id,payload FROM publication_insert_target ORDER BY id\"))\n  (run \"DROP TABLE publication_insert_source\"\
+    )\n  (run \"CREATE TABLE publication_insert_source(payload INT,id INT)\")\n  (run \"INSERT INTO publication_insert_source(payload,id)\
+    \ VALUES(22,2)\")\n  (run statement)\n  (list before (run \"SELECT id,payload FROM publication_insert_target ORDER BY\
+    \ id\")))"
+  expect:
+    result:
+    - - - 1
+        - 11
+    - - - 1
+        - 11
+      - - 2
+        - 22
+- name: MySQL cached INSERT rebinds a reused visible column
+  scm: "(begin\n  (define cache (newcachemap))\n  (define input (newsession))\n  (input \"username\" \"root\")\n  (input \"\
+    schema\" \"memcp-tests\")\n  (define run (lambda (query) (begin\n    (define answer (newsession))\n    (answer \"rows\"\
+    \ '())\n    (sql_execute_formula input nil\n      (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\"\n     \
+    \   query nil \"root\" input true nil)\n      (lambda (row) (answer \"rows\"\n        (append (answer \"rows\") (list\
+    \ (row \"id\") (row \"payload\")))))\n      (lambda (_fields) true) (list))\n    (answer \"rows\"))))\n  (run \"DROP TABLE\
+    \ IF EXISTS publication_insert_target\")\n  (run \"DROP TABLE IF EXISTS publication_insert_source\")\n  (run \"CREATE\
+    \ TABLE publication_insert_target(id INT PRIMARY KEY,payload INT)\")\n  (define statement \"INSERT INTO publication_insert_target(id,payload)\
+    \ VALUES(7,11)\")\n  (run statement)\n  (define before (run \"SELECT id,payload FROM publication_insert_target ORDER BY\
+    \ id\"))\n  (run \"DELETE FROM publication_insert_target\")\n  (run \"ALTER TABLE publication_insert_target DROP COLUMN\
+    \ payload\")\n  (run \"ALTER TABLE publication_insert_target ADD COLUMN payload INT\")\n  (run statement)\n  (list before\
+    \ (run \"SELECT id,payload FROM publication_insert_target ORDER BY id\")))"
+  expect:
+    result:
+    - - - 7
+        - 11
+    - - - 7
+        - 11
+- name: MySQL cached REPLACE rebinds a reused visible column
+  scm: "(begin\n  (define cache (newcachemap))\n  (define input (newsession))\n  (input \"username\" \"root\")\n  (input \"\
+    schema\" \"memcp-tests\")\n  (define run (lambda (query) (begin\n    (define answer (newsession))\n    (answer \"rows\"\
+    \ '())\n    (sql_execute_formula input nil\n      (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\"\n     \
+    \   query nil \"root\" input true nil)\n      (lambda (row) (answer \"rows\"\n        (append (answer \"rows\") (list\
+    \ (row \"id\") (row \"payload\")))))\n      (lambda (_fields) true) (list))\n    (answer \"rows\"))))\n  (run \"DROP TABLE\
+    \ IF EXISTS publication_insert_target\")\n  (run \"DROP TABLE IF EXISTS publication_insert_source\")\n  (run \"CREATE\
+    \ TABLE publication_insert_target(id INT PRIMARY KEY,payload INT)\")\n  (define statement \"REPLACE INTO publication_insert_target(id,payload)\
+    \ VALUES(7,11)\")\n  (run statement)\n  (define before (run \"SELECT id,payload FROM publication_insert_target ORDER BY\
+    \ id\"))\n  (run \"ALTER TABLE publication_insert_target DROP COLUMN payload\")\n  (run \"ALTER TABLE publication_insert_target\
+    \ ADD COLUMN payload INT\")\n  (run statement)\n  (list before (run \"SELECT id,payload FROM publication_insert_target\
+    \ ORDER BY id\")))"
+  expect:
+    result:
+    - - - 7
+        - 11
+    - - - 7
+        - 11
+- name: MySQL commented INSERT retains its recreated source dependency
+  scm: "(begin\n  (define cache (newcachemap))\n  (define input (newsession))\n  (input \"username\" \"root\")\n  (input \"\
+    schema\" \"memcp-tests\")\n  (define run (lambda (query) (begin\n    (define answer (newsession))\n    (answer \"rows\"\
+    \ '())\n    (sql_execute_formula input nil\n      (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\"\n     \
+    \   query nil \"root\" input true nil)\n      (lambda (row) (answer \"rows\"\n        (append (answer \"rows\") (list\
+    \ (row \"id\") (row \"payload\")))))\n      (lambda (_fields) true) (list))\n    (answer \"rows\"))))\n  (run \"DROP TABLE\
+    \ IF EXISTS publication_insert_target\")\n  (run \"DROP TABLE IF EXISTS publication_insert_source\")\n  (run \"CREATE\
+    \ TABLE publication_insert_source(id INT,payload INT)\")\n  (run \"CREATE TABLE publication_insert_target(id INT PRIMARY\
+    \ KEY,payload INT)\")\n  (run \"INSERT INTO publication_insert_source VALUES(1,11)\")\n  (define statement \"/* source\
+    \ dependency */ INSERT INTO publication_insert_target(id,payload) SELECT id,payload FROM publication_insert_source\")\n\
+    \  (run statement)\n  (define before (run \"SELECT id,payload FROM publication_insert_target ORDER BY id\"))\n  (run \"\
+    DROP TABLE publication_insert_source\")\n  (run \"CREATE TABLE publication_insert_source(payload INT,id INT)\")\n  (run\
+    \ \"INSERT INTO publication_insert_source(payload,id) VALUES(22,2)\")\n  (run statement)\n  (list before (run \"SELECT\
+    \ id,payload FROM publication_insert_target ORDER BY id\")))"
+  expect:
+    result:
+    - - - 1
+        - 11
+    - - - 1
+        - 11
+      - - 2
+        - 22
+- name: PostgreSQL line-commented INSERT retains its recreated source dependency
+  scm: "(begin\n  (define cache (newcachemap))\n  (define input (newsession))\n  (input \"username\" \"root\")\n  (input \"\
+    schema\" \"memcp-tests\")\n  (define run (lambda (query) (begin\n    (define answer (newsession))\n    (answer \"rows\"\
+    \ '())\n    (sql_execute_formula input nil\n      (cached_parse cache \"psql\" (list parse_psql) \"memcp-tests\"\n   \
+    \     query nil \"root\" input false nil)\n      (lambda (row) (answer \"rows\"\n        (append (answer \"rows\") (list\
+    \ (row \"id\") (row \"payload\")))))\n      (lambda (_fields) true) (list))\n    (answer \"rows\"))))\n  (run \"DROP TABLE\
+    \ IF EXISTS publication_insert_target\")\n  (run \"DROP TABLE IF EXISTS publication_insert_source\")\n  (run \"CREATE\
+    \ TABLE publication_insert_source(id INT,payload INT)\")\n  (run \"CREATE TABLE publication_insert_target(id INT PRIMARY\
+    \ KEY,payload INT)\")\n  (run \"INSERT INTO publication_insert_source VALUES(1,11)\")\n  (define statement \"-- source\
+    \ dependency\\nINSERT INTO publication_insert_target(id,payload) SELECT id,payload FROM publication_insert_source\")\n\
+    \  (run statement)\n  (define before (run \"SELECT id,payload FROM publication_insert_target ORDER BY id\"))\n  (run \"\
+    DROP TABLE publication_insert_source\")\n  (run \"CREATE TABLE publication_insert_source(payload INT,id INT)\")\n  (run\
+    \ \"INSERT INTO publication_insert_source(payload,id) VALUES(22,2)\")\n  (run statement)\n  (list before (run \"SELECT\
+    \ id,payload FROM publication_insert_target ORDER BY id\")))"
+  expect:
+    result:
+    - - - 1
+        - 11
+    - - - 1
+        - 11
+      - - 2
+        - 22

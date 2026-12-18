@@ -1,0 +1,178 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Grouped UNION carriers borrow the native producer input; original transaction, savepoint, fresh rows
+    and failed consumer state remain coherent.
+setup:
+- sql: DROP TABLE IF EXISTS union_carrier_checked
+- sql: DROP TABLE IF EXISTS union_carrier_marker
+- sql: DROP TABLE IF EXISTS union_carrier_values
+- sql: CREATE TABLE union_carrier_values(id INT PRIMARY KEY,amount FLOAT NULL)
+- sql: INSERT INTO union_carrier_values VALUES(245000,0.5),(245001,0.5),(245002,NULL)
+- sql: CREATE TABLE union_carrier_marker(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO union_carrier_marker VALUES(1,0)
+- sql: CREATE TABLE union_carrier_checked(id INT PRIMARY KEY)
+- sql: ALTER TABLE union_carrier_checked ADD CONSTRAINT CK_union_carrier_checked CHECK(id>=0)
+cleanup:
+- sql: DROP TABLE IF EXISTS union_carrier_checked
+- sql: DROP TABLE IF EXISTS union_carrier_marker
+- sql: DROP TABLE IF EXISTS union_carrier_values
+test_cases:
+- name: Grouped UNION carrier consumes its actual original transaction and whole rollback retains predecessor rows
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE union_carrier_marker SET value=7 WHERE id=1
+    - connection: owner
+      sql: SELECT CAST(id-245000 AS INT) AS bucket,SUM(amount) AS quantity FROM union_carrier_values WHERE id IN(245000,245001)
+        GROUP BY CAST(id-245000 AS INT) UNION SELECT CAST(id-245000 AS INT),CASE WHEN id=245000 THEN 2 ELSE NULL
+        END FROM union_carrier_values WHERE id IN(245000,245001) ORDER BY bucket,quantity
+      expect:
+        rows: 4
+        data: &id001
+        - &id002
+          bucket: 0
+          quantity: 0.5
+        - &id003
+          bucket: 0
+          quantity: 2
+        - &id004
+          bucket: 1
+          quantity: null
+        - bucket: 1
+          quantity: 0.5
+    - connection: owner
+      sql: SELECT value,@@TRANCOUNT AS depth FROM union_carrier_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 7
+          depth: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,value FROM union_carrier_marker ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 0
+- name: A consumed UNION carrier keeps the original savepoint and preceding row marker
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE union_carrier_marker SET value=8 WHERE id=1; SAVE TRANSACTION retain_marker
+    - connection: owner
+      sql: SELECT CAST(id-245000 AS INT) AS bucket,SUM(amount) AS quantity FROM union_carrier_values WHERE id IN(245000,245001)
+        GROUP BY CAST(id-245000 AS INT) UNION SELECT CAST(id-245000 AS INT),CASE WHEN id=245000 THEN 2 ELSE NULL
+        END FROM union_carrier_values WHERE id IN(245000,245001) ORDER BY bucket,quantity
+      expect:
+        rows: 4
+        data: *id001
+    - connection: owner
+      sql: UPDATE union_carrier_marker SET value=9 WHERE id=1; ROLLBACK TRANSACTION retain_marker
+    - connection: owner
+      sql: SELECT value,@@TRANCOUNT AS depth FROM union_carrier_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 8
+          depth: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,value FROM union_carrier_marker ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 0
+- name: Fresh private aggregate values cross the same UNION input before its original commit
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE union_carrier_values SET amount=1.5 WHERE id=245001; UPDATE union_carrier_marker
+        SET value=11 WHERE id=1
+    - connection: owner
+      sql: SELECT CAST(id-245000 AS INT) AS bucket,SUM(amount) AS quantity FROM union_carrier_values WHERE id IN(245000,245001)
+        GROUP BY CAST(id-245000 AS INT) UNION SELECT CAST(id-245000 AS INT),CASE WHEN id=245000 THEN 2 ELSE NULL
+        END FROM union_carrier_values WHERE id IN(245000,245001) ORDER BY bucket,quantity
+      expect:
+        rows: 4
+        data:
+        - *id002
+        - *id003
+        - *id004
+        - bucket: 1
+          quantity: 1.5
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: SELECT id,amount FROM union_carrier_values ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 245000
+          amount: 0.5
+        - id: 245001
+          amount: 1.5
+        - id: 245002
+          amount: null
+    - connection: observer
+      sql: SELECT id,value FROM union_carrier_marker ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 11
+- name: A rejected public consumer restores only its statement while the original UNION caller remains usable
+  tds:
+    statements:
+    - connection: owner
+      sql: SET XACT_ABORT OFF; BEGIN TRANSACTION; UPDATE union_carrier_marker SET value=12 WHERE id=1
+    - connection: owner
+      sql: INSERT INTO union_carrier_checked(id) SELECT -10+u.bucket FROM (SELECT CAST(id-245000 AS INT) AS bucket,SUM(amount)
+        AS quantity FROM union_carrier_values WHERE id IN(245000,245001) GROUP BY CAST(id-245000 AS INT) UNION SELECT
+        CAST(id-245000 AS INT),CASE WHEN id=245000 THEN 2 ELSE NULL END FROM union_carrier_values WHERE id IN(245000,245001))
+        AS u
+      expect:
+        error: true
+        contains:
+        - CK_union_carrier_checked failed
+    - connection: owner
+      sql: SELECT COUNT(*) AS n FROM union_carrier_checked
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - connection: owner
+      sql: SELECT value,@@TRANCOUNT AS depth FROM union_carrier_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 12
+          depth: 1
+    - connection: owner
+      sql: SELECT CAST(id-245000 AS INT) AS bucket,SUM(amount) AS quantity FROM union_carrier_values WHERE id IN(245000,245001)
+        GROUP BY CAST(id-245000 AS INT) UNION SELECT CAST(id-245000 AS INT),CASE WHEN id=245000 THEN 2 ELSE NULL
+        END FROM union_carrier_values WHERE id IN(245000,245001) ORDER BY bucket,quantity
+      expect:
+        rows: 4
+        data:
+        - *id002
+        - *id003
+        - *id004
+        - bucket: 1
+          quantity: 1.5
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: owner
+      sql: SELECT id,value FROM union_carrier_marker ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 11

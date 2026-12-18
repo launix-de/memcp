@@ -1,0 +1,746 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: A transparent single-base CTE retains native row identity and freezes
+    window eligibility before DELETE effects
+setup:
+- &id009
+  sql: DROP TABLE IF EXISTS cte_dedup_child
+- &id010
+  sql: DROP TABLE IF EXISTS cte_dedup_fail
+- &id011
+  sql: DROP TRIGGER IF EXISTS cte_delete_log
+- &id012
+  sql: DROP TABLE IF EXISTS cte_delete_audit
+- &id013
+  sql: DROP TABLE IF EXISTS cte_identical_rows
+- &id014
+  sql: DROP TABLE IF EXISTS cte_delete_shadow
+- &id015
+  sql: DROP TABLE IF EXISTS cte_dedup_rows
+- &id016
+  sql: DROP TABLE IF EXISTS cte_dedup_helper
+- sql: CREATE TABLE cte_dedup_rows(id INT,k1 INT,k2 INT,payload VARCHAR(20))
+- sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+- sql: CREATE TABLE cte_dedup_helper(id INT)
+- sql: INSERT cte_dedup_helper VALUES(1),(1),(2)
+- sql: CREATE TABLE cte_identical_rows(k INT,payload VARCHAR(20))
+- sql: CREATE TABLE cte_delete_shadow(id INT)
+- sql: INSERT cte_delete_shadow VALUES(999)
+- sql: CREATE TABLE cte_delete_audit(id INT,k1 INT,k2 INT,payload VARCHAR(20))
+- sql: CREATE TRIGGER cte_delete_log ON cte_dedup_rows AFTER DELETE AS BEGIN INSERT
+    cte_delete_audit(id,k1,k2,payload) SELECT id,k1,k2,payload FROM deleted; END
+- sql: CREATE TABLE cte_dedup_fail(id INT PRIMARY KEY,k INT)
+- sql: INSERT cte_dedup_fail VALUES(1,1),(2,1),(3,2),(4,2),(5,3),(6,3)
+- sql: CREATE TABLE cte_dedup_child(id INT PRIMARY KEY,parent_id INT)
+- sql: ALTER TABLE cte_dedup_child ADD CONSTRAINT FK_cte_delete_child FOREIGN KEY(parent_id)
+    REFERENCES cte_dedup_fail(id)
+- sql: INSERT cte_dedup_child VALUES(1,6)
+test_cases:
+- name: A window-only CTE deletes each exact native duplicate without a SQL key
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH dup AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY id) AS
+        rn FROM cte_dedup_rows) DELETE FROM dup WHERE rn>1
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - &id001
+          id: 1
+          k1: 1
+          k2: 10
+          payload: a
+        - &id002
+          id: 3
+          k1: null
+          k2: 10
+          payload: c
+        - &id003
+          id: 5
+          k1: 2
+          k2: null
+          payload: e
+        - &id004
+          id: 7
+          k1: 3
+          k2: 30
+          payload: null
+- name: The original constant scalar order retains exactly one arbitrary complete
+    row per nullable partition
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH dup AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY (SELECT
+        1)) AS rn FROM cte_dedup_rows) DELETE FROM dup WHERE rn>1
+    - sql: SELECT k1,k2,COUNT(*) AS n FROM cte_dedup_rows GROUP BY k1,k2 ORDER BY
+        k1,k2
+      expect:
+        rows: 4
+        data:
+        - k1: null
+          k2: 10
+          n: 1
+        - k1: 1
+          k2: 10
+          n: 1
+        - k1: 2
+          k2: null
+          n: 1
+        - k1: 3
+          k2: 30
+          n: 1
+    - sql: SELECT COUNT(*) AS n FROM cte_dedup_rows WHERE (id=1 AND payload='a') OR(id=2
+        AND payload='b') OR(id=3 AND payload='c') OR(id=4 AND payload='d') OR(id=5
+        AND payload='e') OR(id=6 AND payload='f') OR(id=7 AND payload IS NULL)
+      expect:
+        rows: 1
+        data:
+        - n: 4
+- name: Indistinguishable SQL duplicates still have separate physical row identities
+  tds:
+    statements:
+    - sql: DELETE FROM cte_identical_rows
+    - sql: INSERT cte_identical_rows VALUES(1,'same'),(1,'same'),(1,'same'),(NULL,NULL),(NULL,NULL)
+    - sql: WITH d AS(SELECT ROW_NUMBER() OVER(PARTITION BY k,payload ORDER BY (SELECT
+        1)) AS rn FROM cte_identical_rows) DELETE d WHERE rn>1
+    - sql: SELECT k,payload FROM cte_identical_rows ORDER BY k
+      expect:
+        rows: 2
+        data:
+        - k: null
+          payload: null
+        - k: 1
+          payload: same
+- name: Transparent nested CTEs preserve their own original filter before numbering
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH a AS(SELECT id,k1,k2,payload FROM cte_dedup_rows WHERE id<>7),b AS(SELECT
+        ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY id) AS rn FROM a) DELETE b WHERE
+        rn>1
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+- name: A computed export is a predicate and never an invented native row key
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH d AS(SELECT id*2 AS score FROM cte_dedup_rows) DELETE d WHERE score>8
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - *id001
+        - &id005
+          id: 2
+          k1: 1
+          k2: 10
+          payload: b
+        - *id002
+        - &id006
+          id: 4
+          k1: null
+          k2: 10
+          payload: d
+- name: An explicit FROM alias retains the same native projection target
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH d AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY id) AS rn
+        FROM cte_dedup_rows) DELETE x FROM d x WHERE rn>1
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+- name: An empty original CTE row domain causes zero effects
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH d AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY id) AS rn
+        FROM cte_dedup_rows WHERE 1=0) DELETE d WHERE rn>1
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - &id007
+          id: 6
+          k1: 2
+          k2: null
+          payload: f
+        - *id004
+    - sql: SELECT COUNT(*) AS n FROM cte_delete_audit
+      expect:
+        rows: 1
+        data:
+        - n: 0
+- name: Original transaction and savepoint restore the complete pre-effect window
+    domain
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: BEGIN TRANSACTION
+    - sql: INSERT cte_dedup_rows VALUES(9,9,9,'prior')
+    - sql: SAVE TRANSACTION before_dedup
+    - sql: WITH dup AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY id) AS
+        rn FROM cte_dedup_rows) DELETE FROM dup WHERE rn>1
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 5
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+        - &id008
+          id: 9
+          k1: 9
+          k2: 9
+          payload: prior
+    - sql: SELECT @@TRANCOUNT AS depth
+      expect:
+        rows: 1
+        data:
+        - depth: 1
+    - sql: ROLLBACK TRANSACTION before_dedup
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 8
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+        - *id008
+    - sql: WITH dup AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY id) AS
+        rn FROM cte_dedup_rows) DELETE FROM dup WHERE rn>1
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+    - sql: SELECT @@TRANCOUNT AS depth
+      expect:
+        rows: 1
+        data:
+        - depth: 0
+- name: A second connection sees only original rows until the same native transaction
+    commits
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+      connection: owner
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+      connection: owner
+    - sql: DELETE FROM cte_delete_audit
+      connection: owner
+    - sql: BEGIN TRANSACTION
+      connection: owner
+    - sql: WITH dup AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY id) AS
+        rn FROM cte_dedup_rows) DELETE FROM dup WHERE rn>1
+      connection: owner
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+      connection: owner
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+      connection: observer
+    - sql: COMMIT TRANSACTION
+      connection: owner
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+      connection: observer
+- name: Statement transition rows capture each deleted tuple once after eligibility
+    freezes
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH dup AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY id) AS
+        rn FROM cte_dedup_rows) DELETE FROM dup WHERE rn>1
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+    - sql: SELECT id,k1,k2,payload FROM cte_delete_audit ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - *id005
+        - *id006
+        - *id007
+- name: A foreign-key failure restores all selected rows and preserves prior transaction
+    work
+  tds:
+    statements:
+    - sql: SET XACT_ABORT OFF
+    - sql: BEGIN TRANSACTION
+    - sql: INSERT cte_dedup_fail VALUES(9,9)
+    - sql: BEGIN TRY WITH d AS(SELECT ROW_NUMBER() OVER(PARTITION BY k ORDER BY id)
+        AS rn FROM cte_dedup_fail) DELETE d WHERE rn>1; END TRY BEGIN CATCH SELECT
+        ERROR_NUMBER() AS code; END CATCH
+      expect:
+        rows: 1
+        data:
+        - code: 547
+    - sql: SELECT id,k FROM cte_dedup_fail ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - id: 1
+          k: 1
+        - id: 2
+          k: 1
+        - id: 3
+          k: 2
+        - id: 4
+          k: 2
+        - id: 5
+          k: 3
+        - id: 6
+          k: 3
+        - id: 9
+          k: 9
+    - sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 1
+          state: 1
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT id,k FROM cte_dedup_fail ORDER BY id
+      expect:
+        rows: 6
+        data:
+        - id: 1
+          k: 1
+        - id: 2
+          k: 1
+        - id: 3
+          k: 2
+        - id: 4
+          k: 2
+        - id: 5
+          k: 3
+        - id: 6
+          k: 3
+- name: Grouped projections cannot claim a base-row mutation identity
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH d AS(SELECT k1,COUNT(*) AS n FROM cte_dedup_rows GROUP BY k1) DELETE
+        d WHERE n>1
+      expect:
+        error: true
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+- name: DISTINCT projections cannot invent a single physical winner
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH d AS(SELECT DISTINCT k1 FROM cte_dedup_rows) DELETE d
+      expect:
+        error: true
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+- name: A UNION target retains its explicit non-updatable boundary
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH d AS(SELECT id FROM cte_dedup_rows UNION ALL SELECT id FROM cte_dedup_rows)
+        DELETE d
+      expect:
+        error: true
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+- name: Joined projections require an unambiguous target lineage contract
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH d AS(SELECT b.id FROM cte_dedup_rows b JOIN cte_dedup_helper h ON
+        h.id=b.id) DELETE d
+      expect:
+        error: true
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+- name: TOP is a real semantic row barrier in a CTE mutation target
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH d AS(SELECT TOP 2 id FROM cte_dedup_rows ORDER BY id) DELETE d
+      expect:
+        error: true
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+- name: A volatile scalar order is not discarded as an invariant literal
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH dup AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY (SELECT
+        NEWID())) AS rn FROM cte_dedup_rows) DELETE FROM dup WHERE rn>1
+      expect:
+        error: true
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+- name: An actual table-reading scalar order is not discarded
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH dup AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY (SELECT
+        MAX(id) FROM cte_dedup_rows)) AS rn FROM cte_dedup_rows) DELETE FROM dup WHERE
+        rn>1
+      expect:
+        error: true
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+- name: Bare ordinal ORDER BY is not admitted by the scalar-literal proof
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH dup AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY 1) AS
+        rn FROM cte_dedup_rows) DELETE FROM dup WHERE rn>1
+      expect:
+        error: true
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+- name: Only constant scalar keys are removed while remaining DESC direction survives
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH dup AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY (SELECT
+        1),id DESC) AS rn FROM cte_dedup_rows) DELETE FROM dup WHERE rn>1
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - *id005
+        - *id006
+        - *id007
+        - *id004
+- name: A lexical CTE wins over an unrelated native table with the same name
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH cte_delete_shadow AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER
+        BY id) AS rn FROM cte_dedup_rows) DELETE FROM cte_delete_shadow WHERE rn>1
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+    - sql: SELECT id FROM cte_delete_shadow
+      expect:
+        rows: 1
+        data:
+        - id: 999
+- name: An unresolved predicate column is rejected before the native selected rows
+    can change
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH dup AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY id) AS
+        rn FROM cte_dedup_rows) DELETE FROM dup WHERE missing_field>1
+      expect:
+        error: true
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+- name: Native missing-parent and referenced-parent failures retain SQL Server category
+    547
+  tds:
+    statements:
+    - sql: BEGIN TRY INSERT cte_dedup_child VALUES(2,999); END TRY BEGIN CATCH SELECT
+        ERROR_NUMBER() AS code; END CATCH
+      expect:
+        rows: 1
+        data:
+        - code: 547
+    - sql: SELECT id,parent_id FROM cte_dedup_child ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          parent_id: 6
+- name: Native error number adaptation requires its exact declared category and preserves
+    typed user errors
+  scm: (list (tsql_native_error_number (list "code" 1451 "sqlstate" "23000")) (tsql_native_error_number
+    (list "code" 1452 "sqlstate" "23000")) (tsql_native_error_number (list "code"
+    1451 "sqlstate" "HY000")) (tsql_native_error_number (list "code" 1062 "sqlstate"
+    "23000" "message" "foreign key")) ((tsql_error_context (list "tsql-error" 1451
+    "typed" 1 16)) "number"))
+  expect:
+    result:
+    - 547
+    - 547
+    - 1451
+    - 1062
+    - 1451
+- name: A derived projection uses the same native selected-delete owner without a
+    CTE spelling
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: DELETE d FROM(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY id)
+        AS rn FROM cte_dedup_rows) d WHERE rn>1
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+- name: CTE exported-column aliases and folded target names retain the real base occurrence
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH named_rank(exported_rank) AS(SELECT ROW_NUMBER() OVER(PARTITION BY
+        k1,k2 ORDER BY id) FROM cte_dedup_rows) DELETE NAMED_RANK WHERE exported_rank>1
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+- name: A schema-qualified native target is not shortened into a same-spelled CTE
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: WITH cte_delete_shadow AS(SELECT id FROM cte_dedup_rows) DELETE FROM dbo.cte_delete_shadow
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+    - sql: SELECT COUNT(*) AS n FROM cte_delete_shadow
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - sql: INSERT cte_delete_shadow VALUES(999)
+- name: A private temporary target keeps its actual invocation and does not mutate
+    the public source
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b'),(3,NULL,10,'c'),(4,NULL,10,'d'),(5,2,NULL,'e'),(6,2,NULL,'f'),(7,3,30,NULL)
+    - sql: DELETE FROM cte_delete_audit
+    - sql: 'SELECT * INTO #private_cte_target FROM cte_dedup_rows'
+    - sql: 'WITH d AS(SELECT ROW_NUMBER() OVER(PARTITION BY k1,k2 ORDER BY id) AS
+        rn FROM #private_cte_target) DELETE d WHERE rn>1'
+    - sql: 'SELECT id,k1,k2,payload FROM #private_cte_target ORDER BY id'
+      expect:
+        rows: 4
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+    - sql: SELECT id,k1,k2,payload FROM cte_dedup_rows ORDER BY id
+      expect:
+        rows: 7
+        data:
+        - *id001
+        - *id005
+        - *id002
+        - *id006
+        - *id003
+        - *id007
+        - *id004
+    - sql: 'DROP TABLE #private_cte_target'
+cleanup:
+- *id009
+- *id010
+- *id011
+- *id012
+- *id013
+- *id014
+- *id015
+- *id016

@@ -255,7 +255,13 @@ test_cases:
   - name: "TX: create table for tx test"
     sql: "CREATE TABLE ai_tx (id INT AUTO_INCREMENT PRIMARY KEY, name TEXT)"
     expect:
-      affected_rows: 1
+      affected_rows: 0
+      result_contains: '"affected_rows"'
+
+  - name: "Completed MySQL declaration is present: TX: create table for tx test"
+    syntax: mysql
+    sql: "SHOW CREATE TABLE ai_tx"
+    expect: {rows: 1,data: [{Table: "ai_tx"}]}
 
   - name: "TX: start transaction"
     sql: "START TRANSACTION"
@@ -350,7 +356,13 @@ test_cases:
   - name: "Explicit AUTO_INCREMENT next value is accepted"
     sql: "CREATE TABLE ai_seeded (id INT AUTO_INCREMENT PRIMARY KEY, name TEXT) ENGINE=InnoDB AUTO_INCREMENT=42"
     expect:
-      affected_rows: 1
+      affected_rows: 0
+      result_contains: '"affected_rows"'
+
+  - name: "Completed MySQL declaration is present: Explicit AUTO_INCREMENT next value is accepted"
+    syntax: mysql
+    sql: "SHOW CREATE TABLE ai_seeded"
+    expect: {rows: 1,data: [{Table: "ai_seeded"}]}
 
   - name: "SHOW CREATE preserves explicit AUTO_INCREMENT next value"
     sql: "SHOW CREATE TABLE ai_seeded"

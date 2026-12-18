@@ -1,0 +1,306 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Unsupported named index maintenance refuses before effects while genuine native declarations and
+    original transaction work retain their owners
+setup:
+- sql: DROP TABLE IF EXISTS truthful_index_neighbor
+- sql: DROP TABLE IF EXISTS truthful_index_rows
+- sql: CREATE TABLE truthful_index_rows(id INT PRIMARY KEY,code INT NOT NULL,payload INT NOT NULL)
+- sql: INSERT truthful_index_rows VALUES(1,10,101),(2,20,202),(3,30,303)
+- sql: CREATE NONCLUSTERED INDEX IX_truthful_payload ON truthful_index_rows(payload DESC) INCLUDE(code)
+- sql: CREATE UNIQUE INDEX UX_truthful_code ON truthful_index_rows(code)
+- sql: CREATE TABLE truthful_index_neighbor(id INT,value INT)
+- sql: INSERT truthful_index_neighbor VALUES(1,10),(2,20)
+test_cases:
+- name: Initial rows and exact values precede unsupported maintenance
+  sql: SELECT id,code,payload FROM truthful_index_rows ORDER BY id
+  critical: true
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      code: 10
+      payload: 101
+    - id: 2
+      code: 20
+      payload: 202
+    - id: 3
+      code: 30
+      payload: 303
+- name: Both genuine native declarations exist before maintenance
+  sql: SELECT name FROM sys.indexes WHERE object_id=OBJECT_ID(N'truthful_index_rows') AND name IN(N'IX_truthful_payload',N'UX_truthful_code')
+    ORDER BY name
+  critical: true
+  expect:
+    rows: 2
+    data:
+    - name: IX_truthful_payload
+    - name: UX_truthful_code
+- name: Actual named index rebuild cannot report a fake completion
+  sql: ALTER INDEX IX_truthful_payload ON truthful_index_rows REBUILD
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: Unknown index cannot report a fake maintenance completion
+  sql: ALTER INDEX IX_truthful_missing ON truthful_index_rows REBUILD
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: ALL rebuild cannot report a fake completion
+  sql: ALTER INDEX ALL ON truthful_index_rows REBUILD
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: Actual named index reorganization cannot report a fake completion
+  sql: ALTER INDEX IX_truthful_payload ON truthful_index_rows REORGANIZE
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: ALL reorganization cannot report a fake completion
+  sql: ALTER INDEX ALL ON truthful_index_rows REORGANIZE
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: Numeric SQL partition selection cannot be guessed from native shards
+  sql: ALTER INDEX IX_truthful_payload ON truthful_index_rows REBUILD PARTITION=1
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: ALL SQL partitions still require an actual maintenance owner
+  sql: ALTER INDEX ALL ON truthful_index_rows REBUILD PARTITION=ALL
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: Online low priority waiting is not silently discarded
+  sql: ALTER INDEX IX_truthful_payload ON truthful_index_rows REBUILD WITH(ONLINE=ON(WAIT_AT_LOW_PRIORITY(MAX_DURATION=1
+    MINUTES,ABORT_AFTER_WAIT=SELF)))
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: Resumable operation and duration require a real owner
+  sql: ALTER INDEX IX_truthful_payload ON truthful_index_rows REBUILD WITH(ONLINE=ON,RESUMABLE=ON,MAX_DURATION=1
+    MINUTES)
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: Statistics state cannot be silently discarded during maintenance
+  sql: ALTER INDEX IX_truthful_payload ON truthful_index_rows REBUILD WITH(STATISTICS_NORECOMPUTE=ON,STATISTICS_INCREMENTAL=ON)
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: SQL row and page lock policy is not a physical spelling preference
+  sql: ALTER INDEX IX_truthful_payload ON truthful_index_rows REBUILD WITH(ALLOW_ROW_LOCKS=OFF,ALLOW_PAGE_LOCKS=OFF)
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: Compression fill factor and parallel work cannot substitute for maintenance
+  sql: ALTER INDEX IX_truthful_payload ON truthful_index_rows REBUILD WITH(DATA_COMPRESSION=PAGE,FILLFACTOR=60,MAXDOP=1)
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: LOB compaction does not turn reorganization into a no-op success
+  sql: ALTER INDEX ALL ON truthful_index_rows REORGANIZE WITH(LOB_COMPACTION=ON)
+  critical: true
+  expect:
+    error: true
+    contains: ALTER INDEX maintenance requires native index-operation support
+- name: DISABLE retains its exact constraint-safe refusal
+  sql: ALTER INDEX UX_truthful_code ON truthful_index_rows DISABLE
+  critical: true
+  expect:
+    error: true
+    contains: DISABLE cannot bypass native constraints
+- name: Existing duplicate suppression refusal remains exact
+  sql: ALTER INDEX UX_truthful_code ON truthful_index_rows REBUILD WITH(IGNORE_DUP_KEY=ON)
+  critical: true
+  expect:
+    error: true
+    contains: IGNORE_DUP_KEY=ON requires native duplicate suppression
+- name: Existing atomic replacement refusal remains exact
+  sql: ALTER INDEX UX_truthful_code ON truthful_index_rows REBUILD WITH(DROP_EXISTING=ON)
+  critical: true
+  expect:
+    error: true
+    contains: DROP_EXISTING=ON requires native atomic key replacement
+- name: Every refused command preserves all typed rows
+  sql: SELECT id,code,payload FROM truthful_index_rows ORDER BY id
+  critical: true
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      code: 10
+      payload: 101
+    - id: 2
+      code: 20
+      payload: 202
+    - id: 3
+      code: 30
+      payload: 303
+- name: Every refused command preserves both native declarations
+  sql: SELECT name FROM sys.indexes WHERE object_id=OBJECT_ID(N'truthful_index_rows') AND name IN(N'IX_truthful_payload',N'UX_truthful_code')
+    ORDER BY name
+  critical: true
+  expect:
+    rows: 2
+    data:
+    - name: IX_truthful_payload
+    - name: UX_truthful_code
+- name: Actual unique index still rejects a duplicate after refusal
+  sql: INSERT truthful_index_rows VALUES(4,10,404)
+  critical: true
+  expect:
+    error: true
+    contains: Duplicate entry
+- name: Unsupported maintenance preserves prior original transaction work and rollback
+  critical: true
+  tds:
+    statements:
+    - connection: maint_owner
+      sql: BEGIN TRANSACTION
+    - connection: maint_owner
+      sql: INSERT truthful_index_rows VALUES(99,990,9901)
+    - connection: maint_owner
+      sql: ALTER INDEX IX_truthful_payload ON truthful_index_rows REBUILD WITH(ONLINE=ON,RESUMABLE=ON)
+      expect:
+        error: true
+        contains:
+        - ALTER INDEX maintenance requires native index-operation support
+    - connection: maint_owner
+      sql: SELECT id,code,payload FROM truthful_index_rows ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          code: 10
+          payload: 101
+        - id: 2
+          code: 20
+          payload: 202
+        - id: 3
+          code: 30
+          payload: 303
+        - id: 99
+          code: 990
+          payload: 9901
+    - connection: maint_owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 1
+          state: 1
+    - connection: maint_owner
+      sql: SELECT name FROM sys.indexes WHERE object_id=OBJECT_ID(N'truthful_index_rows') AND name IN(N'IX_truthful_payload',N'UX_truthful_code')
+        ORDER BY name
+      expect:
+        rows: 2
+        data:
+        - name: IX_truthful_payload
+        - name: UX_truthful_code
+    - connection: maint_owner
+      sql: ROLLBACK TRANSACTION
+    - connection: maint_observer
+      sql: SELECT id,code,payload FROM truthful_index_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          code: 10
+          payload: 101
+        - id: 2
+          code: 20
+          payload: 202
+        - id: 3
+          code: 30
+          payload: 303
+    - connection: maint_observer
+      sql: SELECT name FROM sys.indexes WHERE object_id=OBJECT_ID(N'truthful_index_rows') AND name IN(N'IX_truthful_payload',N'UX_truthful_code')
+        ORDER BY name
+      expect:
+        rows: 2
+        data:
+        - name: IX_truthful_payload
+        - name: UX_truthful_code
+- name: A neighboring unique declaration has a real native owner
+  sql: CREATE UNIQUE INDEX UX_truthful_neighbor ON truthful_index_neighbor(value)
+  critical: true
+- name: Neighboring unique owner enforces actual data
+  sql: INSERT truthful_index_neighbor VALUES(3,10)
+  critical: true
+  expect:
+    error: true
+    contains: Duplicate entry
+- name: Exact standalone unique retirement has a real owner
+  sql: DROP INDEX UX_truthful_neighbor ON truthful_index_neighbor
+  critical: true
+- name: Accepted retirement actually removes only that enforcement
+  sql: INSERT truthful_index_neighbor VALUES(3,10)
+  critical: true
+- name: Full neighboring values prove real create and drop effects
+  sql: SELECT id,value FROM truthful_index_neighbor ORDER BY id
+  critical: true
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      value: 10
+    - id: 2
+      value: 20
+    - id: 3
+      value: 10
+- name: Nonunique CREATE INDEX remains a real declaration
+  sql: CREATE INDEX IX_truthful_neighbor ON truthful_index_neighbor(value)
+  critical: true
+- name: Actual standalone nonunique declaration is visible
+  sql: SELECT name FROM sys.indexes WHERE object_id=OBJECT_ID(N'truthful_index_neighbor') AND name IN(N'IX_truthful_neighbor',N'UX_truthful_neighbor')
+    ORDER BY name
+  critical: true
+  expect:
+    rows: 1
+    data:
+    - name: IX_truthful_neighbor
+- name: Exact nonunique DROP INDEX keeps its actual owner
+  sql: DROP INDEX IX_truthful_neighbor ON truthful_index_neighbor
+  critical: true
+- name: Actual DROP removes the standalone declaration
+  sql: SELECT name FROM sys.indexes WHERE object_id=OBJECT_ID(N'truthful_index_neighbor') AND name IN(N'IX_truthful_neighbor',N'UX_truthful_neighbor')
+    ORDER BY name
+  critical: true
+  expect:
+    rows: 0
+    data: []
+- name: Unsupported maintenance preserves the original write policy diagnostic
+  critical: true
+  scm: (parse_tsql "memcp-tests" "ALTER INDEX IX_truthful_payload ON truthful_index_rows REBUILD" (lambda (_db _table
+    write) (if write (error "write access denied") true)) nil nil)
+  expect:
+    error: true
+    contains: write access denied
+- name: Nonexecuting binding retains exact selected index and partition syntax
+  critical: true
+  scm: "(begin\n  (define planning (newsession))\n  (planning \"__tsql_compile_only\" true)\n  (expression_equal?\n\
+    \    (parse_tsql \"memcp-tests\"\n      \"ALTER INDEX IX_truthful_payload ON truthful_index_rows REBUILD PARTITION=2\"\
+    \n      nil planning nil)\n    (list 'tsql-command-binding 'alter-index 'bound\n      (list nil \"truthful_index_rows\"\
+    \ (list \"name\" \"IX_truthful_payload\")\n        \"REBUILD\" (list \"number\" 2) nil) '())))"
+  expect:
+    result: true
+cleanup:
+- sql: DROP TABLE IF EXISTS truthful_index_neighbor
+- sql: DROP TABLE IF EXISTS truthful_index_rows
