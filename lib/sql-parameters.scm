@@ -80,7 +80,7 @@ rejects the complete candidate. No expression is evaluated by this pass. */
 		(define candidate (if (sql_parameter_scope_allows scope)
 			(sql_parameter_in_candidate tokens (+ idx 1)) nil))
 		(if candidate (begin
-			(candidates candidate_count (list piece_count scope false (cadr candidate)))
+			(candidates candidate_count (list piece_count scope false (cadr candidate) nil))
 			(pieces piece_count (apply concat (map (produceN (- (car candidate) idx))
 				(lambda (i) (nth tokens (+ idx i))))))
 			(list (car candidate) depth type_depth "IN" ")" scopes false (+ candidate_count 1) (+ piece_count 1)))
@@ -179,11 +179,20 @@ requires the entire select list to be constant-AS items. */
 			next (equal? (toUpper next) "AS")
 			_ false))))
 
+/* Capture contracts from inert SQL terminals while lexical syntax still owns
+those terminals. Decoded hex bindings are not SQL text literals; their original
+hex2bin expression has no declared scalar contract. Opaque IN arrays likewise
+retain nil. Never inspect a later session or a native stored value here. */
+(define sql_parameter_literal_contract (lambda (terminal)
+	(if (list? terminal) nil
+		(list (sql_type_of_literal terminal)
+			(if (string? terminal) (list "utf8mb4_general_ci" 4) nil)))))
+
 /* Candidates retain their owning scope until all tokens have been visited:
 a later GROUP/HAVING may disqualify an earlier literal in that scope. The
 sessions and token buffers belong to this one lexical compilation only. */
 (define parameterize_sql_select_literals (lambda (query)
-	(if (not (sql_parameter_prefix query)) (list query '() (fnv_hash query))
+	(if (not (sql_parameter_prefix query)) (list query '() (fnv_hash query) nil)
 		(begin
 			(define tokens (sql_parameter_tokens query))
 			/* Only fold constant projection items when the whole SELECT list is a
@@ -232,7 +241,7 @@ sessions and token buffers belong to this one lexical compilation only. */
 												(begin
 													(define forced (and (not (nil? scope)) (> (scope "depth") 0) (has? '("LIKE" "AGAINST") previous_word)))
 													(if (and (not (has? '("AS" "DATE") previous_word)) (or forced (sql_parameter_scope_allows scope)))
-														(begin (candidates candidate_count (list piece_count scope forced (regexp_replace (substr token 1 (- (strlen token) 2)) "\\\\[\\\\'\"nr0Zbt]" sql_string_unescape))) (begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false (+ candidate_count 1) (+ piece_count 1))))
+														(begin (candidates candidate_count (list piece_count scope forced (regexp_replace (substr token 1 (- (strlen token) 2)) "\\\\[\\\\'\"nr0Zbt]" sql_string_unescape) (sql_parameter_literal_contract (sql_string token)))) (begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false (+ candidate_count 1) (+ piece_count 1))))
 														(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false candidate_count (+ piece_count 1))))))
 											(if (regexp_test token "^`")
 												(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "identifier" scopes (equal? (strlen token) 1) candidate_count (+ piece_count 1)))
@@ -242,7 +251,8 @@ sessions and token buffers belong to this one lexical compilation only. */
 													(begin
 														(define number (nth tokens (+ idx 1)))
 														(if (and (< (+ idx 2) (count tokens)) (regexp_test (nth tokens (+ idx 2)) "^[a-zA-Z0-9_$]"))
-															(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word token scopes false candidate_count (+ piece_count 1))) (begin (candidates candidate_count (list piece_count scope false (simplify (concat "-" number)))) (begin (pieces piece_count (concat "-" number)) (list (+ idx 2) depth type_depth previous_word "literal" scopes false (+ candidate_count 1) (+ piece_count 1))))))
+															(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word token scopes false candidate_count (+ piece_count 1))) (begin (candidates candidate_count (list piece_count scope false (simplify (concat "-" number))
+																(sql_parameter_literal_contract (simplify (concat "-" number))))) (begin (pieces piece_count (concat "-" number)) (list (+ idx 2) depth type_depth previous_word "literal" scopes false (+ candidate_count 1) (+ piece_count 1))))))
 													(if (regexp_test token "^[0-9]")
 														(if (or (>= type_depth 0)
 															(and (regexp_test token "^0[xX]") (not (regexp_test token "^0[xX](?:[0-9A-Fa-f]{2})+$")))
@@ -250,7 +260,8 @@ sessions and token buffers belong to this one lexical compilation only. */
 															(and (not (sql_parameter_scope_allows scope)) (not (sql_parameter_select_const_item const_row_ok scope depth previous_token idx tokens)))
 															(and (not (nil? scope)) (equal? (scope "order_depth") depth) (or (equal? previous_word "BY") (equal? previous_token ",")))
 															(and (< (+ idx 1) (count tokens)) (regexp_test (nth tokens (+ idx 1)) "^[a-zA-Z0-9_$]")))
-															(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false candidate_count (+ piece_count 1))) (begin (candidates candidate_count (list piece_count scope (sql_parameter_select_const_item const_row_ok scope depth previous_token idx tokens) (if (regexp_test token "^0[xX]") (hex2bin (substr token 2)) (simplify token)))) (begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false (+ candidate_count 1) (+ piece_count 1)))))
+															(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false candidate_count (+ piece_count 1))) (begin (candidates candidate_count (list piece_count scope (sql_parameter_select_const_item const_row_ok scope depth previous_token idx tokens) (if (regexp_test token "^0[xX]") (hex2bin (substr token 2)) (simplify token))
+																(if (regexp_test token "^0[xX]") nil (sql_parameter_literal_contract (simplify token))))) (begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false (+ candidate_count 1) (+ piece_count 1)))))
 														(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word token scopes (or (equal? token "?") (and (equal? token "/") (< (+ idx 1) (count tokens)) (equal? (nth tokens (+ idx 1)) "*"))) candidate_count (+ piece_count 1)))))))))))))))
 			(match result '(_idx _depth _type _word _token scopes invalid candidate_count piece_count)
 				/* Unchanged from the pre-existing master logic: an unsafe OUTER query
@@ -264,19 +275,22 @@ sessions and token buffers belong to this one lexical compilation only. */
 				at that depth) does not produce. Only the candidate's OWN scope being
 				unsafe is exempted per-candidate below, exactly as before. */
 				(if (or invalid (equal? scopes '()) ((car scopes) "unsafe") (equal? candidate_count 0))
-					(list query '() (fnv_hash query))
+					(list query '() (fnv_hash query) nil)
 					(begin
 						(define accepted (filter (map (produceN candidate_count) (lambda (idx) (candidates idx)))
 							(lambda (candidate) (or (nth candidate 2) (not ((cadr candidate) "unsafe"))))))
 						(if (equal? accepted '())
-							(list query '() (fnv_hash query))
+							(list query '() (fnv_hash query) nil)
 							(begin
 								(define bindings (map accepted (lambda (candidate) (begin
 									(define value (nth candidate 3))
 									(pieces (car candidate) (if (list? value) "IN (?*)" "?"))
 									value))))
 								(define normalized (apply concat (map (produceN piece_count) (lambda (idx) (pieces idx)))))
-								(list normalized bindings (fnv_hash normalized)))))))))))
+								(define contracts (map accepted (lambda (candidate) (nth candidate 4))))
+								(list normalized bindings (fnv_hash normalized)
+									(if (reduce contracts (lambda (unknown contract) (and unknown (nil? contract))) true)
+										nil contracts)))))))))))
 
 /* Keep exact SQL variants out of the parser while sharing their compiled plan.
 Only parameterized results enter the small front cache; exact-only statements
@@ -285,21 +299,23 @@ is the normalized shape hash. Keeping it beside the bindings avoids traversing
 the same normalized query again on every warm literal-specialization hit. */
 (define sql_parameterized_shape_result (lambda (result)
 	(match result
-		'(normalized bindings shape_hash) result
-		'(normalized bindings) (list normalized bindings (fnv_hash normalized)))))
+		'(normalized bindings shape_hash contracts) result
+		'(normalized bindings shape_hash) (list normalized bindings shape_hash nil)
+		'(normalized bindings) (list normalized bindings (fnv_hash normalized) nil)
+		_ (error "invalid SQL literal shape result"))))
 
 (define sql_parameterize_select_literals_cached (lambda (cache query enabled)
 	(if (not enabled)
-		(list query '() (fnv_hash query))
+		(list query '() (fnv_hash query) nil)
 		(begin
 			(define cached (cache query))
 			(if cached
-				cached
-				(match (parameterize_sql_select_literals query) '(normalized bindings shape_hash)
+				(sql_parameterized_shape_result cached)
+				(match (parameterize_sql_select_literals query) '(normalized bindings shape_hash contracts)
 					(begin
 						(define result (if (equal? bindings '())
 							(sql_parameterized_shape_result (sql_parameterize_select_like_strings query enabled))
-							(list normalized bindings shape_hash)))
+							(list normalized bindings shape_hash contracts)))
 						(if (equal? (cadr result) '())
 							result
 							(cache query result)))))))))
@@ -310,7 +326,7 @@ the same normalized query again on every warm literal-specialization hit. */
 
 /* sql_parameterize_select_like_strings: query-plan-cache helper for ad-hoc
 fulltext-ish SELECTs. It replaces string literals directly following LIKE or
-inside MATCH...AGAINST(...) with ? placeholders and returns (normalized-query bindings). Other string
+inside MATCH...AGAINST(...) with ? placeholders and returns (normalized-query bindings shape-hash contracts). Other string
 literals, DDL/DML and already-parameterized statements keep exact cache keys. */
 (define sql_parameterize_select_like_strings (lambda (query enabled) (begin
 	(define starts_like_select (lambda (q)
@@ -352,7 +368,7 @@ literals, DDL/DML and already-parameterized statements keep exact cache keys. */
 			(match (toUpper query) (regex "\\bLIKE\\b" _) true false)
 			(match (toUpper query) (regex "\\bAGAINST\\b" _) true false)))
 		(match query (regex "\\?" _) true false))
-		(list query '())
+		(list query '() (fnv_hash query) nil)
 		(begin
 			(define len (strlen query))
 			/* Same session-backed accumulation as read_string_literal: out
@@ -371,5 +387,8 @@ literals, DDL/DML and already-parameterized statements keep exact cache keys. */
 						(begin (out out_count ch) (list (+ i 1) (+ out_count 1) bindings false)))))))
 			(match state '(end_i out_count bindings invalid)
 				(if (or invalid (equal? bindings '()))
-					(list query '())
-					(list (apply concat (map (produceN out_count) (lambda (idx) (out idx)))) bindings))))))))
+					(list query '() (fnv_hash query) nil)
+					(begin
+						(define normalized (apply concat (map (produceN out_count) (lambda (idx) (out idx)))))
+						(list normalized bindings (fnv_hash normalized)
+							(map bindings (lambda (_value) (sql_parameter_literal_contract ""))))))))))))

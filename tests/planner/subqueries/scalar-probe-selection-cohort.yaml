@@ -1,0 +1,133 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+metadata:
+  version: '1.0'
+  description: One scalar selection cohort preserves complete caller values guards and independent bounded limits
+setup:
+- sql: DROP TABLE IF EXISTS spsc_inner
+- sql: DROP TABLE IF EXISTS spsc_callers
+- sql: CREATE TABLE spsc_callers(id INT PRIMARY KEY,owner_id INT)
+- sql: CREATE TABLE spsc_inner(id INT PRIMARY KEY,owner_id INT,amount INT)
+- sql: INSERT INTO spsc_callers VALUES(1,1),(2,2),(3,NULL),(4,1),(5,99)
+- sql: INSERT INTO spsc_inner VALUES(1,1,7),(2,1,NULL),(3,1,7),(4,2,NULL)
+test_cases:
+- name: SQL unbounded scalar selection retains duplicate NULL and missing callers
+  critical: true
+  sql: "SELECT d.id,\n (SELECT SUM(i.amount) FROM spsc_inner i WHERE i.owner_id=d.owner_id) AS total,\n (SELECT COUNT(*) FROM\
+    \ spsc_inner j WHERE j.owner_id=d.owner_id) AS n\nFROM spsc_callers d ORDER BY d.id"
+  expect:
+    rows: 5
+    data: &id001
+    - &id004
+      id: 1
+      total: 14
+      n: 3
+    - &id002
+      id: 2
+      total: null
+      n: 1
+    - id: 3
+      total: null
+      n: 0
+    - &id003
+      id: 4
+      total: 14
+      n: 3
+    - id: 5
+      total: null
+      n: 0
+- name: PSQL unbounded scalar selection retains duplicate NULL and missing callers
+  critical: true
+  expect:
+    rows: 5
+    data: *id001
+  sql: "SELECT d.id,\n (SELECT SUM(i.amount) FROM spsc_inner i WHERE i.owner_id=d.owner_id) AS total,\n (SELECT COUNT(*) FROM\
+    \ spsc_inner j WHERE j.owner_id=d.owner_id) AS n\nFROM spsc_callers d ORDER BY d.id"
+  syntax: psql
+- name: TSQL unbounded scalar selection retains duplicate NULL and missing callers
+  critical: true
+  expect:
+    rows: 5
+    data: *id001
+  sql: "SELECT d.id,\n (SELECT SUM(i.amount) FROM spsc_inner i WHERE i.owner_id=d.owner_id) AS total,\n (SELECT COUNT(*) FROM\
+    \ spsc_inner j WHERE j.owner_id=d.owner_id) AS n\nFROM spsc_callers d ORDER BY d.id"
+  syntax: tsql
+- name: A bounded limit preserves its independent prelimit predicate and offset
+  critical: true
+  sql: "SELECT d.id,\n (SELECT SUM(i.amount) FROM spsc_inner i WHERE i.owner_id=d.owner_id) AS total,\n (SELECT COUNT(*) FROM\
+    \ spsc_inner j WHERE j.owner_id=d.owner_id) AS n\nFROM spsc_callers d\nWHERE (SELECT COUNT(*) FROM spsc_inner k WHERE\
+    \ k.owner_id=d.owner_id)>0\nORDER BY d.id LIMIT 2 OFFSET 1"
+  expect:
+    rows: 2
+    data:
+    - *id002
+    - *id003
+- name: TSQL bounded selection retains its prelimit caller predicate
+  critical: true
+  expect:
+    rows: 2
+    data:
+    - *id004
+    - *id002
+  sql: "SELECT TOP(2) d.id,\n (SELECT SUM(i.amount) FROM spsc_inner i WHERE i.owner_id=d.owner_id) AS total,\n (SELECT COUNT(*)\
+    \ FROM spsc_inner j WHERE j.owner_id=d.owner_id) AS n\nFROM spsc_callers d\nWHERE (SELECT COUNT(*) FROM spsc_inner k WHERE\
+    \ k.owner_id=d.owner_id)>0\nORDER BY d.id"
+  syntax: tsql
+- name: An explicit zero limit remains distinct from an absent limit
+  critical: true
+  sql: "SELECT d.id,\n (SELECT SUM(i.amount) FROM spsc_inner i WHERE i.owner_id=d.owner_id) AS total,\n (SELECT COUNT(*) FROM\
+    \ spsc_inner j WHERE j.owner_id=d.owner_id) AS n\nFROM spsc_callers d ORDER BY d.id LIMIT 0"
+  expect:
+    rows: 0
+    data: []
+- name: Complete guarded choices preserve runtime bounds and covered bindings after repeated registration
+  critical: true
+  scm: "(begin\n (define planning (sql_queryplan_initialize_collector (newsession) nil))\n (define condition (list '< (list\
+    \ 'session \"needed\") 10))\n (define first (planner_guarded_choice true condition planning \"cost\"))\n (define second\
+    \ (planner_guarded_choice true condition planning \"cost\"))\n (define conditions (planning \"__memcp_queryplan_guard_conditions\"\
+    ))\n (define covered (planning \"__memcp_queryplan_guarded_session_keys\"))\n (define saved (conditions \"condition:0\"\
+    ))\n (define runtime (newsession))\n (define run (lambda () (eval (list (list 'lambda (list 'session) saved) runtime))))\n\
+    \ (runtime \"needed\" 3)\n (define before (run))\n (runtime \"needed\" 20)\n (define after (run))\n (list first second\
+    \ (conditions \"count\") before after\n   (covered (list 'session \"needed\"))\n   (count ((planning \"__memcp_queryplan_preparations\"\
+    )))) )"
+  expect:
+    result:
+    - true
+    - true
+    - 1
+    - true
+    - false
+    - true
+    - 0
+- name: Change a real scalar input after the unbounded caller query was compiled
+  critical: true
+  sql: UPDATE spsc_inner SET amount=9 WHERE id=1
+  expect:
+    data:
+    - affected_rows: 1
+- name: The same unbounded query reads fresh aggregate inputs for every caller
+  critical: true
+  sql: "SELECT d.id,\n (SELECT SUM(i.amount) FROM spsc_inner i WHERE i.owner_id=d.owner_id) AS total,\n (SELECT COUNT(*) FROM\
+    \ spsc_inner j WHERE j.owner_id=d.owner_id) AS n\nFROM spsc_callers d ORDER BY d.id"
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      total: 16
+      n: 3
+    - id: 2
+      total: null
+      n: 1
+    - id: 3
+      total: null
+      n: 0
+    - id: 4
+      total: 16
+      n: 3
+    - id: 5
+      total: null
+      n: 0
+cleanup:
+- sql: DROP TABLE IF EXISTS spsc_inner
+- sql: DROP TABLE IF EXISTS spsc_callers

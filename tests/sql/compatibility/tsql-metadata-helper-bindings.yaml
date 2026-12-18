@@ -1,0 +1,337 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Compiled relational metadata producers retain declaration values, live actor gates and callable ownership through
+    both procedure codecs
+setup:
+- sql: DROP TABLE IF EXISTS metadata_capture_anchor
+- sql: DROP TABLE IF EXISTS metadata_capture_parent
+- sql: DROP PROCEDURE IF EXISTS metadata_capture_proc
+- sql: CREATE TABLE metadata_capture_anchor(id INT CONSTRAINT metadata_capture_pk PRIMARY KEY,label NVARCHAR(8) CONSTRAINT
+    metadata_capture_default DEFAULT(N'row'))
+- sql: CREATE TABLE metadata_capture_parent(id INT PRIMARY KEY)
+- sql: ALTER TABLE metadata_capture_anchor ADD CONSTRAINT metadata_capture_fk FOREIGN KEY(id) REFERENCES metadata_capture_parent(id)
+- sql: ALTER TABLE metadata_capture_anchor ADD CONSTRAINT metadata_capture_check CHECK(id>0)
+- sql: CREATE TRIGGER metadata_capture_trigger ON metadata_capture_anchor AFTER INSERT AS BEGIN PRINT N'unreached'; END
+- sql: CREATE PROCEDURE metadata_capture_proc AS SELECT 1/0 AS hidden_value
+- scm: "(begin\n  (define restore_metadata_query (lambda (codec text runtime_actor columns)\n    (begin\n      (define s (newsession))\
+    \ (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n      (define output (newsession)) (output \"rows\" (list))\n\
+    \      (with_autocommit s nil nil text (lambda (tx) (begin\n        (define compiled (sql_queryplan_compile_formula tx\
+    \ (parse_tsql \"memcp-tests\" text nil s tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs)))\n  \
+    \      (define names (list 'tsql_metadata_visible? 'tsql_permission? 'tsql_actor_value\n          'tsql_object_registry_id\
+    \ 'tsql_catalog_native_selected? 'info_schema_name_matches\n          'tsql_catalog_native_column 'tsql_catalog_native_length\
+    \ 'info_schema_column_collation\n          'information_schema_rows 'tsql_catalog_runtime_rows 'tsql_catalog_declaration_runtime_rows))\n\
+    \        (define source_lists (lambda (node)\n          (match node '() '() (cons head tail) (cons (source_lists head)\
+    \ (source_lists tail)) _ node)))\n        (define code (list 'lambda names (close_procedure compiled)))\n        (define\
+    \ decoded (if (equal? codec \"json\") (json_decode_scmer (json_encode code))\n          (apply (eval (optimize (list 'lambda\
+    \ (list) (source_lists (scheme (serialize code)))))) (list))))\n        (define restored (apply decoded (map names (lambda\
+    \ (name)\n          (lambda args (error (concat \"unbound metadata helper: \" name)))))))\n        (define executing (newsession))\
+    \ (executing \"username\" (car runtime_actor))\n        (executing \"__tsql_principal_id\" (cadr runtime_actor)) (executing\
+    \ \"schema\" \"memcp-tests\")\n        (sql_execute_formula executing tx restored\n          (lambda (row) (output \"\
+    rows\" (append (output \"rows\")\n            (map columns (lambda (name) (row name)))))) (lambda fields true) (list)))))\n\
+    \      (output \"rows\"))))\n  (globalvars \"__restore_metadata_query\" (close_procedure restore_metadata_query)) true)"
+cleanup:
+- scm: (globalvars "__restore_metadata_query" nil)
+- sql: DROP TRIGGER metadata_capture_trigger
+- sql: DROP PROCEDURE metadata_capture_proc
+- sql: DROP TABLE metadata_capture_anchor
+- sql: DROP TABLE metadata_capture_parent
+test_cases:
+- name: json metadata producer retains nil database and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
+    FROM sys.objects WHERE name=N'metadata_capture_anchor'" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_anchor
+      - U
+      - true
+- name: json metadata producer retains database selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
+    FROM sys.objects WHERE name=N'metadata_capture_anchor'" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_anchor
+      - U
+      - true
+- name: json metadata producer retains false selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
+    FROM sys.objects WHERE name=N'metadata_capture_anchor' AND 1=0" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result: []
+- name: json metadata producer retains denied selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
+    FROM sys.objects WHERE name=N'metadata_capture_anchor'" (list "root" "stale-account-incarnation") (list "name" "type"
+    "valid_id")) (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result: []
+- name: json metadata producer retains columns selection and actual declaration values
+  scm: ((globalvars "__restore_metadata_query") "json" "SELECT name,column_id FROM sys.columns WHERE object_id=OBJECT_ID(N'metadata_capture_anchor')
+    ORDER BY column_id" (tsql_session_actor session) (list "name" "column_id"))
+  expect:
+    result:
+    - - id
+      - 1
+    - - label
+      - 2
+- name: json metadata producer retains module selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
+    FROM sys.objects WHERE name=N'metadata_capture_proc'" (tsql_session_actor session) (list "name" "type" "valid_id")) (lambda
+    (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_proc
+      - P
+      - true
+- name: source metadata producer retains nil database and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
+    valid_id FROM sys.objects WHERE name=N'metadata_capture_anchor'" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_anchor
+      - U
+      - true
+- name: source metadata producer retains database selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
+    valid_id FROM sys.objects WHERE name=N'metadata_capture_anchor'" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_anchor
+      - U
+      - true
+- name: source metadata producer retains false selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
+    valid_id FROM sys.objects WHERE name=N'metadata_capture_anchor' AND 1=0" (tsql_session_actor session) (list "name" "type"
+    "valid_id")) (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result: []
+- name: source metadata producer retains denied selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
+    valid_id FROM sys.objects WHERE name=N'metadata_capture_anchor'" (list "root" "stale-account-incarnation") (list "name"
+    "type" "valid_id")) (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result: []
+- name: source metadata producer retains columns selection and actual declaration values
+  scm: ((globalvars "__restore_metadata_query") "source" "SELECT name,column_id FROM sys.columns WHERE object_id=OBJECT_ID(N'metadata_capture_anchor')
+    ORDER BY column_id" (tsql_session_actor session) (list "name" "column_id"))
+  expect:
+    result:
+    - - id
+      - 1
+    - - label
+      - 2
+- name: source metadata producer retains module selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
+    valid_id FROM sys.objects WHERE name=N'metadata_capture_proc'" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_proc
+      - P
+      - true
+- name: json metadata selector keeps NULL distinct from FALSE and absent databases
+  scm: (list (equal? ((globalvars "__restore_metadata_query") "json" "SELECT name FROM sys.databases WHERE name=N'memcp-tests'"
+    (tsql_session_actor session) (list "name")) (list (list "memcp-tests"))) ((globalvars "__restore_metadata_query") "json"
+    "SELECT name FROM sys.databases WHERE 1=0" (tsql_session_actor session) (list "name")) ((globalvars "__restore_metadata_query")
+    "json" "SELECT name FROM sys.databases WHERE name=N'metadata_capture_absent_database'" (tsql_session_actor session) (list
+    "name")))
+  expect:
+    result:
+    - true
+    - []
+    - []
+- name: json metadata key columns retain recursive callable ownership
+  scm: ((globalvars "__restore_metadata_query") "json" "SELECT constraint_name,column_name,ordinal_position FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+    WHERE table_catalog=N'memcp-tests' AND table_schema=N'dbo' AND table_name=N'metadata_capture_anchor' ORDER BY CASE WHEN
+    constraint_name=N'metadata_capture_pk' THEN 0 ELSE 1 END" (tsql_session_actor session) (list "constraint_name" "column_name"
+    "ordinal_position"))
+  expect:
+    result:
+    - - metadata_capture_pk
+      - id
+      - 1
+    - - metadata_capture_fk
+      - id
+      - 1
+- name: source metadata selector keeps NULL distinct from FALSE and absent databases
+  scm: (list (equal? ((globalvars "__restore_metadata_query") "source" "SELECT name FROM sys.databases WHERE name=N'memcp-tests'"
+    (tsql_session_actor session) (list "name")) (list (list "memcp-tests"))) ((globalvars "__restore_metadata_query") "source"
+    "SELECT name FROM sys.databases WHERE 1=0" (tsql_session_actor session) (list "name")) ((globalvars "__restore_metadata_query")
+    "source" "SELECT name FROM sys.databases WHERE name=N'metadata_capture_absent_database'" (tsql_session_actor session)
+    (list "name")))
+  expect:
+    result:
+    - true
+    - []
+    - []
+- name: source metadata key columns retain recursive callable ownership
+  scm: ((globalvars "__restore_metadata_query") "source" "SELECT constraint_name,column_name,ordinal_position FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+    WHERE table_catalog=N'memcp-tests' AND table_schema=N'dbo' AND table_name=N'metadata_capture_anchor' ORDER BY CASE WHEN
+    constraint_name=N'metadata_capture_pk' THEN 0 ELSE 1 END" (tsql_session_actor session) (list "constraint_name" "column_name"
+    "ordinal_position"))
+  expect:
+    result:
+    - - metadata_capture_pk
+      - id
+      - 1
+    - - metadata_capture_fk
+      - id
+      - 1
+- name: json declaration producer retains nil database and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
+    FROM sys.objects WHERE name=N'metadata_capture_anchor'" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_anchor
+      - U
+      - true
+- name: json declaration producer retains database selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
+    FROM sys.objects WHERE name=N'metadata_capture_anchor'" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_anchor
+      - U
+      - true
+- name: json declaration producer retains false selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
+    FROM sys.objects WHERE name=N'metadata_capture_anchor' AND 1=0" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result: []
+- name: json declaration producer retains denied selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
+    FROM sys.objects WHERE name=N'metadata_capture_anchor'" (list "root" "stale-account-incarnation") (list "name" "type"
+    "valid_id")) (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result: []
+- name: json declaration producer retains module selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
+    FROM sys.objects WHERE name=N'metadata_capture_proc'" (tsql_session_actor session) (list "name" "type" "valid_id")) (lambda
+    (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_proc
+      - P
+      - true
+- name: source declaration producer retains nil database and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
+    valid_id FROM sys.objects WHERE name=N'metadata_capture_anchor'" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_anchor
+      - U
+      - true
+- name: source declaration producer retains database selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
+    valid_id FROM sys.objects WHERE name=N'metadata_capture_anchor'" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_anchor
+      - U
+      - true
+- name: source declaration producer retains false selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
+    valid_id FROM sys.objects WHERE name=N'metadata_capture_anchor' AND 1=0" (tsql_session_actor session) (list "name" "type"
+    "valid_id")) (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result: []
+- name: source declaration producer retains denied selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
+    valid_id FROM sys.objects WHERE name=N'metadata_capture_anchor'" (list "root" "stale-account-incarnation") (list "name"
+    "type" "valid_id")) (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result: []
+- name: source declaration producer retains module selection and actual declaration values
+  scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
+    valid_id FROM sys.objects WHERE name=N'metadata_capture_proc'" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_proc
+      - P
+      - true
+- name: json declaration producer retains actual F constraint metadata
+  scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
+    FROM sys.objects WHERE name=N'metadata_capture_fk'" (tsql_session_actor session) (list "name" "type" "valid_id")) (lambda
+    (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_fk
+      - F
+      - true
+- name: json declaration producer retains actual C constraint metadata
+  scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
+    FROM sys.objects WHERE name=N'metadata_capture_check'" (tsql_session_actor session) (list "name" "type" "valid_id")) (lambda
+    (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_check
+      - C
+      - true
+- name: json declaration producer keeps DEFAULT text and syscomments projections
+  scm: (list ((globalvars "__restore_metadata_query") "json" "SELECT name,definition FROM sys.default_constraints WHERE name=N'metadata_capture_default'"
+    (tsql_session_actor session) (list "name" "definition")) (map ((globalvars "__restore_metadata_query") "json" "SELECT
+    text FROM sys.syscomments WHERE id=OBJECT_ID(N'metadata_capture_default')" (tsql_session_actor session) (list "text"))
+    (lambda (row) (car row))))
+  expect:
+    result:
+    - - - metadata_capture_default
+        - N'row'
+    - - N'row'
+- name: json declaration producer retains enabled native user triggers
+  scm: ((globalvars "__restore_metadata_query") "json" "SELECT name,type,is_disabled,is_ms_shipped FROM sys.triggers WHERE
+    name=N'metadata_capture_trigger'" (tsql_session_actor session) (list "name" "type" "is_disabled" "is_ms_shipped"))
+  expect:
+    result:
+    - - metadata_capture_trigger
+      - TR
+      - false
+      - false
+- name: source declaration producer retains actual F constraint metadata
+  scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
+    valid_id FROM sys.objects WHERE name=N'metadata_capture_fk'" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_fk
+      - F
+      - true
+- name: source declaration producer retains actual C constraint metadata
+  scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
+    valid_id FROM sys.objects WHERE name=N'metadata_capture_check'" (tsql_session_actor session) (list "name" "type" "valid_id"))
+    (lambda (row) (list (car row) (cadr row) (> (nth row 2) 0))))
+  expect:
+    result:
+    - - metadata_capture_check
+      - C
+      - true
+- name: source declaration producer keeps DEFAULT text and syscomments projections
+  scm: (list ((globalvars "__restore_metadata_query") "source" "SELECT name,definition FROM sys.default_constraints WHERE
+    name=N'metadata_capture_default'" (tsql_session_actor session) (list "name" "definition")) (map ((globalvars "__restore_metadata_query")
+    "source" "SELECT text FROM sys.syscomments WHERE id=OBJECT_ID(N'metadata_capture_default')" (tsql_session_actor session)
+    (list "text")) (lambda (row) (car row))))
+  expect:
+    result:
+    - - - metadata_capture_default
+        - N'row'
+    - - N'row'
+- name: source declaration producer retains enabled native user triggers
+  scm: ((globalvars "__restore_metadata_query") "source" "SELECT name,type,is_disabled,is_ms_shipped FROM sys.triggers WHERE
+    name=N'metadata_capture_trigger'" (tsql_session_actor session) (list "name" "type" "is_disabled" "is_ms_shipped"))
+  expect:
+    result:
+    - - metadata_capture_trigger
+      - TR
+      - false
+      - false

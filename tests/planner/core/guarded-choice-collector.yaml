@@ -1,0 +1,115 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+metadata:
+  syntax: tsql
+  description: Actual cost-owner collectors retain executable choices without changing native rows
+setup:
+- sql: DROP TABLE IF EXISTS guarded_choice_input
+- sql: CREATE TABLE guarded_choice_input(id INT PRIMARY KEY,payload NVARCHAR(20))
+- sql: INSERT guarded_choice_input VALUES(1,N'one'),(2,N'two'),(3,N'three')
+test_cases:
+- name: Native input has all original rows before collector-only decisions
+  sql: SELECT id,payload FROM guarded_choice_input ORDER BY id
+  expect:
+    rows: 3
+    data: &id001
+    - id: 1
+      payload: one
+    - id: 2
+      payload: two
+    - id: 3
+      payload: three
+  critical: true
+  max_time: 5
+- name: Direct probe choice registers the genuine collector for both branch polarities
+  scm: "(begin\n\t(define native_name (tsql_relation_name \"memcp-tests\" \"guarded_choice_input\" nil))\n\t(define src (list\
+    \ \"gc\" \"memcp-tests\" native_name false nil\n\t\t(sql_relation_declarations \"memcp-tests\" native_name nil)))\n\t\
+    (define base_stage (make_group_stage \"guarded-choice:base\" src (list) (list)\n\t\t(list aggregate_count_descriptor)\
+    \ nil (list) (list) nil nil (list)))\n\t(define catalog (make_indexed_lowering_catalog (list base_stage) nil))\n\t(define\
+    \ input (make_query_block \"memcp-tests\" (list src)\n\t\t(list \"id\" (list 'get_column \"gc\" false \"id\" false)) true\n\
+    \t\t(list) nil (list) nil nil (list) (list)\n\t\t(list (list 'lowering_catalog catalog))))\n\t(define stage (group_stage_with_lowering_catalog\n\
+    \t\t(make_group_stage \"guarded-choice:actual\" input (list) (list)\n\t\t\t(list aggregate_count_descriptor) nil (list)\
+    \ (list) nil nil (list)) catalog))\n\t(define inspect (lambda (work) (begin\n\t\t(define owner (sql_queryplan_initialize_collector\
+    \ (newsession) nil))\n\t\t(define expected (planner_direct_presence_probe_preferred?\n\t\t\t(* work (max 1 (count (gs_aggregates\
+    \ stage)))) (planner_stage_input_rows (gs_input stage))))\n\t\t(define result (stage_direct_probe_cost_preferred? stage\
+    \ work owner))\n\t\t(define predicate (list 'planner_direct_presence_probe_preferred?\n\t\t\t(list '* work (max 1 (count\
+    \ (gs_aggregates stage))))\n\t\t\t(planner_stage_input_rows_expr (gs_input stage))))\n\t\t(define guards (sql_queryplan_guard_conditions_from_session\
+    \ owner))\n\t\t(define compiled (sql_queryplan_compile_formula nil (car guards) (list 'session 'tx 'resultrow 'resultfields)))\n\
+    \t\t(and (equal? (planner_source_row_count src) 3)\n\t\t\t(expression_equal? result expected)\n\t\t\t(equal? (count guards)\
+    \ 1)\n\t\t\t(expression_equal? (car guards) (if expected predicate (list 'not predicate)))\n\t\t\t(eval (car guards))\n\
+    \t\t\t(lowering_catalog? (group_stage_lowering_catalog stage))\n\t\t\t(compiled (newsession) nil (lambda (row) true) (lambda\
+    \ (fields) true))))))\n\t(list (inspect 1) (inspect 0)))"
+  expect:
+    result:
+    - true
+    - true
+  critical: true
+  max_time: 5
+- name: Scalar order cost owner registers its actual executable inequality
+  scm: "(begin\n\t(define native_name (tsql_relation_name \"memcp-tests\" \"guarded_choice_input\" nil))\n\t(define src (list\
+    \ \"gc\" \"memcp-tests\" native_name false nil\n\t\t(sql_relation_declarations \"memcp-tests\" native_name nil)))\n\t\
+    (define base_stage (make_group_stage \"guarded-choice:base\" src (list) (list)\n\t\t(list aggregate_count_descriptor)\
+    \ nil (list) (list) nil nil (list)))\n\t(define catalog (make_indexed_lowering_catalog (list base_stage) nil))\n\t(define\
+    \ input (make_query_block \"memcp-tests\" (list src)\n\t\t(list \"id\" (list 'get_column \"gc\" false \"id\" false)) true\n\
+    \t\t(list) nil (list) nil nil (list) (list)\n\t\t(list (list 'lowering_catalog catalog))))\n\t(define stage (group_stage_with_lowering_catalog\n\
+    \t\t(make_group_stage \"guarded-choice:actual\" input (list) (list)\n\t\t\t(list aggregate_count_descriptor) nil (list)\
+    \ (list) nil nil (list)) catalog))\n\t(define owner (sql_queryplan_initialize_collector (newsession) nil))\n\t/* The cost\
+    \ selector consumes the actual source/stage prefix only; its opaque\n\ttail is not executed. This control asserts no physical\
+    \ carrier layout. */\n\t(define candidate (list src stage))\n\t(define expected (scalar_order_lookup_cache_worthwhile?\
+    \ (planner_stage_input_rows (gs_input stage))\n\t\t(planner_source_row_count src) (max 1 (count (gs_aggregates stage)))))\n\
+    \t(define result (select_scalar_order_lookup_cache_candidate candidate owner))\n\t(define predicate (list 'scalar_order_lookup_cache_worthwhile?\n\
+    \t\t(planner_stage_input_rows_expr (gs_input stage))\n\t\t(planner_source_row_count_expr src) (max 1 (count (gs_aggregates\
+    \ stage)))))\n\t(define guards (sql_queryplan_guard_conditions_from_session owner))\n\t(define compiled (sql_queryplan_compile_formula\
+    \ nil (car guards) (list 'session 'tx 'resultrow 'resultfields)))\n\t(list (equal? (planner_source_row_count src) 3)\n\
+    \t\t(expression_equal? result (if expected candidate nil))\n\t\t(equal? (count guards) 1)\n\t\t(expression_equal? (car\
+    \ guards) (if expected predicate (list 'not predicate)))\n\t\t(eval (car guards))\n\t\t(lowering_catalog? (group_stage_lowering_catalog\
+    \ stage))\n\t\t(compiled (newsession) nil (lambda (row) true) (lambda (fields) true))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+  critical: true
+  max_time: 5
+- name: Nil and owner-absent cost choices retain their existing return contract
+  scm: "(begin\n\t(define native_name (tsql_relation_name \"memcp-tests\" \"guarded_choice_input\" nil))\n\t(define src (list\
+    \ \"gc\" \"memcp-tests\" native_name false nil\n\t\t(sql_relation_declarations \"memcp-tests\" native_name nil)))\n\t\
+    (define base_stage (make_group_stage \"guarded-choice:base\" src (list) (list)\n\t\t(list aggregate_count_descriptor)\
+    \ nil (list) (list) nil nil (list)))\n\t(define catalog (make_indexed_lowering_catalog (list base_stage) nil))\n\t(define\
+    \ input (make_query_block \"memcp-tests\" (list src)\n\t\t(list \"id\" (list 'get_column \"gc\" false \"id\" false)) true\n\
+    \t\t(list) nil (list) nil nil (list) (list)\n\t\t(list (list 'lowering_catalog catalog))))\n\t(define stage (group_stage_with_lowering_catalog\n\
+    \t\t(make_group_stage \"guarded-choice:actual\" input (list) (list)\n\t\t\t(list aggregate_count_descriptor) nil (list)\
+    \ (list) nil nil (list)) catalog))\n\t(define absent (newsession))\n\t(define candidate (list src stage))\n\t(define expected_probe\
+    \ (planner_direct_presence_probe_preferred? 1 (planner_stage_input_rows src)))\n\t(define expected_cache (scalar_order_lookup_cache_worthwhile?\
+    \ (planner_stage_input_rows (gs_input stage))\n\t\t(planner_source_row_count src) (max 1 (count (gs_aggregates stage)))))\n\
+    \t(define collector (sql_queryplan_initialize_collector (newsession) nil))\n\t(list\n\t\t(expression_equal? (stage_direct_probe_cost_preferred?\
+    \ stage 1 nil) expected_probe)\n\t\t(expression_equal? (stage_direct_probe_cost_preferred? stage 1 absent) expected_probe)\n\
+    \t\t(expression_equal? (select_scalar_order_lookup_cache_candidate candidate nil) (if expected_cache candidate nil))\n\
+    \t\t(expression_equal? (select_scalar_order_lookup_cache_candidate candidate absent) (if expected_cache candidate nil))\n\
+    \t\t(empty_list? (absent))\n\t\t(nil? (select_scalar_order_lookup_cache_candidate nil collector))\n\t\t(empty_list? (sql_queryplan_guard_conditions_from_session\
+    \ collector))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+  critical: true
+  max_time: 5
+- name: Collector-only decisions leave every native row unchanged
+  sql: SELECT id,payload FROM guarded_choice_input ORDER BY id
+  expect:
+    rows: 3
+    data: *id001
+  critical: true
+  max_time: 5
+cleanup:
+- sql: DROP TABLE IF EXISTS guarded_choice_input

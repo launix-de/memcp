@@ -127,7 +127,7 @@ test_cases:
             (settings "ShardSize" 400))
     scm: |
       ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (group_cache_partition_plan "memcp-tests" "pp_plan_source" "s"
-        (sql_capture_source_declarations '("s" "memcp-tests" "pp_plan_source" false true nil) nil nil false nil) "pp_plan_cache"
+        '("s" "memcp-tests" "pp_plan_source" false true (sql_relation_declarations "memcp-tests" "pp_plan_source" nil)) "pp_plan_cache"
         (list (list 'get_column "s" false "a" false)
               (list 'get_column "s" false "b" false)
               (list 'get_column "s" false "c" false))

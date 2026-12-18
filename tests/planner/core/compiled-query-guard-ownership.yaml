@@ -1,0 +1,65 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Cached guards retain one compiled owner and evaluate current request dependencies
+setup:
+- sql: CREATE TABLE guard_owner_rows(id INT PRIMARY KEY,payload VARCHAR(8))
+- sql: INSERT INTO guard_owner_rows VALUES(1,'first')
+test_cases:
+- name: Retained dispatchers observe DML and declaration changes across request bindings
+  scm: "(begin\n  (define cache (newcachemap))\n  (define parser (lambda (database text policy planning tx) (begin\n    (planner_record_guard_condition\n\
+    \      (list 'equal? (list 'session \"guard_binding\") (planning \"guard_binding\")) planning \"semantic\")\n    (parse_sql\
+    \ database (concat \"SELECT CONCAT(payload,':\"\n      (planning \"guard_binding\") \"') AS payload FROM guard_owner_rows\
+    \ WHERE id=1\")\n      policy planning tx))))\n  (define first_session (newsession)) (first_session \"username\" \"root\"\
+    ) (first_session \"guard_binding\" \"first\")\n  (define second_session (newsession)) (second_session \"username\" \"\
+    root\") (second_session \"guard_binding\" \"second\")\n  (define text \"SELECT payload FROM guard_owner_rows WHERE id=1\"\
+    )\n  (define compile (lambda (session) (cached_parse cache \"sql\" (list parser)\n    \"memcp-tests\" text nil \"root\"\
+    \ session false nil)))\n  (define run (lambda (formula session) (begin\n    (define output (newsession)) (output \"rows\"\
+    \ 0)\n    (with_autocommit session nil nil text (lambda (tx)\n      (sql_execute_formula session tx formula (lambda (row)\
+    \ (begin\n        (output \"rows\" (+ 1 (output \"rows\"))) (output \"payload\" (row \"payload\"))))\n        (lambda\
+    \ (_fields) true) (list))))\n    (if (equal? (output \"rows\") 1) (output \"payload\") (error \"guard execution changed\
+    \ query multiplicity\")))))\n  (define first_formula (compile first_session))\n  (define first (run first_formula first_session))\n\
+    \  (define second_formula (compile second_session))\n  (define second (run second_formula second_session))\n  (define\
+    \ retained (run first_formula first_session))\n  (define update_text \"UPDATE guard_owner_rows SET payload='later' WHERE\
+    \ id=1\")\n  (with_autocommit first_session nil nil update_text (lambda (tx)\n    (sql_execute_formula first_session tx\n\
+    \      (sql_queryplan_compile_formula tx (parse_sql \"memcp-tests\" update_text nil first_session tx) (list 'session 'tx\
+    \ 'resultrow 'resultfields '__sql_runtime_inputs))\n      (lambda (_row) true) (lambda (_fields) true) (list))))\n  (define\
+    \ changed_first (run first_formula first_session))\n  (define changed_second (run second_formula second_session))\n  (altercolumn\
+    \ (table \"memcp-tests\" false \"guard_owner_rows\" false nil) \"payload\" \"dimensions\" (list 24))\n  (define changed_declaration\
+    \ (run first_formula first_session))\n  (list first second retained changed_first changed_second changed_declaration))\n"
+  expect:
+    data:
+    - - first:first
+      - first:second
+      - first:first
+      - later:first
+      - later:second
+      - later:first
+- name: A reused guard observes its current request preparation before row output
+  scm: "(begin\n  (define cache (newcachemap))\n  (define decision \"guard-owner-request-input\")\n  (define value_key (planner_queryplan_observation_value_key\
+    \ decision))\n  (define metric_key (planner_queryplan_observation_metric_key decision))\n  (define parser (lambda (_database\
+    \ _text _policy planning _tx) (begin\n    (planner_register_queryplan_observation decision\n      (list 'session \"prepared_input\"\
+    ) (symbol \"__queryplan_observed_value\") planning)\n    (planner_record_guard_condition\n      (list '> (planner_queryplan_observation_read_expr\
+    \ metric_key) 0) planning \"cost\")\n    (list 'resultrow (list 'list \"value\" (planner_queryplan_observation_read_expr\
+    \ value_key))))))\n  (define run (lambda (value) (begin\n    (define session (newsession)) (session \"username\" \"root\"\
+    )\n    (session \"prepared_input\" value)\n    (define output (newsession))\n    (with_autocommit session nil nil \"SELECT\
+    \ prepared_input\" (lambda (tx)\n      (sql_execute_formula session tx\n        (cached_parse cache \"sql\" (list parser)\
+    \ \"memcp-tests\" \"SELECT prepared_input\" nil \"root\" session false tx)\n        (lambda (row) (output \"value\" (row\
+    \ \"value\"))) (lambda (_fields) true) (list))))\n    (output \"value\"))))\n  (list (run 7) (run 9)))\n"
+  expect:
+    data:
+    - - 7
+      - 9
+- name: Source free true guards keep ordinary row output correct across reuse
+  scm: "(begin\n  (define cache (newcachemap))\n  (define session (newsession)) (session \"username\" \"root\")\n  (define\
+    \ run (lambda () (begin\n    (define output (newsession))\n    (with_autocommit session nil nil \"SELECT 17 AS value\"\
+    \ (lambda (tx)\n      (sql_execute_formula session tx\n        (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\"\
+    \ \"SELECT 17 AS value\" nil \"root\" session false tx)\n        (lambda (row) (output \"value\" (row \"value\"))) (lambda\
+    \ (_fields) true) (list))))\n    (output \"value\"))))\n  (list (run) (run)))\n"
+  expect:
+    data:
+    - - 17
+      - 17
+cleanup:
+- sql: DROP TABLE IF EXISTS guard_owner_rows

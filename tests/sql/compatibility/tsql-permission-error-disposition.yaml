@@ -1,0 +1,295 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Typed permission command refusals use the original SQL statement transaction disposition
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+setup:
+- sql: DROP DATABASE IF EXISTS permission_failure_db
+- sql: CREATE DATABASE permission_failure_db
+- sql: CREATE TABLE permission_failure_db.dbo.permission_failure_rows(id INT PRIMARY KEY,value INT)
+- sql: INSERT permission_failure_db.dbo.permission_failure_rows VALUES(1,10)
+cleanup:
+- sql: USE [memcp-tests]; DROP DATABASE permission_failure_db
+test_cases:
+- name: Known admission refusals preserve their neutral cause and TSQL runtime origin
+  scm: "(begin\n  (define cause (try (lambda () (sql_permission_reject \"admission refused\")) (lambda (cause) cause)))\n\
+    \  (define session (newsession))\n  (define off (tsql_profile_failure session cause))\n  (session \"__tsql_xact_abort\"\
+    \ true)\n  (define on (tsql_profile_failure session cause))\n  (and (expression_equal? (failure_value cause)\
+    \ (list \"sql-permission-error\" \"admission refused\"))\n    (equal? (tsql_failure_origin cause) \"runtime\"\
+    )\n    (expression_equal? (tsql_diagnostic_failure_value cause) (list \"tsql-error\" 50000 \"admission refused\"\
+    \ 1 16))\n    (expression_equal? (failure_annotation off \"tsql-execution-profile\") (list \"runtime\" false\
+    \ false))\n    (expression_equal? (failure_annotation on \"tsql-execution-profile\") (list \"runtime\" true\
+    \ false))\n    (expression_equal? (failure_value off) (failure_value cause))\n    (expression_equal? (failure_value\
+    \ on) (failure_value cause))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Shared SQL action validation still rejects rather than returning success
+  scm: "(begin\n  (define action (list \"words\" (list \"SELECT\") \"columns\" (list)))\n  (define cause (try (lambda\
+    \ () (sql_public_permission_actions \"DENY\" \"TABLE\" (list action))) (lambda (cause) cause)))\n  (and (expression_equal?\
+    \ (failure_value cause) (list \"sql-permission-error\" \"this SQL permission request is not supported\"))\n\
+    \    (expression_equal? (sql_public_permission_actions \"GRANT\" \"TABLE\" (list action)) (list \"SELECT\"))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Internal descriptor and stored-declaration invariants retain native origin
+  scm: "(begin\n  (define descriptor (try (lambda () (sql_permission_target_require nil)) (lambda (cause) cause)))\n\
+    \  (define stored (try (lambda () (sql_public_permission_type \"not-a-stored-permission\")) (lambda (cause)\
+    \ cause)))\n  (and (equal? (tsql_failure_origin descriptor) \"native\")\n    (equal? (tsql_failure_origin stored)\
+    \ \"native\")\n    (string? (failure_value descriptor)) (string? (failure_value stored))\n    (equal? (failure_value\
+    \ descriptor) \"SQL permission target requires its actual declaration identity\")\n    (equal? (failure_value\
+    \ stored) \"unknown SQL permission declaration\")))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: XACT_ABORT OFF preserves original transaction and real grant after two rejected commands
+  tds:
+    statements:
+    - connection: owner
+      sql: USE permission_failure_db
+    - connection: owner
+      sql: SET XACT_ABORT OFF
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: INSERT permission_failure_rows VALUES(2,20)
+    - connection: owner
+      sql: GRANT SELECT ON dbo.permission_failure_rows TO PUBLIC
+    - connection: owner
+      sql: DENY SELECT TO PUBLIC
+      expect:
+        error: true
+        contains:
+        - not supported
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 1
+          state: 1
+    - connection: owner
+      sql: REVOKE CONTROL FROM PUBLIC
+      expect:
+        error: true
+        contains:
+        - not supported
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 1
+          state: 1
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 0
+          state: 0
+    - connection: owner
+      sql: SELECT id,value FROM permission_failure_rows ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+    - connection: owner
+      sql: SELECT permission_name,state,grantee_principal_id,grantor_principal_id FROM sys.database_permissions
+        WHERE grantee_principal_id=0 ORDER BY permission_name
+      expect:
+        rows: 1
+        data:
+        - permission_name: SELECT
+          state: G
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+  critical: true
+  max_time: 5
+- name: An OFF handler observes the SQL diagnostic and can commit remaining work
+  tds:
+    statements:
+    - connection: owner
+      sql: USE permission_failure_db
+    - connection: owner
+      sql: SET XACT_ABORT OFF
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: BEGIN TRY DENY SELECT TO PUBLIC; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS error,@@TRANCOUNT AS depth,XACT_STATE()
+        AS state; END CATCH
+      expect:
+        rows: 1
+        data:
+        - error: 50000
+          depth: 1
+          state: 1
+    - connection: owner
+      sql: INSERT permission_failure_rows VALUES(3,30)
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 0
+          state: 0
+    - connection: owner
+      sql: SELECT id,value FROM permission_failure_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 30
+    - connection: owner
+      sql: SELECT permission_name,state,grantee_principal_id,grantor_principal_id FROM sys.database_permissions
+        WHERE grantee_principal_id=0 ORDER BY permission_name
+      expect:
+        rows: 1
+        data:
+        - permission_name: SELECT
+          state: G
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+  critical: true
+  max_time: 5
+- name: XACT_ABORT ON outside a handler rolls back prior row and permission effects
+  tds:
+    statements:
+    - connection: owner
+      sql: USE permission_failure_db
+    - connection: owner
+      sql: SET XACT_ABORT ON
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: INSERT permission_failure_rows VALUES(4,40)
+    - connection: owner
+      sql: GRANT INSERT ON dbo.permission_failure_rows TO PUBLIC
+    - connection: owner
+      sql: SELECT permission_name,state FROM sys.database_permissions WHERE grantee_principal_id=0 ORDER BY permission_name
+      expect:
+        rows: 2
+        data:
+        - permission_name: INSERT
+          state: G
+        - permission_name: SELECT
+          state: G
+    - connection: owner
+      sql: DENY SELECT TO PUBLIC
+      expect:
+        error: true
+        contains:
+        - not supported
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 0
+          state: 0
+    - connection: owner
+      sql: COMMIT TRANSACTION
+      expect:
+        error: true
+        contains:
+        - no corresponding BEGIN
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 0
+          state: 0
+    - connection: owner
+      sql: SELECT id,value FROM permission_failure_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 30
+    - connection: owner
+      sql: SELECT permission_name,state,grantee_principal_id,grantor_principal_id FROM sys.database_permissions
+        WHERE grantee_principal_id=0 ORDER BY permission_name
+      expect:
+        rows: 1
+        data:
+        - permission_name: SELECT
+          state: G
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+  critical: true
+  max_time: 5
+- name: An ON handler preserves private reads but refuses commit until explicit rollback
+  sql: USE permission_failure_db; SET XACT_ABORT ON; BEGIN TRANSACTION; INSERT permission_failure_rows VALUES(5,50);
+    GRANT UPDATE ON dbo.permission_failure_rows TO PUBLIC; BEGIN TRY DENY SELECT TO PUBLIC; END TRY BEGIN CATCH
+    SELECT ERROR_NUMBER() AS error,@@TRANCOUNT AS depth,XACT_STATE() AS state; SELECT id,value FROM permission_failure_rows
+    WHERE id=5; BEGIN TRY COMMIT TRANSACTION; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS commit_error; END CATCH;
+    ROLLBACK TRANSACTION; END CATCH; SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state; SET XACT_ABORT OFF;
+  expect:
+    rows: 4
+    data:
+    - error: 50000
+      depth: 1
+      state: -1
+    - id: 5
+      value: 50
+    - commit_error: 3930
+    - depth: 0
+      state: 0
+  critical: true
+  max_time: 5
+- name: The handler rollback removes both private row and grant effects
+  tds:
+    statements:
+    - connection: owner
+      sql: USE permission_failure_db
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - depth: 0
+          state: 0
+    - connection: owner
+      sql: SELECT id,value FROM permission_failure_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 30
+    - connection: owner
+      sql: SELECT permission_name,state,grantee_principal_id,grantor_principal_id FROM sys.database_permissions
+        WHERE grantee_principal_id=0 ORDER BY permission_name
+      expect:
+        rows: 1
+        data:
+        - permission_name: SELECT
+          state: G
+          grantee_principal_id: 0
+          grantor_principal_id: 1
+  critical: true
+  max_time: 5

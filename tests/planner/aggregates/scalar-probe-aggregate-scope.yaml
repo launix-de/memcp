@@ -1,0 +1,161 @@
+metadata:
+  syntax: tsql
+  isolated: true
+  description: COUNT DISTINCT excludes SQL NULL before first grouped payload, scalar reduction and partial-state combination
+setup:
+- sql: DROP TABLE IF EXISTS count_null_rows
+- sql: DROP TABLE IF EXISTS count_null_callers
+- sql: CREATE TABLE count_null_rows(id INT PRIMARY KEY,g INT,v INT,s VARCHAR(8))
+- sql: INSERT count_null_rows VALUES(1,1,NULL,NULL),(2,2,NULL,NULL),(3,2,NULL,NULL),(4,3,NULL,NULL),(5,3,5,'five'),(6,3,5,'five'),(7,3,7,'seven'),(8,4,0,''),(9,4,0,''),(10,NULL,NULL,NULL)
+- sql: CREATE TABLE count_null_callers(g INT)
+- sql: INSERT count_null_callers VALUES(NULL),(1),(2),(3),(4),(5)
+cleanup:
+- sql: DROP TABLE IF EXISTS count_null_rows
+- sql: DROP TABLE IF EXISTS count_null_callers
+test_cases:
+- name: A missing explicit correlated group remains NULL rather than scalar zero
+  sql: SELECT c.g,(SELECT COUNT(DISTINCT r.v) FROM count_null_rows AS r WHERE r.g=c.g GROUP BY r.g) AS n FROM count_null_callers
+    AS c ORDER BY c.g
+  expect:
+    rows: 6
+    data:
+    - g: null
+      n: null
+    - g: 1
+      n: 0
+    - g: 2
+      n: 0
+    - g: 3
+      n: 2
+    - g: 4
+      n: 1
+    - g: 5
+      n: null
+  max_time: 5
+- name: A scalar correlated empty or NULL-only input returns zero
+  sql: SELECT c.g,(SELECT COUNT(DISTINCT r.v) FROM count_null_rows AS r WHERE r.g=c.g) AS n FROM count_null_callers AS
+    c ORDER BY c.g
+  expect:
+    rows: 6
+    data:
+    - g: null
+      n: 0
+    - g: 1
+      n: 0
+    - g: 2
+      n: 0
+    - g: 3
+      n: 2
+    - g: 4
+      n: 1
+    - g: 5
+      n: 0
+  max_time: 5
+- name: A scalar first probe owns child aggregate metadata
+  scm: "(begin\n\t(define input (list \"r\" \"memcp-tests\" \"count_null_rows\" false nil nil))\n\t(define value (list\
+    \ 'get_column \"r\" false \"v\" false))\n\t(define child_count (list 'count_distinct value))\n\t(define descriptor\
+    \ (count_distinct_descriptor value))\n\t(define child (make_group_stage \"ci-child-scope\" input (list) (list)\n\t\
+    \t(list descriptor) nil (list \"n\" child_count) (list) nil nil\n\t\t(list (list 'condition true) (list 'lookup-keys\
+    \ (list)))))\n\t(define first (list 'scalar_first_probe child \"n\"))\n\t(define first_with_catalog (scalar_first_probe_expr\
+    \ child \"n\" (list child)))\n\t(define cardinality (scalar_cardinality_probe_expr child \"n\"))\n\t(equal? (count\
+    \ (extract_aggregates first)) 0))\n"
+  expect:
+    result: true
+- name: A scalar first probe dependency catalog is not a parent aggregate expression
+  scm: "(begin\n\t(define input (list \"r\" \"memcp-tests\" \"count_null_rows\" false nil nil))\n\t(define value (list\
+    \ 'get_column \"r\" false \"v\" false))\n\t(define child_count (list 'count_distinct value))\n\t(define descriptor\
+    \ (count_distinct_descriptor value))\n\t(define child (make_group_stage \"ci-child-scope\" input (list) (list)\n\t\
+    \t(list descriptor) nil (list \"n\" child_count) (list) nil nil\n\t\t(list (list 'condition true) (list 'lookup-keys\
+    \ (list)))))\n\t(define first (list 'scalar_first_probe child \"n\"))\n\t(define first_with_catalog (scalar_first_probe_expr\
+    \ child \"n\" (list child)))\n\t(define cardinality (scalar_cardinality_probe_expr child \"n\"))\n\t(equal? (count\
+    \ (extract_aggregates first_with_catalog)) 0))\n"
+  expect:
+    result: true
+- name: A scalar cardinality probe owns child aggregate metadata
+  scm: "(begin\n\t(define input (list \"r\" \"memcp-tests\" \"count_null_rows\" false nil nil))\n\t(define value (list\
+    \ 'get_column \"r\" false \"v\" false))\n\t(define child_count (list 'count_distinct value))\n\t(define descriptor\
+    \ (count_distinct_descriptor value))\n\t(define child (make_group_stage \"ci-child-scope\" input (list) (list)\n\t\
+    \t(list descriptor) nil (list \"n\" child_count) (list) nil nil\n\t\t(list (list 'condition true) (list 'lookup-keys\
+    \ (list)))))\n\t(define first (list 'scalar_first_probe child \"n\"))\n\t(define first_with_catalog (scalar_first_probe_expr\
+    \ child \"n\" (list child)))\n\t(define cardinality (scalar_cardinality_probe_expr child \"n\"))\n\t(equal? (count\
+    \ (extract_aggregates cardinality)) 0))\n"
+  expect:
+    result: true
+- name: An ordinary scalar wrapper does not expose a child aggregate
+  scm: "(begin\n\t(define input (list \"r\" \"memcp-tests\" \"count_null_rows\" false nil nil))\n\t(define value (list\
+    \ 'get_column \"r\" false \"v\" false))\n\t(define child_count (list 'count_distinct value))\n\t(define descriptor\
+    \ (count_distinct_descriptor value))\n\t(define child (make_group_stage \"ci-child-scope\" input (list) (list)\n\t\
+    \t(list descriptor) nil (list \"n\" child_count) (list) nil nil\n\t\t(list (list 'condition true) (list 'lookup-keys\
+    \ (list)))))\n\t(define first (list 'scalar_first_probe child \"n\"))\n\t(define first_with_catalog (scalar_first_probe_expr\
+    \ child \"n\" (list child)))\n\t(define cardinality (scalar_cardinality_probe_expr child \"n\"))\n\t(equal? (count\
+    \ (extract_aggregates (list 'coalesceNil cardinality 0))) 0))\n"
+  expect:
+    result: true
+- name: A real sibling aggregate is preserved beside a scalar child
+  scm: "(begin\n\t(define input (list \"r\" \"memcp-tests\" \"count_null_rows\" false nil nil))\n\t(define value (list\
+    \ 'get_column \"r\" false \"v\" false))\n\t(define child_count (list 'count_distinct value))\n\t(define descriptor\
+    \ (count_distinct_descriptor value))\n\t(define child (make_group_stage \"ci-child-scope\" input (list) (list)\n\t\
+    \t(list descriptor) nil (list \"n\" child_count) (list) nil nil\n\t\t(list (list 'condition true) (list 'lookup-keys\
+    \ (list)))))\n\t(define first (list 'scalar_first_probe child \"n\"))\n\t(define first_with_catalog (scalar_first_probe_expr\
+    \ child \"n\" (list child)))\n\t(define cardinality (scalar_cardinality_probe_expr child \"n\"))\n\t(expression_equal?\
+    \ (extract_aggregates (list 'list first_with_catalog child_count)) (list descriptor)))\n"
+  expect:
+    result: true
+- name: A real outer SUM keeps its scalar probe operand intact
+  scm: "(begin\n\t(define input (list \"r\" \"memcp-tests\" \"count_null_rows\" false nil nil))\n\t(define value (list\
+    \ 'get_column \"r\" false \"v\" false))\n\t(define child_count (list 'count_distinct value))\n\t(define descriptor\
+    \ (count_distinct_descriptor value))\n\t(define child (make_group_stage \"ci-child-scope\" input (list) (list)\n\t\
+    \t(list descriptor) nil (list \"n\" child_count) (list) nil nil\n\t\t(list (list 'condition true) (list 'lookup-keys\
+    \ (list)))))\n\t(define first (list 'scalar_first_probe child \"n\"))\n\t(define first_with_catalog (scalar_first_probe_expr\
+    \ child \"n\" (list child)))\n\t(define cardinality (scalar_cardinality_probe_expr child \"n\"))\n\t(expression_equal?\
+    \ (extract_aggregates (list 'aggregate first_with_catalog '+ 0)) (list (list first_with_catalog '+ 0))))\n"
+  expect:
+    result: true
+- name: A real outer COUNT DISTINCT keeps its scalar probe operand intact
+  scm: "(begin\n\t(define input (list \"r\" \"memcp-tests\" \"count_null_rows\" false nil nil))\n\t(define value (list\
+    \ 'get_column \"r\" false \"v\" false))\n\t(define child_count (list 'count_distinct value))\n\t(define descriptor\
+    \ (count_distinct_descriptor value))\n\t(define child (make_group_stage \"ci-child-scope\" input (list) (list)\n\t\
+    \t(list descriptor) nil (list \"n\" child_count) (list) nil nil\n\t\t(list (list 'condition true) (list 'lookup-keys\
+    \ (list)))))\n\t(define first (list 'scalar_first_probe child \"n\"))\n\t(define first_with_catalog (scalar_first_probe_expr\
+    \ child \"n\" (list child)))\n\t(define cardinality (scalar_cardinality_probe_expr child \"n\"))\n\t(expression_equal?\
+    \ (extract_aggregates (list 'count_distinct cardinality)) (list (count_distinct_descriptor cardinality))))\n"
+  expect:
+    result: true
+- name: An ordinary COUNT DISTINCT remains a genuine local aggregate
+  scm: "(begin\n\t(define input (list \"r\" \"memcp-tests\" \"count_null_rows\" false nil nil))\n\t(define value (list\
+    \ 'get_column \"r\" false \"v\" false))\n\t(define child_count (list 'count_distinct value))\n\t(define descriptor\
+    \ (count_distinct_descriptor value))\n\t(define child (make_group_stage \"ci-child-scope\" input (list) (list)\n\t\
+    \t(list descriptor) nil (list \"n\" child_count) (list) nil nil\n\t\t(list (list 'condition true) (list 'lookup-keys\
+    \ (list)))))\n\t(define first (list 'scalar_first_probe child \"n\"))\n\t(define first_with_catalog (scalar_first_probe_expr\
+    \ child \"n\" (list child)))\n\t(define cardinality (scalar_cardinality_probe_expr child \"n\"))\n\t(expression_equal?\
+    \ (extract_aggregates child_count) (list descriptor)))\n"
+  expect:
+    result: true
+- name: An actual outer SUM consumes each explicit grouped scalar result once
+  sql: SELECT COUNT(*) AS callers,SUM(COALESCE((SELECT COUNT(DISTINCT r.v) FROM count_null_rows AS r WHERE r.g=c.g GROUP
+    BY r.g),0)) AS total FROM count_null_callers AS c
+  expect:
+    rows: 1
+    data:
+    - callers: 6
+      total: 3
+  max_time: 5
+- name: Two explicit groups still exceed scalar cardinality even with equal zero payloads
+  sql: SELECT c.g,(SELECT COUNT(DISTINCT r.v) FROM count_null_rows AS r WHERE r.g<=c.g GROUP BY r.g) AS n FROM count_null_callers
+    AS c WHERE c.g=2
+  expect:
+    error: true
+    contains: scalar subselect returned more than one row
+  max_time: 5
+- name: Scalar cardinality failure preserves every original child and caller row
+  sql: SELECT (SELECT COUNT(*) FROM count_null_callers) AS callers,COUNT(*) AS child_rows,SUM(v) AS total_value,MIN(id)
+    AS first_id,MAX(id) AS last_id FROM count_null_rows
+  expect:
+    rows: 1
+    data:
+    - callers: 6
+      child_rows: 10
+      total_value: 17
+      first_id: 1
+      last_id: 10
+  max_time: 5

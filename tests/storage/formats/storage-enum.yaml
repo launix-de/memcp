@@ -21,7 +21,10 @@ test_cases:
   - name: "Create boolean table"
     sql: "CREATE TABLE se_bool (id INT, flag TINYINT)"
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert boolean data (skewed: mostly 0)"
     sql: |
@@ -65,7 +68,10 @@ test_cases:
   - name: "Create status table"
     sql: "CREATE TABLE se_status (id INT, status VARCHAR(20))"
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert status data (4 enum values)"
     sql: |
@@ -119,7 +125,10 @@ test_cases:
   - name: "Create nullable table"
     sql: "CREATE TABLE se_nullable (id INT, val TINYINT)"
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert nullable data (0, 1, NULL mix)"
     sql: |
@@ -163,7 +172,10 @@ test_cases:
   - name: "Create bulk table"
     sql: "CREATE TABLE se_bulk (id INT, category TINYINT)"
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Bulk insert 10000 rows with skewed distribution (99% = 0, 1% = 1)"
     scm: |
@@ -573,7 +585,10 @@ test_cases:
   - name: "Create single-value table"
     sql: "CREATE TABLE se_single (id INT, val TINYINT)"
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert 30 identical values"
     scm: |
@@ -607,7 +622,10 @@ test_cases:
   - name: "Create 8-symbol table"
     sql: "CREATE TABLE se_max8 (id INT, color VARCHAR(20))"
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert 8-symbol data (highly skewed)"
     scm: |
@@ -879,7 +897,10 @@ test_cases:
   - name: "Create almost-constant table"
     sql: "CREATE TABLE se_constish (id INT, val TINYINT)"
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert mostly-constant with NULLs"
     sql: |
@@ -951,7 +972,10 @@ test_cases:
   - name: "Create overflow-chunk table"
     sql: "CREATE TABLE se_overflow_chunk (id INT, note VARCHAR(20))"
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert 70000 rows, 2 rare values among a near-constant majority"
     scm: |

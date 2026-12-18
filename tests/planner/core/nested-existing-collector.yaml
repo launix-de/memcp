@@ -1,0 +1,87 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+metadata:
+  syntax: tsql
+  description: Nested cost guard forwards only the actual existing stage compile collector
+setup:
+- sql: DROP TABLE IF EXISTS nested_guard_input
+- sql: CREATE TABLE nested_guard_input(id INT PRIMARY KEY,payload NVARCHAR(20))
+- sql: INSERT nested_guard_input VALUES(1,N'one'),(2,N'two'),(3,N'three')
+test_cases:
+- name: Nested collector input has the complete original native rows
+  sql: SELECT id,payload FROM nested_guard_input ORDER BY id
+  expect:
+    rows: 3
+    data: &id001
+    - id: 1
+      payload: one
+    - id: 2
+      payload: two
+    - id: 3
+      payload: three
+  critical: true
+  max_time: 5
+- name: Actual stamped parent collector reaches the bounded nested cost owner
+  scm: "(begin\n\t(define native_name (tsql_relation_name \"memcp-tests\" \"nested_guard_input\" nil))\n\t(define src (list\
+    \ \"ng\" \"memcp-tests\" native_name false nil\n\t\t(sql_relation_declarations \"memcp-tests\" native_name nil)))\n\t\
+    (define local (list 'get_column \"ng\" false \"id\" false))\n\t(define outer (list 'get_column \"caller\" false \"id\"\
+    \ false))\n\t(define first_ag (list (list 'get_column \"ng\" false \"payload\" false) (scalar_once_reduce_first) nil))\n\
+    \t(define facts (list (list 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n\t\t(list 'lookup-keys (list\
+    \ outer)) (list 'condition true)\n\t\t(list 'partition_limit 1) (list 'on_overflow 'ignore)))\n\t(define child (make_group_stage\
+    \ \"nested-collector:child\" src (list outer) (list local)\n\t\t(list first_ag) nil (list) (list) nil nil facts))\n\t\
+    (define parent (make_group_stage \"nested-collector:parent\" src (list outer) (list local)\n\t\t(list first_ag aggregate_count_descriptor)\
+    \ nil (list) (list) nil nil\n\t\t(qassoc_set (qassoc_set facts 'partition_limit 2) 'on_overflow 'error)))\n\t(define owner\
+    \ (sql_queryplan_initialize_collector (newsession) nil))\n\t(define owned_parent (group_stage_with_physical_planning_session\
+    \ parent owner))\n\t(define stages (list child))\n\t(define graph (stage_dependency_graph stages))\n\t(define closure_index\
+    \ (stage_dependency_closure_index_using_graph graph stages))\n\t(define collector (planner_context_session (gs_facts owned_parent)))\n\
+    \t(define selected (bounded_scalar_query_probe_inline_presence_stages closure_index stages stages 1 collector))\n\t(define\
+    \ without_owner (bounded_scalar_query_probe_inline_presence_stages closure_index stages stages 1 nil))\n\t(define guards\
+    \ (sql_queryplan_guard_conditions_from_session owner))\n\t(define compiled (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session\
+    \ owner) (list 'session 'tx 'resultrow 'resultfields)))\n\t(list (scalar_cardinality_probe_stage? parent)\n\t\t(identical?\
+    \ collector owner)\n\t\t(expression_equal? selected without_owner)\n\t\t(equal? (count guards) 1)\n\t\t(eval (car guards))\n\
+    \t\t(compiled (newsession) nil (lambda (row) true) (lambda (fields) true))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+  critical: true
+  max_time: 5
+- name: An absent real parent stamp keeps the original nil collector profile
+  scm: "(begin\n\t(define native_name (tsql_relation_name \"memcp-tests\" \"nested_guard_input\" nil))\n\t(define src (list\
+    \ \"ng\" \"memcp-tests\" native_name false nil\n\t\t(sql_relation_declarations \"memcp-tests\" native_name nil)))\n\t\
+    (define local (list 'get_column \"ng\" false \"id\" false))\n\t(define outer (list 'get_column \"caller\" false \"id\"\
+    \ false))\n\t(define first_ag (list (list 'get_column \"ng\" false \"payload\" false) (scalar_once_reduce_first) nil))\n\
+    \t(define facts (list (list 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n\t\t(list 'lookup-keys (list\
+    \ outer)) (list 'condition true)\n\t\t(list 'partition_limit 1) (list 'on_overflow 'ignore)))\n\t(define child (make_group_stage\
+    \ \"nested-collector:child\" src (list outer) (list local)\n\t\t(list first_ag) nil (list) (list) nil nil facts))\n\t\
+    (define parent (make_group_stage \"nested-collector:parent\" src (list outer) (list local)\n\t\t(list first_ag aggregate_count_descriptor)\
+    \ nil (list) (list) nil nil\n\t\t(qassoc_set (qassoc_set facts 'partition_limit 2) 'on_overflow 'error)))\n\t(define owner\
+    \ (sql_queryplan_initialize_collector (newsession) nil))\n\t(define owned_parent (group_stage_with_physical_planning_session\
+    \ parent owner))\n\t(define stages (list child))\n\t(define graph (stage_dependency_graph stages))\n\t(define closure_index\
+    \ (stage_dependency_closure_index_using_graph graph stages))\n\t(define unstamped (group_stage_with_physical_planning_session\
+    \ parent nil))\n\t(define collector (planner_context_session (gs_facts unstamped)))\n\t(define selected (bounded_scalar_query_probe_inline_presence_stages\
+    \ closure_index stages stages 1 collector))\n\t(define explicit_nil (bounded_scalar_query_probe_inline_presence_stages\
+    \ closure_index stages stages 1 nil))\n\t(list (identical? unstamped parent)\n\t\t(nil? collector)\n\t\t(expression_equal?\
+    \ selected explicit_nil)\n\t\t(empty_list? (sql_queryplan_guard_conditions_from_session owner))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+  critical: true
+  max_time: 5
+- name: Nested collector registration preserves every native input row
+  sql: SELECT id,payload FROM nested_guard_input ORDER BY id
+  expect:
+    rows: 3
+    data: *id001
+  critical: true
+  max_time: 5
+cleanup:
+- sql: DROP TABLE IF EXISTS nested_guard_input

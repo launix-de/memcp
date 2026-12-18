@@ -117,9 +117,21 @@ test_cases:
           label: "zeta"
         - id: 2
           label: "alpha"
-  - name: "Scalar ordered derived relation stays in ordered scan operators"
+  - name: Scalar ordered derived relation stays in ordered scan operators
+    sql: "EXPLAIN\nSELECT candidate.id, candidate.label\nFROM (\n  SELECT parent.id, label.label\n  FROM trace_limit_parent\
+      \ parent\n  LEFT JOIN trace_limit_label label ON label.id = parent.label_id\n  ORDER BY (\n    SELECT ranked.rank_value\n\
+      \    FROM trace_limit_value ranked\n    WHERE ranked.id = parent.value_id\n    LIMIT 1\n  ) DESC, label.label ASC, parent.id\
+      \ ASC\n  LIMIT 1\n) candidate\n"
+    expect:
+      rows: 1
+      result_contains:
+      - scan_order
+      result_not_contains:
+      - (sort rows
+      - (slice sorted
+  - name: "Scalar ordered derived relation stays in ordered scan operators returns the complete selected row"
+    max_time: 5.0
     sql: |
-      EXPLAIN
       SELECT candidate.id, candidate.label
       FROM (
         SELECT parent.id, label.label
@@ -135,11 +147,7 @@ test_cases:
       ) candidate
     expect:
       rows: 1
-      result_contains:
-        - "scan_order"
-      result_not_contains:
-        - "(sort rows"
-        - "(slice sorted"
+      data: [{id: 2, label: "alpha"}]
   - name: "INSERT SELECT reduces an ordered join with a scalar lookup key"
     max_time: 1.0
     max_plan_size: 20000
@@ -189,7 +197,7 @@ test_cases:
       data:
         - id: 1
           label: "zeta"
-  - name: "Derived pagination bounds reuse one canonical window column"
+  - name: Derived pagination bounds reuse one canonical window column
     scm: |
       (begin
         (define first_plan (serialize (parse_sql "memcp-tests"
@@ -204,6 +212,44 @@ test_cases:
                  (equal? first_column later_column))
           true
           (error "pagination bounds fragmented the derived ORC column"))))
+  - name: Derived pagination returns the complete limited rows
+    max_time: 5.0
+    setup:
+    - sql: 'INSERT INTO trace_limit_parent (id, label_id, value_id)
+
+        VALUES (3, NULL, 300), (4, NULL, 400), (5, NULL, 500), (6, NULL, 600)
+
+        '
+    sql: "SELECT page.id\nFROM (\n  SELECT source.id FROM trace_limit_parent source\n  ORDER BY source.value_id LIMIT 2 OFFSET 1\n) page\nORDER BY page.id\n"
+    expect:
+      rows: 2
+      data:
+      - id: 2
+      - id: 3
+  - name: "Renamed derived pagination retains the larger result window"
+    max_time: 5.0
+    sql: |
+      SELECT renamed.id
+      FROM (
+        SELECT base.id FROM trace_limit_parent base
+        ORDER BY base.value_id LIMIT 5 OFFSET 1
+      ) renamed
+      ORDER BY renamed.id
+    expect:
+      rows: 5
+      data: [{id: 2}, {id: 3}, {id: 4}, {id: 5}, {id: 6}]
+  - name: "Repeated derived pagination retains the smaller result window"
+    max_time: 5.0
+    sql: |
+      SELECT page.id
+      FROM (
+        SELECT source.id FROM trace_limit_parent source
+        ORDER BY source.value_id LIMIT 2 OFFSET 1
+      ) page
+      ORDER BY page.id
+    expect:
+      rows: 2
+      data: [{id: 2}, {id: 3}]
   - name: "Empty multi-source derived LIMIT returns no row"
     sql: |
       SELECT candidate.id, candidate.label
@@ -217,9 +263,23 @@ test_cases:
       ) candidate
     expect:
       rows: 0
-  - name: "Multi-source derived LIMIT stays a logical one-row carrier"
+  - name: Multi-source derived LIMIT stays a logical one-row carrier
+    sql: "EXPLAIN IR\nSELECT candidate.id, candidate.label\nFROM (\n  SELECT parent.id, label.label\n  FROM trace_limit_parent\
+      \ parent\n  LEFT JOIN trace_limit_label label ON label.id = parent.label_id\n  ORDER BY label.label DESC\n  LIMIT 1\n\
+      ) candidate\n"
+    expect:
+      contains:
+      - group-stage
+      - null_semantics scalar
+      - partition_limit 1
+      - result_max_rows_per_partition 1
+      not_contains:
+      - legacy_materialized
+      - inner_select
+      - '__mat:'
+  - name: "Multi-source derived LIMIT stays a logical one-row carrier returns the complete selected row"
+    max_time: 5.0
     sql: |
-      EXPLAIN IR
       SELECT candidate.id, candidate.label
       FROM (
         SELECT parent.id, label.label
@@ -229,15 +289,8 @@ test_cases:
         LIMIT 1
       ) candidate
     expect:
-      contains:
-        - "group-stage"
-        - "null_semantics scalar"
-        - "partition_limit 1"
-        - "result_max_rows_per_partition 1"
-      not_contains:
-        - "legacy_materialized"
-        - "inner_select"
-        - "__mat:"
+      rows: 1
+      data: [{id: 1, label: "zeta"}]
 
   - name: SQL direct order retains higher scalar first key
     syntax: sql
@@ -247,9 +300,9 @@ test_cases:
     - sql: DELETE FROM trace_limit_value
     - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
     - sql: INSERT INTO trace_limit_value VALUES (100,10),(200,2)
-    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false nil)\
-        \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
-        \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false\
+        \ nil) '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i)\
+        \ (list (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
         \ false nil) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
         \ false nil) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
@@ -285,9 +338,9 @@ test_cases:
     - sql: DELETE FROM trace_limit_value
     - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
     - sql: INSERT INTO trace_limit_value VALUES (100,1),(200,2)
-    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false nil)\
-        \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
-        \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false\
+        \ nil) '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i)\
+        \ (list (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
         \ false nil) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
         \ false nil) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
@@ -323,9 +376,9 @@ test_cases:
     - sql: DELETE FROM trace_limit_value
     - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
     - sql: INSERT INTO trace_limit_value VALUES (100,10),(200,2)
-    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false nil)\
-        \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
-        \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false\
+        \ nil) '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i)\
+        \ (list (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
         \ false nil) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
         \ false nil) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
@@ -361,9 +414,9 @@ test_cases:
     - sql: DELETE FROM trace_limit_value
     - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
     - sql: INSERT INTO trace_limit_value VALUES (100,1),(200,2)
-    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false nil)\
-        \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
-        \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false\
+        \ nil) '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i)\
+        \ (list (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
         \ false nil) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
         \ false nil) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
@@ -399,9 +452,9 @@ test_cases:
     - sql: DELETE FROM trace_limit_value
     - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
     - sql: INSERT INTO trace_limit_value VALUES (100,10),(200,2)
-    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false nil)\
-        \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
-        \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false\
+        \ nil) '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i)\
+        \ (list (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
         \ false nil) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
         \ false nil) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
@@ -437,9 +490,9 @@ test_cases:
     - sql: DELETE FROM trace_limit_value
     - sql: INSERT INTO trace_limit_parent VALUES (1,10,100),(2,20,200)
     - sql: INSERT INTO trace_limit_value VALUES (100,1),(200,2)
-    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false nil)\
-        \ '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i) (list\
-        \ (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
+    - scm: "(begin\n (insert (table \"memcp-tests\" false \"trace_limit_parent\" false\
+        \ nil) '(\"id\" \"label_id\" \"value_id\")\n  (map (produceN 9998) (lambda (i)\
+        \ (list (+ i 3) 20 (+ i 300)))))\n (insert (table \"memcp-tests\" false \"trace_limit_value\"\
         \ false nil) '(\"id\" \"rank_value\")\n  (map (produceN 9998) (lambda (i) (list\
         \ (+ i 300) 0))))\n (rebuild (table \"memcp-tests\" false \"trace_limit_parent\"\
         \ false nil) true false)\n (rebuild (table \"memcp-tests\" false \"trace_limit_value\"\
@@ -503,8 +556,7 @@ test_cases:
     - sql: DELETE FROM trace_limit_label
     - sql: INSERT INTO trace_limit_parent (id, label_id, value_id) VALUES (6,NULL,60),(2,NULL,20),(3,NULL,30),(1,NULL,10),(5,NULL,50),(4,NULL,40)
     - sql: INSERT INTO trace_limit_label (id,label) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e'),(6,'f')
-    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT
-      2 OFFSET 1) page
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT 2 OFFSET 1) page
     expect:
       rows: 2
       data:
@@ -513,8 +565,7 @@ test_cases:
   - name: SQL derived pagination with renamed longer page
     syntax: sql
     max_time: 5.0
-    sql: SELECT renamed.id FROM (SELECT base.id FROM trace_limit_parent base ORDER BY base.value_id LIMIT
-      5 OFFSET 1) renamed
+    sql: SELECT renamed.id FROM (SELECT base.id FROM trace_limit_parent base ORDER BY base.value_id LIMIT 5 OFFSET 1) renamed
     expect:
       rows: 5
       data:
@@ -526,8 +577,8 @@ test_cases:
   - name: SQL derived pagination with filtered descending page
     syntax: sql
     max_time: 5.0
-    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source WHERE source.id > 1 AND source.id
-      < 6 ORDER BY source.value_id DESC LIMIT 2 OFFSET 1) page
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source WHERE source.id > 1 AND source.id < 6 ORDER BY
+      source.value_id DESC LIMIT 2 OFFSET 1) page
     expect:
       rows: 2
       data:
@@ -536,15 +587,14 @@ test_cases:
   - name: SQL derived pagination with offset beyond input
     syntax: sql
     max_time: 5.0
-    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT
-      2 OFFSET 8) page
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT 2 OFFSET 8) page
     expect:
       rows: 0
   - name: SQL derived pagination with joined page
     syntax: sql
     max_time: 5.0
-    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT
-      2 OFFSET 1) page JOIN trace_limit_label l ON l.id = page.id
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT 2 OFFSET 1) page
+      JOIN trace_limit_label l ON l.id = page.id
     expect:
       rows: 2
       data:
@@ -553,8 +603,8 @@ test_cases:
   - name: SQL derived pagination with reduced page
     syntax: sql
     max_time: 5.0
-    sql: SELECT COUNT(*) AS n, SUM(page.id) AS total FROM (SELECT source.id FROM trace_limit_parent source
-      ORDER BY source.value_id LIMIT 3 OFFSET 2) page
+    sql: SELECT COUNT(*) AS n, SUM(page.id) AS total FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id
+      LIMIT 3 OFFSET 2) page
     expect:
       rows: 1
       data:
@@ -563,8 +613,7 @@ test_cases:
   - name: PSQL derived pagination with short page
     syntax: psql
     max_time: 5.0
-    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT
-      2 OFFSET 1) page
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT 2 OFFSET 1) page
     expect:
       rows: 2
       data:
@@ -573,8 +622,7 @@ test_cases:
   - name: PSQL derived pagination with renamed longer page
     syntax: psql
     max_time: 5.0
-    sql: SELECT renamed.id FROM (SELECT base.id FROM trace_limit_parent base ORDER BY base.value_id LIMIT
-      5 OFFSET 1) renamed
+    sql: SELECT renamed.id FROM (SELECT base.id FROM trace_limit_parent base ORDER BY base.value_id LIMIT 5 OFFSET 1) renamed
     expect:
       rows: 5
       data:
@@ -586,8 +634,8 @@ test_cases:
   - name: PSQL derived pagination with filtered descending page
     syntax: psql
     max_time: 5.0
-    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source WHERE source.id > 1 AND source.id
-      < 6 ORDER BY source.value_id DESC LIMIT 2 OFFSET 1) page
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source WHERE source.id > 1 AND source.id < 6 ORDER BY
+      source.value_id DESC LIMIT 2 OFFSET 1) page
     expect:
       rows: 2
       data:
@@ -596,15 +644,14 @@ test_cases:
   - name: PSQL derived pagination with offset beyond input
     syntax: psql
     max_time: 5.0
-    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT
-      2 OFFSET 8) page
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT 2 OFFSET 8) page
     expect:
       rows: 0
   - name: PSQL derived pagination with joined page
     syntax: psql
     max_time: 5.0
-    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT
-      2 OFFSET 1) page JOIN trace_limit_label l ON l.id = page.id
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id LIMIT 2 OFFSET 1) page
+      JOIN trace_limit_label l ON l.id = page.id
     expect:
       rows: 2
       data:
@@ -613,8 +660,8 @@ test_cases:
   - name: PSQL derived pagination with reduced page
     syntax: psql
     max_time: 5.0
-    sql: SELECT COUNT(*) AS n, SUM(page.id) AS total FROM (SELECT source.id FROM trace_limit_parent source
-      ORDER BY source.value_id LIMIT 3 OFFSET 2) page
+    sql: SELECT COUNT(*) AS n, SUM(page.id) AS total FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id
+      LIMIT 3 OFFSET 2) page
     expect:
       rows: 1
       data:
@@ -623,8 +670,8 @@ test_cases:
   - name: TSQL derived pagination with short page
     syntax: tsql
     max_time: 5.0
-    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id OFFSET
-      1 ROWS FETCH NEXT 2 ROWS ONLY) page
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id OFFSET 1 ROWS FETCH NEXT
+      2 ROWS ONLY) page
     expect:
       rows: 2
       data:
@@ -633,8 +680,8 @@ test_cases:
   - name: TSQL derived pagination with renamed longer page
     syntax: tsql
     max_time: 5.0
-    sql: SELECT renamed.id FROM (SELECT base.id FROM trace_limit_parent base ORDER BY base.value_id OFFSET
-      1 ROWS FETCH NEXT 5 ROWS ONLY) renamed
+    sql: SELECT renamed.id FROM (SELECT base.id FROM trace_limit_parent base ORDER BY base.value_id OFFSET 1 ROWS FETCH NEXT
+      5 ROWS ONLY) renamed
     expect:
       rows: 5
       data:
@@ -646,8 +693,8 @@ test_cases:
   - name: TSQL derived pagination with filtered descending page
     syntax: tsql
     max_time: 5.0
-    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source WHERE source.id > 1 AND source.id
-      < 6 ORDER BY source.value_id DESC OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY) page
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source WHERE source.id > 1 AND source.id < 6 ORDER BY
+      source.value_id DESC OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY) page
     expect:
       rows: 2
       data:
@@ -656,15 +703,15 @@ test_cases:
   - name: TSQL derived pagination with offset beyond input
     syntax: tsql
     max_time: 5.0
-    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id OFFSET
-      8 ROWS FETCH NEXT 2 ROWS ONLY) page
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id OFFSET 8 ROWS FETCH NEXT
+      2 ROWS ONLY) page
     expect:
       rows: 0
   - name: TSQL derived pagination with joined page
     syntax: tsql
     max_time: 5.0
-    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id OFFSET
-      1 ROWS FETCH NEXT 2 ROWS ONLY) page JOIN trace_limit_label l ON l.id = page.id
+    sql: SELECT page.id FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id OFFSET 1 ROWS FETCH NEXT
+      2 ROWS ONLY) page JOIN trace_limit_label l ON l.id = page.id
     expect:
       rows: 2
       data:
@@ -673,18 +720,17 @@ test_cases:
   - name: TSQL derived pagination with reduced page
     syntax: tsql
     max_time: 5.0
-    sql: SELECT COUNT(*) AS n, SUM(page.id) AS total FROM (SELECT source.id FROM trace_limit_parent source
-      ORDER BY source.value_id OFFSET 2 ROWS FETCH NEXT 3 ROWS ONLY) page
+    sql: SELECT COUNT(*) AS n, SUM(page.id) AS total FROM (SELECT source.id FROM trace_limit_parent source ORDER BY source.value_id
+      OFFSET 2 ROWS FETCH NEXT 3 ROWS ONLY) page
     expect:
       rows: 1
       data:
       - n: 3
         total: 12
-
   - name: A rank ceiling leaves every partition with its own second row
     max_time: 5.0
     setup:
-      - sql: UPDATE trace_limit_parent SET label_id = id % 2
+    - sql: UPDATE trace_limit_parent SET label_id = id % 2
     sql: |
       SELECT id, rn FROM (
         SELECT id, ROW_NUMBER() OVER (PARTITION BY label_id ORDER BY value_id) AS rn
@@ -694,8 +740,11 @@ test_cases:
     expect:
       unordered: true
       rows: 2
-      data: [{id: 3, rn: 2}, {id: 4, rn: 2}]
-
+      data:
+      - id: 3
+        rn: 2
+      - id: 4
+        rn: 2
   - name: An open lower bound keeps the entire rank suffix
     max_time: 5.0
     sql: |
@@ -707,12 +756,15 @@ test_cases:
     expect:
       unordered: true
       rows: 2
-      data: [{id: 5, rn: 5}, {id: 6, rn: 6}]
-
+      data:
+      - id: 5
+        rn: 5
+      - id: 6
+        rn: 6
   - name: A one-row outer limit starts after the rank lower bound
     max_time: 5.0
-    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent)
-      ranked WHERE rn>1 AND rn<=4 ORDER BY value_id LIMIT 1
+    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent) ranked WHERE
+      rn>1 AND rn<=4 ORDER BY value_id LIMIT 1
     expect:
       rows: 1
       data:
@@ -720,8 +772,8 @@ test_cases:
         rn: 2
   - name: Offset counts the rows that survive both rank bounds
     max_time: 5.0
-    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent)
-      ranked WHERE rn>1 AND rn<=4 ORDER BY value_id LIMIT 2 OFFSET 1
+    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent) ranked WHERE
+      rn>1 AND rn<=4 ORDER BY value_id LIMIT 2 OFFSET 1
     expect:
       rows: 2
       data:
@@ -731,8 +783,8 @@ test_cases:
         rn: 4
   - name: An outer predicate leaves original ranks unchanged
     max_time: 5.0
-    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent)
-      ranked WHERE rn>1 AND rn<=4 AND id>2 ORDER BY value_id
+    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent) ranked WHERE
+      rn>1 AND rn<=4 AND id>2 ORDER BY value_id
     expect:
       rows: 2
       data:
@@ -742,14 +794,12 @@ test_cases:
         rn: 4
   - name: A rejected page does not pull rows from its suffix
     max_time: 5.0
-    sql: SELECT p.id FROM (SELECT id FROM trace_limit_parent ORDER BY value_id LIMIT 2 OFFSET 1) p WHERE
-      p.id >= 4
+    sql: SELECT p.id FROM (SELECT id FROM trace_limit_parent ORDER BY value_id LIMIT 2 OFFSET 1) p WHERE p.id >= 4
     expect:
       rows: 0
   - name: An inner predicate narrows the ordered page input
     max_time: 5.0
-    sql: SELECT p.id FROM (SELECT id FROM trace_limit_parent WHERE id >= 4 ORDER BY value_id LIMIT 2
-      OFFSET 1) p ORDER BY p.id
+    sql: SELECT p.id FROM (SELECT id FROM trace_limit_parent WHERE id >= 4 ORDER BY value_id LIMIT 2 OFFSET 1) p ORDER BY p.id
     expect:
       rows: 2
       data:
@@ -757,16 +807,16 @@ test_cases:
       - id: 6
   - name: Membership filters only the completed page
     max_time: 5.0
-    sql: SELECT p.id FROM (SELECT id FROM trace_limit_parent ORDER BY value_id LIMIT 2 OFFSET 1) p WHERE
-      p.id IN (SELECT id FROM trace_limit_label WHERE id > 2)
+    sql: SELECT p.id FROM (SELECT id FROM trace_limit_parent ORDER BY value_id LIMIT 2 OFFSET 1) p WHERE p.id IN (SELECT id
+      FROM trace_limit_label WHERE id > 2)
     expect:
       rows: 1
       data:
       - id: 3
   - name: Projected numbers survive an unrelated outer predicate
     max_time: 5.0
-    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent)
-      ranked WHERE id>2 ORDER BY value_id
+    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent) ranked WHERE
+      id>2 ORDER BY value_id
     expect:
       rows: 4
       data:
@@ -780,8 +830,8 @@ test_cases:
         rn: 6
   - name: Inner and outer filters apply on opposite sides of numbering
     max_time: 5.0
-    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent
-      WHERE id > 1) ranked WHERE id>3 ORDER BY value_id
+    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent WHERE id
+      > 1) ranked WHERE id>3 ORDER BY value_id
     expect:
       rows: 3
       data:
@@ -793,8 +843,8 @@ test_cases:
         rn: 5
   - name: The rank ceiling counts only filtered inputs
     max_time: 5.0
-    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent
-      WHERE id > 1) ranked WHERE rn<=3 ORDER BY value_id
+    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent WHERE id
+      > 1) ranked WHERE rn<=3 ORDER BY value_id
     expect:
       rows: 3
       data:
@@ -806,8 +856,8 @@ test_cases:
         rn: 3
   - name: An outer offset preserves the filtered rank
     max_time: 5.0
-    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent
-      WHERE id > 1) ranked ORDER BY value_id LIMIT 2 OFFSET 1
+    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent WHERE id
+      > 1) ranked ORDER BY value_id LIMIT 2 OFFSET 1
     expect:
       rows: 2
       data:
@@ -817,8 +867,8 @@ test_cases:
         rn: 3
   - name: Each partition starts from its first eligible input
     max_time: 5.0
-    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (PARTITION BY label_id ORDER BY value_id)
-      AS rn FROM trace_limit_parent WHERE id > 2) ranked WHERE rn<=2 ORDER BY value_id
+    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (PARTITION BY label_id ORDER BY value_id) AS rn FROM trace_limit_parent
+      WHERE id > 2) ranked WHERE rn<=2 ORDER BY value_id
     expect:
       rows: 4
       data:
@@ -832,8 +882,8 @@ test_cases:
         rn: 2
   - name: Partitioned ranks survive global pagination
     max_time: 5.0
-    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (PARTITION BY label_id ORDER BY value_id)
-      AS rn FROM trace_limit_parent) ranked WHERE rn<=2 ORDER BY value_id LIMIT 2 OFFSET 1
+    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (PARTITION BY label_id ORDER BY value_id) AS rn FROM trace_limit_parent)
+      ranked WHERE rn<=2 ORDER BY value_id LIMIT 2 OFFSET 1
     expect:
       rows: 2
       data:
@@ -843,8 +893,8 @@ test_cases:
         rn: 2
   - name: Reverse consumer order keeps the producer ranks
     max_time: 5.0
-    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent
-      s WHERE s.id >= 2) ranked WHERE id > 2 ORDER BY value_id DESC LIMIT 2
+    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent s WHERE s.id
+      >= 2) ranked WHERE id > 2 ORDER BY value_id DESC LIMIT 2
     expect:
       rows: 2
       data:
@@ -854,8 +904,8 @@ test_cases:
         rn: 4
   - name: A changed input threshold recomputes the reversed page
     max_time: 5.0
-    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent
-      s WHERE s.id >= 3) ranked WHERE id > 3 ORDER BY value_id DESC LIMIT 2
+    sql: SELECT id,rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent s WHERE s.id
+      >= 3) ranked WHERE id > 3 ORDER BY value_id DESC LIMIT 2
     expect:
       rows: 2
       data:
@@ -865,26 +915,35 @@ test_cases:
         rn: 3
   - name: A nonprojected predicate column remains available after numbering
     max_time: 5.0
-    sql: SELECT rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent
-      s WHERE s.id >= 2) ranked WHERE id > 2 AND rn <= 3 ORDER BY value_id
+    sql: SELECT rn FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn FROM trace_limit_parent s WHERE s.id
+      >= 2) ranked WHERE id > 2 AND rn <= 3 ORDER BY value_id
     expect:
       rows: 2
       data:
       - rn: 2
       - rn: 3
-
   - name: A filtered window restarts after the NULL partition
     max_time: 5.0
     setup:
-      - sql: UPDATE trace_limit_parent SET label_id = CASE WHEN id % 2 = 0 THEN 1 ELSE NULL END
+    - sql: UPDATE trace_limit_parent SET label_id = CASE WHEN id % 2 = 0 THEN 1 ELSE NULL END
     sql: |
       SELECT id, ROW_NUMBER() OVER (PARTITION BY label_id ORDER BY value_id) AS rn
       FROM trace_limit_parent WHERE id > 0 ORDER BY value_id
     expect:
       rows: 6
-      data: [{id: 1, rn: 1}, {id: 2, rn: 1}, {id: 3, rn: 2},
-             {id: 4, rn: 2}, {id: 5, rn: 3}, {id: 6, rn: 3}]
-
+      data:
+      - id: 1
+        rn: 1
+      - id: 2
+        rn: 1
+      - id: 3
+        rn: 2
+      - id: 4
+        rn: 2
+      - id: 5
+        rn: 3
+      - id: 6
+        rn: 3
   - name: A rejected derived page cannot restart from the next row
     max_time: 5.0
     sql: |
@@ -893,7 +952,8 @@ test_cases:
       FROM trace_limit_parent ORDER BY value_id LIMIT 2 OFFSET 1) p
       LEFT JOIN trace_limit_label l ON l.id=p.id
       WHERE p.id>=4
-    expect: {rows: 0}
+    expect:
+      rows: 0
   - name: A joined page filters only rows at the original ranks
     max_time: 5.0
     sql: |
@@ -902,7 +962,11 @@ test_cases:
       FROM trace_limit_parent ORDER BY value_id LIMIT 2 OFFSET 1) p
       LEFT JOIN trace_limit_label l ON l.id=p.id
       WHERE p.id>=3
-    expect: {rows: 1, data: [{id: 3, label: 'c'}]}
+    expect:
+      rows: 1
+      data:
+      - id: 3
+        label: c
   - name: A producer predicate and a joined consumer predicate preserve separate ranks
     max_time: 5.0
     sql: |
@@ -911,46 +975,78 @@ test_cases:
       FROM trace_limit_parent WHERE id>1) p
       LEFT JOIN trace_limit_label l ON l.id=p.id
       WHERE p.id>=4 AND p.rn<=3
-    expect: {rows: 1, data: [{id: 4, label: 'd', rn: 3}]}
+    expect:
+      rows: 1
+      data:
+      - id: 4
+        label: d
+        rn: 3
   - name: Session filters recompute rank before reverse order and pagination
     max_time: 5.0
     steps:
-      - sql: SET @trace_page_floor = 2
-        session_id: trace-rank-bounds
-      - sql: |
-          SELECT @trace_page_floor AS val
-        session_id: trace-rank-bounds
-        expect: {rows: 1, data: [{val: 2}]}
-      - sql: |
-          SELECT id,rn
-          FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn
-          FROM trace_limit_parent WHERE id>=@trace_page_floor) ranked
-          ORDER BY value_id DESC LIMIT 2
-        session_id: trace-rank-bounds
-        expect: {rows: 2, data: [{id: 6, rn: 5}, {id: 5, rn: 4}]}
-      - sql: SET @trace_page_floor = 4
-        session_id: trace-rank-bounds
-      - sql: |
-          SELECT id,rn
-          FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn
-          FROM trace_limit_parent WHERE id>=@trace_page_floor) ranked
-          ORDER BY value_id DESC LIMIT 2
-        session_id: trace-rank-bounds
-        expect: {rows: 2, data: [{id: 6, rn: 3}, {id: 5, rn: 2}]}
-      - sql: |
-          SELECT id,rn
-          FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn
-          FROM trace_limit_parent WHERE id>=@trace_page_floor) ranked
-          ORDER BY value_id DESC
-        session_id: trace-rank-bounds
-        expect: {rows: 3, data: [{id: 6, rn: 3}, {id: 5, rn: 2}, {id: 4, rn: 1}]}
-      - sql: |
-          SELECT id,rn
-          FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn
-          FROM trace_limit_parent WHERE id>=@trace_page_floor) ranked
-          WHERE rn > 1 LIMIT 1 OFFSET 1
-        session_id: trace-rank-bounds
-        expect: {rows: 1, data: [{id: 6, rn: 3}]}
+    - sql: SET @trace_page_floor = 2
+      session_id: trace-rank-bounds
+    - sql: |
+        SELECT @trace_page_floor AS val
+      session_id: trace-rank-bounds
+      expect:
+        rows: 1
+        data:
+        - val: 2
+    - sql: |
+        SELECT id,rn
+        FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn
+        FROM trace_limit_parent WHERE id>=@trace_page_floor) ranked
+        ORDER BY value_id DESC LIMIT 2
+      session_id: trace-rank-bounds
+      expect:
+        rows: 2
+        data:
+        - id: 6
+          rn: 5
+        - id: 5
+          rn: 4
+    - sql: SET @trace_page_floor = 4
+      session_id: trace-rank-bounds
+    - sql: |
+        SELECT id,rn
+        FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn
+        FROM trace_limit_parent WHERE id>=@trace_page_floor) ranked
+        ORDER BY value_id DESC LIMIT 2
+      session_id: trace-rank-bounds
+      expect:
+        rows: 2
+        data:
+        - id: 6
+          rn: 3
+        - id: 5
+          rn: 2
+    - sql: |
+        SELECT id,rn
+        FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn
+        FROM trace_limit_parent WHERE id>=@trace_page_floor) ranked
+        ORDER BY value_id DESC
+      session_id: trace-rank-bounds
+      expect:
+        rows: 3
+        data:
+        - id: 6
+          rn: 3
+        - id: 5
+          rn: 2
+        - id: 4
+          rn: 1
+    - sql: |
+        SELECT id,rn
+        FROM (SELECT id,value_id,ROW_NUMBER() OVER (ORDER BY value_id) AS rn
+        FROM trace_limit_parent WHERE id>=@trace_page_floor) ranked
+        WHERE rn > 1 LIMIT 1 OFFSET 1
+      session_id: trace-rank-bounds
+      expect:
+        rows: 1
+        data:
+        - id: 6
+          rn: 3
   - name: Membership in the producer precedes ranking
     max_time: 5.0
     sql: |
@@ -959,7 +1055,11 @@ test_cases:
       FROM trace_limit_parent WHERE id IN (SELECT id FROM trace_limit_label WHERE id BETWEEN 2 AND 5) ORDER BY value_id LIMIT 2 OFFSET 1) p
       LEFT JOIN trace_limit_label l ON l.id=p.id
       WHERE p.id>=4
-    expect: {rows: 1, data: [{id: 4, label: 'd'}]}
+    expect:
+      rows: 1
+      data:
+      - id: 4
+        label: d
   - name: Membership in the consumer follows ranking
     max_time: 5.0
     sql: |
@@ -968,52 +1068,101 @@ test_cases:
       FROM trace_limit_parent ORDER BY value_id LIMIT 2 OFFSET 1) p
       LEFT JOIN trace_limit_label l ON l.id=p.id
       WHERE p.id IN (SELECT id FROM trace_limit_label WHERE id>2)
-    expect: {rows: 1, data: [{id: 3, label: 'c'}]}
-
+    expect:
+      rows: 1
+      data:
+      - id: 3
+        label: c
   - name: A derived page uses the current session filter before applying its offset
     max_time: 5.0
     steps:
-      - sql: SET @trace_derived_floor = 2
-        session_id: trace-derived-bounds
-      - sql: &trace_derived_reverse |
-          SELECT p.id
-          FROM (SELECT id, value_id FROM trace_limit_parent
-                WHERE id >= @trace_derived_floor ORDER BY value_id LIMIT 2 OFFSET 1) p
-          ORDER BY p.value_id DESC
-        session_id: trace-derived-bounds
-        expect: {rows: 2, data: [{id: 4}, {id: 3}]}
-      - sql: &trace_derived_bounded |
-          SELECT p.id
-          FROM (SELECT id, value_id FROM trace_limit_parent
-                WHERE id >= @trace_derived_floor ORDER BY value_id LIMIT 2 OFFSET 1) p
-          ORDER BY p.value_id DESC LIMIT 1 OFFSET 1
-        session_id: trace-derived-bounds
-        expect: {rows: 1, data: [{id: 3}]}
-      - sql: SET @trace_derived_floor = 4
-        session_id: trace-derived-bounds
-      - sql: *trace_derived_reverse
-        session_id: trace-derived-bounds
-        expect: {rows: 2, data: [{id: 6}, {id: 5}]}
-      - sql: *trace_derived_bounded
-        session_id: trace-derived-bounds
-        expect: {rows: 1, data: [{id: 5}]}
-      - sql: SET @trace_derived_floor = NULL
-        session_id: trace-derived-bounds
-      - sql: *trace_derived_reverse
-        session_id: trace-derived-bounds
-        expect: {rows: 0}
-      - sql: *trace_derived_bounded
-        session_id: trace-derived-bounds
-        expect: {rows: 0}
-      - sql: SET @trace_derived_floor = 2
-        session_id: trace-derived-bounds
-      - sql: *trace_derived_reverse
-        session_id: trace-derived-bounds
-        expect: {rows: 2, data: [{id: 4}, {id: 3}]}
-      - sql: *trace_derived_bounded
-        session_id: trace-derived-bounds
-        expect: {rows: 1, data: [{id: 3}]}
-
+    - sql: SET @trace_derived_floor = 2
+      session_id: trace-derived-bounds
+    - sql: |
+        SELECT p.id
+        FROM (SELECT id, value_id FROM trace_limit_parent
+              WHERE id >= @trace_derived_floor ORDER BY value_id LIMIT 2 OFFSET 1) p
+        ORDER BY p.value_id DESC
+      session_id: trace-derived-bounds
+      expect:
+        rows: 2
+        data:
+        - id: 4
+        - id: 3
+    - sql: |
+        SELECT p.id
+        FROM (SELECT id, value_id FROM trace_limit_parent
+              WHERE id >= @trace_derived_floor ORDER BY value_id LIMIT 2 OFFSET 1) p
+        ORDER BY p.value_id DESC LIMIT 1 OFFSET 1
+      session_id: trace-derived-bounds
+      expect:
+        rows: 1
+        data:
+        - id: 3
+    - sql: SET @trace_derived_floor = 4
+      session_id: trace-derived-bounds
+    - sql: |
+        SELECT p.id
+        FROM (SELECT id, value_id FROM trace_limit_parent
+              WHERE id >= @trace_derived_floor ORDER BY value_id LIMIT 2 OFFSET 1) p
+        ORDER BY p.value_id DESC
+      session_id: trace-derived-bounds
+      expect:
+        rows: 2
+        data:
+        - id: 6
+        - id: 5
+    - sql: |
+        SELECT p.id
+        FROM (SELECT id, value_id FROM trace_limit_parent
+              WHERE id >= @trace_derived_floor ORDER BY value_id LIMIT 2 OFFSET 1) p
+        ORDER BY p.value_id DESC LIMIT 1 OFFSET 1
+      session_id: trace-derived-bounds
+      expect:
+        rows: 1
+        data:
+        - id: 5
+    - sql: SET @trace_derived_floor = NULL
+      session_id: trace-derived-bounds
+    - sql: |
+        SELECT p.id
+        FROM (SELECT id, value_id FROM trace_limit_parent
+              WHERE id >= @trace_derived_floor ORDER BY value_id LIMIT 2 OFFSET 1) p
+        ORDER BY p.value_id DESC
+      session_id: trace-derived-bounds
+      expect:
+        rows: 0
+    - sql: |
+        SELECT p.id
+        FROM (SELECT id, value_id FROM trace_limit_parent
+              WHERE id >= @trace_derived_floor ORDER BY value_id LIMIT 2 OFFSET 1) p
+        ORDER BY p.value_id DESC LIMIT 1 OFFSET 1
+      session_id: trace-derived-bounds
+      expect:
+        rows: 0
+    - sql: SET @trace_derived_floor = 2
+      session_id: trace-derived-bounds
+    - sql: |
+        SELECT p.id
+        FROM (SELECT id, value_id FROM trace_limit_parent
+              WHERE id >= @trace_derived_floor ORDER BY value_id LIMIT 2 OFFSET 1) p
+        ORDER BY p.value_id DESC
+      session_id: trace-derived-bounds
+      expect:
+        rows: 2
+        data:
+        - id: 4
+        - id: 3
+    - sql: |
+        SELECT p.id
+        FROM (SELECT id, value_id FROM trace_limit_parent
+              WHERE id >= @trace_derived_floor ORDER BY value_id LIMIT 2 OFFSET 1) p
+        ORDER BY p.value_id DESC LIMIT 1 OFFSET 1
+      session_id: trace-derived-bounds
+      expect:
+        rows: 1
+        data:
+        - id: 3
 cleanup:
   - sql: "DROP TABLE IF EXISTS trace_limit_output"
   - sql: "DROP TABLE IF EXISTS trace_limit_value"

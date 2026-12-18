@@ -1,0 +1,140 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Ordered UNION consumers retain complete rows across optional membership
+    carriers
+  syntax: tsql
+setup:
+- sql: DROP TABLE IF EXISTS ucp_allowed
+- sql: DROP TABLE IF EXISTS ucp_rows
+- sql: CREATE TABLE ucp_rows(id INT PRIMARY KEY,rank_key INT,label VARCHAR(8))
+- sql: INSERT INTO ucp_rows VALUES(1,20,'a'),(2,10,'a'),(3,20,'b'),(4,NULL,'c'),(5,30,NULL),(6,30,'a')
+- sql: CREATE TABLE ucp_allowed(id INT)
+- sql: INSERT INTO ucp_allowed VALUES(1),(3),(3),(NULL)
+cleanup:
+- sql: DROP TABLE IF EXISTS ucp_allowed
+- sql: DROP TABLE IF EXISTS ucp_rows
+test_cases:
+- name: No-membership native branches retain hidden keys and one global window
+  sql: "SELECT u.label FROM(SELECT id,rank_key,label FROM ucp_rows WHERE id<=3\n \
+    \ UNION ALL SELECT id,rank_key,label FROM ucp_rows WHERE id>=4)AS u\nORDER BY\
+    \ u.rank_key,u.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY\n"
+  expect:
+    rows: 3
+    data:
+    - label: a
+    - label: a
+    - label: b
+    result_not_contains: '__union_order:'
+  critical: true
+  max_time: 5
+- name: RecSet-capable membership retains duplicate RHS semantics and complete output
+  sql: "SELECT u.id,u.label FROM(\n  SELECT id,label FROM ucp_rows WHERE id IN(SELECT\
+    \ id FROM ucp_allowed WHERE id IS NOT NULL)\n  UNION ALL SELECT id,label FROM\
+    \ ucp_rows WHERE id=4)AS u\nORDER BY u.id OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY\n"
+  expect:
+    rows: 2
+    data:
+    - id: 3
+      label: b
+    - id: 4
+      label: c
+  critical: true
+  max_time: 5
+- name: OR membership retains nonmembership alternatives before hidden ordering
+  sql: "SELECT u.label FROM(\n  SELECT id,rank_key,label FROM ucp_rows\n  WHERE id<=4\
+    \ AND(id IN(SELECT id FROM ucp_allowed)OR id=2)\n  UNION ALL SELECT id,rank_key,label\
+    \ FROM ucp_rows WHERE id=6)AS u\nORDER BY u.rank_key,u.id OFFSET 1 ROWS FETCH\
+    \ NEXT 2 ROWS ONLY\n"
+  expect:
+    rows: 2
+    data:
+    - label: a
+    - label: b
+    result_not_contains: '__union_order:'
+  critical: true
+  max_time: 5
+- name: A NULL membership candidate does not admit UNKNOWN source rows
+  sql: "SELECT u.id,u.label FROM(\n  SELECT id,label FROM ucp_rows WHERE id IN(SELECT\
+    \ id FROM ucp_allowed)\n  UNION ALL SELECT id,label FROM ucp_rows WHERE id=5)AS\
+    \ u ORDER BY u.id\n"
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      label: a
+    - id: 3
+      label: b
+    - id: 5
+      label: null
+  critical: true
+  max_time: 5
+- name: An ALL bag retains every equal visible value after hidden source ordering
+  sql: "SELECT u.label FROM(SELECT id,label FROM ucp_rows WHERE id<=2\n  UNION ALL\
+    \ SELECT id,label FROM ucp_rows WHERE id<=2)AS u ORDER BY u.id\n"
+  expect:
+    rows: 4
+    data:
+    - label: a
+    - label: a
+    - label: a
+    - label: a
+  critical: true
+  max_time: 5
+- name: DISTINCT owns the full original tuple before a narrower parent projection
+  sql: "SELECT u.label FROM(SELECT id,label FROM ucp_rows WHERE id<=2\n  UNION SELECT\
+    \ id,label FROM ucp_rows WHERE id<=2)AS u ORDER BY u.id\n"
+  expect:
+    rows: 2
+    data:
+    - label: a
+    - label: a
+  critical: true
+  max_time: 5
+- name: DISTINCT removes equal full tuples including NULL before its output ordering
+  sql: "SELECT u.v FROM(SELECT label AS v FROM ucp_rows WHERE id IN(1,2,5)\n  UNION\
+    \ SELECT label AS v FROM ucp_rows WHERE id IN(2,5))AS u ORDER BY u.v\n"
+  expect:
+    rows: 2
+    data:
+    - v: null
+    - v: a
+  critical: true
+  max_time: 5
+- name: Hidden-order-only parameters retain actual invocation values
+  sql: "DECLARE @direction INT=-1;\nSELECT u.label FROM(SELECT id,label FROM ucp_rows\
+    \ WHERE id<=3\n  UNION ALL SELECT id,label FROM ucp_rows WHERE id=4)AS u\nORDER\
+    \ BY @direction*u.id OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY\n"
+  expect:
+    rows: 2
+    data:
+    - label: b
+    - label: a
+  critical: true
+  max_time: 5
+- name: A branch-local window finishes before the complete UNION ordering
+  syntax: sql
+  sql: 'SELECT id,label FROM(SELECT id,label FROM ucp_rows ORDER BY id DESC LIMIT
+    1)AS b
+
+    UNION ALL SELECT id,label FROM ucp_rows WHERE id=1 ORDER BY id
+
+    '
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      label: a
+    - id: 6
+      label: a
+  critical: true
+  max_time: 5
+- name: A complete reduction counts all duplicated branch rows
+  sql: "SELECT COUNT(*)AS n FROM(SELECT id FROM ucp_rows WHERE id<=2\n  UNION ALL\
+    \ SELECT id FROM ucp_rows WHERE id<=2)AS u\n"
+  expect:
+    rows: 1
+    data:
+    - n: 4
+  critical: true
+  max_time: 5

@@ -1,0 +1,211 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Aggregate quantifiers on parenthesized arithmetic expressions
+  requires_tds: true
+setup:
+  - sql: DROP TABLE IF EXISTS quantified_input
+  - sql: CREATE TABLE quantified_input (g INT, v INT)
+  - sql: INSERT INTO quantified_input VALUES (1,2),(1,2),(1,4),(1,NULL),(2,NULL),(3,2)
+test_cases:
+  - name: COUNT DISTINCT preserves the parenthesized argument in sql
+    syntax: sql
+    sql: SELECT g, COUNT(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
+  - name: SUM DISTINCT preserves the parenthesized argument in sql
+    syntax: sql
+    sql: SELECT g, SUM(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 8}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: SUM ALL preserves the parenthesized argument in sql
+    syntax: sql
+    sql: SELECT g, SUM(ALL (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 11}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: MIN DISTINCT preserves the parenthesized argument in sql
+    syntax: sql
+    sql: SELECT g, MIN(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 3}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: MAX DISTINCT preserves the parenthesized argument in sql
+    syntax: sql
+    sql: SELECT g, MAX(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 5}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: MIN ALL preserves the parenthesized argument in sql
+    syntax: sql
+    sql: SELECT g, MIN(ALL (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 3}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: MAX ALL preserves the parenthesized argument in sql
+    syntax: sql
+    sql: SELECT g, MAX(ALL (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 5}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: COUNT DISTINCT preserves the parenthesized argument in psql
+    syntax: psql
+    sql: SELECT g, COUNT(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
+  - name: SUM DISTINCT preserves the parenthesized argument in psql
+    syntax: psql
+    sql: SELECT g, SUM(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 8}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: SUM ALL preserves the parenthesized argument in psql
+    syntax: psql
+    sql: SELECT g, SUM(ALL (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 11}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: MIN DISTINCT preserves the parenthesized argument in psql
+    syntax: psql
+    sql: SELECT g, MIN(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 3}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: MAX DISTINCT preserves the parenthesized argument in psql
+    syntax: psql
+    sql: SELECT g, MAX(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 5}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: MIN ALL preserves the parenthesized argument in psql
+    syntax: psql
+    sql: SELECT g, MIN(ALL (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 3}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: MAX ALL preserves the parenthesized argument in psql
+    syntax: psql
+    sql: SELECT g, MAX(ALL (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 5}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: COUNT DISTINCT preserves the parenthesized argument in tsql
+    syntax: tsql
+    sql: SELECT g, COUNT(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
+  - name: SUM DISTINCT preserves the parenthesized argument in tsql
+    syntax: tsql
+    sql: SELECT g, SUM(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 8}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: SUM ALL preserves the parenthesized argument in tsql
+    syntax: tsql
+    sql: SELECT g, SUM(ALL (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 11}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: MIN DISTINCT preserves the parenthesized argument in tsql
+    syntax: tsql
+    sql: SELECT g, MIN(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 3}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: MAX DISTINCT preserves the parenthesized argument in tsql
+    syntax: tsql
+    sql: SELECT g, MAX(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 5}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: MIN ALL preserves the parenthesized argument in tsql
+    syntax: tsql
+    sql: SELECT g, MIN(ALL (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 3}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: MAX ALL preserves the parenthesized argument in tsql
+    syntax: tsql
+    sql: SELECT g, MAX(ALL (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 5}
+        - {g: 2, n: null}
+        - {g: 3, n: 3}
+  - name: COUNT_BIG DISTINCT preserves the parenthesized argument in tsql
+    syntax: tsql
+    sql: SELECT g, COUNT_BIG(DISTINCT (v + 1)) AS n FROM quantified_input GROUP BY g ORDER BY g
+    expect:
+      rows: 3
+      data:
+        - {g: 1, n: 2}
+        - {g: 2, n: 0}
+        - {g: 3, n: 1}
+cleanup:
+  - sql: DROP TABLE IF EXISTS quantified_input

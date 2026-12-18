@@ -134,7 +134,7 @@ test_cases:
     (begin (define sess (newsession)) (define cache (newcachemap)) (define result (newsession))
      (with_autocommit sess nil 1 "group operator costing" (lambda (tx)
       (sql_execute_formula sess tx (cached_parse cache "sql" (list parse_sql) "memcp-tests" "EXPLAIN PHYSICAL SELECT c.c_name, c.c_custkey, o.o_orderkey, o.o_totalprice, SUM(l.l_quantity) AS quantity\nFROM gd_customer c, gd_orders o, gd_lineitem l\nWHERE c.c_custkey=o.o_custkey AND o.o_orderkey=l.l_orderkey\n AND o.o_orderkey IN (SELECT l_orderkey FROM gd_lineitem GROUP BY l_orderkey HAVING SUM(l_quantity)>300)\nGROUP BY c.c_name,c.c_custkey,o.o_orderkey,o.o_totalprice\nORDER BY o.o_totalprice DESC LIMIT 100" nil "root" sess true tx)
-       (lambda (row) (result "physical" (get_assoc row "physical"))) (lambda (_fields) nil) '())))
+       (lambda (row) (result "physical" (get_assoc row "physical"))) (lambda (_fields) nil) (list))))
      (if (and (strlike (result "physical") "%decision group_relation_input%")
        (strlike (result "physical") "%normally_chosen base_group_cache%")) true (error (result "physical"))))
   expect:
@@ -145,7 +145,7 @@ test_cases:
     (begin (define sess (newsession)) (define cache (newcachemap)) (define result (newsession))
      (with_autocommit sess nil 1 "group operator costing" (lambda (tx)
       (sql_execute_formula sess tx (cached_parse cache "sql" (list parse_sql) "memcp-tests" "EXPLAIN PHYSICAL SELECT COUNT(*) AS n FROM gd_orders o, gd_lineitem l WHERE o.o_orderkey=l.l_orderkey AND o.o_orderkey IN (SELECT k FROM gd_tiny GROUP BY k HAVING SUM(quantity)>300)" nil "root" sess true tx)
-       (lambda (row) (result "physical" (get_assoc row "physical"))) (lambda (_fields) nil) '())))
+       (lambda (row) (result "physical" (get_assoc row "physical"))) (lambda (_fields) nil) (list))))
      (if (and (strlike (result "physical") "%decision group_relation_input%")
        (strlike (result "physical") "%normally_chosen query_group%")) true (error (result "physical"))))
   expect:
@@ -168,7 +168,7 @@ test_cases:
      (define cache (newcachemap))
      (with_autocommit sess nil 1 "group cardinality observation" (lambda (tx) (begin
       (define formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" "SELECT c.c_name, c.c_custkey, o.o_orderkey, o.o_totalprice, SUM(l.l_quantity) AS quantity\nFROM gd_customer c, gd_orders o, gd_lineitem l\nWHERE c.c_custkey=o.o_custkey AND o.o_orderkey=l.l_orderkey\n AND o.o_orderkey IN (SELECT l_orderkey FROM gd_lineitem GROUP BY l_orderkey HAVING SUM(l_quantity)>300)\nGROUP BY c.c_name,c.c_custkey,o.o_orderkey,o.o_totalprice\nORDER BY o.o_totalprice DESC LIMIT 100" nil "root" sess true tx))
-      (sql_execute_formula sess tx formula (lambda (_row) nil) (lambda (_fields) nil) '())
+      (sql_execute_formula sess tx formula (lambda (_row) nil) (lambda (_fields) nil) (list))
       (define entry (car (cache (car (cache)))))
       (define preparations (nth (car (entry "variants")) 2))
       (define observation (find preparations (lambda (p) (strlike (car p) "group_join_rows:%")) nil))

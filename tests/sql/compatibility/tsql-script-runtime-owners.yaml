@@ -1,0 +1,121 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Script command owners resolve in their execution context after USE
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+setup:
+- sql: DROP DATABASE IF EXISTS script_owner_a
+- sql: DROP DATABASE IF EXISTS script_owner_b
+- sql: CREATE DATABASE script_owner_a
+- sql: CREATE DATABASE script_owner_b
+- sql: CREATE TABLE script_owner_a.dbo.sink(value INT)
+- sql: CREATE PROCEDURE script_owner_a.dbo.status_source AS RETURN 23
+- sql: CREATE PROCEDURE script_owner_a.dbo.disposable AS SELECT 41 AS value
+- sql: CREATE PROCEDURE script_owner_b.dbo.disposable AS SELECT 42 AS value
+- sql: CREATE PROCEDURE script_owner_b.dbo.rows_source AS SELECT 22 AS value
+cleanup:
+- sql: USE [memcp-tests]; DROP DATABASE script_owner_a
+- sql: USE [memcp-tests]; DROP DATABASE script_owner_b
+test_cases:
+- name: Invocation records retain omitted default and explicit owners
+  scm: "(begin\n  (define commands (cadr (parse_tsql_batch \"memcp-tests\" \"EXEC probe; EXEC dbo.probe; EXEC script_owner_b.dbo.probe;\
+    \ EXEC @status=dbo.probe\")))\n  (and (nil? (nth (nth commands 0) 1))\n    (expression_equal? (nth (nth commands\
+    \ 1) 1) 'tsql_default_owner)\n    (equal? (nth (nth commands 2) 1) \"script_owner_b\")\n    (expression_equal?\
+    \ (nth (nth commands 3) 1) 'tsql_default_owner)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Deletion and capture records preserve their syntax owners
+  scm: "(begin\n  (define commands (cadr (parse_tsql_batch \"memcp-tests\" \"DROP PROCEDURE dbo.gone; DROP TRIGGER\
+    \ gone; INSERT dbo.sink EXEC script_owner_b.dbo.rows_source\")))\n  (and (expression_equal? (nth (nth commands\
+    \ 0) 1) 'tsql_default_owner)\n    (nil? (nth (nth commands 1) 1))\n    (expression_equal? (nth (nth commands\
+    \ 2) 1) 'tsql_default_owner)\n    (equal? (nth (nth (nth commands 2) 4) 1) \"script_owner_b\")))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Module and trigger declarations retain both relative owner roles
+  scm: "(begin\n  (define procedure (car (cadr (parse_tsql_batch \"memcp-tests\" \"CREATE PROCEDURE dbo.probe AS\
+    \ SELECT 1 AS value\"))))\n  (define trigger (car (cadr (parse_tsql_batch \"memcp-tests\" \"CREATE TRIGGER dbo.probe\
+    \ ON dbo.input AFTER INSERT AS PRINT N'bound'\"))))\n  (and (expression_equal? (nth procedure 1) 'tsql_default_owner)\n\
+    \    (expression_equal? (nth trigger 1) 'tsql_default_owner)\n    (expression_equal? (nth trigger 3) 'tsql_default_owner)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: USE selects the dynamic source publication namespace
+  sql: USE script_owner_a; EXEC sp_executesql N'CREATE PROCEDURE dbo.dynamic_probe AS SELECT 31 AS value'; EXEC
+    dbo.dynamic_probe
+  expect:
+    rows: 1
+    data:
+    - value: 31
+  critical: true
+  max_time: 5
+- name: Dynamic publication has no declaration in the original request database
+  scm: "(and\n  (equal? (count (showprocedures \"script_owner_a\" \"dynamic_probe\" nil)) 1)\n  (equal? (count (showprocedures\
+    \ \"memcp-tests\" \"dynamic_probe\" nil)) 0)\n  (equal? (count (showprocedures \"script_owner_b\" \"dynamic_probe\"\
+    \ nil)) 0))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Status invocation resolves dbo after USE
+  sql: USE script_owner_a; DECLARE @status INT; EXEC @status=dbo.status_source; SELECT @status AS status
+  expect:
+    rows: 1
+    data:
+    - status: 23
+  critical: true
+  max_time: 5
+- name: An explicit database remains explicit after USE
+  sql: USE script_owner_a; EXEC script_owner_b.dbo.rows_source
+  expect:
+    rows: 1
+    data:
+    - value: 22
+  critical: true
+  max_time: 5
+- name: INSERT EXEC resolves its destination after USE and keeps the explicit producer
+  sql: USE script_owner_a; INSERT dbo.sink EXEC script_owner_b.dbo.rows_source; SELECT value FROM dbo.sink ORDER
+    BY value
+  expect:
+    rows: 1
+    data:
+    - value: 22
+  critical: true
+  max_time: 5
+- name: DROP resolves the current default owner
+  sql: USE script_owner_a; DROP PROCEDURE dbo.disposable; EXEC script_owner_b.dbo.disposable
+  expect:
+    rows: 1
+    data:
+    - value: 42
+  critical: true
+  max_time: 5
+- name: Deleted current module cannot execute
+  sql: USE script_owner_a; EXEC dbo.disposable
+  expect:
+    error: true
+  critical: true
+  max_time: 5
+- name: Existing import owner rejects explicit outside references
+  scm: "(begin\n  (define options (newsession))\n  (options \"tsql_import_target\" \"script_owner_a\")\n  (options\
+    \ \"tsql_import_source\" \"source_alias\")\n  (tsql_qualifier_database \"script_owner_b\" \"script_owner_a\"\
+    \ options))"
+  expect:
+    error: true
+  critical: true
+  max_time: 5
+- name: Import resolution retains source alias and relative default semantics
+  scm: "(begin\n  (define options (newsession))\n  (options \"tsql_import_target\" \"script_owner_a\")\n  (options\
+    \ \"tsql_import_source\" \"source_alias\")\n  (and (equal? (tsql_qualifier_database 'tsql_default_owner \"script_owner_a\"\
+    \ options) \"script_owner_a\")\n    (equal? (tsql_qualifier_database \"source_alias\" \"script_owner_a\" options)\
+    \ \"script_owner_a\")))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5

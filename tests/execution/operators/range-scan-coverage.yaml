@@ -35,11 +35,14 @@ test_cases:
   # ========================================================================
   # 1. Setup: create table with >50 rows to trigger scan stats logging
   # ========================================================================
-  - name: "Create range scan table"
-    sql: "CREATE TABLE rs_data (id INT PRIMARY KEY, val INT, category VARCHAR(20), price DOUBLE)"
+  - name: Create range scan table
+    sql: CREATE TABLE rs_data (id INT PRIMARY KEY, val INT, category VARCHAR(20), price DOUBLE)
     expect:
-      rows: 0
-
+      affected_rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
   - name: "Insert 200 rows for range scans"
     scm: |
       (begin
@@ -452,21 +455,30 @@ test_cases:
       not_contains:
         - "inner_select"
         - "dependent-subquery"
-  - name: "Create selective join tables"
-    sql: "CREATE TABLE perf_dim (cat_id INT PRIMARY KEY, label VARCHAR(20))"
+  - name: Create selective join tables
+    sql: CREATE TABLE perf_dim (cat_id INT PRIMARY KEY, label VARCHAR(20))
     expect:
-      rows: 0
-
-  - name: "Create fact table for reorder"
-    sql: "CREATE TABLE perf_main (id INT PRIMARY KEY, category INT, payload VARCHAR(20))"
+      affected_rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
+  - name: Create fact table for reorder
+    sql: CREATE TABLE perf_main (id INT PRIMARY KEY, category INT, payload VARCHAR(20))
     expect:
-      rows: 0
-
-  - name: "Create disconnected tiny table for reorder"
-    sql: "CREATE TABLE perf_tiny (id INT PRIMARY KEY, flag INT)"
+      affected_rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
+  - name: Create disconnected tiny table for reorder
+    sql: CREATE TABLE perf_tiny (id INT PRIMARY KEY, flag INT)
     expect:
-      rows: 0
-
+      affected_rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
   - name: "Insert selective join dimension rows"
     sql: "INSERT INTO perf_dim VALUES (1, 'one'), (2, 'two')"
     expect:
@@ -552,21 +564,30 @@ test_cases:
         - 'scan_join_order'
         - 'result_equal'
 
-  - name: "Create selective text RecSet driver"
-    sql: "CREATE TABLE selective_text_driver (id INT PRIMARY KEY, dim_id INT, search VARCHAR(40))"
+  - name: Create selective text RecSet driver
+    sql: CREATE TABLE selective_text_driver (id INT PRIMARY KEY, dim_id INT, search VARCHAR(40))
     expect:
-      rows: 0
-
-  - name: "Create selective text RecSet dimension"
-    sql: "CREATE TABLE selective_text_dim (id INT PRIMARY KEY, label VARCHAR(20))"
+      affected_rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
+  - name: Create selective text RecSet dimension
+    sql: CREATE TABLE selective_text_dim (id INT PRIMARY KEY, label VARCHAR(20))
     expect:
-      rows: 0
-
-  - name: "Create text reorder peer"
-    sql: "CREATE TABLE selective_text_peer (id INT PRIMARY KEY)"
+      affected_rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
+  - name: Create text reorder peer
+    sql: CREATE TABLE selective_text_peer (id INT PRIMARY KEY)
     expect:
-      rows: 0
-
+      affected_rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
   - name: "Insert selective text RecSet fixture"
     scm: |
       (begin
@@ -695,29 +716,21 @@ test_cases:
         - '(source scan_feedback)'
         - '(planning_value 0.00390625)'
 
-  - name: "Cached text filter recompiles across the RecSet cost crossover"
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (sess "username" "root")
-        (sess "schema" "memcp-tests")
-        (define resultrow (lambda (_row) nil))
-        (define selective_query "SELECT f.id, d.label FROM selective_text_driver f LEFT JOIN selective_text_dim d ON d.id = f.dim_id WHERE f.search LIKE '%needle%' ORDER BY f.id LIMIT 4")
-        (define broad_query "SELECT f.id, d.label FROM selective_text_driver f LEFT JOIN selective_text_dim d ON d.id = f.dim_id WHERE f.search LIKE '%asset%' ORDER BY f.id LIMIT 4")
-        (define first_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" selective_query nil "root" sess true nil))
-        (sql_execute_formula sess nil first_formula resultrow (lambda (_fields) nil) '())
-        (define entry (car (cache (car (cache)))))
-        (define variants_after_first (count (entry "variants")))
-        (define second_formula (cached_parse cache "sql" (list parse_sql) "memcp-tests" broad_query nil "root" sess true nil))
-        (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil) '())
-        (if (and (equal? variants_after_first 1) (equal? (count (entry "variants")) 2))
-          "ok"
-          (error (concat "unexpected text selectivity variants: first=" variants_after_first
-            " final=" (count (entry "variants"))))))
+  - name: Cached text filter recompiles across the RecSet cost crossover
+    scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\"\
+      \ \"memcp-tests\")\n  (define resultrow (lambda (_row) nil))\n  (define selective_query \"SELECT f.id, d.label FROM selective_text_driver\
+      \ f LEFT JOIN selective_text_dim d ON d.id = f.dim_id WHERE f.search LIKE '%needle%' ORDER BY f.id LIMIT 4\")\n  (define\
+      \ broad_query \"SELECT f.id, d.label FROM selective_text_driver f LEFT JOIN selective_text_dim d ON d.id = f.dim_id WHERE\
+      \ f.search LIKE '%asset%' ORDER BY f.id LIMIT 4\")\n  (define first_formula (cached_parse cache \"sql\" (list parse_sql)\
+      \ \"memcp-tests\" selective_query nil \"root\" sess true nil))\n  (sql_execute_formula sess nil first_formula resultrow\
+      \ (lambda (_fields) nil) (list))\n  (define entry (car (cache (car (cache)))))\n  (define variants_after_first (count\
+      \ (entry \"variants\")))\n  (define second_formula (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" broad_query\
+      \ nil \"root\" sess true nil))\n  (sql_execute_formula sess nil second_formula resultrow (lambda (_fields) nil) (list))\n\
+      \  (if (and (equal? variants_after_first 1) (equal? (count (entry \"variants\")) 2))\n    \"ok\"\n    (error (concat \"\
+      unexpected text selectivity variants: first=\" variants_after_first\n      \" final=\" (count (entry \"variants\"))))))\n"
     expect:
-      data: ["ok"]
-
+      data:
+      - ok
   - name: "EXPLAIN IR swaps to selective driver"
     fail_comment: "query is not fully decorrelated anymore; logical IR must not contain subquery markers"
     sql: "EXPLAIN IR SELECT d.label, m.id FROM perf_main m JOIN perf_dim d ON m.category = d.cat_id WHERE d.label = 'one'"
@@ -893,16 +906,22 @@ test_cases:
         - 'decomposed-dphyp'
         - 'join_plan'
 
-  - name: "Create physical pushdown tables"
-    sql: "CREATE TABLE pushdown_main (id INT PRIMARY KEY, lookup_id INT, payload VARCHAR(20))"
+  - name: Create physical pushdown tables
+    sql: CREATE TABLE pushdown_main (id INT PRIMARY KEY, lookup_id INT, payload VARCHAR(20))
     expect:
-      rows: 0
-
-  - name: "Create physical pushdown lookup"
-    sql: "CREATE TABLE pushdown_lookup (id INT PRIMARY KEY, enabled BOOL, label VARCHAR(20))"
+      affected_rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
+  - name: Create physical pushdown lookup
+    sql: CREATE TABLE pushdown_lookup (id INT PRIMARY KEY, enabled BOOL, label VARCHAR(20))
     expect:
-      rows: 0
-
+      affected_rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
   - name: "Insert physical pushdown lookup"
     sql: |
       INSERT INTO pushdown_lookup VALUES
@@ -1070,11 +1089,14 @@ test_cases:
   # ========================================================================
   # 8. Multi-column range + index (exercises multi-column boundary code)
   # ========================================================================
-  - name: "Create multi-column table"
-    sql: "CREATE TABLE rs_multi (a INT, b INT, c INT, PRIMARY KEY(a, b))"
+  - name: Create multi-column table
+    sql: CREATE TABLE rs_multi (a INT, b INT, c INT, PRIMARY KEY(a, b))
     expect:
-      rows: 0
-
+      affected_rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
   - name: "Insert multi-column data"
     scm: |
       (begin
@@ -1121,16 +1143,22 @@ test_cases:
   # ========================================================================
   # 9. LEFT JOIN with no matches (exercises outer join NULL-row injection)
   # ========================================================================
-  - name: "Create left table"
-    sql: "CREATE TABLE rs_left (id INT, name VARCHAR(20))"
+  - name: Create left table
+    sql: CREATE TABLE rs_left (id INT, name VARCHAR(20))
     expect:
-      rows: 0
-
-  - name: "Create right table (empty)"
-    sql: "CREATE TABLE rs_right (id INT, ref_id INT, score INT)"
+      affected_rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
+  - name: Create right table (empty)
+    sql: CREATE TABLE rs_right (id INT, ref_id INT, score INT)
     expect:
-      rows: 0
-
+      affected_rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
   - name: "Insert left data"
     sql: "INSERT INTO rs_left VALUES (1, 'Alice'), (2, 'Bob'), (3, 'Charlie')"
     expect:

@@ -6,23 +6,71 @@ metadata:
   requires_tds: true
   isolated: true
 setup:
-  - sql: DROP TABLE IF EXISTS tsql_wire_contract
-  - sql: CREATE TABLE tsql_wire_contract (id INT PRIMARY KEY, bytes VARBINARY(20), amount DECIMAL(9,2), whole NUMERIC(18,0))
-  - sql: INSERT INTO tsql_wire_contract VALUES (1,0x004180FF,12.50,42),(2,NULL,NULL,NULL)
-  - sql: DROP TABLE IF EXISTS tsql_wire_text
-  - sql: CREATE TABLE tsql_wire_text (id INT PRIMARY KEY, value NVARCHAR(3), fixed NCHAR(3), label NVARCHAR(3) DEFAULT N'Grüße')
-  - sql: INSERT INTO tsql_wire_text (id,value,fixed) VALUES (1,N'🐘X',N'Ä'),(2,N'🐘XY',N'🐘XY')
-  - sql: DROP TABLE IF EXISTS tsql_wire_version_contract
-  - sql: CREATE TABLE tsql_wire_version_contract (id INT PRIMARY KEY, rv TIMESTAMP)
-  - sql: DROP VIEW IF EXISTS tsql_wire_calendar_view
-  - sql: DROP TABLE IF EXISTS tsql_wire_calendar_output
-  - sql: CREATE TABLE tsql_wire_calendar_output(id INT PRIMARY KEY,d DATE,tm TIME(0),dt0
-      DATETIME2(0),dt7 DATETIME2(7),legacy DATETIME,small SMALLDATETIME)
-  - sql: INSERT INTO tsql_wire_calendar_output VALUES(1,'1969-12-31','23:59:59','1969-12-31
-      23:59:59','1969-12-31 23:59:59','1969-12-31 23:59:59','1969-12-31 23:59:00'),(2,NULL,NULL,NULL,NULL,NULL,NULL)
-  - sql: CREATE VIEW tsql_wire_calendar_view AS SELECT d,tm,dt0,dt7,legacy,small FROM
-      tsql_wire_calendar_output
+- sql: DROP TABLE IF EXISTS tsql_wire_contract
+- sql: CREATE TABLE tsql_wire_contract (id INT PRIMARY KEY, bytes VARBINARY(20), amount DECIMAL(9,2), whole NUMERIC(18,0))
+- sql: INSERT INTO tsql_wire_contract VALUES (1,0x004180FF,12.50,42),(2,NULL,NULL,NULL)
+- sql: DROP TABLE IF EXISTS tsql_wire_text
+- sql: CREATE TABLE tsql_wire_text (id INT PRIMARY KEY, value NVARCHAR(3), fixed NCHAR(3), label NVARCHAR(3) DEFAULT N'Grüße')
+- sql: DROP TABLE IF EXISTS tsql_wire_version_contract
+- sql: CREATE TABLE tsql_wire_version_contract (id INT PRIMARY KEY, rv TIMESTAMP)
+- sql: DROP VIEW IF EXISTS tsql_wire_calendar_view
+- sql: DROP TABLE IF EXISTS tsql_wire_calendar_output
+- sql: CREATE TABLE tsql_wire_calendar_output(id INT PRIMARY KEY,d DATE,tm TIME(0),dt0 DATETIME2(0),dt7 DATETIME2(7),legacy
+    DATETIME,small SMALLDATETIME)
+- sql: INSERT INTO tsql_wire_calendar_output VALUES(1,'1969-12-31','23:59:59','1969-12-31 23:59:59','1969-12-31 23:59:59','1969-12-31
+    23:59:59','1969-12-31 23:59:00'),(2,NULL,NULL,NULL,NULL,NULL,NULL)
+- sql: CREATE VIEW tsql_wire_calendar_view AS SELECT d,tm,dt0,dt7,legacy,small FROM tsql_wire_calendar_output
 test_cases:
+  - name: Seed national wire values under the intentional OFF truncation profile
+    session_id: wire_national_off
+    setup:
+    - sql: SET ANSI_WARNINGS OFF
+    sql: INSERT INTO tsql_wire_text (id,value,fixed) VALUES (1,N'🐘X',N'Ä'),(2,N'🐘XY',N'🐘XY')
+    expect:
+      affected_rows: 2
+    cleanup:
+    - sql: SET ANSI_WARNINGS ON
+  - name: Declared BIT result values retain boolean wire representation
+    scm: |
+      (json_encode (map '(0 1 -2 true false nil) (lambda (value)
+        (tds_result_value (list "kind" 104 "size" 1) value))))
+    expect:
+      result: '[false,true,true,true,false,null]'
+  - name: Nullable BIT columns roundtrip after native rebuild
+    setup:
+    - sql: CREATE TABLE tsql_wire_boolean_output(id INT PRIMARY KEY,enabled BIT NULL)
+    - sql: INSERT INTO tsql_wire_boolean_output VALUES(1,0),(2,1),(3,NULL)
+    - scm: (rebuild (table "memcp-tests" false "tsql_wire_boolean_output" false nil) true false)
+    cleanup:
+    - sql: DROP TABLE tsql_wire_boolean_output
+    tds:
+      statements:
+      - sql: SELECT id,enabled FROM tsql_wire_boolean_output ORDER BY id
+        expect:
+          rows: 3
+          data:
+          - id: 1
+            enabled: false
+          - id: 2
+            enabled: true
+          - id: 3
+            enabled: null
+          column_types:
+          - name: id
+            type: INT
+          - name: enabled
+            type: BIT
+      - sql: UPDATE tsql_wire_boolean_output SET enabled=1 WHERE id=1
+      - sql: SELECT id,enabled FROM tsql_wire_boolean_output ORDER BY id
+        expect:
+          rows: 3
+          data:
+          - id: 1
+            enabled: true
+          - id: 2
+            enabled: true
+          - id: 3
+            enabled: null
   - name: Version keyword alias preserves its distinct native declaration
     scm: "(and (equal? ((cadr (get_schema \"memcp-tests\" \"tsql_wire_version_contract\" nil)) \"RawType\") \"ROWVERSION\")\n  (not (tsql_binary_type? \"TIMESTAMP\")))\n"
     expect: {result: true}
@@ -31,8 +79,86 @@ test_cases:
       (begin
         (define field (car (tds_describe "memcp-tests"
           "SELECT TOP(0) rv FROM tsql_wire_version_contract" "" (newsession))))
-        (and (equal? (field "sql_type") "ROWVERSION") (equal? (field "kind") 165) (equal? (field "size") 8)))
-    expect: {result: true}
+        (and (equal? (field "sql_type") "ROWVERSION") (equal? (field "kind") 173)
+          (equal? (field "size") 8) (equal? (field "user_type") 80) (equal? (field "flags") 1)))
+    expect:
+      result: true
+  - name: Nullable timestamp and ordinary binary retain distinct generation metadata
+    setup:
+    - sql: CREATE TABLE tsql_wire_nullable_version(id INT PRIMARY KEY,rv TIMESTAMP NULL,plain VARBINARY(8))
+    cleanup:
+    - sql: DROP TABLE tsql_wire_nullable_version
+    scm: |
+      (begin
+        (define fields (tds_describe "memcp-tests"
+          "SELECT TOP(0) id,rv,plain FROM tsql_wire_nullable_version" "" (newsession)))
+        (define version (nth fields 1))
+        (define plain (nth fields 2))
+        (and (equal? (version "kind") 173) (equal? (version "size") 8)
+          (equal? (version "user_type") 80) (equal? (version "flags") 1)
+          (equal? (plain "kind") 165) (equal? (plain "user_type") 0)))
+    expect:
+      result: true
+  - name: Actual metadata-only result sends fixed binary for a generated version
+    tds:
+      statements:
+      - sql: SET FMTONLY ON; SELECT id,rv FROM tsql_wire_version_contract; SET FMTONLY OFF
+        expect:
+          rows: 0
+          column_types:
+          - name: id
+            type: INT
+          - name: rv
+            type: BINARY
+  - name: Binary conversion of a generated version is an ordinary binary result
+    scm: |
+      (begin
+        (define field (car (tds_describe "memcp-tests"
+          "SELECT TOP(0) CAST(rv AS VARBINARY(8)) AS value FROM tsql_wire_version_contract" "" (newsession))))
+        (and (equal? (field "kind") 165) (equal? (field "size") 8)
+          (equal? (field "user_type") 0)))
+    expect:
+      result: true
+  - name: Bulk copy omits generated versions and preserves ordinary binary bytes
+    setup:
+    - sql: CREATE TABLE tsql_wire_bulk_version(id INT PRIMARY KEY,plain VARBINARY(8),rv ROWVERSION NOT NULL)
+    cleanup:
+    - sql: DROP TABLE tsql_wire_bulk_version
+    tds:
+      statements:
+      - bulk:
+          table: '[memcp-tests].[dbo].[tsql_wire_bulk_version]'
+          columns:
+          - id
+          - plain
+          rows:
+          - - 1
+            - binary_hex: 00010203fcfdfeff
+          - - 2
+            - binary_hex: 00010203fcfdfeff
+        expect:
+          rows: 2
+      - sql: SELECT COUNT(DISTINCT rv) AS n FROM tsql_wire_bulk_version WHERE DATALENGTH(rv)=8 AND plain=0x00010203fcfdfeff
+        expect:
+          rows: 1
+          data:
+          - n: 2
+      - sql: SELECT rv FROM tsql_wire_bulk_version ORDER BY id
+        expect:
+          rows: 2
+          column_types:
+          - name: rv
+            type: BINARY
+      - sql: INSERT tsql_wire_bulk_version(id,rv) VALUES(3,0x0000000000000000)
+        expect:
+          error: true
+          contains:
+          - generated version
+      - sql: SELECT COUNT(*) AS n FROM tsql_wire_bulk_version
+        expect:
+          rows: 1
+          data:
+          - n: 2
   - name: Native column metadata retains original national declarations
     scm: "(equal? (map (get_schema \"memcp-tests\" \"tsql_wire_text\" nil) (lambda (column) (column \"RawType\")))\n  '(\"INT\" \"NVARCHAR\" \"NCHAR\" \"NVARCHAR\"))\n"
     expect: {result: true}
@@ -48,7 +174,13 @@ test_cases:
     expect: {result: true}
   - name: National update uses the existing typed assignment path
     sql: UPDATE tsql_wire_text SET value=N'🐘ZQ',fixed=N'ä' WHERE id=2
-    expect: {affected_rows: 1}
+    session_id: wire_national_off
+    setup:
+    - sql: SET ANSI_WARNINGS OFF
+    cleanup:
+    - sql: SET ANSI_WARNINGS ON
+    expect:
+      affected_rows: 1
   - name: National updated values keep frontend width and padding
     sql: SELECT value,fixed FROM tsql_wire_text WHERE id=2
     expect: {rows: 1, data: [{value: '🐘Z', fixed: 'ä  '}]}
@@ -288,12 +420,13 @@ test_cases:
               (list "name" "n" "flags" 0 "type" (list "kind" 108 "precision" 38 "scale" 0 "size" 17)
                 "value" (list "coefficient" "9007199254740993"))
               (list "name" "b" "flags" 0 "type" (list "kind" 165 "size" 20) "value" (hex2bin "0080ff"))))
-          (lambda (row) (output "row" row)) (lambda (fields) (output "fields" fields)) nil nil)
+          (lambda (row) (output "row" row)) (lambda (fields) (output "fields" fields)) nil nil nil)
         (and (equal? ((car (output "row")) "coefficient") "9007199254740993")
           (expression_equal? ((cadr (output "row")) "bytes") (hex2bin "0080ff"))
           (equal? (nth (output "row") 2) "Grüße 🐘")
           (equal? (map (output "fields") (lambda (field) (field "kind"))) '(108 165 231))))
-    expect: {result: true}
+    expect:
+      result: true
   - name: Prepared TDS mixes numeric binary and national contracts in another order
     tds:
       statements:
@@ -483,8 +616,22 @@ test_cases:
             (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
               "value" (list "days" 719162 "ticks" 1 "offset" 0))))
         (nil? (s "__tsql_parameter:v")))
+    expect:
+      result: false
     noncritical: true
-    expect: {result: false}
+  - name: Datetime2 RPC preserves its fractional native parts
+    scm: |
+      (begin
+        (define s (newsession))
+        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME2(7)")
+            (list (list "name" "v" "flags" 0 "type" (list "kind" 42 "size" 8 "scale" 7)
+              "value" (list "days" 719162 "ticks" 1 "offset" 0))))
+        (date_parts (s "__tsql_parameter:v")))
+    expect:
+      result:
+      - 0
+      - 100
+      - 0
   - name: Legacy datetime RPC refuses subsecond truncation
     scm: |
       (begin
@@ -493,8 +640,22 @@ test_cases:
             (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
               "value" (list "days" 25567 "ticks" 1 "offset" 0))))
         (nil? (s "__tsql_parameter:v")))
+    expect:
+      result: false
     noncritical: true
-    expect: {result: false}
+  - name: Legacy datetime RPC preserves its fractional native parts
+    scm: |
+      (begin
+        (define s (newsession))
+        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v DATETIME")
+            (list (list "name" "v" "flags" 0 "type" (list "kind" 111 "size" 8 "scale" 0)
+              "value" (list "days" 25567 "ticks" 1 "offset" 0))))
+        (date_parts (s "__tsql_parameter:v")))
+    expect:
+      result:
+      - 0
+      - 3333333
+      - 0
   - name: Time RPC refuses subsecond truncation
     scm: |
       (begin
@@ -503,8 +664,27 @@ test_cases:
             (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 5 "scale" 7)
               "value" (list "days" 0 "ticks" 1 "offset" 0))))
         (nil? (s "__tsql_parameter:v")))
+    expect:
+      result: false
     noncritical: true
-    expect: {result: false}
+  - name: Time RPC preserves its fractional clock and wire payload
+    scm: |
+      (begin
+        (define s (newsession))
+        (tds_bind_parameters s (tds_bind_declarations "memcp-tests" "@v TIME(7)")
+            (list (list "name" "v" "flags" 0 "type" (list "kind" 41 "size" 5 "scale" 7)
+              "value" (list "days" 0 "ticks" 1 "offset" 0))))
+        (list (tsql_temporal_clock_text (s "__tsql_parameter:v") 7)
+          (tds_result_value (list "kind" 41 "size" 5 "scale" 7) (s "__tsql_parameter:v"))))
+    expect:
+      result:
+      - '00:00:00.0000001'
+      - - days
+        - 0
+        - ticks
+        - 1
+        - offset
+        - 0
   - name: Datetime2 RPC validates scale independently of payload
     scm: |
       (begin
@@ -753,6 +933,54 @@ test_cases:
           rows: 1
           data:
           - value: {temporal_type: time, value: '12:34:56.1234567'}
+      - sql: SELECT @v AS value
+        parameters:
+        - name: v
+          value:
+            temporal_type: datetimeoffset
+            value: '2026-03-15T12:34:56+05:30'
+        expect:
+          error: true
+          contains:
+          - offset temporal parameter preservation
+      - sql: SELECT 7 AS value
+  - name: Native TDS temporal RPC refuses fractional and offset loss before execution (explicit datetime conversion)
+    tds:
+      statements:
+      - sql: SELECT @v AS value
+        parameters:
+        - name: v
+          value:
+            temporal_type: datetime2
+            value: '2026-03-15T12:34:56.1234567Z'
+        expect:
+          rows: 1
+          data:
+          - value:
+              temporal_type: datetime2
+              value: '2026-03-15T12:34:56.1234567Z'
+      - sql: SELECT CONVERT(VARCHAR(40),@v,121) AS value
+        parameters:
+        - name: v
+          value:
+            temporal_type: datetime
+            value: '2026-03-15T12:34:56.007Z'
+        expect:
+          rows: 1
+          data:
+          - value: '2026-03-15 12:34:56.007'
+      - sql: SELECT @v AS value
+        parameters:
+        - name: v
+          value:
+            temporal_type: time
+            value: '12:34:56.1234567'
+        expect:
+          rows: 1
+          data:
+          - value:
+              temporal_type: time
+              value: '12:34:56.1234567'
       - sql: SELECT @v AS value
         parameters:
         - name: v
@@ -1444,6 +1672,81 @@ test_cases:
           - b
           - c
           - d
+  - name: Declared date and ISO zero fractions retain their text conversion contracts
+    tds:
+      statements:
+      - sql: SELECT CONVERT(VARCHAR(40),CAST('2026-03-15' AS DATE),121) AS date_only,CONVERT(VARCHAR(40),CAST('2026-03-15 12:34:56'
+          AS DATETIME),126) AS legacy_zero,CONVERT(VARCHAR(40),CAST('2026-03-15 12:34:56' AS DATETIME2(7)),126) AS precise_zero
+        expect:
+          data:
+          - date_only: '2026-03-15'
+            legacy_zero: '2026-03-15T12:34:56'
+            precise_zero: '2026-03-15T12:34:56'
+  - name: REST temporal projections preserve fractional values and whole-second spelling
+    sql: |-
+      SELECT CAST(N'2026-03-15 12:13:14.123' AS DATETIME2(3)) AS precise,
+        CAST(N'12:13:14.1234567' AS TIME(7)) AS clock,
+        CAST(N'2026-03-15 12:13:14.007' AS DATETIME) AS legacy,
+        TRY_CAST(N'12:13:14.123' AS DATETIME2(3)) AS anchored,
+        TRY_CONVERT(DATETIME2(3),N'2026-03-15 12:13:14.123',121) AS converted,
+        CAST(N'2026-03-15 12:13:14' AS DATETIME2(7)) AS whole,
+        CAST(NULL AS TIME(7)) AS absent
+    expect:
+      data:
+      - precise: '2026-03-15 12:13:14.123'
+        clock: '12:13:14.1234567'
+        legacy: '2026-03-15 12:13:14.007'
+        anchored: '1900-01-01 12:13:14.123'
+        converted: '2026-03-15 12:13:14.123'
+        whole: '2026-03-15 12:13:14'
+        absent: null
+  - name: Numeric wire buffers are distinct from the unchanged SQL declaration lengths
+    scm: |
+      (begin
+        (define s (newsession))
+        (s "username" "root")
+        (define out (newsession))
+        (define query "SELECT TOP(0) amount,whole FROM tsql_wire_contract")
+        (with_autocommit s nil nil query (lambda (tx) (begin
+          (tsql_set_options s (list "FMTONLY") true)
+          (tsql_execute_statement tx "memcp-tests" query s
+            (lambda (row) (error "metadata query emitted a row"))
+            (lambda (names fields) (out "fields" fields)))
+          (tsql_set_options s (list "FMTONLY") false))))
+        (define fields (out "fields"))
+        (and (equal? ((car fields) "size") 17) (equal? ((cadr fields) "size") 17)
+          (equal? ((car fields) "precision") 9) (equal? ((car fields) "scale") 2)
+          (equal? ((cadr fields) "precision") 18) (equal? ((cadr fields) "scale") 0)))
+    expect:
+      result: true
+  - name: SQL COL_LENGTH retains numeric declaration storage widths
+    sql: SELECT COL_LENGTH(N'dbo.tsql_wire_contract',N'amount') AS narrow,COL_LENGTH(N'dbo.tsql_wire_contract',N'whole') AS
+      wide
+    expect:
+      rows: 1
+      data:
+      - narrow: 5
+        wide: 9
+  - name: ANSI ON rejects a national assignment that exceeds UTF-16 capacity
+    sql: INSERT tsql_wire_text(id,value,fixed,label) VALUES(3,N'🐘ZQ',N'ok',N'ok')
+    expect:
+      error: true
+      contains:
+      - '8152'
+      - truncated
+  - name: Rejected national assignment preserves every existing wire row
+    sql: SELECT id,value,fixed,label FROM tsql_wire_text ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        value: 🐘X
+        fixed: 'Ä  '
+        label: Grü
+      - id: 2
+        value: 🐘Z
+        fixed: 'ä  '
+        label: Grü
   - name: Negative NUMERIC coefficient above 53 bits preserves its value beside binary and Unicode parameters
     scm: |
       (begin

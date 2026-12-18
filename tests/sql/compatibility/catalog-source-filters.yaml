@@ -1,0 +1,307 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Exact physical access constraints on virtual catalog sources
+setup:
+- scm: "(begin\n  (createtable \"memcp-tests\" \"metadata_point_case\" (list (list \"column\" \"lower_column\" \"INT\" '()\
+    \ '())) '() false nil)\n  (createtable \"memcp-tests\" \"METADATA_POINT_CASE\" (list (list \"column\" \"upper_column\"\
+    \ \"INT\" '() '())) '() false nil)\n  (createtable \"memcp-tests\" \"metadata_point_xİ\" (list (list \"column\" \"dotted_column\"\
+    \ \"INT\" '() '())) '() false nil)\n  (createtable \"memcp-tests\" \"metadata_point_other\" (list (list \"column\" \"\
+    other_column\" \"INT\" '() '())) '() false nil))\n"
+- scm: "(begin\n (define query_catalog (lambda (text owner) (begin\n  (define owner (coalesceNil owner (newsession))) (owner\
+    \ \"username\" \"root\")\n  (define output (newsession)) (output \"rows\" (list))\n  (with_autocommit owner nil nil text\
+    \ (lambda (tx)\n   (sql_execute_formula owner tx\n    (sql_queryplan_compile_formula tx (parse_sql \"memcp-tests\" text\
+    \ nil owner tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))\n    (lambda (row) (output \"rows\"\
+    \ (append (output \"rows\") row))) (lambda fields true) (list))))\n  (output \"rows\"))))\n (globalvars \"__catalog_filter_query\"\
+    \ (close_procedure query_catalog)) true)"
+cleanup:
+- scm: (globalvars "__catalog_filter_query" nil)
+- scm: (droptable "memcp-tests" "metadata_point_case" true)
+- scm: (droptable "memcp-tests" "METADATA_POINT_CASE" true)
+- scm: (droptable "memcp-tests" "metadata_point_other" true)
+- scm: (droptable "memcp-tests" "metadata_point_xİ" true)
+test_cases:
+- name: Catalog equality remains effective after residual pruning
+  sql: SELECT schema_name FROM information_schema.schemata WHERE schema_name='memcp-tests'
+  expect:
+    rows: 1
+    data:
+    - schema_name: memcp-tests
+- name: Missing catalog equality returns no rows
+  sql: SELECT schema_name FROM information_schema.schemata WHERE schema_name='missing_catalog_source'
+  expect:
+    rows: 0
+- name: Ordered catalog equality filters before taking a window
+  sql: SELECT schema_name FROM information_schema.schemata WHERE schema_name='memcp-tests' ORDER BY schema_name LIMIT 1
+  expect:
+    rows: 1
+    data:
+    - schema_name: memcp-tests
+- name: Ordered missing equality does not return the first catalog row
+  sql: SELECT schema_name FROM information_schema.schemata WHERE schema_name='missing_catalog_source' ORDER BY schema_name
+    LIMIT 1
+  expect:
+    rows: 0
+- name: Catalog range endpoints are enforced
+  sql: SELECT schema_name FROM information_schema.schemata WHERE schema_name>='memcp-tests' AND schema_name<'memcp-testt'
+    ORDER BY schema_name
+  expect:
+    rows: 1
+    data:
+    - schema_name: memcp-tests
+- name: Catalog strict range excludes its endpoint
+  sql: SELECT schema_name FROM information_schema.schemata WHERE schema_name>'memcp-tests' AND schema_name<'memcp-testt'
+  expect:
+    rows: 0
+- name: Catalog case insensitive equality keeps its comparison contract
+  sql: SELECT schema_name FROM information_schema.schemata WHERE schema_name='MEMCP-TESTS' ORDER BY schema_name
+  expect:
+    rows: 1
+    data:
+    - schema_name: memcp-tests
+- name: Computed catalog equality evaluates the computed access column
+  sql: SELECT schema_name FROM information_schema.schemata WHERE LOWER(schema_name)='memcp-tests' ORDER BY schema_name
+  expect:
+    rows: 1
+    data:
+    - schema_name: memcp-tests
+- name: Catalog residual callback still rejects candidate-only predicates
+  sql: SELECT schema_name FROM information_schema.schemata WHERE schema_name='memcp-tests' AND schema_name LIKE 'absent%'
+  expect:
+    rows: 0
+- name: Catalog equality and offset do not skip into an unrelated row
+  sql: SELECT schema_name FROM information_schema.schemata WHERE schema_name='memcp-tests' ORDER BY schema_name LIMIT 1 OFFSET
+    1
+  expect:
+    rows: 0
+- name: Literal row equality also uses the common source access contract
+  sql: SELECT n FROM (SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT NULL) AS literals WHERE n=2 ORDER BY n
+  expect:
+    rows: 1
+    data:
+    - n: 2
+- name: Literal row NULL access keeps only missing values
+  sql: SELECT n FROM (SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT NULL) AS literals WHERE n IS NULL
+  expect:
+    rows: 1
+    data:
+    - n: null
+- name: Literal row range retains SQL NULL rejection
+  sql: SELECT n FROM (SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT NULL) AS literals WHERE n<2 ORDER BY n
+  expect:
+    rows: 1
+    data:
+    - n: 1
+- name: Literal computed access filters before its limit
+  sql: SELECT n FROM (SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT NULL) AS literals WHERE n+1=3 ORDER BY n LIMIT 1
+  expect:
+    rows: 1
+    data:
+    - n: 2
+- name: Missing catalog row makes EXISTS false
+  sql: SELECT CASE WHEN EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name='missing_catalog_source') THEN
+    1 ELSE 0 END AS present
+  expect:
+    data:
+    - present: 0
+- name: Existing catalog row makes EXISTS true
+  sql: SELECT CASE WHEN EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name='memcp-tests') THEN 1 ELSE 0 END
+    AS present
+  expect:
+    data:
+    - present: 1
+- name: Negative catalog EXISTS preserves its range boundary
+  sql: SELECT CASE WHEN EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name>'memcp-tests' AND schema_name<'memcp-testt')
+    THEN 1 ELSE 0 END AS present
+  expect:
+    data:
+    - present: 0
+- name: Catalog join access binds each requested database independently
+  setup:
+  - sql: DROP TABLE IF EXISTS requested_databases
+  - sql: CREATE TABLE requested_databases(id INT PRIMARY KEY, name VARCHAR(128))
+  - sql: INSERT INTO requested_databases VALUES(1,'memcp-tests'),(2,'missing_catalog_source'),(3,NULL)
+  sql: SELECT r.id FROM requested_databases AS r JOIN information_schema.schemata AS s ON s.schema_name=r.name WHERE r.id<4
+    ORDER BY r.id
+  expect:
+    data:
+    - id: 1
+  cleanup:
+  - sql: DROP TABLE requested_databases
+- name: Column source name equality keeps both case-distinct native tables
+  sql: SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests' AND table_name='metadata_point_case'
+    ORDER BY column_name
+  expect:
+    rows: 2
+    data:
+    - column_name: lower_column
+    - column_name: upper_column
+- name: Native table metadata preserves all SQL case-insensitive matches
+  sql: SELECT table_name FROM information_schema.tables WHERE table_schema='memcp-tests' AND table_name='metadata_point_case'
+  expect:
+    rows: 2
+- name: Metadata name selection preserves SQL Unicode equality rather than ordering equivalence
+  sql: SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests' AND table_name='metadata_point_xi'
+  expect:
+    rows: 0
+- name: Exact Unicode metadata names remain accessible
+  sql: SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests' AND table_name='metadata_point_xİ'
+  expect:
+    rows: 1
+    data:
+    - column_name: dotted_column
+- name: Restricting the source keeps unrelated column predicates effective
+  sql: SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests' AND table_name='metadata_point_case'
+    AND column_name='absent'
+  expect:
+    rows: 0
+- name: Reversed literal equality uses the same metadata source restriction
+  sql: SELECT column_name FROM information_schema.columns WHERE 'memcp-tests'=table_schema AND 'metadata_point_other'=table_name
+  expect:
+    rows: 1
+    data:
+    - column_name: other_column
+- name: OR does not restrict away its alternative metadata table
+  sql: SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests' AND (table_name='metadata_point_case'
+    OR table_name='metadata_point_other') ORDER BY column_name
+  expect:
+    rows: 3
+    data:
+    - column_name: lower_column
+    - column_name: other_column
+    - column_name: upper_column
+- name: Conflicting necessary equalities keep the residual rejection
+  sql: SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests' AND table_name='metadata_point_case'
+    AND table_name='metadata_point_other'
+  expect:
+    rows: 0
+- name: Metadata name NULL equality retains SQL rejection
+  sql: SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests' AND table_name=NULL
+  expect:
+    rows: 0
+- name: Complex metadata predicates preserve SQL truth and all possible source rows
+  scm: (list ((globalvars "__catalog_filter_query") "SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests'
+    AND table_name='metadata_point_case' AND (FALSE OR column_name='lower_column')" nil) ((globalvars "__catalog_filter_query")
+    "SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests' AND table_name='metadata_point_case'
+    AND NOT FALSE ORDER BY column_name" nil) ((globalvars "__catalog_filter_query") "SELECT column_name FROM information_schema.columns
+    WHERE table_schema='memcp-tests' AND table_name='metadata_point_case' AND NULL" nil))
+  expect:
+    result:
+    - - - column_name
+        - lower_column
+    - - - column_name
+        - lower_column
+      - - column_name
+        - upper_column
+    - []
+- name: Exact case-sensitive metadata predicates resolve absence without ambiguity
+  scm: (and (equal? ((globalvars "__catalog_filter_query") "SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests'
+    AND table_name='metadata_point_case' AND table_name COLLATE utf8mb4_bin='metadata_point_case'" nil) (list (list "column_name"
+    "lower_column"))) (empty_list? ((globalvars "__catalog_filter_query") "SELECT column_name FROM information_schema.columns
+    WHERE table_schema='memcp-tests' AND table_name='metadata_point_missing'" nil)))
+  expect:
+    result: true
+- name: Point metadata sees original private declarations and removes them on original rollback
+  scm: "(begin\n (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n (define tx (owner \"__memcp_tx\"\
+    ))\n (try (lambda () (begin\n  (createtable \"memcp-tests\" \"metadata_point_private\" (list (list \"column\" \"id\" \"\
+    INT\" (list) (list))) (list) false tx)\n  (define own ((globalvars \"__catalog_filter_query\") \"SELECT column_name FROM\
+    \ information_schema.columns WHERE table_schema='memcp-tests' AND table_name='metadata_point_private'\" owner))\n  (tx_rollback\
+    \ owner)\n  (and (equal? own (list (list \"column_name\" \"id\"))) (empty_list? ((globalvars \"__catalog_filter_query\"\
+    ) \"SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests' AND table_name='metadata_point_private'\"\
+    \ nil)))))\n  (lambda (failure) (begin (tx_rollback owner) (error failure)))))"
+  expect:
+    result: true
+- name: Point metadata selects one declaration among 2500 real original-transaction tables
+  scm: "(begin\n (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n (define tx (owner \"__memcp_tx\"\
+    ))\n (try (lambda () (begin\n  (map (produceN 2500) (lambda (index)\n   (createtable \"memcp-tests\" (concat \"metadata_scale_\"\
+    \ index)\n    (list (list \"column\" \"id\" \"INT\" (list) (list))) (list) false tx)))\n  (define all_rows ((globalvars\
+    \ \"__catalog_filter_query\") \"SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests' AND\
+    \ table_name LIKE 'metadata_scale_%'\" owner))\n  (define selected ((globalvars \"__catalog_filter_query\") \"SELECT column_name\
+    \ FROM information_schema.columns WHERE table_schema='memcp-tests' AND table_name='metadata_scale_1739'\" owner))\n  (define\
+    \ absent ((globalvars \"__catalog_filter_query\") \"SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests'\
+    \ AND FALSE\" owner))\n  (define answer (list (and (>= (count all_rows) 2500)\n   (equal? selected (list (list \"column_name\"\
+    \ \"id\"))) (empty_list? absent)) (count selected)))\n  (tx_rollback owner) answer))\n  (lambda (failure) (begin (tx_rollback\
+    \ owner) (error failure)))))"
+  expect:
+    result:
+    - true
+    - 1
+- name: A missing table has no column metadata rows
+  scm: (empty_list? ((globalvars "__catalog_filter_query") "SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests'
+    AND table_name='metadata_disappeared_columns'" nil))
+  expect:
+    result: true
+- name: Dropped column metadata disappears and same-name recreation has its exact new columns
+  scm: "(begin\n (droptable \"memcp-tests\" \"metadata_disappeared_columns\" true)\n (createtable \"memcp-tests\" \"metadata_disappeared_columns\"\
+    \ (list (list \"column\" \"id\" \"INT\" (list) (list))) (list) false nil)\n (define before ((globalvars \"__catalog_filter_query\"\
+    ) \"SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests' AND table_name='metadata_disappeared_columns'\
+    \ ORDER BY ordinal_position\" nil))\n (droptable \"memcp-tests\" \"metadata_disappeared_columns\" false)\n (define absent\
+    \ ((globalvars \"__catalog_filter_query\") \"SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests'\
+    \ AND table_name='metadata_disappeared_columns' ORDER BY ordinal_position\" nil))\n (createtable \"memcp-tests\" \"metadata_disappeared_columns\"\
+    \n  (list (list \"column\" \"replacement\" \"INT\" (list) (list)) (list \"column\" \"description\" \"TEXT\" (list) (list)))\
+    \ (list) false nil)\n (define after ((globalvars \"__catalog_filter_query\") \"SELECT column_name FROM information_schema.columns\
+    \ WHERE table_schema='memcp-tests' AND table_name='metadata_disappeared_columns' ORDER BY ordinal_position\" nil))\n (droptable\
+    \ \"memcp-tests\" \"metadata_disappeared_columns\" false)\n (and (equal? before (list (list \"column_name\" \"id\")))\
+    \ (empty_list? absent)\n  (equal? after (list (list \"column_name\" \"replacement\") (list \"column_name\" \"description\"\
+    )))))"
+  expect:
+    result: true
+- name: Nested FALSE excludes all metadata rows
+  scm: (empty_list? ((globalvars "__catalog_filter_query") "SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests'
+    AND table_name='metadata_point_case' AND (TRUE AND FALSE)" nil))
+  expect:
+    result: true
+- name: FALSE inside OR preserves matching metadata rows
+  scm: (equal? ((globalvars "__catalog_filter_query") "SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests'
+    AND table_name='metadata_point_case' AND (FALSE OR column_name='lower_column')" nil) (list (list "column_name" "lower_column")))
+  expect:
+    result: true
+- name: FALSE inside NOT preserves all matching metadata rows
+  scm: (equal? (count ((globalvars "__catalog_filter_query") "SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests'
+    AND table_name='metadata_point_case' AND NOT FALSE" nil)) 2)
+  expect:
+    result: true
+- name: NULL residual rejects metadata rows without conflating NULL and FALSE data
+  scm: (and (empty_list? ((globalvars "__catalog_filter_query") "SELECT column_name FROM information_schema.columns WHERE
+    table_schema='memcp-tests' AND table_name='metadata_point_case' AND NULL" nil)) (equal? ((globalvars "__catalog_filter_query")
+    "SELECT NULL AS missing,FALSE AS flag FROM information_schema.schemata WHERE schema_name='memcp-tests'" nil) (list (list
+    "missing" nil "flag" false))))
+  expect:
+    result: true
+- name: Virtual self catalog columns remain complete under relational restriction
+  expect:
+    rows: 10
+    data:
+    - name: object_id
+      column_id: 1
+      collation_name: null
+    - name: name
+      column_id: 2
+      collation_name: utf8mb4_general_ci
+    - name: column_id
+      column_id: 3
+      collation_name: null
+    - name: graph_type
+      column_id: 4
+      collation_name: null
+    - name: default_object_id
+      column_id: 5
+      collation_name: null
+    - name: is_nullable
+      column_id: 6
+      collation_name: null
+    - name: max_length
+      column_id: 7
+      collation_name: null
+    - name: is_rowguidcol
+      column_id: 8
+      collation_name: null
+    - name: is_identity
+      column_id: 9
+      collation_name: null
+    - name: collation_name
+      column_id: 10
+      collation_name: utf8mb4_general_ci
+  sql: SELECT name,column_id,collation_name FROM sys.all_columns WHERE object_id=OBJECT_ID(N'sys.columns') ORDER BY column_id
+  syntax: tsql
