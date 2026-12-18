@@ -161,6 +161,12 @@ func (db *database) procedureInput(name string, tx *TxContext) *ProcedureDescrip
 	if tx != nil {
 		return db.visibleProcedure(name, tx)
 	}
+	return db.acceptedProcedure(name)
+}
+
+// Point readers without definition authority must take the same committed
+// predecessor, including the case of a removed working slot.
+func (db *database) acceptedProcedure(name string) *ProcedureDescription {
 	db.schemalock.RLock()
 	defer db.schemalock.RUnlock()
 	if db.schemaRecoveryRequired.Load() {
@@ -363,18 +369,32 @@ func procedureDeclaration(definition *ProcedureDescription) scm.Scmer {
 	})
 }
 
-func Procedure(schema, name string, withDeclaration bool, transactions ...*TxContext) scm.Scmer {
+// A single EXEC consumes the chosen callable and its parameters together.
+// Reusable expressions instead require the full definition lease, because
+// they guard subsequent executions with a separately sampled schema version.
+func procedureDefinition(schema, name string, tx *TxContext, invocation bool) *ProcedureDescription {
 	db := GetDatabase(schema)
 	if db == nil {
 		panic("database does not exist: " + schema)
 	}
-	tx := sourceTransaction(transactions)
 	if tx != nil && tx.State == TxActive && !tx.decisionStarted && tx.canDescribeLocally(db) {
 		// An actual descriptive namespace admission may establish absence in
 		// this original catalog cut. It never grants a callable/source input.
 		// Serializable, remote and cold readers retain the full native path.
 		tx.admitSchemaDescription(db)
 		if tx.readySchemaLease(db) == nil {
+			if invocation && tx.autoCommit && tx.Mode == TxCursorStability {
+				if lease := tx.schemaLease(db); lease != nil && !lease.write && !lease.readLocked.Load() {
+					if pin := lease.description.Load(); pin != nil {
+						// The pin protects the initialized namespace only. Observe the
+						// actual immutable committed source under its publication lock.
+						pin.requireSchemaRead(tx, db)
+						definition := db.acceptedProcedure(name)
+						pin.requireSchemaRead(tx, db)
+						return definition
+					}
+				}
+			}
 			directory := db.catalogView().descriptions.Load()
 			if _, present := directory.procedures[name]; !present {
 				panic("procedure does not exist: " + name)
@@ -388,7 +408,14 @@ func Procedure(schema, name string, withDeclaration bool, transactions ...*TxCon
 	db.ensureLoaded()
 	// Positive lookup is repeated only after the actual definition admission;
 	// a descriptive sample cannot authorize a different/replaced callable.
-	definition := db.procedureInput(name, tx)
+	return db.procedureInput(name, tx)
+}
+
+func Procedure(schema, name string, withDeclaration bool, transactions ...*TxContext) scm.Scmer {
+	return procedureValue(schema, name, withDeclaration, procedureDefinition(schema, name, sourceTransaction(transactions), false))
+}
+
+func procedureValue(schema, name string, withDeclaration bool, definition *ProcedureDescription) scm.Scmer {
 	if definition == nil {
 		panic("procedure does not exist: " + name)
 	}
@@ -400,6 +427,37 @@ func Procedure(schema, name string, withDeclaration bool, transactions ...*TxCon
 			scm.NewString("declaration"), procedureDeclaration(definition)})
 	}
 	return callable
+}
+
+// describeProcedure projects only the public declaration header. Nothing
+// returned here authorizes invocation, source access or replacement.
+func describeProcedure(tx *TxContext, schema, name string) scm.Scmer {
+	db := GetDatabase(schema)
+	if db == nil {
+		panic("database does not exist: " + schema)
+	}
+	var definition *ProcedureDescription
+	if tx != nil && tx.canDescribeLocally(db) {
+		tx.admitSchemaDescription(db)
+		if tx.readySchemaLease(db) != nil {
+			definition = db.visibleProcedure(name, tx)
+		} else {
+			definition = db.acceptedProcedure(name)
+		}
+	} else {
+		tx.readSchema(db, schemaReadDefinitions, nil, nil)
+		db.GetRead(tx)
+		db.ensureLoaded()
+		definition = db.procedureInput(name, tx)
+	}
+	if definition == nil {
+		return scm.NewNil()
+	}
+	return scm.NewSlice([]scm.Scmer{
+		scm.NewString("name"), scm.NewString(definition.Name),
+		scm.NewString("language"), scm.NewString(definition.Language),
+		scm.NewString("parameters"), scm.CloneOptimizerExpression(definition.Parameters),
+	})
 }
 
 func ShowProcedures(schema, name string, transactions ...*TxContext) scm.Scmer {
@@ -452,6 +510,21 @@ func initProcedureBuiltins(en *scm.Env) {
 		return Procedure(a[0].String(), a[1].String(), len(a) > 2 && a[2].Bool(), sourceSCMTransaction(a, 3))
 	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "resolves and regenerates a stored source procedure", HasSideEffects: true,
 		Params: []*scm.TypeDescriptor{{Kind: "string", Label: "schema"}, {Kind: "string", Label: "name"}, {Kind: "bool", Label: "with_declaration", Optional: true}, {Kind: "any", Label: "transaction", Optional: true}}, Return: &scm.TypeDescriptor{Kind: "any"}}})
+	scm.Declare(en, &scm.Declaration{Name: "procedure_invocation", Fn: func(a ...scm.Scmer) scm.Scmer {
+		tx, schema, name := scmerToTxContext(a[0]), a[1].String(), a[2].String()
+		if tx == nil || tx.State != TxActive || tx.decisionStarted {
+			panic("procedure invocation requires an active transaction")
+		}
+		return procedureValue(schema, name, true, procedureDefinition(schema, name, tx, true))
+	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "binds one immediate invocation to its immutable declaration and callable", HasSideEffects: true,
+		Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}, {Kind: "string", Label: "name"}}, Return: &scm.TypeDescriptor{Kind: "list"}}})
+	scm.Declare(en, &scm.Declaration{Name: "describe_procedure", Fn: func(a ...scm.Scmer) scm.Scmer {
+		if len(a) != 3 || !a[1].IsString() || !a[2].IsString() {
+			panic("describe_procedure requires transaction, database and name")
+		}
+		return describeProcedure(scmerToTxContext(a[0]), a[1].String(), a[2].String())
+	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "capture the visible procedure header without source or invocation authority", HasSideEffects: true,
+		Params: []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}, {Kind: "string", Label: "name"}}, Return: &scm.TypeDescriptor{Kind: "any"}}})
 	scm.Declare(en, &scm.Declaration{Name: "showprocedures", Fn: func(a ...scm.Scmer) scm.Scmer {
 		name := ""
 		if len(a) > 1 {
