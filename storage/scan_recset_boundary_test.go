@@ -507,3 +507,36 @@ func TestColdOrderedRecSetAccountsForSelectedRows(t *testing.T) {
 	}
 	t.Fatal("rank access did not train an ordering index")
 }
+
+func TestColdOrderedRecSetCreditsBoundedWalk(t *testing.T) {
+	tbl := setupAdaptiveRecSetOrderTable(t, "trecsetboundedwalk", 2000)
+	ids := make(map[int64]bool)
+	for id := int64(0); id < 32; id++ {
+		ids[id] = true
+	}
+	source := recSetForIDs(tbl, ids)
+	credit := func(limit int) float64 {
+		t.Helper()
+		got := scanOrderedRecSetIDs(tbl, source, limit)
+		if len(got) != limit {
+			t.Fatalf("limit %d: unexpected rows %v", limit, got)
+		}
+		for i, id := range got {
+			if id != int64(i) {
+				t.Fatalf("limit %d: unexpected order %v", limit, got)
+			}
+		}
+		for _, index := range tbl.ActiveShards()[0].Indexes {
+			if len(index.Cols) != 0 && index.Cols[0] == "rank" {
+				return index.loadSavings()
+			}
+		}
+		t.Fatal("missing rank access")
+		return 0
+	}
+	full := credit(len(ids))
+	page := credit(4) - full
+	if full <= 0 || page <= full || page >= 1 {
+		t.Fatalf("expected more credit against a shorter walk, got full %v, page %v", full, page)
+	}
+}
