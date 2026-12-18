@@ -204,3 +204,37 @@ test_cases:
       (list (exercise true) (exercise false)))
   expect:
     result: [[15, true, active, true], [15, true, active, true]]
+- name: A later key declaration needs the original relation owner and follows rollback and commit
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root")
+      (define other (newsession)) (other "username" "root")
+      (define scope (new_relation_scope owner nil "transactional"))
+      (define name (concat ".retained-key:" (uuid)))
+      (tx_begin_acid owner)
+      (createtable "memcp-tests" name (list (list "column" "value" "INT" (list) (list)))
+        (list "engine" "memory" "ephemeral" true "scope" scope "scope_key" "local")
+        false (owner "__memcp_tx"))
+      (define local (table "memcp-tests" false name false (owner "__memcp_tx")))
+      (insert local '("value") (list (list 7) (list 8)) '() nil false nil (owner "__memcp_tx"))
+      (tx_commit owner)
+      (define add_key (lambda (s) (createkey local "by_value" true (list "value") (s "__memcp_tx"))))
+      (tx_begin_acid other)
+      (define refused (try (lambda () (begin (add_key other) false))
+        (lambda (cause) (strlike (string (failure_value cause)) "%another native relation scope owner%"))))
+      (tx_rollback other)
+      (tx_begin_acid owner)
+      (define staged (add_key owner))
+      (tx_rollback owner)
+      (tx_begin_acid owner)
+      (define published (add_key owner))
+      (tx_commit owner)
+      (tx_begin_acid owner)
+      (define existing (add_key owner))
+      (define observed (scan (owner "__memcp_tx") local '() '() '() (lambda () true)
+        '("value") (lambda (total value) (+ total value)) 0 +))
+      (tx_rollback owner)
+      (close_relation_scope scope)
+      (list refused staged published existing observed (nil? (table "memcp-tests" false name false nil))))
+  expect:
+    result: [true, true, true, false, 15, true]
