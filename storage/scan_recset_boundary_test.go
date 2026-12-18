@@ -515,9 +515,13 @@ func TestColdOrderedRecSetCreditsBoundedWalk(t *testing.T) {
 		ids[id] = true
 	}
 	source := recSetForIDs(tbl, ids)
+	// A callback comparator is part of the index identity. Reuse it so
+	// that only the requested window changes between measurements.
+	_, order := integerOrder(false)
+	var trained *StorageIndex
 	credit := func(limit int) float64 {
 		t.Helper()
-		got := scanOrderedRecSetIDs(tbl, source, limit)
+		got := scanOrderedRecSetIDsWithOrder(tbl, source, limit, order)
 		if len(got) != limit {
 			t.Fatalf("limit %d: unexpected rows %v", limit, got)
 		}
@@ -526,13 +530,20 @@ func TestColdOrderedRecSetCreditsBoundedWalk(t *testing.T) {
 				t.Fatalf("limit %d: unexpected order %v", limit, got)
 			}
 		}
+		var rank *StorageIndex
 		for _, index := range tbl.ActiveShards()[0].Indexes {
 			if len(index.Cols) != 0 && index.Cols[0] == "rank" {
-				return index.loadSavings()
+				if rank != nil {
+					t.Fatal("multiple rank indexes for one ordering")
+				}
+				rank = index
 			}
 		}
-		t.Fatal("missing rank access")
-		return 0
+		if rank == nil || (trained != nil && trained != rank) {
+			t.Fatal("both windows must train the same rank index")
+		}
+		trained = rank
+		return rank.loadSavings()
 	}
 	full := credit(len(ids))
 	page := credit(4) - full
