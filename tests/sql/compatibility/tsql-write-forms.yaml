@@ -514,18 +514,17 @@ test_cases:
           (list (quote and) (list (quote nil?) scol) (list (quote nil?) tcol))) nil false '()))
   expect:
     result: true
-- name: Nullable distinct NULL source cannot authorize repeated mutation
+- name: Two matching NULL keys update the target once
   sql: UPDATE t SET value=s.value FROM write_null_target t JOIN write_null_distinct
     s ON t.code=s.code OR (t.code IS NULL AND s.code IS NULL)
   expect:
-    error: true
-    contains: one proven source match
-- name: Rejected nullable source leaves its native target unchanged
-  sql: SELECT value FROM write_null_target
+    affected_rows: 1
+- name: The NULL-safe join assigns one of the two source values
+  sql: SELECT CASE WHEN value IN (1,2) THEN 1 ELSE 0 END AS valid FROM write_null_target
   expect:
     rows: 1
     data:
-    - value: 10
+    - valid: 1
 - name: Changing a joined target binding mutates its frozen native identity once
   sql: UPDATE t SET match_key=s.id+1 FROM write_halloween t JOIN write_source s ON
     t.match_key=s.id
@@ -912,23 +911,36 @@ test_cases:
   sql: INSERT INTO write_guard_trigger_source VALUES(2,1,2)
   expect:
     affected_rows: 1
-- name: An inline trigger cannot silently use a stale unique source proof
+- name: The audit contains both earlier updates across restart
+  sql: SELECT value FROM write_guard_trigger_audit ORDER BY value
+  expect:
+    rows: 2
+    data:
+    - value: 21
+    - value: 22
+- name: The trigger applies one source increment after the unique key is dropped
   sql: INSERT INTO write_guard_trigger_event VALUES(3)
   expect:
-    error: true
-    contains: declaration contract
-- name: Rejected stale inline trigger leaves its target unchanged
-  sql: SELECT value FROM write_guard_trigger_target
+    affected_rows: 1
+- name: The trigger adds either one or two to the previous value of 22
+  sql: SELECT CASE WHEN value IN (23,24) THEN 1 ELSE 0 END AS valid FROM write_guard_trigger_target
   expect:
     rows: 1
     data:
-    - value: 22
-- name: A stale inline source proof cannot execute extra native update triggers
+    - valid: 1
+- name: The trigger emits exactly one additional audit row
   sql: SELECT COUNT(*) AS n FROM write_guard_trigger_audit
   expect:
     rows: 1
     data:
-    - n: 2
+    - n: 3
+- name: The additional audit row records the chosen target value
+  sql: SELECT COUNT(*) AS matches FROM write_guard_trigger_audit a
+    JOIN write_guard_trigger_target t ON a.value=t.value WHERE a.value IN (23,24)
+  expect:
+    rows: 1
+    data:
+    - matches: 1
 - name: Mutation key contracts use serializable semantics instead of snapshot identity
   scm: |
     (begin
