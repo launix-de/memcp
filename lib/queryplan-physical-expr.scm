@@ -548,7 +548,12 @@ complete nested probe inside every candidate-row callback. */
 complete scalar consumer share one frame; a session once callback cannot
 publish a definition into its caller. Reusable group recipes keep their
 existing lazy preparation and dependency order. */
-(define scalar_probe_stage_prepare_exprs (lambda (catalog selected)
+(define scalar_probe_stage_prepare_exprs (lambda (catalog selected) (begin
+	/* Selection, dependency grouping and producer emission all ask the same
+	lexical lifetime question. Share its existing compile-only directory across
+	these passes, without changing the catalog stored on a stage. */
+	(define catalog (if (or (empty_list? selected) (lowering_catalog? catalog))
+		catalog (make_indexed_lowering_catalog catalog nil)))
 	(merge (list
 		(lazy_stage_prepare_bindings catalog (filter selected (lambda (stage)
 			(and (group_stage? stage) (not (invocation_group_stage? catalog stage))))))
@@ -557,7 +562,7 @@ existing lazy preparation and dependency order. */
 				(list '!begin (lower_stage_prepare_using catalog catalog stage true)
 					(prepared_stage_binding stage))
 				(group_stage? stage) (stage_prepare_call_expr stage)
-				(lower_stage_prepare_using catalog catalog stage true))))))))
+				(lower_stage_prepare_using catalog catalog stage true)))))))))
 
 /* Inline candidates are not necessarily consumed. A retained relational
 source still needs its actual producer before eager-ready metadata is applied.
