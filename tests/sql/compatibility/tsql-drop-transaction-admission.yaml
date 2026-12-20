@@ -130,6 +130,44 @@ test_cases:
       sql: SELECT name FROM sys.objects WHERE name=N'drop_admission_private'
       expect:
         rows: 0
+- name: A repeated table DROP reports 3701 and preserves the first retirement with XACT_ABORT OFF
+  tds:
+    statements:
+    - connection: owner
+      sql: SET XACT_ABORT OFF; BEGIN TRANSACTION; DROP TABLE drop_admission_rows
+    - connection: owner
+      sql: |
+        BEGIN TRY
+          DROP TABLE drop_admission_rows
+        END TRY
+        BEGIN CATCH
+          SELECT ERROR_NUMBER() AS code,ERROR_SEVERITY() AS severity,@@TRANCOUNT AS depth,XACT_STATE() AS state_value
+        END CATCH
+      expect: {rows: 1, data: [{code: 3701, severity: 11, depth: 1, state_value: 1}]}
+    - connection: owner
+      sql: DROP TABLE IF EXISTS drop_admission_rows
+    - connection: owner
+      sql: SELECT OBJECT_ID(N'dbo.drop_admission_rows',N'U') AS target,@@TRANCOUNT AS depth
+      expect: {rows: 1, data: [{target: null, depth: 1}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id FROM drop_admission_rows
+      expect: {rows: 1, data: [{id: 37}]}
+- name: An uncaught repeated DROP with XACT_ABORT ON restores the original table and rows
+  tds:
+    statements:
+    - connection: owner
+      sql: SET XACT_ABORT ON; BEGIN TRANSACTION; DROP TABLE drop_admission_rows
+    - connection: owner
+      sql: DROP TABLE drop_admission_rows
+      expect: {error: true, contains: [drop_admission_rows, does not exist]}
+    - connection: owner
+      sql: SELECT id,@@TRANCOUNT AS depth,XACT_STATE() AS state_value FROM drop_admission_rows
+      expect: {rows: 1, data: [{id: 37, depth: 0, state_value: 0}]}
+    - connection: observer
+      sql: SELECT id FROM drop_admission_rows
+      expect: {rows: 1, data: [{id: 37}]}
 - name: A rejected database DROP preserves prior private work and caller rollback
   tds:
     statements:
