@@ -897,6 +897,18 @@ test_cases:
             (list (list nil 7) literal))))
     expect:
       result: true
+  - name: Output aliases matching compiler names leave unannotated query blocks intact
+    scm: |
+      (begin
+        (define block (lambda (alias value)
+          (make_query_block "memcp-tests" (list) (list alias value) true (list) nil (list)
+            nil nil (list) (list) (list))))
+        (define inert (lambda (alias)
+          (nil? (sql_type_annotation_replacement (list) (block alias 7)))))
+        (list (inert "sql_compile_column") (inert "sql_compile_expr") (inert "sql_type_expr")
+          (sql_type_annotations_present? (block "sql_type_expr" (list 'sql_type_expr nil "INT" nil)))))
+    expect:
+      result: [true, true, true, true]
 
 cleanup:
   - sql: DROP TABLE IF EXISTS stf_bin_compare

@@ -1145,13 +1145,12 @@ replacement walk, rather than starting a second name/type resolution pass. */
 (define sql_type_annotations_present? (lambda (node)
 	(match node
 		((symbol quote) _datum) false
-		(cons head tail) (or
-			/* A nested form in operator position must be traversed below.
-			Comparing it to a marker with has? would render the whole tree. */
-			(and (not (list? head))
-				(has? (list (quote sql_compile_expr) (quote sql_compile_column) (quote sql_type_expr)) head))
-			(sql_type_annotations_present? head)
-			(reduce tail (lambda (found item) (or found (sql_type_annotations_present? item))) false))
+		/* Match the same symbolic forms as the replacement pass. Field
+		aliases are strings and can spell any of these names. */
+		((symbol sql_compile_column) _compiler _expression) true
+		((symbol sql_type_expr) _formula _type _collation) true
+		(cons (symbol sql_compile_expr) _arguments) true
+		(cons head tail) (not (nil? (find node sql_type_annotations_present? nil)))
 		_ false)))
 
 (define sql_type_annotation_replacement_using (lambda (sources node expression_info)
