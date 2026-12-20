@@ -328,6 +328,24 @@ test_cases:
             (estimate "%alpha%") (estimate "%absent%")))
   expect:
     result: [0, 2, 2, 2, 0]
+- name: Ordered join costing observes the loaded filter before freezing its fallback
+  scm: |
+    (begin
+      (define source (list "f" "memcp-tests" "ffo_items" false nil
+        (sql_relation_declarations "memcp-tests" "ffo_items" nil)))
+      (define measure (lambda (pattern) (begin
+        (define planning (sql_queryplan_compile_session (newsession) nil))
+        (define condition (list 'strlike (list 'get_column "f" false "label" false)
+          pattern "utf8mb4_general_ci"))
+        (define entry (list (list 'aliases (list "f")) (list 'origin 'where) (list 'predicate condition)))
+        (define graph (list (list 'locals (list entry))))
+        (define rows (join_optimizer_ordered_source_rows
+          (list) (list source) "f" graph source planning nil))
+        (define observed (planner_source_filter_estimate source condition 512 nil planning))
+        (list rows (qassoc_get observed 'rows nil)))))
+      (list (measure "%alpha%") (measure "%alpha beta%")))
+  expect:
+    result: [[2, 2], [1, 1]]
 cleanup:
 - sql: DROP TABLE ffo_sample_items
 - sql: DROP TABLE ffo_items
