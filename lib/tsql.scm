@@ -1274,18 +1274,19 @@ controller. Its lifetime is the batch/module, independent of caller decisions. *
 /* Declaration publication is lexical metadata. Native allocation happens only
 when an executing command asks for the handle; compile-only DECLARE can thus
 bind later columns without constructing a relation or a lifetime capability. */
-(define tsql_table_variable_declaration (lambda (database name columns compile_only) (begin
-	(define planning (if compile_only (newsession) nil))
+(define tsql_table_variable_declaration (lambda (database name columns session) (begin
+	(define planning (if (session "__tsql_noexec") (newsession) nil))
 	(if planning (planning "__tsql_compile_only" true) true)
 	/* Keep the bound type/default declaration. Native allocation must not
 	reparse SQL or run a skipped DEFAULT conversion when the table is read.
 	Deferred defaults already have their actual INSERT conversion owner. */
-	(append (tsql_relational_table_declaration database name columns planning) database))))
+	(append (tsql_relational_table_declaration database name columns planning
+		(tsql_quoted_identifier session) (tsql_ansi_nulls session)) database))))
 (define tsql_register_table_variable (lambda (name columns session) (begin
 	(define declarations (coalesceNil (session "__tsql_local_relations") '()))
 	(define previous (find declarations (lambda (declaration) (equal? (car declaration) name)) nil))
 	(if previous previous (begin
-		(define declaration (tsql_table_variable_declaration (session "schema") name columns (session "__tsql_noexec")))
+		(define declaration (tsql_table_variable_declaration (session "schema") name columns session))
 		(session "__tsql_local_relations" (append declarations declaration)) declaration)))))
 (define tsql_materialize_table_variable (lambda (session declaration tx) (begin
 	(define owner (session "__tsql_table_variables"))

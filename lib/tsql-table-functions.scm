@@ -105,7 +105,8 @@ iteration markers and opaque callable/source values are not literal inputs. */
 		(define database (session "schema"))
 		(tsql_require_database_access (tsql_session_actor session) database)
 		(define binding (tsql_require_function_name database name "TF" replace tx))
-		(define declaration (tsql_relational_table_declaration database return_name columns nil))
+		(define declaration (tsql_relational_table_declaration database return_name columns nil
+			(tsql_quoted_identifier session) (tsql_ansi_nulls session)))
 		(tsql_publish_module_definition tx database name
 			(tsql_source_language "tsql-table-function" session)
 			source (list parameters return_name (nth declaration 2) (nth declaration 3)) replace must_exist binding)

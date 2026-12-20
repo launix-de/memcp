@@ -15,28 +15,26 @@ handle is introduced only by the common invocation-scope physical owner. */
 	(list (coalesceNil alias name) (if (> (count declaration) 4) (nth declaration 4) database)
 		(make_local_relation_reference (nth declaration 1) (nth declaration 3)) false nil
 		(list "lifetime" "invocation" "columns" (nth declaration 3) "constraints" '("Unique" () "ForeignKeys" ()))))))
-/* Parenthesized literals use the parser's deferred DEFAULT spelling too.
-Recover only a syntax-proven literal; functions and session-dependent recipes
-still require their own invocation expression owner and are never sampled. */
-(define tsql_relational_literal_default (lambda (database attributes) (begin
+/* Local declarations only admit defaults proved constant in their own
+source settings. A caller's session and row bindings cannot enter the recipe. */
+(define tsql_relational_constant_default (lambda (database attributes quoted ansi) (begin
 	(define source (attributes "default_expression"))
 	(if (and source (attributes "default_deferred")) (begin
-		(define info (parse_tsql database source nil (tsql_default_planning_scope nil) nil))
-		(define value (sql_info_formula info))
-		(if (or (logical_sql_null_literal? value) (number? value) (string? value)
-			(expression_equal? value true) (expression_equal? value false))
-			(append (merge (extract_assoc attributes (lambda (key item)
-				(if (has? '("default_expression" "default_deferred") key) '() (list key item)))))
-				"default" value "__tsql_default_source" source)
-			attributes)) attributes))))
-(define tsql_relational_table_declaration (lambda (database name columns planning) (begin
+		(define scope (newsession))
+		(scope "__tsql_quoted_identifier" quoted)
+		(scope "__tsql_ansi_nulls" ansi)
+		(define info (parse_tsql database source nil (tsql_default_planning_scope scope) nil))
+		(merge (list (merge (extract_assoc attributes (lambda (key item)
+			(if (has? '("default_expression" "default_deferred") key) '() (list key item)))))
+			(tsql_bound_default_attributes info source)))) attributes))))
+(define tsql_relational_table_declaration (lambda (database name columns planning quoted ansi) (begin
 	(define compile_only (if planning (planning "__tsql_compile_only") false))
 	(define native (map (tsql_table_primary_columns name columns) (lambda (definition)
 		(match definition
 			'((symbol list) "unique" id keys options)
 			(list "unique" id (cdr keys) (cdr options))
 			'((symbol list) "column" field type dimensions attributes) (begin
-				(define attributes (if compile_only (cdr attributes) (tsql_relational_literal_default database (cdr attributes))))
+				(define attributes (if compile_only (cdr attributes) (tsql_relational_constant_default database (cdr attributes) quoted ansi)))
 				/* Contextual defaults retain their existing insertion owner. Keys and
 				nullability are ordinary declarations of the private native schema. */
 				(if (and (not compile_only) (reduce (list "auto_increment" "default_expression")
@@ -215,7 +213,7 @@ an execution callback, and only the declared private table is writable. */
 			(if (or (find (state "contracts") (lambda (contract) (equal? (car contract) name)) nil)
 				(find (state "tables") (lambda (table) (equal? (car table) name)) nil))
 				(error "duplicate scalar function variable: @" name) true)
-			(state "tables" (append (state "tables") (tsql_relational_table_declaration database name columns nil)))
+			(state "tables" (append (state "tables") (tsql_relational_table_declaration database name columns nil quoted (state "ansi_nulls"))))
 			'())
 		'("insert-local" name columns query) (begin
 			(if (find (state "tables") (lambda (table) (equal? (car table) name)) nil) true

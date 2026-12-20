@@ -82,6 +82,19 @@ context intrinsics' explicit invocation reads are meaningful in later scopes. */
 		(cons head tail) (and (tsql_default_expression_allowed? head)
 			(reduce tail (lambda (allowed child) (and allowed (tsql_default_expression_allowed? child))) true))
 		_ true))))
+/* Only the typed constant proof may supply a native value. Contextual
+and residual formulas retain their source for the insertion owner. */
+(define tsql_bound_default_attributes (lambda (info source) (begin
+	(define formula (sql_info_formula info))
+	(if (tsql_default_expression_allowed? formula) true
+		(error "DEFAULT requires row- and parameter-free scalar SQL"))
+	(define folded (if (tsql_default_dynamic? formula) (list false nil)
+		(try (lambda () (list true (sql_constant_value formula)))
+			(lambda (_failure) (list false nil)))))
+	(if (car folded)
+		(list "default" (list (quote sql_type_expr) (cadr folded)
+			(sql_info_datatype info) (sql_info_collation info)) "__tsql_default_source" source)
+		(list "default_expression" source "default_deferred" true)))))
 /* Parsing a stored scalar expression has its own syntax flags while schema,
 source and permission guards still belong to the enclosing write plan. */
 (define tsql_default_planning_scope (lambda (parent) (begin
@@ -643,11 +656,21 @@ OFF never turns a column/column or compound/compound comparison null-safe. */
 	(define left (car infos)) (define right (cadr infos))
 	(define typed (lambda (info variable) (sql_info variable (sql_info_datatype info) (sql_info_collation info))))
 	(define normal ((tsql_comparison_compiler op) (list (typed left '__ansi_left) (typed right '__ansi_right))))
+	/* A literal NULL determines the comparison from the other operand alone.
+	Keep its single evaluation and the normal compiler's type/collation checks. */
+	(define equal_mode (equal? op "eq"))
+	(define compare_null (lambda (value)
+		(if equal_mode (list 'nil? value) (list 'not (list 'nil? value)))))
+	(define lhs (sql_info_formula left))
+	(define rhs (sql_info_formula right))
 	(define both (list 'and (list 'nil? '__ansi_left) (list 'nil? '__ansi_right)))
-	(sql_info (list (list 'lambda (list '__ansi_left '__ansi_right)
-		(list 'if (list 'or (list 'nil? '__ansi_left) (list 'nil? '__ansi_right))
-			(if (equal? op "eq") both (list 'not both)) (sql_info_formula normal)))
-		(sql_info_formula left) (sql_info_formula right)) "BOOLEAN" (sql_info_collation normal))))))
+	(sql_info (if
+		(logical_sql_null_literal? lhs) (compare_null rhs)
+		(logical_sql_null_literal? rhs) (compare_null lhs)
+		(list (list 'lambda (list '__ansi_left '__ansi_right)
+			(list 'if (list 'or (list 'nil? '__ansi_left) (list 'nil? '__ansi_right))
+				(if equal_mode both (list 'not both)) (sql_info_formula normal)))
+			lhs rhs)) "BOOLEAN" (sql_info_collation normal))))))
 (define tsql_comparison_expr_using (lambda (ansi op left right)
 	(if (and (not ansi) (has? '("eq" "ne") op)
 		(or (tsql_null_comparison_operand? left) (tsql_null_comparison_operand? right)))
@@ -7370,20 +7393,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 			/* Batch capture owns spelling only. Callee declarations and operand
 			types are resolved by the later authorized statement parser. */
 			(list "default_expression" (car captured) "default_deferred" true)
-			(begin
-				(define info (sql_expr_info '() (cadr captured)))
-				(if (tsql_default_expression_allowed? (sql_info_formula info)) true
-					(error "DEFAULT requires row- and parameter-free scalar SQL"))
-				/* Folding is an optimization, not the scalar recipe's eligibility.
-				Never sample a contextual expression; never evaluate residual SCM. */
-				(define folded (if (tsql_default_dynamic? (sql_info_formula info)) (list false nil)
-					(try (lambda () (list true (sql_constant_value (sql_info_formula info))))
-						(lambda (_failure) (list false nil)))))
-				(if (car folded)
-					/* Destination conversion stays outside the folding catch. */
-					(list "default" (list (quote sql_type_expr) (cadr folded)
-						(sql_info_datatype info) (sql_info_collation info)) "__tsql_default_source" (car captured))
-					(list "default_expression" (car captured) "default_deferred" true))))))))
+			(tsql_bound_default_attributes (sql_expr_info '() (cadr captured)) (car captured)))))))
 	(define make_column_definition (lambda (column_attributes) (parser '(
 		(define name tsql_identifier) (define type tsql_schema_type)
 		(define dimensions tsql_type_dimensions) (define attributes column_attributes)
