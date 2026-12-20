@@ -59,7 +59,7 @@ scalars remain rejected. No creator session is retained in the program. */
 				/* Exact context-free character comparison owners, not arbitrary
 				caller procedures or session-dependent functions. */
 				'tsql_padded_text_equal tsql_padded_text_equal
-				'tsql_padded_text_in tsql_padded_text_in 'list list
+				'tsql_padded_text_in tsql_padded_text_in tsql_ordered_text_in 'list list
 				(sql_builtins "SQL_NULL")) head)
 			(reduce arguments (lambda (safe child) (and safe (tsql_check_formula_safe? child))) true)))
 	_ (or (nil? formula) (number? formula) (string? formula)

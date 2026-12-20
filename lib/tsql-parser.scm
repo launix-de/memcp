@@ -525,6 +525,14 @@ no SQL type wrapper survives into execution or storage. */
 	(has? '("NULL" "CHAR" "VARCHAR" "NCHAR" "NVARCHAR") type)))
 (define tsql_binary_type? (lambda (type)
 	(has? '("BINARY" "VARBINARY" "IMAGE" "ROWVERSION") type)))
+/* Native language tags request natural ordering, including numeric runs.
+A simple-fold point bound can discard equivalent spellings before the
+predicate runs. Keep SQL Server names and binary/general profiles on their
+existing equality operators. */
+(define tsql_language_order (lambda (name)
+	(if (and (not (sql_binary_collation_name? name))
+		(regexp_test name "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*(_ci|_cs)?$"))
+		(sql_character_order name false) nil)))
 /* Stored logical expressions carry global compiler names or factory syntax.
 Only the consuming compilation creates callbacks; SQL operands stay separate. */
 (define tsql_comparison_compiler (lambda (op) (lambda (infos) (begin
@@ -582,10 +590,13 @@ Only the consuming compilation creates callbacks; SQL operands stay separate. */
 		padded
 		/* Expose ordinary pure operands to common scan/index lowering. Native
 		text replacement preserves NULL and removes only trailing U+0020. */
-		(sql_info (list (quote equal_collate)
-			(list (quote regexp_replace) (sql_info_formula left_info) " +$" "")
-			(list (quote regexp_replace) (sql_info_formula right_info) " +$" "")
-			(if (nil? collation) "bin" (car collation))) "BOOLEAN" collation)
+		(begin
+			(define name (if (nil? collation) "bin" (car collation)))
+			(define order (tsql_language_order name))
+			(define left (list 'regexp_replace (sql_info_formula left_info) " +$" ""))
+			(define right (list 'regexp_replace (sql_info_formula right_info) " +$" ""))
+			(sql_info (if order (list sql_compare left right order "equal??")
+				(list 'equal_collate left right name)) "BOOLEAN" collation))
 		(or binary explicit)
 		(sql_info (if (has? '("eq" "ne") op)
 			(list (quote equal_collate) (sql_info_formula left_info) (sql_info_formula right_info)
@@ -637,8 +648,10 @@ native IN; dynamic arrays and subqueries never pass through this compiler. */
 	(if padded (begin
 		(define collation (reduce infos (lambda (current info)
 			(sql_merge_collation current (sql_info_collation info))) nil))
-		(sql_info (list tsql_padded_text_in values (sql_info_formula probe)
-			(if (nil? collation) "bin" (car collation))) "BOOLEAN" collation))
+		(define name (if (nil? collation) "bin" (car collation)))
+		(define order (tsql_language_order name))
+		(sql_info (list (if order tsql_ordered_text_in tsql_padded_text_in)
+			values (sql_info_formula probe) (coalesceNil order name)) "BOOLEAN" collation))
 		(sql_info (list 'sql_in values (sql_info_formula probe)) "BOOLEAN" nil)))))
 (define tsql_in_expr (lambda (values probe) (match values
 	(cons head options) (if (identical? head list)
@@ -4190,14 +4203,18 @@ This is not a range, LIKE, native UNIQUE or grouping policy. */
 (define tsql_padded_text_equal (close_procedure ((lambda (trim_right)
 	(lambda (left right collation)
 		(equal_collate (trim_right left) (trim_right right) collation))) tsql_rtrim)))
-(define tsql_padded_text_in (close_procedure ((lambda (compare)
+(define tsql_text_membership (lambda (compare) (close_procedure
 	(lambda (values probe collation)
 		(if (nil? probe) nil
 			(reduce values (lambda (result value)
 				(if (identical? result true) true (begin
 					(define equal (compare probe value collation))
 					(if (identical? equal true) true
-						(or (nil? result) (nil? equal)) nil false)))) false)))) tsql_padded_text_equal)))
+						(or (nil? result) (nil? equal)) nil false)))) false))))))
+(define tsql_padded_text_in (tsql_text_membership tsql_padded_text_equal))
+(define tsql_ordered_text_in (tsql_text_membership (close_procedure ((lambda (trim_right compare)
+	(lambda (left right order)
+		(compare (trim_right left) (trim_right right) order "equal??"))) tsql_rtrim sql_compare))))
 /* SQL positions and conversions are frontend contracts. Native prefix operators
 supply complete UTF16 boundaries; byte offsets are used only after validation.
 A boundary inside a surrogate pair is explicitly unsupported by this carrier.
@@ -8342,4 +8359,4 @@ contain source positions only; validation finishes before any SQL leaf runs. */
 Date, language and ANSI inputs remain explicit executable arguments. */
 (register_queryplan_callables (list tsql_arithmetic_value tsql_checked_integer_operation
 	tsql_cast_integer tsql_variant_integer_input tsql_calendar_range tsql_calendar_text tsql_shift_numeric_days
-	tsql_cast_text tsql_read_fixed_char tsql_padded_text_equal tsql_padded_text_in tsql_left tsql_right tsql_substring))
+	tsql_cast_text tsql_read_fixed_char tsql_padded_text_equal tsql_padded_text_in tsql_ordered_text_in tsql_left tsql_right tsql_substring))
