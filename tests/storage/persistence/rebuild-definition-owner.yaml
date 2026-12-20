@@ -1,0 +1,46 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: sql
+  isolated: true
+  description: Explicit rebuild checks the caller's definition owner before replacing shards
+setup:
+- sql: DROP TABLE IF EXISTS rebuild_owner_input
+- sql: DROP TABLE IF EXISTS rebuild_owner_other
+- sql: CREATE TABLE rebuild_owner_input(id INT PRIMARY KEY)
+- sql: CREATE TABLE rebuild_owner_other(id INT PRIMARY KEY)
+- sql: INSERT INTO rebuild_owner_input VALUES(11),(12)
+- sql: INSERT INTO rebuild_owner_other VALUES(21)
+test_cases:
+- name: A different table's pending DROP cannot recursively acquire the same database definition lock
+  timeout: 5
+  scm: |
+    (begin
+      (define s (newsession))
+      (s "username" "root")
+      (tx_begin_acid s)
+      (define tx (s "__memcp_tx"))
+      (define target (table "memcp-tests" false "rebuild_owner_input" false tx))
+      (define state (try (lambda () (begin
+        (droptable "memcp-tests" "rebuild_owner_other" false tx)
+        (define outcome (try (lambda () (begin (rebuild target true false tx true) false))
+          (lambda (cause) (string (failure_value cause)))))
+        (list outcome (tx_state tx) (nil? (table "memcp-tests" false "rebuild_owner_other" false tx)))))
+        (lambda (cause) (begin (tx_rollback s) (error cause)))))
+      (tx_rollback s)
+      (tx_begin_acid s)
+      (try (lambda () (rebuild target true false (s "__memcp_tx") true))
+        (lambda (cause) (begin (tx_rollback s) (error cause))))
+      (tx_commit s)
+      state)
+  expect:
+    result: ["rebuild cannot consume pending physical declaration ownership", active, true]
+- name: The new transaction rebuilt the whole original input
+  sql: SELECT id FROM rebuild_owner_input ORDER BY id
+  expect: {rows: 2, data: [{id: 11}, {id: 12}]}
+- name: The first transaction retained rollback authority over its unrelated table
+  sql: SELECT id FROM rebuild_owner_other
+  expect: {rows: 1, data: [{id: 21}]}
+cleanup:
+- sql: DROP TABLE IF EXISTS rebuild_owner_input
+- sql: DROP TABLE IF EXISTS rebuild_owner_other
