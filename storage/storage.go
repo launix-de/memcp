@@ -1801,7 +1801,7 @@ func Init(en scm.Env) {
 					defer release.Release()
 					return shard.EstimateFilteredRows(conditionCols, condition, limit, currentTx, accessSchema, accessValues, columnInput, sampling)
 				}()
-				if deferred {
+				if deferred || estimate.deferred {
 					return scm.NewNil()
 				}
 				if estimate.examined == 0 {
