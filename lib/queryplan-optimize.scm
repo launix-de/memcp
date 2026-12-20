@@ -2735,19 +2735,18 @@ memo winner for a set of aliases would discard that physical property before
 the lowerer can cost it. */
 (define join_optimizer_ordered_source_rows (lambda (stage_catalog sources default_alias graph src planning_session tx)
 	(begin
-		(define fallback (join_optimizer_source_rows
-			stage_catalog sources default_alias graph src planning_session))
 		(define base_rows (planner_source_row_count src))
 		(define condition (join_optimizer_source_local_condition graph src))
-		/* max(1, matches) is constant when the entire population is <= 1.
-		This is dominance, not a selective-filter heuristic: do not sample or
-		bind a changing parameter for a choice it cannot influence. */
+		/* max(1, matches) is constant for a population of at most one. */
 		(if (and (number? base_rows) (<= base_rows 1)) 1
-			(if (or (not (number? base_rows)) (equal? condition true))
-				fallback
-				(begin
-					(define estimate (planner_source_filter_estimate src condition 512 tx planning_session))
-					(max 1 (planner_estimated_matching_rows estimate base_rows fallback))))))))
+			(begin
+				/* The first observation for a predicate is immutable during planning.
+				Request the bounded read before the fallback asks for metadata only. */
+				(define estimate (if (and (number? base_rows) (not (equal? condition true)))
+					(planner_source_filter_estimate src condition 512 tx planning_session) nil))
+				(define fallback (join_optimizer_source_rows
+					stage_catalog sources default_alias graph src planning_session))
+				(max 1 (planner_estimated_matching_rows estimate base_rows fallback)))))))
 
 (define join_optimizer_ordered_driver_work (lambda (sources base_row_catalog filtered_row_catalog planned target)
 	(begin
