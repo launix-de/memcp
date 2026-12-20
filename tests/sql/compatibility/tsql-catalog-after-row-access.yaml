@@ -394,3 +394,66 @@ test_cases:
       value: 3
     - id: 2
       value: 3
+- name: A single connection updates its progress row between default changes and commits the whole script
+  setup:
+  - sql: CREATE TABLE ddl_progress(id INT PRIMARY KEY,step_no INT)
+  - sql: INSERT ddl_progress VALUES(1,0)
+  - sql: CREATE TABLE ddl_target(id INT PRIMARY KEY,v INT CONSTRAINT df_target_start DEFAULT 3)
+  - sql: INSERT ddl_target(id) VALUES(1)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS ddl_target
+  - sql: DROP TABLE IF EXISTS ddl_progress
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE ddl_progress SET step_no=1 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE ddl_target DROP CONSTRAINT df_target_start
+    - connection: owner
+      sql: UPDATE ddl_progress SET step_no=2 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE ddl_target ADD CONSTRAINT df_target_next DEFAULT 7 FOR v
+    - connection: owner
+      sql: UPDATE ddl_progress SET step_no=3 WHERE id=1
+    - connection: owner
+      sql: INSERT ddl_target(id) VALUES(2)
+    - connection: owner
+      sql: SELECT id,v,@@TRANCOUNT AS depth FROM ddl_target ORDER BY id
+      expect: {rows: 2, data: [{id: 1, v: 3, depth: 1}, {id: 2, v: 7, depth: 1}]}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: reader
+      sql: INSERT ddl_target(id) VALUES(3)
+    - connection: reader
+      sql: SELECT id,v FROM ddl_target ORDER BY id
+      expect: {rows: 3, data: [{id: 1, v: 3}, {id: 2, v: 7}, {id: 3, v: 7}]}
+    - connection: reader
+      sql: SELECT id,step_no FROM ddl_progress
+      expect: {rows: 1, data: [{id: 1, step_no: 3}]}
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE ddl_progress SET step_no=4 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE ddl_target DROP CONSTRAINT df_target_next
+    - connection: owner
+      sql: UPDATE ddl_progress SET step_no=5 WHERE id=1
+    - connection: owner
+      sql: ALTER TABLE ddl_target ADD CONSTRAINT df_target_cancel DEFAULT 9 FOR v
+    - connection: owner
+      sql: INSERT ddl_target(id) VALUES(4)
+    - connection: owner
+      sql: SELECT id,v,@@TRANCOUNT AS depth FROM ddl_target WHERE id=4
+      expect: {rows: 1, data: [{id: 4, v: 9, depth: 1}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: reader
+      sql: INSERT ddl_target(id) VALUES(5)
+    - connection: reader
+      sql: SELECT id,v FROM ddl_target ORDER BY id
+      expect: {rows: 4, data: [{id: 1, v: 3}, {id: 2, v: 7}, {id: 3, v: 7}, {id: 5, v: 7}]}
+    - connection: reader
+      sql: SELECT id,step_no FROM ddl_progress
+      expect: {rows: 1, data: [{id: 1, step_no: 3}]}
