@@ -24,6 +24,7 @@ cleanup:
 - sql: DROP FUNCTION IF EXISTS dbo.ansi_mode_pure_off
 - sql: DROP FUNCTION IF EXISTS dbo.ansi_mode_read_off
 - sql: DROP FUNCTION IF EXISTS dbo.ansi_mode_table_off
+- sql: DROP FUNCTION IF EXISTS dbo.ansi_mode_defaults_on
 - sql: DROP FUNCTION IF EXISTS dbo.ansi_mode_defaults_off
 - sql: DROP FUNCTION IF EXISTS dbo.ansi_mode_quoted_off
 - sql: DROP TABLE IF EXISTS ansi_mode_audit
@@ -209,10 +210,7 @@ test_cases:
       expect: {rows: 1,data: [{pure_value: 1,relational_value: 2}]}
     - sql: DECLARE @v INT=NULL; SELECT id FROM dbo.ansi_mode_table_off(@v) ORDER BY id
       expect: {rows: 2,data: [{id: 1},{id: 2}]}
-# Valid SQL. Local tables currently admit literal DEFAULT declarations only;
-# this expression needs its separate declaration/invocation lowering owner.
 - name: Function table declaration defaults retain the source admission setting
-  noncritical: true
   tds:
     statements:
     - sql: SET ANSI_NULLS OFF
@@ -226,6 +224,26 @@ test_cases:
     - sql: SET ANSI_NULLS ON
     - sql: SELECT value FROM dbo.ansi_mode_defaults_off()
       expect: {rows: 1,data: [{value: 1}]}
+- name: Local constants use the defining null and quote modes even under opposite caller options
+  tds:
+    statements:
+    - sql: SET ANSI_NULLS ON
+    - sql: SET QUOTED_IDENTIFIER OFF
+    - sql: |
+        CREATE FUNCTION dbo.ansi_mode_defaults_on() RETURNS @rows TABLE(id INT,flag INT,label VARCHAR(5)) AS BEGIN
+          DECLARE @local TABLE(id INT,flag INT DEFAULT CASE WHEN NULL=NULL THEN 1 ELSE 2+3 END,label VARCHAR(5) DEFAULT ("local"));
+          INSERT @local(id) SELECT 8;
+          INSERT @local(id,flag,label) SELECT 9,NULL,NULL;
+          INSERT @rows SELECT id,flag,label FROM @local;
+          RETURN;
+        END
+    - sql: SET ANSI_NULLS OFF
+    - sql: SET QUOTED_IDENTIFIER ON
+    - sql: SELECT id,flag,label FROM dbo.ansi_mode_defaults_on() ORDER BY id
+      expect: {rows: 2,data: [{id: 8,flag: 5,label: local},{id: 9,flag: null,label: null}]}
+- name: A local table default cannot capture a batch variable
+  sql: DECLARE @v INT=7; DECLARE @local TABLE(id INT,flag INT DEFAULT (@v)); SELECT id FROM @local
+  expect: {error: true,contains: ["undeclared T-SQL parameter: @v"]}
 - name: Relational function parameter provenance covers null and nonnull arguments
   tds:
     statements:
