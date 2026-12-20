@@ -8666,18 +8666,33 @@ stage interface used by its final block and source declarations. */
 (define group_key_equality_terms (lambda (stage alias key_names keys)
 	(begin
 		(define src (list alias nil nil false nil nil))
-		(mapIndex keys (lambda (i key)
-			(if (query_session_read? key) true (begin
-				(define collation (group_operand_collation stage key))
-				(define operand (lower_column_expr_for_alias src key))
-				(define value (list 'outer 1 (symbol (nth key_names i))))
-				/* A lazy aggregate must select precisely the equivalence class
-				that the native unique key used when it admitted the group. */
-				(if (and (sql_binary_collation_name? collation)
-					(not (group_text_key? stage key)))
-					(group_session_key_equal_expr operand value)
-					(list 'if (list 'nil? value) (list 'nil? operand)
-						(list 'equal_collate operand value collation))))))))))
+		/* Preserve every materialized key position. A repeated direct column
+		of the same native row has the same value and comparison contract
+		at each occurrence. Only the first position needs a scan predicate.
+		Independent caller coordinates and computed formulas stay separate. */
+		(define seen (if (and (> (count keys) 1) (empty_list? (gs_domain stage))
+			(source_is_native_table? (gs_input stage)))
+			(make_structural_catalog 'ast) nil))
+		(define positions (filter (produceN (count keys)) (lambda (i) (begin
+			(define key (nth keys i))
+			(if (query_session_read? key) false
+				(nil? seen) true
+				(match key
+					((symbol get_column) _owner _ic _name _fc)
+					(if (seen key) false (begin (seen key true) true))
+					_ true))))))
+		(map positions (lambda (i) (begin
+			(define key (nth keys i))
+			(define collation (group_operand_collation stage key))
+			(define operand (lower_column_expr_for_alias src key))
+			(define value (list 'outer 1 (symbol (nth key_names i))))
+			/* A lazy aggregate must select precisely the equivalence class
+			that the native unique key used when it admitted the group. */
+			(if (and (sql_binary_collation_name? collation)
+				(not (group_text_key? stage key)))
+				(group_session_key_equal_expr operand value)
+				(list 'if (list 'nil? value) (list 'nil? operand)
+					(list 'equal_collate operand value collation)))))))))
 
 /* aggregate_probe_bindings describe query-local equality probes over a shared
 partitioned aggregate. They affect only which computed group rows are eagerly
