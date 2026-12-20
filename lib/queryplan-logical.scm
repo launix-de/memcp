@@ -9268,6 +9268,23 @@ from the declared contract even for a direct input column. */
 			(qb_stages outer)
 			(qb_facts outer)))))
 
+(define mutation_integral_type? (lambda (type)
+	(contains? '("INT" "INTEGER" "BIGINT" "SMALLINT" "TINYINT" "MEDIUMINT") type)))
+/* Distributing a mutation would run its writer once per UNION arm.
+For an unwindowed inner input of exact integers, equal complete tuples
+supply identical values. Collapse those copies at the input boundary.
+The joined mutation must still prove that every key slot is bound. */
+(define mutation_union_input (lambda (src relation)
+	(if (and (union_block? relation) (equal? (canonical_union_mode (union_mode relation)) 'all)
+		(not (source_outer? src)) (not (source_lateral? src))
+		(empty_list? (union_order relation)) (nil? (union_limit relation)) (nil? (union_offset relation))
+		(not (literal_only_union_block? relation))
+		(reduce (mapIndex (queryplan_result_titles relation) (lambda (index _name)
+			(mutation_integral_type? (sql_info_type (sql_projection_info_at relation index '())))))
+			(lambda (exact slot) (and exact slot)) true))
+		(make_union_block 'union_distinct (union_branches relation) '() nil nil (union_facts relation))
+		relation)))
+
 (define rewrite_query_block_over_embedded_union_source (lambda (block src)
 	(begin
 		(if (or (not (union_wrapper_rewrite_allowed? block src))
@@ -9403,7 +9420,10 @@ records, not function applications; SQL type and collation records stay data. */
 		(define block (normalize_group_representatives
 			(make_query_block (qb_schema raw_block)
 				(map (qb_sources raw_block) (lambda (source)
-					(source_with_relation source (normalize_derived_union_projections (source_relation source)))))
+					(begin
+						(define relation (normalize_derived_union_projections (source_relation source)))
+						(source_with_relation source (if (qassoc_get (qb_facts raw_block) 'dml false)
+							(mutation_union_input source relation) relation)))))
 				(qb_fields raw_block) (qb_where raw_block) (qb_group raw_block) (qb_having raw_block) (qb_order raw_block)
 				(qb_limit raw_block) (qb_offset raw_block) (qb_hidden raw_block) (qb_stages raw_block) (qb_facts raw_block))))
 		(define child_ctx (make_uctx ctx
@@ -9424,7 +9444,8 @@ records, not function applications; SQL type and collation records stay data. */
 				(if (not (nil? union_count_rewrite))
 					union_count_rewrite
 					(begin
-						(define embedded_union_src (first_embedded_union_source (qb_sources block)))
+						(define embedded_union_src (if (qassoc_get (qb_facts block) 'dml false) nil
+							(first_embedded_union_source (qb_sources block))))
 						(define embedded_union_rewrite (if (nil? embedded_union_src) nil (rewrite_query_block_over_embedded_union_source block embedded_union_src)))
 						(if (not (nil? embedded_union_rewrite))
 							(untangle_union_block embedded_union_rewrite child_ctx)
