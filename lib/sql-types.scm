@@ -745,6 +745,11 @@ operand contract. Unknown registered reducers retain an explicit any contract. *
 			(error "this SQL_VARIANT operation is not implemented") true)
 		(define forms (map infos sql_info_formula))
 		(if (equal? head (quote aggregate)) (sql_aggregate_info head infos)
+			/* Compile the equality key before choosing a direct, maintained or
+			caller-bound aggregate. The descriptor and its state identity must
+			see the same operand, including any declared PAD SPACE conversion. */
+			(and (equal? head 'count_distinct) (equal? (count infos) 1))
+			(sql_info (list head (sql_distinct_operand (car infos))) "BIGINT" nil)
 			(has? '(date_add date_sub) head) (sql_temporal_arithmetic_info head infos)
 			(sql_arith_head? head)
 			(sql_info (cons head forms)
@@ -1054,6 +1059,14 @@ binding labels use their separate identity owner and never enter this policy. */
 			(sql_pad_space_key_formula_info (cadr contract) right)
 			(toLower (sql_collation_name (car contract)))))))
 
+/* Binary comparison can use the bytewise distinct reducer. Compile the
+declared padding rule into its key. Other collations need the original
+operand for native collation selection before their keys are lowered. */
+(define sql_distinct_operand (lambda (info) (begin
+	(define formula (sql_info_formula info))
+	(if (and (sql_pad_space_key_info? info) (sql_binary_collation_name? (toLower (sql_collation_name info))))
+		(sql_pad_space_key_formula_info info formula) formula))))
+
 (define sql_count_distinct_key_formula (lambda (sources expr)
 	(sql_pad_space_key_formula_info (sql_expr_info sources expr) expr)))
 
@@ -1062,7 +1075,7 @@ binding labels use their separate identity owner and never enter this policy. */
 		((symbol count_distinct) operand) (begin
 			(define info (expression_info sources operand))
 			(if (nil? (sql_info_collation info)) '()
-				(list (list (sql_info_formula info) (sql_collation_name info)))))
+				(list (list (sql_distinct_operand info) (sql_collation_name info)))))
 		((symbol quote) _data) '()
 		(cons _head rest) (merge (map rest (lambda (item) (sql_group_distinct_collations_using sources item expression_info))))
 		_ '())))

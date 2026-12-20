@@ -415,3 +415,32 @@ test_cases:
         (list 'regexp_replace expression " +$" "")))
     expect:
       result: true
+  - name: Direct distinct counts use separate byte and padded text keys
+    sql: |
+      SELECT COUNT(DISTINCT bytes) AS b,COUNT(DISTINCT characters) AS c
+      FROM bcd_binary_domains WHERE created BETWEEN 0 AND 9
+    expect: {rows: 1, data: [{b: 4, c: 3}]}
+  - name: A space and an empty string have separate byte keys
+    sql: INSERT INTO bcd_binary_domains VALUES (7,12,' ',' ')
+    expect: {affected_rows: 1}
+  - name: Grouped distinct excludes NULL and collapses only the padded character keys
+    sql: |
+      SELECT created,COUNT(DISTINCT bytes) AS b,COUNT(DISTINCT characters) AS c
+      FROM bcd_binary_domains WHERE created>=5 GROUP BY created ORDER BY created
+    expect:
+      rows: 2
+      data:
+        - {created: 5, b: 0, c: 0}
+        - {created: 12, b: 2, c: 1}
+  - name: A subsequent text change updates the distinct count without changing byte cardinality
+    sql: UPDATE bcd_binary_domains SET characters='z' WHERE id=7
+    expect: {affected_rows: 1}
+  - name: Maintained groups reflect the changed character domain
+    sql: |
+      SELECT created,COUNT(DISTINCT bytes) AS b,COUNT(DISTINCT characters) AS c
+      FROM bcd_binary_domains WHERE created>=5 GROUP BY created ORDER BY created
+    expect:
+      rows: 2
+      data:
+        - {created: 5, b: 0, c: 0}
+        - {created: 12, b: 2, c: 2}
