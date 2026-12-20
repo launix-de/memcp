@@ -190,44 +190,85 @@ test_cases:
       value: 17
 - name: A pinned reader completes while retirement commits and explicit cleanup overlaps
   timeout: 15
+  # COMMIT waits for the pinned reader before closing its physical log.
+  # Observe removal of the public name while the scan still owns the shard.
+  # Start cleanup, then release the reader and join all three operations.
   steps:
-  - scm: "(begin\n  (define h (scan nil (table \"memcp-tests\" false \".retirement_fixture_state\" false nil)\n  '() '() '()\
-      \ (lambda () true) '(\"holder\") (lambda (_ h) h) nil (lambda (_ h) h)))\n  (h \"entered\" (newpromise)) (h \"release\"\
-      \ (newpromise))\n  (h \"cleanup_entered\" (newpromise)) true)"
+  - scm: |-
+      (begin
+        (define h (scan nil (table "memcp-tests" false ".retirement_fixture_state" false nil)
+        '() '() '() (lambda () true) '("holder") (lambda (_ h) h) nil (lambda (_ h) h)))
+        (h "entered" (newpromise)) (h "release" (newpromise))
+        (h "committing" (newpromise)) (h "committed" (newpromise)) (h "cleanup_entered" (newpromise)) true)
     timeout: 10
     expect:
       result: true
-  - scm: "(begin\n  (define h (scan nil (table \"memcp-tests\" false \".retirement_fixture_state\" false nil)\n  '() '() '()\
-      \ (lambda () true) '(\"holder\") (lambda (_ h) h) nil (lambda (_ h) h)))\n  (define await (lambda (promise remaining)\n\
-      \  (if (promise \"state\") true\n    (> remaining 0) (begin (sleep 0.001) (await promise (- remaining 1)))\n    true\
-      \ (error \"retirement synchronization timeout\"))))\n  (scan nil (table \"memcp-tests\" false \"retirement_reader\"\
-      \ false nil)\n    '() '() '() (lambda () true) '(\"id\")\n    (lambda (sum id) (begin ((h \"entered\") \"value\" true)\n\
-      \      (await (h \"release\") 5000) (+ sum id))) 0 +))"
+  - scm: |-
+      (begin
+        (define h (scan nil (table "memcp-tests" false ".retirement_fixture_state" false nil)
+        '() '() '() (lambda () true) '("holder") (lambda (_ h) h) nil (lambda (_ h) h)))
+        (define await (lambda (promise remaining)
+        (if (promise "state") true
+          (> remaining 0) (begin (sleep 0.001) (await promise (- remaining 1)))
+          true (error "retirement synchronization timeout"))))
+        (scan nil (table "memcp-tests" false "retirement_reader" false nil)
+          '() '() '() (lambda () true) '("id")
+          (lambda (sum id) (begin ((h "entered") "value" true)
+            (await (h "release") 5000) (+ sum id))) 0 +))
     timeout: 10
     expect:
       result: 2016
     background: true
-  - scm: "(begin\n  (define h (scan nil (table \"memcp-tests\" false \".retirement_fixture_state\" false nil)\n  '() '() '()\
-      \ (lambda () true) '(\"holder\") (lambda (_ h) h) nil (lambda (_ h) h)))\n  (define await (lambda (promise remaining)\n\
-      \  (if (promise \"state\") true\n    (> remaining 0) (begin (sleep 0.001) (await promise (- remaining 1)))\n    true\
-      \ (error \"retirement synchronization timeout\"))))\n  (await (h \"entered\") 5000)\n  (define owner (newsession)) (owner\
-      \ \"username\" \"root\") (tx_begin_acid owner)\n  (droptable \"memcp-tests\" \"retirement_reader\" false (owner \"__memcp_tx\"\
-      ))\n  (tx_commit owner) true)"
-    timeout: 10
-    expect:
-      result: true
-  - scm: "(begin\n  (define h (scan nil (table \"memcp-tests\" false \".retirement_fixture_state\" false nil)\n  '() '() '()\
-      \ (lambda () true) '(\"holder\") (lambda (_ h) h) nil (lambda (_ h) h)))\n  ((h \"cleanup_entered\") \"once\" true)\n\
-      \  (get_assoc (blob_cleanup \"memcp-tests\") \"complete\"))"
+  - scm: |-
+      (begin
+        (define h (scan nil (table "memcp-tests" false ".retirement_fixture_state" false nil)
+        '() '() '() (lambda () true) '("holder") (lambda (_ h) h) nil (lambda (_ h) h)))
+        (define await (lambda (promise remaining)
+        (if (promise "state") true
+          (> remaining 0) (begin (sleep 0.001) (await promise (- remaining 1)))
+          true (error "retirement synchronization timeout"))))
+        (await (h "entered") 5000)
+        (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+        (droptable "memcp-tests" "retirement_reader" false (owner "__memcp_tx"))
+        ((h "committing") "once" true)
+        (tx_commit owner)
+        ((h "committed") "once" true) true)
     timeout: 10
     expect:
       result: true
     background: true
-  - scm: "(begin\n  (define h (scan nil (table \"memcp-tests\" false \".retirement_fixture_state\" false nil)\n  '() '() '()\
-      \ (lambda () true) '(\"holder\") (lambda (_ h) h) nil (lambda (_ h) h)))\n  (define await (lambda (promise remaining)\n\
-      \  (if (promise \"state\") true\n    (> remaining 0) (begin (sleep 0.001) (await promise (- remaining 1)))\n    true\
-      \ (error \"retirement synchronization timeout\"))))\n  (await (h \"cleanup_entered\") 5000) ((h \"release\") \"once\"\
-      \ true))"
+  - scm: |-
+      (begin
+        (define h (scan nil (table "memcp-tests" false ".retirement_fixture_state" false nil)
+        '() '() '() (lambda () true) '("holder") (lambda (_ h) h) nil (lambda (_ h) h)))
+        (define await (lambda (promise remaining)
+        (if (promise "state") true
+          (> remaining 0) (begin (sleep 0.001) (await promise (- remaining 1)))
+          true (error "retirement synchronization timeout"))))
+        (await (h "committing") 5000)
+        (define unpublished (lambda (remaining)
+          (if (nil? (table "memcp-tests" false "retirement_reader" false nil)) true
+            (> remaining 0) (begin (sleep 0.001) (unpublished (- remaining 1)))
+            (error "public name still visible during retirement"))))
+        (unpublished 5000)
+        ((h "cleanup_entered") "once" true)
+        (get_assoc (blob_cleanup "memcp-tests") "complete"))
+    timeout: 10
+    expect:
+      result: true
+    background: true
+  - scm: |-
+      (begin
+        (define h (scan nil (table "memcp-tests" false ".retirement_fixture_state" false nil)
+        '() '() '() (lambda () true) '("holder") (lambda (_ h) h) nil (lambda (_ h) h)))
+        (define await (lambda (promise remaining)
+        (if (promise "state") true
+          (> remaining 0) (begin (sleep 0.001) (await promise (- remaining 1)))
+          true (error "retirement synchronization timeout"))))
+        (await (h "cleanup_entered") 5000) (define pending (not ((h "committed") "state")))
+        ((h "release") "once" true)
+        (await (h "committed") 5000)
+        pending)
     timeout: 10
     expect:
       result: true
