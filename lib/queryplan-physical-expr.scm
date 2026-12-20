@@ -471,7 +471,17 @@ complete nested probe inside every candidate-row callback. */
 									(and (nil? (qb_limit input)) (nil? (qb_offset input)))))))))
 				(begin
 					(define src (car sources))
-					(define condition (combine_where (source_join_expr src) (coalesceNil (qb_where input) true)))
+					/* A pushed domain key also stays in WHERE for the driver.
+					A direct scan consumes both positions. Test the same bound
+					column/parameter pair once, retaining all other predicates. */
+					(define pushed (source_join_expr src))
+					(define residual (coalesceNil (qb_where input) true))
+					(define condition (if (and (match pushed
+						((quote equal??) key param) (and (simple_column_expr? key) (symbol? param))
+						_ false)
+						(expression_equal? pushed residual))
+						residual
+						(combine_where pushed residual)))
 					(define access_probes (scalar_access_probe_entries (query_block_stage_lookup input) src condition))
 					(define effective_condition (replace_scalar_access_probe_entries access_probes condition))
 					(define effective_value_expr (replace_scalar_access_probe_entries access_probes value_expr))
