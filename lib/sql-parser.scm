@@ -539,10 +539,10 @@ values by ordinal because a SELECT may project the same title twice. */
 						(define cols (car (cdr (cdr stmt))))
 						(define vals (car (cdr (cdr (cdr stmt)))))
 						(define ignore (car (cdr (cdr (cdr (cdr stmt))))))
-						(list (list (symbol "insert") (list (symbol "table") schema false tbl false)
+						(list (physical_insert_producer (list (symbol "insert") (list (symbol "table") schema false tbl false (quote tx))
 							(trigger_insert_columns tbl cols)
 							(cons (symbol "list") (map vals (lambda (row) (cons (symbol "list") (map row transform_trigger_expr)))))
-							(list (symbol "list")) (if ignore (list (symbol "lambda") '() 0) nil) false nil (symbol "tx"))))
+							(list (symbol "list")) (if ignore (list (symbol "lambda") '() 0) nil) false nil (symbol "tx")))))
 
 					/* INSERT INTO tbl (cols) <full SELECT> - stmt is (!insert_select tbl cols inner_select ignore) */
 					/* Reuses sql_select + build_queryplan_term (same as top-level INSERT...SELECT) */
@@ -576,18 +576,17 @@ values by ordinal because a SELECT may project the same title twice. */
 						/* Use the relational plan for every SELECT shape, including
 						SELECT literals without FROM. It alone owns whether zero, one,
 						or many rows are emitted. */
-						(list (list (symbol "begin")
-							(list (symbol "set") (symbol "resultrow")
-								(list (symbol "lambda") (list (symbol "item"))
-									(list (symbol "insert") (list (symbol "table") schema false tbl false)
-										(trigger_insert_columns tbl cols)
-										(list (symbol "list")
-											(cons (symbol "list")
-												(mysql_insert_row_values (symbol "item") select_width)))
-										(list (symbol "list"))
-										(if ignore (list (symbol "lambda") '() 0) nil)
-										false nil (symbol "tx"))))
-							(build_mutation_source_plan (sql_expand_views inner_t policy planning_session tx) trigger_planning tx))))
+						(define target (list 'table schema false tbl false 'tx))
+						/* The complete SELECT owns one nested INSERT statement,
+						including an empty source or several emitted rows. */
+						(list (physical_mutation_producer (list target) (list "insert" '())
+							(list (list 'lambda (list 'resultrow)
+								(build_mutation_source_plan (sql_expand_views inner_t policy planning_session tx) trigger_planning tx))
+								(list 'lambda (list 'item)
+									(list 'insert target (trigger_insert_columns tbl cols)
+										(list 'list (cons 'list (mysql_insert_row_values 'item select_width)))
+										(list 'list) (if ignore (list 'lambda '() 0) nil)
+										false nil 'tx))))))
 
 					/* UPDATE table SET ... WHERE ... - stmt is (!update tbl assignments where) */
 					'!update
