@@ -3143,6 +3143,17 @@ capturing the session that happened to populate the cache first. */
 		(reduce dependencies (lambda (covered dependency)
 			(and covered (contains? point_domain dependency))) true))))
 
+/* A parameter-only UNION supplies one input per branch, just like
+parameter-rows. DISTINCT can reduce this work, so use the branch count
+only for costing. Its invocation-local table has no published statistics. */
+(define range_union_driver_work (lambda (sources)
+	(if (single_source? sources)
+		(begin
+			(define relation (source_relation (car sources)))
+			(if (and (union_block? relation) (parameter_row_union? relation))
+				(count (union_branches relation)) nil))
+		nil)))
+
 /* Compare one direct correlated scan per driver row with one partitioning scan
 plus cheap cell probes. Unknown cardinalities deliberately retain the direct
 plan; calibration overrides use the same stable decision id as other physical
@@ -3161,7 +3172,8 @@ choices. */
 			(stage_result_reusable? stage)
 			(range_stage_session_dependencies_covered? base_stage)))
 		(define input_rows (planner_source_row_count (gs_input base_stage)))
-		(define driver_rows (probe_context_row_count sources))
+		(define driver_rows (coalesceNil (qassoc_get (gs_facts stage) 'range-driver-work nil)
+			(range_union_driver_work sources) (probe_context_row_count sources)))
 		(define axes (count (range_stage_domains base_stage)))
 		(define known (and (number? input_rows) (number? driver_rows)))
 		(define cache_supported (range_stage_has_cacheable_aggregate? stage))
@@ -10926,6 +10938,12 @@ only when every source terminates without a carrier or nested probe. */
 							(qassoc_set
 								(qassoc_set (gs_facts fixed_stage) (quote probe_catalog) probe_catalog)
 								(quote promoted_probe) true))) planning_session))
+					/* Preserve the driver estimate when the UNION is lowered to a
+					local relation before its probe is emitted. */
+					(define work (if (empty_list? (range_stage_domains marker_stage)) nil
+						(range_union_driver_work (range_probe_driver_sources driver_sources))))
+					(define marker_stage (if (nil? work) marker_stage
+						(group_stage_with_facts marker_stage (qassoc_set (gs_facts marker_stage) 'range-driver-work work))))
 					(define index_entry (list marker_stage (if (or direct leaf)
 						(list marker_stage)
 						(get_assoc closures (logical_stage_key stage)))))
