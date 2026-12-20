@@ -239,8 +239,11 @@ Do not replace the typed result formula with its sampled value. */
 		integer (sql_type_formula '() (tsql_cast_expr
 			(list 'sql_type_expr operand (sql_info_datatype input) nil) type '()))
 		(has? '("FLOAT" "REAL") type) (list tsql_cast_float operand) operand))
-	(tsql_numeric_condition_result (list
-		(sql_info formula (sql_info_datatype input) (sql_info_collation input)))))))
+	/* The integer compiler already guards the checked operation and its cast
+	with the invocation's arithmetic settings. Folded integer results have
+	already passed those same bounds. Keep one condition handler per operation. */
+	(define result (sql_info formula (sql_info_datatype input) (sql_info_collation input)))
+	(if integer result (tsql_numeric_condition_result (list result))))))
 (define tsql_arithmetic_expr (lambda (expression)
 	(list 'sql_compile_expr 'tsql_arithmetic_result expression)))
 (define tsql_parse_integer (close_procedure ((lambda (tsql_raise_error)
