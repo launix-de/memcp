@@ -160,3 +160,23 @@ test_cases:
       SET ARITHABORT,ANSI_WARNINGS OFF;
       SELECT CAST(v.n AS TINYINT) AS value FROM (SELECT 256 AS n) v;
     expect: {rows: 1, data: [{value: null}]}
+  - name: Checked row subtraction uses the executing connection options on every invocation
+    tds:
+      statements:
+        - sql: SET ANSI_WARNINGS,ARITHABORT ON
+        - sql: |
+            BEGIN TRY SELECT v.n - v.delta AS difference FROM (SELECT 2147483647 AS n,-1 AS delta) v; END TRY
+            BEGIN CATCH SELECT ERROR_NUMBER() AS number; END CATCH;
+          expect: {rows: 1, data: [{number: 8115}]}
+        - sql: SET ANSI_WARNINGS,ARITHABORT OFF
+        - sql: |
+            BEGIN TRY SELECT v.n - v.delta AS difference FROM (SELECT 2147483647 AS n,-1 AS delta) v; END TRY
+            BEGIN CATCH SELECT ERROR_NUMBER() AS number; END CATCH;
+          expect: {rows: 1, data: [{difference: null}]}
+        - sql: SET ANSI_WARNINGS ON
+        - sql: |
+            BEGIN TRY SELECT v.n - v.delta AS difference FROM (SELECT 2147483647 AS n,-1 AS delta) v; END TRY
+            BEGIN CATCH SELECT ERROR_NUMBER() AS number; END CATCH;
+          expect: {rows: 1, data: [{number: 8115}]}
+        - sql: SELECT v.n - v.delta AS difference FROM (SELECT 2147483647 AS n,1 AS delta) v
+          expect: {rows: 1, data: [{difference: 2147483646}]}
