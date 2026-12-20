@@ -122,7 +122,7 @@ test_cases:
         (insert parent '("id") (list (list 2)) '() nil false nil (writer "__memcp_tx"))
         (insert progress '("id" "value") (list (list 4 7)) '() nil false nil tx)
         (define conflict (try (lambda () (begin (dropforeignkey child "retire_fk_original" tx) false))
-          (lambda (failure) (strlike (concat failure) "%active table writer%"))))
+          (lambda (failure) (equal? (string (failure_value failure)) "schema change conflicts with another transaction; retry transaction"))))
         (define retained (list conflict
           (scan tx progress '() '() '() (lambda () true) '("value") + 0 +)
           (scan nil progress '() '() '() (lambda () true) '("value") + 0 +)

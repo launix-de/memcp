@@ -18,7 +18,7 @@ setup:
 - sql: INSERT INTO phase_auto_child VALUES(1,1)
 cleanup:
 - sql: DROP TABLE IF EXISTS phase_forbidden_private
-- sql: DROP TABLE IF EXISTS phase_forbidden_auto
+- sql: DROP TABLE IF EXISTS phase_owned_auto
 - sql: DROP TABLE IF EXISTS phase_reset_private
 - sql: DROP TABLE IF EXISTS phase_writer_child
 - sql: DROP TABLE IF EXISTS phase_valid_child
@@ -39,9 +39,9 @@ test_cases:
       (insert child '("id" "parent_id") (list (list 10 1)) '() nil false nil (writer "__memcp_tx"))
       (define rejected (try (lambda () (begin
         (createforeignkey child "FK_phase_writer" '("parent_id") parent '("id") "restrict" "restrict" tx) false))
-        (lambda (failure) (strlike (concat failure) "%active table writer%"))))
+        (lambda (failure) (equal? (string (failure_value failure)) "schema change conflicts with another transaction; retry transaction"))))
       (tx_rollback writer)
-      (altercolumn child "parent_id" "default" 1)
+      (altercolumn child "parent_id" "default" 1 tx)
       (define observed (scan tx child '() '() '() (lambda () true) '("id") (lambda (acc id) (+ acc id)) 0 +))
       (createforeignkey child "FK_phase_writer" '("parent_id") parent '("id") "restrict" "restrict" tx)
       (tx_commit owner)
@@ -64,17 +64,43 @@ test_cases:
       (define rejected (try (lambda () (begin
         (createforeignkey orphan "FK_phase_read_retry" '("parent_id") parent '("id") "restrict" "restrict" tx) false))
         (lambda (failure) (strlike (concat failure) "%existing child row has no parent%"))))
-      (altercolumn orphan "parent_id" "default" 1)
+      (altercolumn orphan "parent_id" "default" 1 tx)
       (define observed (scan tx valid '() '() '() (lambda () true) '("parent_id") (lambda (acc id) (+ acc id)) 0 +))
       (createforeignkey valid "FK_phase_read_retry" '("parent_id") parent '("id") "restrict" "restrict" tx)
       (define correct_view (and (empty_list? ((show orphan "constraints" tx) "ForeignKeys"))
         (equal? (count ((show valid "constraints" tx) "ForeignKeys")) 1)))
       (tx_commit owner)
       (and rejected correct_view (equal? observed 1)
+        (equal? ((show orphan "column" "parent_id" false) "Default") 1)
         (empty_list? ((show orphan "constraints") "ForeignKeys"))))
   expect: {result: true}
 
-- name: A failed first declaration permits original DML rollback and a fresh corrected FK decision
+- name: ACID hides the insert after failed FK validation and restores the original rows on rollback
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (define child (table "memcp-tests" false "phase_key_child" false tx))
+      (define parent (table "memcp-tests" false "phase_parent" false tx))
+      (define rejected (try (lambda () (begin
+        (createforeignkey child "FK_phase_missing_key" '("parent_code") parent '("code") "restrict" "restrict" tx) false))
+        (lambda (failure) (strlike (concat failure) "%unique target%"))))
+      (define inserted (insert parent '("id" "code") (list (list 98 98)) '() nil false nil tx))
+      (define interval (reserve_ids parent 1 tx))
+      (define rows (lambda (input)
+        (sort (scan input parent '() '() '() (lambda () true) '("id" "code")
+          (lambda (acc id code) (append acc (list id code))) '()
+          (lambda (left right) (merge (list left right))) false)
+          (lambda (left right) (< (car left) (car right))))))
+      (define before (list rejected inserted (list (count interval) (equal? (car interval) (cadr interval)) (> (car interval) 0))
+        (rows tx) (rows nil) (count ((show child "constraints" tx) "ForeignKeys"))))
+      (tx_rollback owner)
+      (define after (rows nil))
+      (list before after)))
+  expect:
+    result: [[true,1,[2,true,true],[[1,7],[98,98]],[[1,7]],0],[[1,7]]]
+
+- name: Cursor stability exposes the insert after failed FK validation and restores the original rows on rollback
   scm: |
     (begin
       (define owner (newsession)) (owner "username" "root") (tx_begin owner)
@@ -101,9 +127,9 @@ test_cases:
       (tx_commit owner)
       (list before after (count ((show child "constraints") "ForeignKeys"))))
   expect:
-    result: [[true,1,[2,true,true],[[1,7],[98,98]],[[1,7]],0],[[1,7]],1]
+    result: [[true,1,[2,true,true],[[1,7],[98,98]],[[1,7],[98,98]],0],[[1,7]],1]
 
-- name: Rejected dirty promotion does not enter the metadata-only phase
+- name: A foreign key after a cursor stability insert still validates historical orphans
   scm: |
     (begin
       (define owner (newsession)) (owner "username" "root") (tx_begin owner)
@@ -114,7 +140,8 @@ test_cases:
       (define inserted (insert parent '("id" "code") (list (list 2 8)) '() nil false nil tx))
       (define rejected (try (lambda () (begin
         (createforeignkey child "FK_phase_dirty" '("parent_id") parent '("id") "restrict" "restrict" tx) false))
-        (lambda (failure) (strlike (concat failure) "%precede native row access%"))))
+        (lambda (failure) (equal? (string (failure_value failure))
+          "(constraint-violation foreign FK_phase_dirty foreign key constraint FK_phase_dirty failed: existing child row has no parent)"))))
       (tx_rollback owner)
       (define after (scan nil parent '() '() '() (lambda () true) '("id") (lambda (acc id) (+ acc id)) 0 +))
       (and rejected (equal? observed 1) (equal? inserted 1) (equal? after 1)))
@@ -140,7 +167,7 @@ test_cases:
       (and rejected owned (nil? (table "memcp-tests" false "phase_reset_private" false nil))))
   expect: {result: true}
 
-- name: An accepted public FK blocks ownerless writes and immediate permanent CREATE while allowing its cache
+- name: A single owner publishes its FK, row and new table while the cache remains independently visible
   scm: |
     (begin
       (define owner (newsession)) (owner "username" "root") (owner "schema" "memcp-tests")
@@ -148,17 +175,14 @@ test_cases:
         (define child (table "memcp-tests" false "phase_auto_child" false tx))
         (define parent (table "memcp-tests" false "phase_parent" false tx))
         (createforeignkey child "FK_phase_auto" '("parent_id") parent '("id") "restrict" "restrict" tx)
-        (define row_denied (try (lambda () (begin (insert parent '("id" "code") (list (list 97 97)) '() nil false nil tx) false))
-          (lambda (failure) (strlike (concat failure) "%metadata-only%"))))
-        (define ids_denied (try (lambda () (begin (reserve_ids parent 1 tx) false))
-          (lambda (failure) (strlike (concat failure) "%metadata-only%"))))
-        (define denied (try (lambda () (begin
-          (createtable "memcp-tests" "phase_forbidden_auto" (list (list "column" "id" "INT" '() '())) '() false tx) false))
-          (lambda (failure) (strlike (concat failure) "%public and private%"))))
+        (define inserted (insert parent '("id" "code") (list (list 97 97)) '() nil false nil tx))
+        (define interval (reserve_ids parent 1 tx))
+        (define created (createtable "memcp-tests" "phase_owned_auto"
+          (list (list "column" "id" "INT" '() '())) '() false tx))
         (createtable "memcp-tests" ".phase_constructor_cache"
           (list (list "column" "id" "INT" '() '())) (list "engine" "cache") false tx)
-        (list row_denied ids_denied denied
-          (nil? (table "memcp-tests" false "phase_forbidden_auto" false nil))
+        (list inserted (list (count interval) (equal? (car interval) (cadr interval)) (> (car interval) 0)) created
+          (nil? (table "memcp-tests" false "phase_owned_auto" false nil))
           (not (nil? (table "memcp-tests" false ".phase_constructor_cache" false nil)))
           (count ((show child "constraints" tx) "ForeignKeys"))
           (count ((show child "constraints") "ForeignKeys")))))))
@@ -169,5 +193,11 @@ test_cases:
         (lambda (acc id parent_id) (append acc (list id parent_id))) '()
         (lambda (left right) (merge (list left right))) false))
       (droptable "memcp-tests" ".phase_constructor_cache" true)
-      (list result (count ((show child "constraints") "ForeignKeys")) orphan rows))
-  expect: {result: [[true,true,true,true,true,1,0],1,true,[[1,1]]]}
+      (define parent (table "memcp-tests" false "phase_parent" false nil))
+      (define committed (scan nil parent '() '() '() (lambda () true) '("id" "code")
+        (lambda (acc id code) (append acc (list id code))) '()
+        (lambda (left right) (merge (list left right))) false))
+      (list result (count ((show child "constraints") "ForeignKeys")) orphan rows
+        (sort committed (lambda (a b) (< (car a) (car b))))
+        (not (nil? (table "memcp-tests" false "phase_owned_auto" false nil)))))
+  expect: {result: [[1,[2,true,true],true,true,true,1,0],1,true,[[1,1]],[[1,7],[97,97]],true]}
