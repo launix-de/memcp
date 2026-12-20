@@ -2,8 +2,7 @@ metadata:
   syntax: tsql
   isolated: true
   requires_tds: true
-  description: Standalone retired-child FK program; full results/authority/savepoint/source/crash/checkpoint; SOURCE
-    only pending Root execution
+  description: Foreign key removal and table drops across transactions, savepoints, crash recovery and checkpoints
 setup: &id001
 - sql: DROP PROCEDURE IF EXISTS ftd_source_probe
 - sql: DROP PROCEDURE IF EXISTS ftd_source_rewind_probe
@@ -451,7 +450,7 @@ test_cases:
         data:
         - id: 21
           parent_id: 1
-- name: A pending FK ADD then DROP does not acquire committed predecessor authority
+- name: A new foreign key can be added and removed before a child drop and rollback
   tds:
     statements:
     - connection: owner
@@ -462,6 +461,11 @@ test_cases:
         FOREIGN KEY(parent_id) REFERENCES ftd_pending_add_parent(id)); INSERT INTO ftd_pending_add_parent VALUES(1,10),(2,NULL);
         INSERT INTO ftd_pending_add_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_pending_add_sibling VALUES(21,1)
     - connection: owner
+      sql: DROP TABLE ftd_pending_add_parent
+      expect:
+        error: true
+        contains: ['table declaration is required by foreign key FK_ftd_pending_add_']
+    - connection: owner
       sql: ALTER TABLE ftd_pending_add_child DROP CONSTRAINT FK_ftd_pending_add_child
     - connection: owner
       sql: BEGIN TRANSACTION; ALTER TABLE ftd_pending_add_child ADD CONSTRAINT FK_ftd_pending_add_child FOREIGN
@@ -469,8 +473,12 @@ test_cases:
         FK_ftd_pending_add_child; ALTER TABLE ftd_pending_add_child DROP CONSTRAINT PK_ftd_pending_add_child
     - connection: owner
       sql: DROP TABLE ftd_pending_add_child
-      expect:
-        error: true
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_pending_add_child',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT AS depth
+      expect: {rows: 1,data: [{absent: 1,depth: 1}]}
+    - connection: observer
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_pending_add_child',N'U') IS NULL THEN 1 ELSE 0 END AS absent
+      expect: {rows: 1,data: [{absent: 0}]}
     - connection: owner
       sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
     - connection: owner
@@ -506,7 +514,7 @@ test_cases:
         data:
         - id: 21
           parent_id: 1
-- name: Another child FK retirement cannot borrow the exact retiring endpoint profile
+- name: Removing both child references and dropping one child rolls back as a unit
   tds:
     statements:
     - connection: owner
@@ -517,13 +525,22 @@ test_cases:
         FOREIGN KEY(parent_id) REFERENCES ftd_unrelated_parent(id)); INSERT INTO ftd_unrelated_parent VALUES(1,10),(2,NULL);
         INSERT INTO ftd_unrelated_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_unrelated_sibling VALUES(21,1)
     - connection: owner
+      sql: DROP TABLE ftd_unrelated_parent
+      expect:
+        error: true
+        contains: ['table declaration is required by foreign key FK_ftd_unrelated_']
+    - connection: owner
       sql: BEGIN TRANSACTION; ALTER TABLE ftd_unrelated_child DROP CONSTRAINT FK_ftd_unrelated_child; ALTER TABLE
         ftd_unrelated_sibling DROP CONSTRAINT FK_ftd_unrelated_sibling; ALTER TABLE ftd_unrelated_child DROP CONSTRAINT
         PK_ftd_unrelated_child
     - connection: owner
       sql: DROP TABLE ftd_unrelated_child
-      expect:
-        error: true
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_unrelated_child',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT AS depth
+      expect: {rows: 1,data: [{absent: 1,depth: 1}]}
+    - connection: observer
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_unrelated_child',N'U') IS NULL THEN 1 ELSE 0 END AS absent
+      expect: {rows: 1,data: [{absent: 0}]}
     - connection: owner
       sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
     - connection: owner
@@ -559,7 +576,7 @@ test_cases:
         data:
         - id: 21
           parent_id: 1
-- name: Surviving parent cannot reinterpret the accepted child foreign retirement as its own cut
+- name: The last incoming reference must be removed before the parent can be dropped
   tds:
     statements:
     - connection: owner
@@ -572,11 +589,20 @@ test_cases:
     - connection: owner
       sql: ALTER TABLE ftd_parent_cut_sibling DROP CONSTRAINT FK_ftd_parent_cut_sibling
     - connection: owner
-      sql: BEGIN TRANSACTION; ALTER TABLE ftd_parent_cut_child DROP CONSTRAINT FK_ftd_parent_cut_child
-    - connection: owner
       sql: DROP TABLE ftd_parent_cut_parent
       expect:
         error: true
+        contains: ['table declaration is required by foreign key FK_ftd_parent_cut_child']
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE ftd_parent_cut_child DROP CONSTRAINT FK_ftd_parent_cut_child
+    - connection: owner
+      sql: DROP TABLE ftd_parent_cut_parent
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_parent_cut_parent',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT AS depth
+      expect: {rows: 1,data: [{absent: 1,depth: 1}]}
+    - connection: observer
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_parent_cut_parent',N'U') IS NULL THEN 1 ELSE 0 END AS absent
+      expect: {rows: 1,data: [{absent: 0}]}
     - connection: owner
       sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
     - connection: owner
@@ -685,10 +711,21 @@ test_cases:
         INSERT INTO ftd_other_tx_child VALUES(11,1),(12,2),(13,NULL); INSERT INTO ftd_other_tx_sibling VALUES(21,1)
     - connection: owner
       sql: BEGIN TRANSACTION; ALTER TABLE ftd_other_tx_child DROP CONSTRAINT FK_ftd_other_tx_child
+    - connection: owner
+      sql: SELECT COUNT(*) AS n FROM sys.foreign_keys WHERE name=N'FK_ftd_other_tx_child'
+      expect: {rows: 1,data: [{n: 0}]}
+    - connection: other
+      sql: BEGIN TRANSACTION
+    - connection: other
+      sql: SELECT COUNT(*) AS n FROM sys.foreign_keys WHERE name=N'FK_ftd_other_tx_child'
+      expect: {rows: 1,data: [{n: 1}]}
     - connection: other
       sql: DROP TABLE ftd_other_tx_child
       expect:
         error: true
+        contains: ['schema access conflicts with another schema transaction; retry transaction']
+    - connection: other
+      sql: ROLLBACK TRANSACTION
     - connection: owner
       sql: ROLLBACK TRANSACTION
     - connection: owner
@@ -703,6 +740,44 @@ test_cases:
         rows: 1
         data:
         - rejected: 1
+- name: Autocommit child DROP waits for the foreign key owner and runs after rollback
+  steps:
+  - session_id: ftd_writer
+    sql: BEGIN TRANSACTION
+  - session_id: ftd_writer
+    sql: ALTER TABLE ftd_other_tx_child DROP CONSTRAINT FK_ftd_other_tx_child
+  - session_id: ftd_waiter
+    sql: DROP TABLE ftd_other_tx_child
+    background: true
+    timeout: 10
+  - scm: |
+      (begin
+        (define active (lambda () (not (empty_list? (filter (show_processlist true) (lambda (row)
+          (and (equal? (get_assoc row "Command") "Query")
+            (equal? (get_assoc row "Info") "DROP TABLE ftd_other_tx_child"))))))))
+        (define await (lambda (remaining)
+          (if (active) true (<= remaining 0) false (begin (sleep 0.01) (await (- remaining 1))))))
+        (await 100))
+    expect: {result: true}
+  - session_id: ftd_writer
+    sql: SELECT id,parent_id FROM ftd_other_tx_child ORDER BY id
+    expect: {rows: 3,data: *id003}
+  - session_id: ftd_writer
+    sql: ROLLBACK TRANSACTION
+  - wait_for_background: true
+    timeout: 10
+  - session_id: ftd_writer
+    sql: SELECT CASE WHEN OBJECT_ID(N'dbo.ftd_other_tx_child',N'U') IS NULL THEN 1 ELSE 0 END AS absent,@@TRANCOUNT AS depth
+    expect: {rows: 1,data: [{absent: 1,depth: 0}]}
+  - session_id: ftd_writer
+    sql: SELECT id,note FROM ftd_other_tx_parent ORDER BY id
+    expect: {rows: 2,data: *id002}
+  - session_id: ftd_writer
+    sql: SELECT id,parent_id FROM ftd_other_tx_sibling ORDER BY id
+    expect: {rows: 1,data: [{id: 21,parent_id: 1}]}
+  - session_id: ftd_writer
+    sql: SELECT name FROM sys.foreign_keys WHERE name IN (N'FK_ftd_other_tx_child',N'FK_ftd_other_tx_sibling')
+    expect: {rows: 1,data: [{name: FK_ftd_other_tx_sibling}]}
 - name: Prepare committed V34 source and row decision plus rewound foreign-only recovery prefix
   tds:
     statements:
