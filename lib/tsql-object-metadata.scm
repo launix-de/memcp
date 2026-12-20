@@ -1417,13 +1417,16 @@ the namespace never executes unrelated view definitions or allocator state. */
 
 
 /* The selected database comes from the actual actor/transaction-owned producer,
-not a worker-local account check. Resolve one actual native handle at the read
-and use it for both declaration and allocator. Only native-missing names enter
+not a worker-local account check. Public names use the transaction's
+descriptive namespace. Compare the observed generation with the declaration
+before consuming either value. Owned temporary inputs and direct calls without
+a transaction still require the actual handle. Only native-missing names enter
 the existing view lookup; unrelated pending view writers cannot affect a native
 observation through a gratuitous system.views scan. */
-(define tsql_identity_value (close_procedure ((lambda (relation view_name find_view parse_integer query_block? qb_sources state_reader decode_ir restore_code restore_layout)
+(define tsql_identity_value (close_procedure ((lambda (relation private? describe view_name find_view parse_integer query_block? qb_sources state_reader decode_ir restore_code restore_layout)
 	(lambda (database name kind tx) (begin
-		(define native (relation database name tx))
+		(define public? (if (nil? tx) false (not (private? name))))
+		(define native (if public? (describe database name tx) (relation database name tx)))
 		(if (nil? native) (begin
 			(define view (view_name database name tx))
 			(if (nil? view) nil (begin
@@ -1432,11 +1435,12 @@ observation through a gratuitous system.views scan. */
 				(if (and (query_block? query) (> (count (qb_sources query)) 1)) nil
 					(error "IDENT_CURRENT view identity lineage is not supported")))))
 			(begin
-				(define declared (find (show native "columns" tx)
+				(define declared (find (if public? (describe_columns native) (show native "columns" tx))
 					(lambda (column) (equal? (column "Extra") "auto_increment")) nil))
 				(if (nil? declared) nil (begin
-					(define identity (show native "identity" tx))
-					(define observation (state_reader native tx))
+					(define identity (if public? (describe_identity native) (show native "identity" tx)))
+					(define observation (if public? (describe_table_ids tx database name true) (state_reader native tx)))
+					(if (nil? observation) (error "IDENT_CURRENT allocator generation is unavailable") true)
 					(if (or (nil? identity) (not (equal? identity (observation "table_uuid"))))
 						(error "IDENT_CURRENT allocator generation is unavailable") true)
 					(define issued (observation "issued"))
@@ -1448,7 +1452,7 @@ observation through a gratuitous system.views scan. */
 					(if (nil? current)
 						(error "IDENT_CURRENT allocator provenance is unavailable for this table")
 						(parse_integer current)))))))))
-	tsql_native_relation_handle tsql_view_name sql_find_view tsql_parse_integer query_block? qb_sources table_id_state
+	tsql_native_relation_handle sql_private_relation? tsql_native_description_input tsql_view_name sql_find_view tsql_parse_integer query_block? qb_sources table_id_state
 	json_decode_scmer restore_storage_code sql_restore_source_layout)))
 (define tsql_identity_query (lambda (database name kind planning tx) (begin
 	(define names (binding_collect_string_catalog name '()))
