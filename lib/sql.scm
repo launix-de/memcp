@@ -472,7 +472,7 @@ semantics for multiple independent cache assumptions. */
 		(cons guard '()) guard
 		_ (cons (quote and) guards))))
 
-(define sql_queryplan_statistics_guard_from_session (lambda (planning_session)
+(define sql_queryplan_statistics_dependencies_guard (lambda (planning_session)
 	(begin
 		(define dependency_session
 			(planning_session "__memcp_queryplan_statistics_dependencies"))
@@ -538,12 +538,21 @@ only inputs; quoted metadata never depends on a preparation or binding. */
 			(map (produceN (coalesceNil (accumulator "count") 0))
 				(lambda (idx) (accumulator (concat "condition:" idx))))))))
 
+/* Standalone EXPLAIN skips candidate preparations. Its statistics readers
+still require the registered source generations before resolving any table.
+Full plan guards already include those conditions in their semantic phase. */
+(define sql_queryplan_statistics_guard_from_session (lambda (planning_session)
+	(sql_queryplan_conjoin_guards (merge (list
+		(filter (sql_queryplan_guard_conditions_from_session planning_session)
+			sql_queryplan_source_eligibility_condition?)
+		(list (sql_queryplan_statistics_dependencies_guard planning_session)))))))
+
 (define sql_queryplan_guard_body (lambda (planning_session)
 	(begin
 		(planner_filter_observation_check planning_session)
 		(define conditions (sql_queryplan_guard_conditions_from_session planning_session))
 		(define condition_catalog (planning_session "__memcp_queryplan_guard_condition_catalog"))
-		(define statistics_guard (sql_queryplan_statistics_guard_from_session planning_session))
+		(define statistics_guard (sql_queryplan_statistics_dependencies_guard planning_session))
 		(define raw_guard (sql_queryplan_conjoin_guards
 			(merge (list conditions (list statistics_guard)))))
 		(define binding_session (planning_session "__memcp_queryplan_guard_bindings"))
@@ -608,13 +617,9 @@ Physical alternatives instead retain this body until their full arm is known. */
 both execution phases share dependency coverage, never evaluated values. */
 (define sql_queryplan_guard_phases (lambda (planning_session)
 	(begin
-		(define condition_accumulator (planning_session "__memcp_queryplan_guard_conditions"))
 		(define condition_catalog (planning_session "__memcp_queryplan_guard_condition_catalog"))
-		(define conditions (if (nil? condition_catalog)
-			(map (condition_accumulator) (lambda (key) (condition_accumulator key)))
-			(map (produceN (coalesceNil (condition_accumulator "count") 0))
-				(lambda (idx) (condition_accumulator (concat "condition:" idx))))))
-		(define statistics_guard (sql_queryplan_statistics_guard_from_session planning_session))
+		(define conditions (sql_queryplan_guard_conditions_from_session planning_session))
+		(define statistics_guard (sql_queryplan_statistics_dependencies_guard planning_session))
 		(define raw_guard (sql_queryplan_conjoin_guards
 			(merge (list conditions (list statistics_guard)))))
 		(define binding_session (planning_session "__memcp_queryplan_guard_bindings"))
