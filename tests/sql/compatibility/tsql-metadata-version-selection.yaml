@@ -106,5 +106,51 @@ test_cases:
         rows: 1
         data:
         - version_label: v4095
+- name: A guarded version insert respects the current build range and retries after rollback
+  setup:
+  - sql: DROP TABLE IF EXISTS version_steps
+  - sql: |
+      CREATE TABLE version_steps(version_id INT, build_no INT, label NVARCHAR(20),
+        update_flag INT, service_no INT, PRIMARY KEY(version_id,build_no))
+  - sql: INSERT version_steps VALUES(1,9,N'prior',0,8),(2,12,N'other',1,11)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS version_steps
+  tds:
+    statements:
+    - sql: BEGIN TRANSACTION
+    - sql: &install_step |
+        IF NOT EXISTS (SELECT build_no FROM version_steps WHERE version_id=1 AND build_no>=10)
+        BEGIN
+          INSERT INTO version_steps(version_id,build_no,label,update_flag,service_no)
+          VALUES(1,10,'release',1,10)
+        END
+    - sql: *install_step
+    - sql: &all_steps SELECT version_id,build_no,label,update_flag,service_no FROM version_steps ORDER BY version_id,build_no
+      expect: &with_step
+        rows: 3
+        data:
+        - &prior {version_id: 1, build_no: 9, label: prior, update_flag: 0, service_no: 8}
+        - {version_id: 1, build_no: 10, label: release, update_flag: 1, service_no: 10}
+        - &other {version_id: 2, build_no: 12, label: other, update_flag: 1, service_no: 11}
+    - sql: ROLLBACK TRANSACTION
+    - sql: *all_steps
+      expect: {rows: 2, data: [*prior, *other]}
+    - sql: BEGIN TRANSACTION
+    - sql: *install_step
+    - sql: COMMIT TRANSACTION
+    - connection: reader
+      sql: *all_steps
+      expect: *with_step
+    - sql: UPDATE version_steps SET build_no=11 WHERE version_id=1 AND build_no=10
+      expect: {affected_rows: 1}
+    - sql: *install_step
+    - connection: reader
+      sql: *all_steps
+      expect:
+        rows: 3
+        data:
+        - *prior
+        - {version_id: 1, build_no: 11, label: release, update_flag: 1, service_no: 10}
+        - *other
 cleanup:
 - sql: DROP TABLE IF EXISTS dbo.login_ordered_probe
