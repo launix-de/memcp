@@ -94,7 +94,7 @@ reads still belong to the ordinary relational consumer. */
 (define relational_iteration_state_projection? (lambda (block)
 	(and (query_block? block)
 		(expression_equal? (binding_field_titles (qb_fields block)) '("__fn_state"))
-		(empty_list? (qb_hidden block)) (empty_list? (qb_stages block))
+		(empty_list? (qb_hidden block))
 		(empty_list? (qb_group block)) (empty_list? (qb_order block))
 		(literal_true? (coalesceNil (qb_where block) true))
 		(literal_true? (coalesceNil (qb_having block) true))
@@ -103,13 +103,13 @@ reads still belong to the ordinary relational consumer. */
 		(not (expr_contains_window? (qb_fields block)))
 		(empty_list? (expr_probe_stages (qb_fields block))))))
 (define relational_iteration_single_state_projection? (lambda (block)
-	(and (relational_iteration_state_projection? block) (empty_list? (qb_sources block))
+	(and (relational_iteration_state_projection? block) (empty_list? (qb_stages block)) (empty_list? (qb_sources block))
 		(not (expr_contains_column_ref? (qb_fields block))))))
 /* One syntactic parameter row retains its NULL cells and invocation operands.
 All cell expressions are evaluated by the ordinary row-domain owner, before
 the projection reads any bound column. No outer SQL read may escape binding. */
 (define relational_iteration_parameter_state_projection? (lambda (block)
-	(and (relational_iteration_state_projection? block) (single_source? (qb_sources block))
+	(and (relational_iteration_state_projection? block) (empty_list? (qb_stages block)) (single_source? (qb_sources block))
 		(begin
 			(define src (car (qb_sources block)))
 			(define relation (source_relation src))

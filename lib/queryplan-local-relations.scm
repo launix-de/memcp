@@ -257,13 +257,46 @@ already bound caller coordinates. These names are never cache identities. */
 				(neumann_fail "build_queryplan" "unknown scoped relational program")))
 			(cons (list 'lambda parameters program)
 				(map lookup (lambda (key) (lower_column_expr_for_join sources default_alias key))))))))
+/* A sequence predecessor already projected by the enclosing probe can
+supply exactly one state tuple. Keep its lexical operands in that scope.
+Any new lookup, row filter or additional source needs normal query lowering. */
+(define lower_relational_sequence_seed (lambda (block tx) (begin
+	(define sources (qb_sources block))
+	(define stage (if (and (single_source? sources) (single_source? (qb_stages block)))
+		(stage_for_output_relation (qb_stages block) (source_relation (car sources))) nil))
+	(define eligible (if (nil? stage) false (begin
+		(define facts (gs_facts stage))
+		(define lookup (qassoc_get facts 'lookup-keys '()))
+		(and (expression_equal? (qassoc_get facts 'purpose nil) 'relational_sequence)
+			(expression_equal? (qassoc_get facts 'btw2025_lookup_keys lookup) lookup)
+			(reduce lookup (lambda (ok key) (and ok (match key
+				'(fn operand) (and (expression_equal? fn relational_iteration_parameter) (symbol? operand))
+				_ false))) true)
+			(not (source_outer? (car sources)))
+			(literal_true? (coalesceNil (source_join_expr (car sources)) true))
+			(relational_iteration_state_projection? block)))))
+	(if eligible (begin
+		(define src (car sources))
+		(define alias (source_alias src))
+		(define fields (qb_fields block))
+		(define columns (map (gs_aggregates stage) aggregate_col_name))
+		(if (and (single_source? columns)
+			(expression_equal? (extract_columns_for_alias src fields) columns)
+			(reduce (extract_assoc (query_expr_alias_set alias fields '())
+				(lambda (name _present) name)) (lambda (local name) (and local (equal? alias name))) true))
+			(list (list 'lambda (list (scan_callback_symbol_for_alias alias (car columns)))
+				(lower_relational_iteration_tuple
+					(lower_column_expr_for_join sources alias (get_assoc fields "__fn_state"))))
+				(lower_relational_sequence_program stage tx))
+			(lower_relational_iteration_program block)))
+		(lower_relational_iteration_program block)))))
 (define lower_relational_sequence_program (lambda (stage tx) (begin
 	(define children (scoped_relational_program_children stage))
 	(define symbol (qassoc_get (gs_facts stage) 'state_symbol nil))
 	(list (list 'lambda (list symbol)
 		(list 'begin (list 'tx_check tx)
 			(lower_relational_iteration_program (nth children 1))))
-		(lower_relational_iteration_program (car children))))))
+		(lower_relational_sequence_seed (car children) tx)))))
 (define lower_relational_choice_program (lambda (stage tx) (begin
 	(define children (scoped_relational_program_children stage))
 	(define symbol (qassoc_get (gs_facts stage) 'state_symbol nil))
