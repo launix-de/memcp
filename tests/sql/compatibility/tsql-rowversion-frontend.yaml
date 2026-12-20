@@ -123,7 +123,7 @@ test_cases:
   expect:
     rows: 1
     data:
-    - affected_rows: 0
+    - affected_rows: 1
 - name: Dropping a generated column removes its metadata
   scm: |
     (begin
