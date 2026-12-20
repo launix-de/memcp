@@ -88,6 +88,8 @@ before emitting DDL. Clock defaults use the storage's statement-stable marker. *
 			(cons operator arguments)
 			(and (has? (list (quote +) (quote -) (quote *) (quote /)
 				(quote mod) (quote div_null) (quote intdiv) (quote simplify)
+				(quote sql_cast_integer_value) (quote sql_cast_text_value)
+				(quote sql_cast_numeric_value) (quote sql_cast_decimal_value)
 				(quote concat) (quote sql_concat)
 				+ - * / mod div_null intdiv simplify concat sql_concat) operator)
 				(reduce arguments (lambda (valid argument)
