@@ -377,7 +377,7 @@ test_cases:
   sql: ALTER TABLE row_guid_drop_foreign DROP COLUMN guid
   expect:
     error: true
-    contains: column retirement is required by a native foreign key
+    contains: "column declaration is required by foreign key fk_guid_retire: guid"
 - name: Foreign refusal restores marker and values
   scm: (begin (define column (show (table "memcp-tests" false "row_guid_drop_foreign" false nil) "column" "guid" false)) (and (equal? (column "RawType") "UNIQUEIDENTIFIER") ((column "Properties") "tsql.rowguidcol")))
   expect:
