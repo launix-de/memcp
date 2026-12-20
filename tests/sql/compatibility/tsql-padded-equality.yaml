@@ -10,6 +10,7 @@ setup:
 - sql: CREATE TABLE pad_eq_rows(id INT PRIMARY KEY,label NVARCHAR(8) COLLATE utf8mb4_bin)
 - sql: INSERT pad_eq_rows VALUES(1,N'P'),(2,N'P '),(3,N'P  '),(4,N'FN'),(5,N'P'+CHAR(9)),(6,N''),(7,N' '),(8,NULL),(9,N'Q')
 cleanup:
+- sql: DROP TABLE IF EXISTS pad_language_rows
 - sql: DROP TABLE IF EXISTS pad_eq_check
 - sql: DROP TABLE IF EXISTS pad_in_check
 - sql: DROP TABLE IF EXISTS pad_eq_rows
@@ -287,3 +288,25 @@ test_cases:
         rows: 1
         data:
         - n: 4
+- name: Native language ordering compares numeric runs after trimming only trailing spaces
+  setup:
+  - sql: CREATE TABLE pad_language_rows(id INT PRIMARY KEY, label NVARCHAR(12) COLLATE en_ci)
+  - sql: INSERT pad_language_rows VALUES (1,N'a2'),(2,N'A02 '),(3,N'a20'),(4,NULL),(5,N' a2')
+  sql: SELECT id FROM pad_language_rows WHERE label=N'a002 ' ORDER BY id
+  expect: {rows: 2, data: [{id: 1}, {id: 2}]}
+- name: A natural text inequality excludes NULL and all equivalent spellings
+  sql: SELECT id FROM pad_language_rows WHERE label<>N'A002' ORDER BY id
+  expect: {rows: 2, data: [{id: 3}, {id: 5}]}
+- name: A language ordered list accepts a match after NULL and retains UNKNOWN on a miss
+  sql: |
+    SELECT id,CASE WHEN label IN (NULL,N'a002 ') THEN 1
+                   WHEN label NOT IN (NULL,N'a002 ') THEN 0 ELSE -1 END AS matched
+    FROM pad_language_rows ORDER BY id
+  expect:
+    rows: 5
+    data: [{id: 1, matched: 1}, {id: 2, matched: 1}, {id: 3, matched: -1}, {id: 4, matched: -1}, {id: 5, matched: -1}]
+- name: Language case sensitivity and binary digit spelling remain separate
+  sql: |
+    SELECT id FROM pad_language_rows
+    WHERE label COLLATE en_cs=N'a002' AND label COLLATE utf8mb4_bin<>N'a002' ORDER BY id
+  expect: {rows: 1, data: [{id: 1}]}
