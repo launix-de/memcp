@@ -171,11 +171,16 @@ test_cases:
           enforced: 'YES'
         - constraint_type: FOREIGN KEY
           enforced: 'YES'
+# https://learn.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql
 - name: Historical false data rejects ADD and aborts without publishing a name
   tds:
     statements:
     - connection: owner
+      sql: SET XACT_ABORT ON
+    - connection: owner
       sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: INSERT check_tds_bad VALUES(2,10)
     - connection: owner
       sql: ALTER TABLE check_tds_bad ADD CONSTRAINT CK_tds_historical CHECK(v>=0)
       expect:
@@ -183,13 +188,41 @@ test_cases:
         contains:
         - CK_tds_historical failed
     - connection: owner
+      sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+      expect: {rows: 1, data: [{state: 0, depth: 0}]}
+    - connection: owner
       sql: COMMIT TRANSACTION
+      expect: {error: true, contains: [no corresponding BEGIN TRANSACTION]}
+    - connection: observer
+      sql: SELECT id,v FROM check_tds_bad ORDER BY id
+      expect: {rows: 1, data: [{id: 1, v: -1}]}
+    - connection: observer
+      sql: SELECT constraint_name FROM information_schema.check_constraints WHERE constraint_name=N'CK_tds_historical'
+      expect:
+        rows: 0
+- name: XACT_ABORT OFF preserves prior work after the same rejected CHECK
+  tds:
+    statements:
+    - connection: owner
+      sql: SET XACT_ABORT OFF
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: INSERT check_tds_bad VALUES(3,10)
+    - connection: owner
+      sql: ALTER TABLE check_tds_bad ADD CONSTRAINT CK_tds_historical CHECK(v>=0)
       expect:
         error: true
         contains:
-        - transaction is aborted
+        - CK_tds_historical failed
     - connection: owner
-      sql: ROLLBACK TRANSACTION
+      sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+      expect: {rows: 1, data: [{state: 1, depth: 1}]}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: SELECT id,v FROM check_tds_bad ORDER BY id
+      expect: {rows: 2, data: [{id: 1, v: -1}, {id: 3, v: 10}]}
     - connection: observer
       sql: SELECT constraint_name FROM information_schema.check_constraints WHERE constraint_name=N'CK_tds_historical'
       expect:
