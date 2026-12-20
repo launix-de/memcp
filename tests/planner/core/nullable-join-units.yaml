@@ -169,21 +169,25 @@ test_cases:
 - name: The transaction rollback removed its input mutation
   sql: SELECT COUNT(*) AS total FROM unit_parent WHERE id=5
   expect: {rows: 1,data: [{total: 0}]}
-- name: Successful native result sorting retires its actual hidden native identity
+- name: Successful native result sorting keeps its populated scratch table private
   scm: |
     (begin
       (define owner (newsession)) (owner "username" "root")
-      (define observed (newsession)) (define native_create createtable)
+      (define observed (newsession)) (observed "rows" 0) (define sort with_materialized_table)
       (with_autocommit owner nil 0 "native result retirement" (lambda (tx) (begin
         (define code (parse_tsql "memcp-tests"
           "SELECT a.id,b.id AS bid,c.id AS cid FROM unit_parent a LEFT JOIN unit_head b INNER JOIN unit_child c ON b.code=c.code AND c.enabled=1 ON a.code=b.code ORDER BY c.id,b.id,a.id"
           nil owner tx))
-        (define execute (eval (list 'lambda (list 'session 'tx 'resultrow 'resultfields 'createtable) code)))
-        (execute owner tx (lambda (row) true) (lambda fields true)
-          (lambda args (begin
-            (if (regexp_test (nth args 1) "#join-order$") (observed "name" (nth args 1)) true)
-            (apply native_create args)))))))
-      (and (not (nil? (observed "name")))
+        (define execute (eval (list 'lambda (list 'session 'tx 'resultrow 'resultfields 'with_materialized_table) code)))
+        (execute owner tx (lambda (row) (observed "rows" (+ (observed "rows") 1))) (lambda fields true)
+          (lambda (caller db columns produce consume)
+            (sort caller db columns produce (lambda (target) (begin
+              (define name (show target "name"))
+              (observed "name" name)
+              (observed "private" (and (not (table_empty? caller target))
+                (nil? (table db false name false caller))))
+              (consume target)))))))))
+      (and (observed "private") (equal? (observed "rows") 8) (not (nil? (observed "name")))
         (nil? (table "memcp-tests" false (observed "name") false nil))))
   expect: {result: true}
 - name: A producer conversion error unwinds an unbounded result sort
@@ -192,22 +196,26 @@ test_cases:
     LEFT JOIN unit_head b INNER JOIN unit_child c ON b.code=c.code AND c.enabled=1
     ON a.code=b.code ORDER BY c.id
   expect: {error: true}
-- name: Failed native result sorting retires its actual hidden native identity
+- name: Failed native result sorting keeps its populated scratch table private
   scm: |
     (begin
       (define owner (newsession)) (owner "username" "root")
-      (define observed (newsession)) (define native_create createtable)
+      (define observed (newsession)) (observed "rows" 0) (define sort with_materialized_table)
       (define failed (try (lambda () (begin
         (with_autocommit owner nil 0 "failed native result retirement" (lambda (tx) (begin
           (define code (parse_tsql "memcp-tests"
             "SELECT a.id,c.id AS cid FROM unit_parent a LEFT JOIN unit_head b INNER JOIN unit_child c ON b.code=c.code AND c.enabled=1 ON a.code=b.code ORDER BY c.id,a.id"
             nil owner tx))
-          (define execute (eval (list 'lambda (list 'session 'tx 'resultrow 'resultfields 'createtable) code)))
+          (define execute (eval (list 'lambda (list 'session 'tx 'resultrow 'resultfields 'with_materialized_table) code)))
           (execute owner tx (lambda (row) (error "native result consumer failed after sort creation")) (lambda fields true)
-            (lambda args (begin
-              (if (regexp_test (nth args 1) "#join-order$") (observed "name" (nth args 1)) true)
-              (apply native_create args))))))) false)) (lambda (failure) (equal? (failure_value failure) "native result consumer failed after sort creation"))))
-      (and failed (not (nil? (observed "name")))
+            (lambda (caller db columns produce consume)
+              (sort caller db columns produce (lambda (target) (begin
+                (define name (show target "name"))
+                (observed "name" name)
+                (observed "private" (and (not (table_empty? caller target))
+                  (nil? (table db false name false caller))))
+                (consume target))))))))) false)) (lambda (failure) (equal? (failure_value failure) "native result consumer failed after sort creation"))))
+      (and failed (observed "private") (not (nil? (observed "name")))
         (nil? (table "memcp-tests" false (observed "name") false nil))))
   expect: {result: true}
 - name: A bounded nullable joined producer retains its row limit and null extension
@@ -226,45 +234,53 @@ test_cases:
     - id: 4
       bid: null
   noncritical: true
-- name: An explicit cursor-stability transaction retains native scratch until rollback
+- name: An explicit cursor-stability transaction keeps sort values private through rollback
   scm: |
     (begin
       (define owner (newsession)) (owner "username" "root")
-      (define observed (newsession)) (define native_create createtable)
+      (define observed (newsession)) (observed "rows" 0) (define sort with_materialized_table)
       (tx_begin owner)
       (with_autocommit owner nil 0 "explicit native result lifetime" (lambda (tx) (begin
         (define code (parse_tsql "memcp-tests"
           "SELECT a.id,c.id AS cid FROM unit_parent a LEFT JOIN unit_head b INNER JOIN unit_child c ON b.code=c.code ON a.code=b.code ORDER BY c.id,a.id"
           nil owner tx))
-        (define execute (eval (list 'lambda (list 'session 'tx 'resultrow 'resultfields 'createtable) code)))
-        (execute owner tx (lambda (row) true) (lambda fields true)
-          (lambda args (begin
-            (if (regexp_test (nth args 1) "#join-order$") (observed "name" (nth args 1)) true)
-            (apply native_create args)))))))
-      (define live (and (not (nil? (observed "name")))
-        (not (nil? (table "memcp-tests" false (observed "name") false (owner "__memcp_tx"))))))
+        (define execute (eval (list 'lambda (list 'session 'tx 'resultrow 'resultfields 'with_materialized_table) code)))
+        (execute owner tx (lambda (row) (observed "rows" (+ (observed "rows") 1))) (lambda fields true)
+          (lambda (caller db columns produce consume)
+            (sort caller db columns produce (lambda (target) (begin
+              (define name (show target "name"))
+              (observed "name" name)
+              (observed "private" (and (not (table_empty? caller target))
+                (nil? (table db false name false caller))))
+              (consume target)))))))))
+      (define private_sort (and (observed "private") (equal? (observed "rows") 8) (not (nil? (observed "name")))
+        (nil? (table "memcp-tests" false (observed "name") false (owner "__memcp_tx")))))
       (tx_rollback owner)
-      (and live (nil? (table "memcp-tests" false (observed "name") false nil))))
+      (and private_sort (nil? (table "memcp-tests" false (observed "name") false nil))))
   expect: {result: true}
-- name: An explicit ACID transaction retains native scratch until commit
+- name: An explicit ACID transaction keeps sort values private through commit
   scm: |
     (begin
       (define owner (newsession)) (owner "username" "root")
-      (define observed (newsession)) (define native_create createtable)
+      (define observed (newsession)) (observed "rows" 0) (define sort with_materialized_table)
       (tx_begin_acid owner)
       (with_autocommit owner nil 0 "ACID native result lifetime" (lambda (tx) (begin
         (define code (parse_tsql "memcp-tests"
           "SELECT a.id,c.id AS cid FROM unit_parent a LEFT JOIN unit_head b INNER JOIN unit_child c ON b.code=c.code ON a.code=b.code ORDER BY c.id,a.id"
           nil owner tx))
-        (define execute (eval (list 'lambda (list 'session 'tx 'resultrow 'resultfields 'createtable) code)))
-        (execute owner tx (lambda (row) true) (lambda fields true)
-          (lambda args (begin
-            (if (regexp_test (nth args 1) "#join-order$") (observed "name" (nth args 1)) true)
-            (apply native_create args)))))))
-      (define live (and (not (nil? (observed "name")))
-        (not (nil? (table "memcp-tests" false (observed "name") false (owner "__memcp_tx"))))))
+        (define execute (eval (list 'lambda (list 'session 'tx 'resultrow 'resultfields 'with_materialized_table) code)))
+        (execute owner tx (lambda (row) (observed "rows" (+ (observed "rows") 1))) (lambda fields true)
+          (lambda (caller db columns produce consume)
+            (sort caller db columns produce (lambda (target) (begin
+              (define name (show target "name"))
+              (observed "name" name)
+              (observed "private" (and (not (table_empty? caller target))
+                (nil? (table db false name false caller))))
+              (consume target)))))))))
+      (define private_sort (and (observed "private") (equal? (observed "rows") 8) (not (nil? (observed "name")))
+        (nil? (table "memcp-tests" false (observed "name") false (owner "__memcp_tx")))))
       (tx_commit owner)
-      (and live (nil? (table "memcp-tests" false (observed "name") false nil))))
+      (and private_sort (nil? (table "memcp-tests" false (observed "name") false nil))))
   expect: {result: true}
 - name: An ordinary INNER derived JOIN cannot gain an unnecessary retained boundary
   syntax: mysql
