@@ -146,7 +146,7 @@ test_cases:
 - name: Append after INSERT supplies NULL to both committed and pending rows and rollback restores the predecessor
   scm: |
     (begin
-      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define s (newsession)) (s "username" "root") (tx_begin_acid s)
       (define tx (s "__memcp_tx"))
       (define target (table "memcp-tests" false "nullable_append_guard" false tx))
       (define committed (lambda () (scan nil target '() '() '() (lambda () true) '("id" "value")
@@ -154,8 +154,10 @@ test_cases:
       (try (lambda () (begin
         (insert target '("id" "value") (list (list 7 77)) '() nil false nil tx)
         (createcolumn target "pending" "VARCHAR" '(15) '("null" true) nil nil tx)
+        (define header (show target "column" "pending" false tx))
+        (define slot (coalesce (get_assoc header "StorageField") (get_assoc header "Field")))
         (define own (lambda (key)
-          (scan tx target '() '() '("id") (lambda (id) (equal? id key)) '("id" "value" "pending")
+          (scan tx target '() '() '("id") (lambda (id) (equal? id key)) (list "id" "value" slot)
             (lambda (rows id value pending) (cons (list id value pending) rows)) '() merge)))
         (define state (list (tx_state tx) (own 5) (own 7) (committed)
           (nil? (show target "column" "pending" false nil))))
@@ -167,16 +169,18 @@ test_cases:
 - name: INSERT after append stores a supplied value in the new slot and rollback restores the predecessor
   scm: |
     (begin
-      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define s (newsession)) (s "username" "root") (tx_begin_acid s)
       (define tx (s "__memcp_tx"))
       (define target (table "memcp-tests" false "nullable_append_guard" false tx))
       (define committed (lambda () (scan nil target '() '() '() (lambda () true) '("id" "value")
         (lambda (rows id value) (cons (list id value) rows)) '() merge)))
       (try (lambda () (begin
         (createcolumn target "pending" "VARCHAR" '(15) '("null" true) nil nil tx)
-        (insert target '("id" "value" "pending") (list (list 7 77 "late")) '() nil false nil tx)
+        (define header (show target "column" "pending" false tx))
+        (define slot (coalesce (get_assoc header "StorageField") (get_assoc header "Field")))
+        (insert target (list "id" "value" slot) (list (list 7 77 "late")) '() nil false nil tx)
         (define own (lambda (key)
-          (scan tx target '() '() '("id") (lambda (id) (equal? id key)) '("id" "value" "pending")
+          (scan tx target '() '() '("id") (lambda (id) (equal? id key)) (list "id" "value" slot)
             (lambda (rows id value pending) (cons (list id value pending) rows)) '() merge)))
         (define state (list (tx_state tx) (own 5) (own 7) (committed)
           (nil? (show target "column" "pending" false nil))))
@@ -198,7 +202,7 @@ test_cases:
         (lambda (_failure) true)))
       (tx_rollback s)
       (define absent (nil? (show target "column" "rejected" false nil)))
-      (define retired_owner (newsession)) (retired_owner "username" "root") (tx_begin retired_owner)
+      (define retired_owner (newsession)) (retired_owner "username" "root") (tx_begin_acid retired_owner)
       (define retired_tx (retired_owner "__memcp_tx"))
       (define retired_target (table "memcp-tests" false "nullable_append_retired" false retired_tx))
       (define physical_rows (lambda ()
