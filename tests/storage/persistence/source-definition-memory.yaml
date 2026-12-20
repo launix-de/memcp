@@ -5,7 +5,9 @@ metadata:
   description: Native immutable source definitions own portable parameters and initial compiled payload at their database
 setup:
 - scm: (createdatabase "source_metadata_owner" false)
+- scm: (createdatabase "source_metadata_empty" false)
 cleanup:
+- scm: (dropdatabase "source_metadata_empty" true)
 - scm: (dropdatabase "source_metadata_owner" true)
 test_cases:
 - name: Actual source compiler receives owned plain dictionary keys and exact scalar data
@@ -84,8 +86,17 @@ test_cases:
 - name: Dropping all real source definitions releases their database metadata ownership
   scm: |
     (begin
+      /* An empty database still owns its schema description directory.
+         Compare identical empty catalogs after the same recovery boundary. */
+      (define bytes (lambda (database) (simplify (car (split (cadr (split (stat database)
+        "Database metadata bytes = ")) "\n")))))
+      (define empty (empty_list? (showprocedures "source_metadata_empty" "")))
+      (define baseline (bytes "source_metadata_empty"))
+      (define both (bytes "source_metadata_owner"))
       (dropprocedure "source_metadata_owner" "data" false)
+      (define remaining (bytes "source_metadata_owner"))
       (dropprocedure "source_metadata_owner" "text" false)
-      (and (empty_list? (showprocedures "source_metadata_owner" ""))
-        (regexp_test (stat "source_metadata_owner") "Database metadata bytes = 0\n")))
+      (and empty (> baseline 0) (> both remaining) (> remaining baseline)
+        (empty_list? (showprocedures "source_metadata_owner" ""))
+        (equal? (bytes "source_metadata_owner") baseline)))
   expect: {result: true}
