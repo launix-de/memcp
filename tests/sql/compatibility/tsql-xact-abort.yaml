@@ -401,3 +401,34 @@ test_cases:
       expect: {rows: 1, data: [{id: 701, value: 44}]}
     cleanup:
     - {syntax: mysql, sql: ROLLBACK, session_id: xact_mixed_owner}
+  - name: A missing DROP target and a duplicate trigger preserve earlier writes with XACT_ABORT OFF
+    tds:
+      statements:
+        - sql: SET XACT_ABORT OFF; BEGIN TRANSACTION; INSERT xact_option_rows VALUES(801,71)
+        - sql: |
+            BEGIN TRY DROP TABLE xact_absent_target; END TRY
+            BEGIN CATCH SELECT ERROR_NUMBER() AS number,ERROR_SEVERITY() AS severity,XACT_STATE() AS state,@@TRANCOUNT AS depth; END CATCH
+          expect: {rows: 1,data: [{number: 3701,severity: 11,state: 1,depth: 1}]}
+        - sql: |
+            BEGIN TRY EXEC(N'CREATE TRIGGER xact_trigger_failure ON xact_trigger_rows AFTER INSERT AS PRINT N''duplicate'''); END TRY
+            BEGIN CATCH SELECT ERROR_NUMBER() AS number,ERROR_SEVERITY() AS severity,XACT_STATE() AS state,@@TRANCOUNT AS depth; END CATCH
+          expect: {rows: 1,data: [{number: 2714,severity: 16,state: 1,depth: 1}]}
+        - sql: UPDATE xact_option_rows SET value=72 WHERE id=801; COMMIT TRANSACTION
+        - sql: SELECT id,value FROM xact_option_rows WHERE id=801
+          expect: {rows: 1,data: [{id: 801,value: 72}]}
+        - sql: DELETE FROM xact_option_rows WHERE id=801
+  - name: Unhandled declaration failures discard the same transaction with XACT_ABORT ON
+    tds:
+      statements:
+        - sql: SET XACT_ABORT ON; BEGIN TRANSACTION; INSERT xact_option_rows VALUES(802,72)
+        - sql: DROP TABLE xact_absent_target
+          expect: {error: true,contains: [xact_absent_target, '3701']}
+        - sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+          expect: {rows: 1,data: [{state: 0,depth: 0}]}
+        - sql: BEGIN TRANSACTION; INSERT xact_option_rows VALUES(803,73)
+        - sql: CREATE TRIGGER xact_trigger_failure ON xact_trigger_rows AFTER INSERT AS PRINT N'duplicate'
+          expect: {error: true,contains: [xact_trigger_failure, '2714']}
+        - sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+          expect: {rows: 1,data: [{state: 0,depth: 0}]}
+        - sql: SELECT id,value FROM xact_option_rows WHERE id IN (802,803) ORDER BY id
+          expect: {rows: 0,data: []}

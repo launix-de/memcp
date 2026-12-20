@@ -448,7 +448,7 @@ test_cases:
       sql: DROP TRIGGER owned_trigger_public_tr
     - connection: owner
       sql: UPDATE owned_trigger_public SET value=10
-- name: Table retirement before an original constructor trigger retains its unsupported profile without aborting the prefix
+- name: Dropping a table before creating an unrelated trigger preserves both rollback boundaries
   tds:
     statements:
     - connection: owner
@@ -464,10 +464,20 @@ test_cases:
     - connection: owner
       sql: CREATE TRIGGER owned_trigger_drop_before_tr ON owned_trigger_drop_before FOR UPDATE AS BEGIN INSERT owned_trigger_audit(phase,id,old_value,new_value)
         SELECT 11,i.id,d.value,i.value FROM inserted i JOIN deleted d ON d.id=i.id END
+    - connection: owner
+      sql: CREATE TRIGGER owned_trigger_drop_before_tr ON owned_trigger_drop_before FOR UPDATE AS BEGIN INSERT owned_trigger_audit(phase,id,old_value,new_value)
+        SELECT 11,i.id,d.value,i.value FROM inserted i JOIN deleted d ON d.id=i.id END
       expect:
         error: true
-        contains:
-        - table removal phase admits only default or source declarations
+        contains: ['statement trigger already exists: owned_trigger_drop_before_tr']
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'owned_trigger_retire_before',N'U') IS NULL THEN 1 ELSE 0 END AS absent,
+        (SELECT COUNT(*) FROM sys.triggers WHERE name=N'owned_trigger_drop_before_tr') AS recipes,@@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect: {rows: 1,data: [{absent: 1,recipes: 1,depth: 1,state: 1}]}
+    - connection: observer
+      sql: SELECT CASE WHEN OBJECT_ID(N'owned_trigger_retire_before',N'U') IS NULL THEN 1 ELSE 0 END AS absent,
+        (SELECT COUNT(*) FROM sys.triggers WHERE name=N'owned_trigger_drop_before_tr') AS recipes
+      expect: {rows: 1,data: [{absent: 0,recipes: 0}]}
     - connection: owner
       sql: SELECT id,value FROM owned_trigger_drop_before ORDER BY id
       expect:
@@ -475,6 +485,11 @@ test_cases:
         data:
         - id: 1
           value: 70
+    - connection: owner
+      sql: UPDATE owned_trigger_drop_before SET value=71
+    - connection: owner
+      sql: SELECT id,old_value,new_value FROM owned_trigger_audit WHERE phase=11 ORDER BY new_value,old_value
+      expect: {rows: 1,data: [{id: 1,old_value: 70,new_value: 71}]}
     - connection: owner
       sql: SELECT @@TRANCOUNT AS depth
       expect:
@@ -503,7 +518,13 @@ test_cases:
         data:
         - id: 7
           value: 70
-- name: An original constructor trigger cannot broaden the reverse table retirement profile
+    - connection: owner
+      sql: SELECT id,old_value,new_value FROM owned_trigger_audit WHERE phase=11 ORDER BY new_value,old_value
+      expect: {rows: 0,data: []}
+    - connection: observer
+      sql: SELECT OBJECT_ID(N'owned_trigger_drop_before',N'U') AS target,(SELECT COUNT(*) FROM sys.triggers WHERE name=N'owned_trigger_drop_before_tr') AS recipes
+      expect: {rows: 1,data: [{target: null,recipes: 0}]}
+- name: An unrelated table drop after trigger creation retains one trigger effect until rollback
   tds:
     statements:
     - connection: owner
@@ -519,10 +540,19 @@ test_cases:
         SELECT 12,i.id,d.value,i.value FROM inserted i JOIN deleted d ON d.id=i.id END
     - connection: owner
       sql: DROP TABLE owned_trigger_retire_after
+    - connection: owner
+      sql: DROP TABLE owned_trigger_retire_after
       expect:
         error: true
-        contains:
-        - table removal cannot join enforcing declaration amendments
+        contains: ['Table memcp-tests.owned_trigger_retire_after does not exist']
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'owned_trigger_retire_after',N'U') IS NULL THEN 1 ELSE 0 END AS absent,
+        (SELECT COUNT(*) FROM sys.triggers WHERE name=N'owned_trigger_drop_after_tr') AS recipes,@@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect: {rows: 1,data: [{absent: 1,recipes: 1,depth: 1,state: 1}]}
+    - connection: observer
+      sql: SELECT CASE WHEN OBJECT_ID(N'owned_trigger_retire_after',N'U') IS NULL THEN 1 ELSE 0 END AS absent,
+        (SELECT COUNT(*) FROM sys.triggers WHERE name=N'owned_trigger_drop_after_tr') AS recipes
+      expect: {rows: 1,data: [{absent: 0,recipes: 0}]}
     - connection: owner
       sql: UPDATE owned_trigger_drop_after SET value=81
     - connection: owner
@@ -553,6 +583,9 @@ test_cases:
       expect:
         rows: 0
         data: []
+    - connection: observer
+      sql: SELECT OBJECT_ID(N'owned_trigger_drop_after',N'U') AS target,(SELECT COUNT(*) FROM sys.triggers WHERE name=N'owned_trigger_drop_after_tr') AS recipes
+      expect: {rows: 1,data: [{target: null,recipes: 0}]}
 - name: An original trigger then unrelated public key and owned foreign declaration share one accepted decision
   tds:
     statements:
@@ -902,7 +935,14 @@ test_cases:
       data:
       - id: 1
         value: 71
+  - session_id: owned-trigger-unaccepted
+    sql: SELECT id,old_value,new_value FROM owned_trigger_audit WHERE phase=30
+    expect: {rows: 1,data: [{id: 1,old_value: 70,new_value: 71}]}
+  - session_id: owned-trigger-independent
+    sql: SELECT OBJECT_ID(N'owned_trigger_unaccepted',N'U') AS target,(SELECT COUNT(*) FROM sys.triggers WHERE name=N'owned_trigger_unaccepted_tr') AS recipes
+    expect: {rows: 1,data: [{target: null,recipes: 0}]}
   - sql: SELECT OBJECT_ID(N'owned_trigger_unaccepted',N'U') AS target,(SELECT COUNT(*) FROM owned_trigger_audit WHERE phase=30) AS effects
+    session_id: owned-trigger-independent
     expect:
       rows: 1
       data:

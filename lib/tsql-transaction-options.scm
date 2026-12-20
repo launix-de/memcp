@@ -25,6 +25,8 @@ https://learn.microsoft.com/sql/t-sql/statements/set-xact-abort-transact-sql */
 		'("catalog-declaration-conflict" "comparison-default-order" _message) "runtime"
 		'("catalog-declaration-conflict" "column-input-dependency" _message) "runtime"
 		'("catalog-declaration-conflict" "standalone-index-ownership" _message) "runtime"
+		'("catalog-declaration-conflict" "statement-trigger-exists" _message) "runtime"
+		'("catalog-declaration-conflict" "drop-table-missing" _message) "runtime"
 		'("catalog-declaration-conflict" "standalone-index-missing" _message) "runtime"
 		'("column-property-conflict" _table _column "tsql.rowguidcol" true _owner) "runtime"
 		_ (if (failure_diagnostic failure) "runtime" "native")))))
