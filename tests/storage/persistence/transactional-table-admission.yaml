@@ -6,6 +6,7 @@ metadata:
   requires_tds: true
   description: Native transactional declarations initialize once and rollback keeps their names out of the committed catalog
 setup:
+- sql: DROP TABLE IF EXISTS admission_existing
 - sql: CREATE TABLE admission_existing(id INT PRIMARY KEY)
 cleanup:
 - sql: DROP TABLE IF EXISTS admission_existing
@@ -36,18 +37,27 @@ test_cases:
       (define before (readfile schema_file))
       (tsql_execute_request "memcp-tests" "BEGIN TRANSACTION" s nil 0 (lambda (_row) true) (lambda args true))
       (define tx (s "__memcp_tx"))
-      (define checks (map engines (lambda (engine) (begin
-        (define name (concat "admission_native_" engine))
-        (output name 0)
-        (define columns (list (list "column" "id" "INT" (list) (list))))
-        (define options (list "engine" engine "oninit" (lambda (_tx) (output name (+ (output name) 1)))))
-        (createtable "memcp-tests" name columns options false tx)
-        (createtable "memcp-tests" name columns options true tx)
-        (list engine (output name) (not (nil? (table "memcp-tests" false name false tx)))
-          (nil? (describe_table nil "memcp-tests" name false)))))))
-      (tsql_execute_request "memcp-tests" "ROLLBACK TRANSACTION" s nil 0 (lambda (_row) true) (lambda args true))
-      (list checks (equal? before (readfile schema_file))
-        (map engines (lambda (engine) (nil? (table "memcp-tests" false (concat "admission_native_" engine) false nil))))))
+      (define observer (newsession)) (observer "username" "root") (tx_begin_acid observer)
+      (define reader (observer "__memcp_tx"))
+      (define finish (lambda () (begin
+        (tx_rollback observer)
+        (tsql_execute_request "memcp-tests" "ROLLBACK TRANSACTION" s nil 0 (lambda (_row) true) (lambda args true)))))
+      (try (lambda () (begin
+        (define checks (map engines (lambda (engine) (begin
+          (define name (concat "admission_native_" engine))
+          (output name 0)
+          (define columns (list (list "column" "id" "INT" (list) (list))))
+          (define options (list "engine" engine "oninit" (lambda (_tx) (output name (+ (output name) 1)))))
+          (createtable "memcp-tests" name columns options false tx)
+          (createtable "memcp-tests" name columns options true tx)
+          (list engine (output name) (not (nil? (table "memcp-tests" false name false tx)))
+            (nil? (describe_table reader "memcp-tests" name false)))))))
+        (finish)
+        (list checks (equal? before (readfile schema_file))
+          (map engines (lambda (engine) (nil? (table "memcp-tests" false (concat "admission_native_" engine) false nil)))))))
+        (lambda (cause) (begin
+          (if (equal? (tx_state reader) "active") (finish) nil)
+          (error cause)))))
   expect:
     result:
     - [[safe,1,true,true],[logged,1,true,true],[sloppy,1,true,true],[memory,1,true,true],[cache,1,true,true]]
