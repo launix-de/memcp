@@ -739,7 +739,6 @@ test_cases:
           checked_v: 7
     - sql: DROP TABLE check_row_appended
 - name: Repeated valid SQL replacement cycles retain their requested final data and CHECK recipe
-  noncritical: true
   tds:
     statements:
     - connection: owner
@@ -778,3 +777,13 @@ test_cases:
         data:
         - name: CK_check_row_probe
           untrusted: 0
+    - connection: owner
+      sql: INSERT check_row_probe VALUES(4,0)
+    - connection: owner
+      sql: INSERT check_row_probe VALUES(5,-1)
+      expect: {error: true, contains: [CK_check_row_probe]}
+    - connection: owner
+      sql: SELECT id,v FROM check_row_probe ORDER BY id
+      expect:
+        rows: 4
+        data: [{id: 1, v: 1}, {id: 2, v: 2}, {id: 3, v: 7}, {id: 4, v: 0}]
