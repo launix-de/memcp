@@ -569,7 +569,7 @@ test_cases:
           value: 10
         - id: 2
           value: 20
-- name: Retiring the sole supporting name action is refused before changing private or public state
+- name: A savepoint restores a renamed table dropped after a nullable append
   tds:
     statements:
     - connection: owner
@@ -583,11 +583,27 @@ test_cases:
     - connection: owner
       sql: ALTER TABLE joint_append_name_target ADD link UNIQUEIDENTIFIER NULL
     - connection: owner
+      sql: SAVE TRAN before_drop
+    - connection: owner
       sql: DROP TABLE joint_append_name_support_renamed
+    - connection: owner
+      sql: SELECT OBJECT_ID(N'joint_append_name_support_renamed',N'U') AS removed,COL_LENGTH(N'joint_append_name_target',N'link') AS width,@@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - removed: null
+          width: 16
+          depth: 1
+          state: 1
+    - connection: owner
+      sql: ALTER TABLE joint_append_name_target ADD link UNIQUEIDENTIFIER NULL
       expect:
         error: true
         contains:
-        - nullable append and table retirement require an existing owned namespace decision
+        - "2705"
+        - "link"
+    - connection: owner
+      sql: ROLLBACK TRAN before_drop
     - connection: owner
       sql: SELECT id,value FROM joint_append_name_support_renamed ORDER BY id
       expect:
@@ -632,7 +648,7 @@ test_cases:
         rows: 1
         data:
         - width: null
-- name: Dropping the sole unpublished constructor is refused without losing the recognized original program
+- name: A savepoint restores a private constructor and its rows after DROP
   tds:
     statements:
     - connection: owner
@@ -648,11 +664,27 @@ test_cases:
     - connection: owner
       sql: ALTER TABLE joint_append_private_target ADD link UNIQUEIDENTIFIER NULL
     - connection: owner
+      sql: SAVE TRAN before_drop
+    - connection: owner
       sql: DROP TABLE joint_append_private_support
+    - connection: owner
+      sql: SELECT OBJECT_ID(N'joint_append_private_support',N'U') AS removed,COL_LENGTH(N'joint_append_private_target',N'link') AS width,@@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - removed: null
+          width: 16
+          depth: 1
+          state: 1
+    - connection: owner
+      sql: ALTER TABLE joint_append_private_target ADD link UNIQUEIDENTIFIER NULL
       expect:
         error: true
         contains:
-        - transactional table removal requires a local committed public table
+        - "2705"
+        - "link"
+    - connection: owner
+      sql: ROLLBACK TRAN before_drop
     - connection: owner
       sql: SELECT id,value FROM joint_append_private_support ORDER BY id
       expect:
@@ -690,7 +722,7 @@ test_cases:
         rows: 1
         data:
         - width: null
-- name: Bare unrelated DROP then append preserves its existing unsupported boundary before effects
+- name: DROP then nullable append survives a duplicate column error until rollback
   tds:
     statements:
     - connection: owner
@@ -701,10 +733,29 @@ test_cases:
       sql: DROP TABLE joint_append_bare_old
     - connection: owner
       sql: ALTER TABLE joint_append_bare_target ADD link UNIQUEIDENTIFIER NULL
+    - connection: owner
+      sql: ALTER TABLE joint_append_bare_target ADD link UNIQUEIDENTIFIER NULL
       expect:
         error: true
         contains:
-        - nullable append and table retirement require an existing owned namespace decision
+        - "2705"
+        - "link"
+    - connection: owner
+      sql: SELECT OBJECT_ID(N'joint_append_bare_old',N'U') AS removed,COL_LENGTH(N'joint_append_bare_target',N'link') AS width,@@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - removed: null
+          width: 16
+          depth: 1
+          state: 1
+    - connection: owner
+      sql: SELECT id,value,CONVERT(VARCHAR(36),link) AS link FROM joint_append_bare_target ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - {id: 1, value: 10, link: null}
+        - {id: 2, value: 20, link: null}
     - connection: owner
       sql: ROLLBACK TRAN
     - connection: owner
@@ -729,7 +780,7 @@ test_cases:
         rows: 1
         data:
         - width: null
-- name: Append then bare unrelated DROP preserves its existing unsupported boundary before effects
+- name: Nullable append then DROP survives a duplicate column error until rollback
   tds:
     statements:
     - connection: owner
@@ -740,10 +791,29 @@ test_cases:
       sql: ALTER TABLE joint_append_bare_target ADD link UNIQUEIDENTIFIER NULL
     - connection: owner
       sql: DROP TABLE joint_append_bare_old
+    - connection: owner
+      sql: ALTER TABLE joint_append_bare_target ADD link UNIQUEIDENTIFIER NULL
       expect:
         error: true
         contains:
-        - nullable append and table retirement require an existing owned namespace decision
+        - "2705"
+        - "link"
+    - connection: owner
+      sql: SELECT OBJECT_ID(N'joint_append_bare_old',N'U') AS removed,COL_LENGTH(N'joint_append_bare_target',N'link') AS width,@@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - removed: null
+          width: 16
+          depth: 1
+          state: 1
+    - connection: owner
+      sql: SELECT id,value,CONVERT(VARCHAR(36),link) AS link FROM joint_append_bare_target ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - {id: 1, value: 10, link: null}
+        - {id: 2, value: 20, link: null}
     - connection: owner
       sql: ROLLBACK TRAN
     - connection: owner
@@ -768,36 +838,43 @@ test_cases:
         rows: 1
         data:
         - width: null
-- name: Native retained target handles cannot combine append with their own whole-table retirement in either order
+- name: Retained handles reject an append after DROP even with a pending append
   scm: |
     (begin
       (define run (lambda (append_first) (begin
         (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
         (define tx (owner "__memcp_tx"))
         (define target (table "memcp-tests" false "joint_append_bare_target" false tx))
-        (if append_first (createcolumn target "probe" "INT" (list) (list "null" true) nil nil tx)
-          (droptable "memcp-tests" "joint_append_bare_target" false tx))
+        (if append_first (createcolumn target "probe" "INT" (list) (list "null" true) nil nil tx))
+        (define header_matches (equal? append_first (not (nil? (show target "column" "probe" false tx)))))
+        (droptable "memcp-tests" "joint_append_bare_target" false tx)
+        (define removed (nil? (table "memcp-tests" false "joint_append_bare_target" false tx)))
         (define rejected (try (lambda () (begin
-          (if append_first (droptable "memcp-tests" "joint_append_bare_target" false tx)
-            (createcolumn target "probe" "INT" (list) (list "null" true) nil nil tx)) false))
-          (lambda (cause) (strlike (string (failure_value cause))
-            (if append_first "%retirement of its endpoint%" "%nullable append requires a local committed native table%")))))
+          (createcolumn target "later" "INT" (list) (list "null" true) nil nil tx) false))
+          (lambda (cause) (equal? (string (failure_value cause))
+            "catalog declaration cannot use an endpoint in pending table retirement"))))
         (define state (tx_state tx))
         (define observed (scan nil target (list) (list) (list) (lambda () true) '("id" "value")
           (lambda (rows id value) (set_assoc rows id value)) (list) merge_assoc))
         (tx_rollback owner)
-        (list rejected state (nil? (show target "column" "probe" false nil))
+        (list header_matches removed rejected state (nil? (show target "column" "later" false nil)) (nil? (show target "column" "probe" false nil))
           (get_assoc observed 1) (get_assoc observed 2)))))
       (list (run true) (run false)))
   expect:
     result:
     - - true
+      - true
+      - true
       - active
+      - true
       - true
       - 10
       - 20
     - - true
+      - true
+      - true
       - active
+      - true
       - true
       - 10
       - 20
@@ -1004,7 +1081,7 @@ test_cases:
       a_value: 11
       b_value: 22
       constructor: null
-- name: XACT_ABORT ON rolls back the same rejected supporting-name profile and its original prefix
+- name: XACT_ABORT ON restores both dropped tables and the original header after a duplicate column
   tds:
     statements:
     - connection: owner
@@ -1019,10 +1096,22 @@ test_cases:
       sql: ALTER TABLE joint_append_name_target ADD link UNIQUEIDENTIFIER NULL
     - connection: owner
       sql: DROP TABLE joint_append_name_support_renamed
+    - connection: owner
+      sql: SELECT OBJECT_ID(N'joint_append_name_support_renamed',N'U') AS removed,COL_LENGTH(N'joint_append_name_target',N'link') AS width,@@TRANCOUNT AS depth,XACT_STATE() AS state
+      expect:
+        rows: 1
+        data:
+        - removed: null
+          width: 16
+          depth: 1
+          state: 1
+    - connection: owner
+      sql: ALTER TABLE joint_append_name_target ADD link UNIQUEIDENTIFIER NULL
       expect:
         error: true
         contains:
-        - nullable append and table retirement require an existing owned namespace decision
+        - "2705"
+        - "link"
     - connection: owner
       sql: SELECT id,value FROM joint_append_name_support ORDER BY id
       expect:

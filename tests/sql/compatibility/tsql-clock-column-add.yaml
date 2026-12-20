@@ -397,6 +397,66 @@ test_cases:
       payload: 10
       current_clock: 1
   max_time: 5
+- name: A duplicate ordinary column without a clock initializer rolls back the entire ADD while retaining the committable DML prefix
+  tds:
+    statements:
+    - connection: owner
+      sql: SET XACT_ABORT OFF; BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE clock_conflict SET payload=11 WHERE id=1
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE clock_conflict ADD stamp DATETIME NULL,ordinary INT NULL,Payload
+        INT NULL; SELECT 0 AS error_number; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS error_number; END CATCH
+      expect:
+        rows: 1
+        data:
+        - error_number: 2705
+    - connection: owner
+      sql: SELECT id,payload,COL_LENGTH(N'clock_conflict',N'stamp') AS stamp_length,COL_LENGTH(N'clock_conflict',N'ordinary')
+        AS ordinary_length FROM clock_conflict ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          payload: 11
+          stamp_length: null
+          ordinary_length: null
+        - id: 2
+          payload: 20
+          stamp_length: null
+          ordinary_length: null
+        - id: 3
+          payload: 30
+          stamp_length: null
+          ordinary_length: null
+    - connection: owner
+      sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+      expect:
+        rows: 1
+        data:
+        - state: 1
+          depth: 1
+    - connection: owner
+      sql: ALTER TABLE clock_conflict ADD stamp DATETIME NULL,ordinary INT NULL
+    - connection: owner
+      sql: SELECT id,payload,stamp,ordinary FROM clock_conflict ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - {id: 1, payload: 11, stamp: null, ordinary: null}
+        - {id: 2, payload: 20, stamp: null, ordinary: null}
+        - {id: 3, payload: 30, stamp: null, ordinary: null}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,payload,COL_LENGTH(N'clock_conflict',N'stamp') AS stamp_length,
+        COL_LENGTH(N'clock_conflict',N'ordinary') AS ordinary_length FROM clock_conflict ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - {id: 1, payload: 10, stamp_length: null, ordinary_length: null}
+        - {id: 2, payload: 20, stamp_length: null, ordinary_length: null}
+        - {id: 3, payload: 30, stamp_length: null, ordinary_length: null}
 - name: A later duplicate sibling rolls back the entire ADD while retaining the committable DML prefix
   tds:
     statements:
