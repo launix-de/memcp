@@ -228,3 +228,64 @@ test_cases:
     - connection: reader
       sql: SELECT id,tenant_id,region_id,owner_id FROM batch_item ORDER BY id
       expect: {rows: 1, data: [{id: 2, tenant_id: 2, region_id: 7, owner_id: 20}]}
+- name: Named defaults follow a foreign key on the same populated table across separate batches
+  setup:
+  - sql: CREATE TABLE batch_parent(id INT PRIMARY KEY)
+  - sql: CREATE TABLE batch_detail(id INT PRIMARY KEY,parent_id INT,qty INT,flag BIT)
+  - sql: INSERT batch_parent VALUES(10)
+  - sql: INSERT batch_detail VALUES(1,10,NULL,NULL),(2,10,5,0)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS batch_detail
+  - sql: DROP TABLE IF EXISTS batch_parent
+  tds:
+    statements:
+    - {connection: writer, sql: BEGIN TRANSACTION}
+    - {connection: writer, sql: "PRINT N'Adding reference'"}
+    - connection: writer
+      sql: ALTER TABLE batch_detail ADD CONSTRAINT fk_detail_parent FOREIGN KEY(parent_id) REFERENCES batch_parent(id)
+    - {connection: writer, sql: "PRINT N'Adding quantity default'"}
+    - connection: writer
+      sql: ALTER TABLE batch_detail ADD CONSTRAINT df_detail_qty DEFAULT ((7)) FOR qty
+    - {connection: writer, sql: "PRINT N'Adding flag default'"}
+    - connection: writer
+      sql: ALTER TABLE batch_detail ADD CONSTRAINT df_detail_flag DEFAULT ((1)) FOR flag
+    - connection: writer
+      sql: SELECT name FROM sys.objects WHERE parent_object_id=OBJECT_ID(N'batch_detail') AND type IN ('D','F') ORDER BY name
+      expect: {rows: 3, data: [{name: df_detail_flag}, {name: df_detail_qty}, {name: fk_detail_parent}]}
+    - connection: reader
+      sql: SELECT name FROM sys.objects WHERE parent_object_id=OBJECT_ID(N'batch_detail') AND type IN ('D','F') ORDER BY name
+      expect: {rows: 0, data: []}
+    - {connection: writer, sql: ROLLBACK TRANSACTION}
+    - connection: writer
+      sql: SELECT name FROM sys.objects WHERE parent_object_id=OBJECT_ID(N'batch_detail') AND type IN ('D','F') ORDER BY name
+      expect: {rows: 0, data: []}
+    - connection: reader
+      sql: SELECT id,parent_id,qty,flag FROM batch_detail ORDER BY id
+      expect: {rows: 2, data: [{id: 1, parent_id: 10, qty: null, flag: null}, {id: 2, parent_id: 10, qty: 5, flag: false}]}
+    - {connection: writer, sql: BEGIN TRANSACTION}
+    - {connection: writer, sql: "PRINT N'Adding reference'"}
+    - connection: writer
+      sql: ALTER TABLE batch_detail ADD CONSTRAINT fk_detail_parent FOREIGN KEY(parent_id) REFERENCES batch_parent(id)
+    - {connection: writer, sql: "PRINT N'Adding quantity default'"}
+    - connection: writer
+      sql: ALTER TABLE batch_detail ADD CONSTRAINT df_detail_qty DEFAULT ((7)) FOR qty
+    - {connection: writer, sql: "PRINT N'Adding flag default'"}
+    - connection: writer
+      sql: ALTER TABLE batch_detail ADD CONSTRAINT df_detail_flag DEFAULT ((1)) FOR flag
+    - {connection: writer, sql: COMMIT TRANSACTION}
+    - connection: reader
+      sql: SELECT name FROM sys.objects WHERE parent_object_id=OBJECT_ID(N'batch_detail') AND type IN ('D','F') ORDER BY name
+      expect: {rows: 3, data: [{name: df_detail_flag}, {name: df_detail_qty}, {name: fk_detail_parent}]}
+    - connection: reader
+      sql: INSERT batch_detail(id,parent_id) VALUES(3,99)
+      expect: {error: true, contains: ['fk_detail_parent']}
+    - connection: reader
+      sql: INSERT batch_detail(id,parent_id) VALUES(3,10)
+    - connection: reader
+      sql: SELECT id,parent_id,qty,flag FROM batch_detail ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - {id: 1, parent_id: 10, qty: null, flag: null}
+        - {id: 2, parent_id: 10, qty: 5, flag: false}
+        - {id: 3, parent_id: 10, qty: 7, flag: true}
