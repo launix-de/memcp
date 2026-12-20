@@ -7,6 +7,8 @@ metadata:
   description: Clock ADD uses one actual initialized batch, exact declared conversion, inert future default and
     original transaction recovery
 setup:
+- sql: DROP TABLE IF EXISTS clock_generated_names
+- sql: DROP TABLE IF EXISTS clock_generated
 - sql: DROP TABLE IF EXISTS clock_commit
 - sql: DROP TABLE IF EXISTS clock_rollback
 - sql: DROP TABLE IF EXISTS clock_save
@@ -53,6 +55,8 @@ setup:
 - scm: (altertable (table "memcp-tests" false "clock_capture" false nil) "engine" "logged")
 - scm: (altertable (table "memcp-tests" false "clock_uncommitted" false nil) "engine" "logged")
 cleanup:
+- sql: DROP TABLE IF EXISTS clock_generated_names
+- sql: DROP TABLE IF EXISTS clock_generated
 - sql: DROP TABLE IF EXISTS clock_commit
 - sql: DROP TABLE IF EXISTS clock_rollback
 - sql: DROP TABLE IF EXISTS clock_save
@@ -595,6 +599,22 @@ test_cases:
       payload: 30
       realized: 1
   max_time: 5
+- name: Inline CREATE and ADD defaults have distinct names before restart
+  sql: |
+    CREATE TABLE clock_generated(id INT PRIMARY KEY, payload INT DEFAULT 7);
+    ALTER TABLE clock_generated ADD stamp DATETIME DEFAULT GETDATE();
+    INSERT clock_generated(id) VALUES(1);
+    CREATE TABLE clock_generated_names(ordinal INT PRIMARY KEY, saved_name NVARCHAR(128) NOT NULL UNIQUE);
+    INSERT clock_generated_names SELECT parent_column_id,name FROM sys.default_constraints
+      WHERE parent_object_id=OBJECT_ID(N'dbo.clock_generated');
+    SELECT ordinal, CASE WHEN LEN(saved_name)>0 THEN 1 ELSE 0 END AS present
+      FROM clock_generated_names ORDER BY ordinal
+  expect:
+    rows: 2
+    data:
+    - {ordinal: 2, present: 1}
+    - {ordinal: 3, present: 1}
+  max_time: 5
 - name: A real crash retains committed realized clock values
   scm: (crash)
   expect:
@@ -655,6 +675,36 @@ test_cases:
     - CURRENT_TIMESTAMP
     - true
     - DF_clock_logged
+- name: Both inline DEFAULT names survive crash recovery and checkpoint
+  sql: SELECT d.parent_column_id AS ordinal FROM sys.default_constraints d
+    JOIN clock_generated_names n ON d.name=n.saved_name AND d.parent_column_id=n.ordinal
+    WHERE d.parent_object_id=OBJECT_ID(N'dbo.clock_generated') ORDER BY d.parent_column_id
+  expect:
+    rows: 2
+    data:
+    - {ordinal: 2}
+    - {ordinal: 3}
+  max_time: 5
+- name: The clock column cannot be removed before its generated constraint
+  sql: ALTER TABLE clock_generated DROP COLUMN stamp
+  expect:
+    error: true
+    contains: DROP COLUMN requires its DEFAULT constraint to be removed first
+- name: Removing the discovered clock default leaves the other default active
+  sql: |
+    DECLARE @cmd NVARCHAR(4000);
+    SELECT @cmd=N'ALTER TABLE clock_generated DROP CONSTRAINT '+QUOTENAME(name)
+      FROM sys.default_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.clock_generated') AND parent_column_id=3;
+    EXEC sp_executesql @cmd;
+    ALTER TABLE clock_generated DROP COLUMN stamp;
+    INSERT clock_generated(id) VALUES(2);
+    SELECT id,payload,COL_LENGTH(N'clock_generated',N'stamp') AS width FROM clock_generated ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - {id: 1, payload: 7, width: null}
+    - {id: 2, payload: 7, width: null}
+  max_time: 5
 - name: A future default remains executable after checkpoint and restart
   sql: UPDATE clock_bounds SET lo=GETDATE(),hi=NULL WHERE id=1; INSERT clock_logged(id,payload) VALUES(4,40); UPDATE
     clock_bounds SET hi=GETDATE() WHERE id=1; SELECT t.id,t.payload,CASE WHEN t.stamp>=b.lo AND t.stamp<=b.hi THEN
