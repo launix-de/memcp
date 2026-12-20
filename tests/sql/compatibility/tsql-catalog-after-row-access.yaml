@@ -483,3 +483,56 @@ test_cases:
     - connection: reader
       sql: SELECT id,step_no FROM ddl_progress
       expect: {rows: 1, data: [{id: 1, step_no: 3}]}
+- name: A single connection applies WITH VALUES only to the marked columns between progress writes
+  setup:
+  - sql: CREATE TABLE ddl_fill_progress(id INT PRIMARY KEY,step_no INT)
+  - sql: INSERT ddl_fill_progress VALUES(1,0)
+  - sql: CREATE TABLE ddl_fill_target(id INT PRIMARY KEY)
+  - sql: INSERT ddl_fill_target VALUES(1),(2)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS ddl_fill_target
+  - sql: DROP TABLE IF EXISTS ddl_fill_progress
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE ddl_fill_progress SET step_no=1 WHERE id=1
+    - connection: owner
+      sql: >-
+        ALTER TABLE ddl_fill_target ADD category INT NULL DEFAULT ((7)),
+        stamped DATETIME NULL DEFAULT CURRENT_TIMESTAMP WITH VALUES,
+        required_value INT NOT NULL DEFAULT ((-1)),
+        changed DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+        priority_no INT NULL DEFAULT ((9)) WITH VALUES
+    - connection: owner
+      sql: UPDATE ddl_fill_progress SET step_no=2 WHERE id=1
+    - connection: owner
+      sql: >-
+        SELECT id,category,CASE WHEN stamped IS NOT NULL THEN 1 ELSE 0 END AS filled,required_value,
+        changed,priority_no,@@TRANCOUNT AS depth FROM ddl_fill_target ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - {id: 1, category: null, filled: 1, required_value: -1, changed: null, priority_no: 9, depth: 1}
+        - {id: 2, category: null, filled: 1, required_value: -1, changed: null, priority_no: 9, depth: 1}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: reader
+      sql: INSERT ddl_fill_target(id) VALUES(3)
+    - connection: reader
+      sql: INSERT ddl_fill_target(id,category,stamped,changed,priority_no) VALUES(4,NULL,NULL,NULL,NULL)
+    - connection: reader
+      sql: >-
+        SELECT id,category,CASE WHEN stamped IS NOT NULL THEN 1 ELSE 0 END AS filled,required_value,
+        CASE WHEN changed IS NOT NULL THEN 1 ELSE 0 END AS has_change,priority_no FROM ddl_fill_target ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - {id: 1, category: null, filled: 1, required_value: -1, has_change: 0, priority_no: 9}
+        - {id: 2, category: null, filled: 1, required_value: -1, has_change: 0, priority_no: 9}
+        - {id: 3, category: 7, filled: 1, required_value: -1, has_change: 1, priority_no: 9}
+        - {id: 4, category: null, filled: 0, required_value: -1, has_change: 0, priority_no: null}
+    - connection: reader
+      sql: SELECT id,step_no FROM ddl_fill_progress
+      expect: {rows: 1, data: [{id: 1, step_no: 2}]}
