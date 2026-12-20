@@ -729,7 +729,10 @@ this runs inside the already bound scalar D invocation, never outside it. */
 							(lower_stage_materialize_all effective_prepare_stages)
 							(list probe_expr))))
 					probe_expr))
-				(if (presence_bool_stage_output_expr? value_expr)
+				/* An inner EXISTS is false for an unmatched member of an
+				existing row. If the enclosing scalar selects no row, its
+				result is NULL regardless of the projected expression. */
+				(if (and (presence_probe_stage? stage) (presence_bool_stage_output_expr? value_expr))
 					(list (quote coalesceNil) raw_probe false)
 					raw_probe))))))
 
