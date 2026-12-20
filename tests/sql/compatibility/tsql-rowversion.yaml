@@ -347,25 +347,23 @@ test_cases:
       (if (and (equal? ((car fields) "sql_type") "ROWVERSION")
           (equal? ((car fields) "size") 8)) true (error "rowversion lost binary metadata")))
   noncritical: true
+# This table already has a primary key on id. Its empty state does not
+# make a second primary key valid, regardless of the added column type.
 - name: Adding rowversion to an empty published table fails explicitly
   sql: ALTER TABLE dbo.tsql_rowversion_empty ADD added_rv ROWVERSION PRIMARY KEY
   expect:
     error: true
-  noncritical: true
 - name: Rejected empty ADD leaves no generated column
   scm: (if (nil? (find (get_schema "memcp-tests" "tsql_rowversion_empty" nil) (lambda (column) (equal? (column "Field") "added_rv"))
     nil)) true (error "rejected ADD published a generated column"))
-  noncritical: true
 - name: Insert remains valid after empty ADD rejection
   sql: INSERT dbo.tsql_rowversion_empty VALUES (1)
-  noncritical: true
 - name: Rows remain valid after empty ADD rejection
   sql: SELECT COUNT(*) AS value FROM dbo.tsql_rowversion_empty
   expect:
     rows: 1
     data:
     - value: 1
-  noncritical: true
 - sql: DROP TABLE IF EXISTS dbo.tsql_binary_compare
   name: 'Fixture cleanup 001: DROP TABLE IF EXISTS dbo.tsql_binary_compare'
 - sql: DROP TABLE IF EXISTS dbo.tsql_rowversion_backfill
@@ -643,6 +641,70 @@ test_cases:
       has_version: 1
 - name: Mixed generated declaration cleanup
   sql: DROP TABLE dbo.rv_add_initialized
+- name: Inline primary keys on separate columns cannot coexist
+  setup:
+  - sql: DROP TABLE IF EXISTS rv_pk_shape
+  sql: CREATE TABLE rv_pk_shape(id INT PRIMARY KEY, version ROWVERSION PRIMARY KEY)
+  expect:
+    error: true
+    contains: already has a primary key
+- name: An inline key and a table primary key also conflict
+  sql: CREATE TABLE rv_pk_shape(id INT PRIMARY KEY, code INT, CONSTRAINT pk_code PRIMARY KEY(code))
+  expect:
+    error: true
+    contains: already has a primary key
+- name: Failed key declarations publish no partial table
+  sql: SELECT OBJECT_ID(N'dbo.rv_pk_shape',N'U') AS table_id
+  expect:
+    rows: 1
+    data: [{table_id: null}]
+- name: A composite key remains one constraint and can coexist with a unique key
+  sql: CREATE TABLE rv_pk_shape(id INT, tenant INT, code INT NOT NULL UNIQUE, PRIMARY KEY(tenant,id))
+- name: The duplicate primary key error identifies the table and preserves the transaction
+  sql: |
+    SET XACT_ABORT OFF;
+    BEGIN TRANSACTION;
+    INSERT rv_pk_shape VALUES(1,2,3);
+    BEGIN TRY
+      ALTER TABLE rv_pk_shape ADD prefix INT NULL, other INT PRIMARY KEY;
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code,@@TRANCOUNT AS depth,XACT_STATE() AS state;
+    END CATCH;
+    COMMIT TRANSACTION;
+  expect:
+    rows: 1
+    data: [{code: 1779, depth: 1, state: 1}]
+- name: A table level second primary key cannot silently succeed
+  sql: ALTER TABLE rv_pk_shape ADD CONSTRAINT pk_other PRIMARY KEY(code)
+  expect:
+    error: true
+    contains: already has a primary key
+- name: Neither sibling was added and the earlier row was committed
+  sql: SELECT id,tenant,code,COL_LENGTH(N'rv_pk_shape',N'prefix') AS first_width,
+    COL_LENGTH(N'rv_pk_shape',N'other') AS second_width FROM rv_pk_shape
+  expect:
+    rows: 1
+    data: [{id: 1, tenant: 2, code: 3, first_width: null, second_width: null}]
+- name: Both coordinates of the original key still reject a duplicate
+  sql: INSERT rv_pk_shape VALUES(1,2,4)
+  expect:
+    error: true
+- name: Two new inline primary keys are rejected together on a keyless table
+  sql: ALTER TABLE rv_add_empty ADD a INT PRIMARY KEY,b INT PRIMARY KEY
+  expect:
+    error: true
+    contains: already has a primary key
+- name: A following single primary key can use the rejected name
+  sql: ALTER TABLE rv_add_empty ADD a INT PRIMARY KEY
+- name: Only the accepted key was published
+  sql: SELECT COUNT(*) AS keys_found FROM sys.key_constraints
+    WHERE parent_object_id=OBJECT_ID(N'rv_add_empty') AND type='PK'
+  expect:
+    rows: 1
+    data: [{keys_found: 1}]
+  cleanup:
+  - sql: DROP TABLE rv_pk_shape
 - name: Generated ADD owner cleanup rv_add_owned
   sql: DROP TABLE IF EXISTS dbo.rv_add_owned
 - name: Generated ADD owner cleanup rv_add_empty
