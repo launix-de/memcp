@@ -429,6 +429,16 @@ test_cases:
       sql: SELECT id,v,@@TRANCOUNT AS depth FROM ddl_target ORDER BY id
       expect: {rows: 2, data: [{id: 1, v: 3, depth: 1}, {id: 2, v: 7, depth: 1}]}
     - connection: owner
+      sql: >-
+        SELECT CASE WHEN OBJECT_ID(N'df_target_next',N'D') IS NULL THEN 0 ELSE 1 END AS pending_flag,
+        CASE WHEN OBJECT_ID(N'df_target_start',N'D') IS NULL THEN 0 ELSE 1 END AS original_flag
+      expect: {rows: 1, data: [{pending_flag: 1, original_flag: 0}]}
+    - connection: reader
+      sql: >-
+        SELECT CASE WHEN OBJECT_ID(N'df_target_next',N'D') IS NULL THEN 0 ELSE 1 END AS pending_flag,
+        CASE WHEN OBJECT_ID(N'df_target_start',N'D') IS NULL THEN 0 ELSE 1 END AS original_flag
+      expect: {rows: 1, data: [{pending_flag: 0, original_flag: 1}]}
+    - connection: owner
       sql: COMMIT TRANSACTION
     - connection: reader
       sql: INSERT ddl_target(id) VALUES(3)
@@ -453,6 +463,16 @@ test_cases:
     - connection: owner
       sql: SELECT id,v,@@TRANCOUNT AS depth FROM ddl_target WHERE id=4
       expect: {rows: 1, data: [{id: 4, v: 9, depth: 1}]}
+    - connection: owner
+      sql: >-
+        SELECT CASE WHEN OBJECT_ID(N'df_target_cancel',N'D') IS NULL THEN 0 ELSE 1 END AS pending_flag,
+        CASE WHEN OBJECT_ID(N'df_target_next',N'D') IS NULL THEN 0 ELSE 1 END AS original_flag
+      expect: {rows: 1, data: [{pending_flag: 1, original_flag: 0}]}
+    - connection: reader
+      sql: >-
+        SELECT CASE WHEN OBJECT_ID(N'df_target_cancel',N'D') IS NULL THEN 0 ELSE 1 END AS pending_flag,
+        CASE WHEN OBJECT_ID(N'df_target_next',N'D') IS NULL THEN 0 ELSE 1 END AS original_flag
+      expect: {rows: 1, data: [{pending_flag: 0, original_flag: 1}]}
     - connection: owner
       sql: ROLLBACK TRANSACTION
     - connection: reader
