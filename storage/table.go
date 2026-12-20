@@ -4255,6 +4255,13 @@ func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []i
 			t.schema.schemalock.Unlock()
 		}
 	}()
+	// Temporary preparation does not take a definition writer. A transactional
+	// DROP detaches the public generation under this same lock before commit
+	// marks it retired. Do not bind a new or existing column to that old handle.
+	// Pinned runtime caches retain their independent eviction lifetime.
+	if isTemp && !t.RuntimeOnly && t.schema.tables.Get(t.Name) != t {
+		panic("table is outside its native catalog lifetime: " + t.Name)
+	}
 	for _, c := range t.Columns {
 		if c.displayName() == name {
 			if c.IsTemp {
