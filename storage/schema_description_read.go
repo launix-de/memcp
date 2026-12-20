@@ -145,6 +145,61 @@ func (tx *TxContext) admitSchemaDescription(db *database) {
 	lease.description.Store(description)
 }
 
+// The caller has admitted a schema description. Keep the table inside the
+// native lookup, paired with the directory that selected its generation.
+func (db *database) lookupDescription(requested string, ignoreCase bool) (*schemaDescriptionDirectory, *table) {
+	view := db.catalogView().descriptions.Load()
+	if view == nil {
+		panic("native schema description lost its accepted directory")
+	}
+	t := view.exact[requested]
+	if ignoreCase {
+		canonical, present := view.folded[scm.CaseFoldKey(requested)]
+		if present && canonical == "" {
+			panic("ambiguous table name: " + requested)
+		}
+		if present {
+			t = view.exact[canonical]
+		}
+	}
+	return view, t
+}
+
+// A reset selects a private epoch until the schema decision publishes it.
+// A local observer reads only the immutable generation and the atomic allocator
+// snapshot. It never follows a provisional name or upgrades to row admission.
+func describeTableIDs(tx *TxContext, schema, name string, ignoreCase bool) scm.Scmer {
+	if tx == nil || tx.transactionState == nil || tx.State != TxActive || tx.decisionStarted {
+		panic("schema description requires its active original transaction")
+	}
+	db := GetDatabase(schema)
+	if db == nil {
+		return scm.NewNil()
+	}
+	tx.admitSchemaDescription(db)
+	if db.schemaRecoveryRequired.Load() {
+		panic("native schema description requires recovery of its original publication")
+	}
+	lease := tx.schemaLease(db)
+	if lease == nil || lease.write || lease.readLocked.Load() {
+		// Writers, serializable readers and distributed sources retain full
+		// admission, including transaction-local epochs and cluster authority.
+		t := db.GetTableForTx(name, ignoreCase, tx)
+		if t == nil {
+			return scm.NewNil()
+		}
+		return t.observeTableIDs(tx)
+	}
+	_, t := db.lookupDescription(name, ignoreCase)
+	if t == nil {
+		return scm.NewNil()
+	}
+	if t.RuntimeIdentity == "" {
+		panic("table allocator current-value provenance is unavailable for a legacy table without native identity")
+	}
+	return tableAllocatorObservation(t.localTableAllocator())
+}
+
 // DescribeTable is an effectful generic descriptive-input constructor, not a table constructor.
 // A public name is resolved only in the selected immutable namespace. Missing
 // accepted CREATE never falls through to a stronger name/table lookup. A caller
@@ -200,21 +255,7 @@ func DescribeTable(tx *TxContext, schema string, input scm.Scmer, ignoreCase boo
 				description, constraints = snapshot.metadata.description, snapshot.metadata.constraints
 			}
 		} else {
-			parent := db.catalogView()
-			view := parent.descriptions.Load()
-			if view == nil {
-				panic("native schema description lost its accepted directory")
-			}
-			t := view.exact[requested]
-			if ignoreCase {
-				canonical, present := view.folded[scm.CaseFoldKey(requested)]
-				if present && canonical == "" {
-					panic("ambiguous table name: " + requested)
-				}
-				if present {
-					t = view.exact[canonical]
-				}
-			}
+			view, t := db.lookupDescription(requested, ignoreCase)
 			if t == nil {
 				return nil
 			}

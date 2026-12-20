@@ -599,6 +599,13 @@ func (t *table) mergeImportedAllocator(state tableAllocatorState, high uint64) {
 	t.mergeRecoveredAutoIncrement(high)
 }
 
+func (t *table) observeTableIDs(tx *TxContext) scm.Scmer {
+	if t.schema == nil || GetDatabase(t.schema.Name) != t.schema || t.schema.tables.Get(t.Name) != t || !t.visibleIn(tx, t.schema.catalogView().version) {
+		panic("table allocator handle is outside its visible native generation")
+	}
+	return tableAllocatorObservation(t.currentTableAllocator(tx))
+}
+
 func (t *table) currentTableAllocator(tx *TxContext) tableAllocatorState {
 	if branch := t.transactionAllocator(tx); branch != nil {
 		return *branch.state.Load()
