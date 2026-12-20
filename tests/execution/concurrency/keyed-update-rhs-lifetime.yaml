@@ -229,7 +229,7 @@ test_cases:
       (define owner (newsession)) (owner "username" "root")
       /* Explicit CS uses a checked statement invocation. Implicit CS on this
          ordinary target supplies the local mutation input under test. */
-      (with_autocommit owner nil 0 "local mutation input" (lambda (parent)
+      (with_autocommit owner nil 0 "local mutation input" (lambda (parent) (begin
         (define h (table "memcp-tests" false "rhs_guard_version" false parent))
         (with_table_mutation (list h) (list "update" '("value"))
           parent owner (lambda (tx)
@@ -245,7 +245,7 @@ test_cases:
                   (regexp_test (string (failure_value failure)) "local and cannot be serialized")))
               (try (lambda () (serialize (close_procedure (lambda () tx))))
                 (lambda (failure)
-                  (regexp_test (string (failure_value failure)) "local and cannot be serialized")))))))))
+                  (regexp_test (string (failure_value failure)) "local and cannot be serialized"))))))))))
   expect:
     result: [true, true, true, true]
 - name: Install an actual BEFORE key normalizer
