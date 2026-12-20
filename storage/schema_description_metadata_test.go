@@ -4,6 +4,7 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 package storage
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -157,5 +158,67 @@ func TestProcedureInvocationPinsOnlyAcceptedSourceDuringReplacement(t *testing.T
 	}
 	if own := procedureDefinition(db.Name, "p", owner, true); own == nil || own.Parameters.String() != "second" {
 		t.Fatal("writer lost its own private declaration")
+	}
+}
+
+func TestFreshReusableProcedureWaitsForPublishedDefinition(t *testing.T) {
+	const language = "reusable-procedure-definition"
+	sourceReceiptLanguage(language)
+	for _, outcome := range []string{"commit", "rollback", "cancel"} {
+		t.Run(outcome, func(t *testing.T) {
+			target, _ := createDurabilityTestTable(t, "procedure-read-"+outcome, 1)
+			db := target.schema
+			CreateProcedure(db.Name, "p", language, "accepted", scm.NewString("first"), false)
+			writer := NewTxContext(TxACID)
+			defer writer.Rollback()
+			CreateProcedure(db.Name, "p", language, "replacement", scm.NewString("second"), true, sourceProcedureOptions{transaction: writer})
+			reader := NewTxContext(TxCursorStability)
+			reader.autoCommit = true
+			base, cancel := context.WithCancel(context.Background())
+			waiting := &localSchemaMaintenanceWaitContext{Context: base, waits: make(chan struct{}, 1)}
+			reader.invocationContext = waiting
+			done := make(chan any, 1)
+			joined := false
+			defer func() {
+				cancel()
+				if !joined {
+					writer.Rollback()
+					awaitDeclarationResult(t, done)
+				}
+				reader.Rollback()
+			}()
+			var got *ProcedureDescription
+			go func() {
+				done <- schemaSourceCaught(func() { got = procedureDefinition(db.Name, "p", reader, false) })
+			}()
+			awaitLocalSchemaMaintenanceWait(t, waiting.waits)
+			body, parameters := "accepted", "first"
+			switch outcome {
+			case "commit":
+				if err := writer.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				body, parameters = "replacement", "second"
+			case "rollback":
+				writer.Rollback()
+			case "cancel":
+				cancel()
+			}
+			failure := awaitDeclarationResult(t, done)
+			joined = true
+			lease := reader.schemaLease(db)
+			if outcome == "cancel" {
+				if failure != context.Canceled || lease != nil || got != nil || writer.readySchemaLease(db) == nil {
+					t.Fatalf("cancelled procedure read changed ownership: %v", failure)
+				}
+				return
+			}
+			if failure != nil || lease == nil || !lease.readLocked.Load() || lease.description.Load() != nil {
+				t.Fatalf("expected full definition admission: %v", failure)
+			}
+			if got == nil || got.Parameters.String() != parameters || scm.Apply(got.callable(db.Name)).String() != body {
+				t.Fatalf("wrong callable or parameter declaration after %s", outcome)
+			}
+		})
 	}
 }
