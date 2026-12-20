@@ -28,6 +28,12 @@ test_cases:
     - connection: owner
       sql: SELECT id,value FROM float_decl_rows ORDER BY id
       expect: {rows: 3,data: [{id: 1,value: 0},{id: 2,value: 1.25},{id: 3,value: -2.5}]}
+    - connection: owner
+      sql: SELECT precision,scale,max_length,CAST(is_nullable AS INT) AS nullable_flag FROM sys.columns WHERE object_id=OBJECT_ID(N'float_decl_rows') AND name=N'value'
+      expect: {rows: 1, data: [{precision: 53, scale: 0, max_length: 8, nullable_flag: 0}]}
+    - connection: observer
+      sql: SELECT precision,scale,max_length,CAST(is_nullable AS INT) AS nullable_flag FROM sys.columns WHERE object_id=OBJECT_ID(N'float_decl_rows') AND name=N'value'
+      expect: {rows: 1, data: [{precision: 53, scale: 0, max_length: 8, nullable_flag: 1}]}
     - connection: observer
       sql: SELECT id,value FROM float_decl_rows ORDER BY id
       expect: {rows: 3,data: [{id: 1,value: null},{id: 2,value: 1.25},{id: 3,value: -2.5}]}
@@ -39,7 +45,6 @@ test_cases:
       sql: SELECT id,value FROM float_decl_rows ORDER BY id
       expect: {rows: 3,data: [{id: 1,value: 0},{id: 2,value: 1.25},{id: 3,value: -2.5}]}
 - name: Precision and nullability describe the actual SQL contract
-  noncritical: true
   sql: SELECT precision,max_length,CAST(is_nullable AS INT) AS nullable_flag FROM sys.columns WHERE object_id=OBJECT_ID(N'float_decl_rows') AND name=N'value'
   expect: {rows: 1,data: [{precision: 53,max_length: 8,nullable_flag: 0}]}
 - name: Native nullability and SQL byte width retain the same contract
@@ -61,6 +66,18 @@ test_cases:
 - name: Small precision equivalence preserves values and width
   sql: SELECT id,value FROM float_decl_small_precision
   expect: {rows: 1,data: [{id: 1,value: 1.5}]}
+- name: Restated FLOAT precision keeps both catalog widths and precision classes
+  sql: |
+    SELECT OBJECT_NAME(object_id) AS table_name,precision,scale,max_length,CAST(is_nullable AS INT) AS nullable_flag
+    FROM sys.columns
+    WHERE object_id IN (OBJECT_ID(N'float_decl_default_precision'),OBJECT_ID(N'float_decl_small_precision'))
+      AND name=N'value'
+    ORDER BY table_name
+  expect:
+    rows: 2
+    data:
+    - {table_name: float_decl_default_precision, precision: 53, scale: 0, max_length: 8, nullable_flag: 1}
+    - {table_name: float_decl_small_precision, precision: 24, scale: 0, max_length: 4, nullable_flag: 1}
 - name: A same-class relaxation and private write both roll back
   tds:
     statements:
