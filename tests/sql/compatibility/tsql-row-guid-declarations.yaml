@@ -132,7 +132,6 @@ test_cases:
     - guid: 00000000-0000-0000-0000-000000000001
     - guid: 00000000-0000-0000-0000-000000000001
     - guid: null
-  noncritical: true
 - name: Native admission still refuses permanent marked creation in an explicit transaction
   session_id: row-guid-transaction
   sql: BEGIN TRANSACTION; CREATE TABLE row_guid_rejected(id UNIQUEIDENTIFIER ROWGUIDCOL)

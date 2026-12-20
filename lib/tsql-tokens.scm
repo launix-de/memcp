@@ -13,7 +13,7 @@ SQL Server 2022 reference: https://dbfiddle.uk/kjteBcOH */
 	(eval (list 'parser
 		(list 'define 'token (list 'capture (list 'not
 			(list 'atom word true false)
-			(list 'regex (concat word tsql_identifier_continue_pattern) true false))))
+			(list 'regex (concat "\\Q" word "\\E" tsql_identifier_continue_pattern) true false))))
 		(list 'cadr 'token)))))
 
 /* These immutable grammar bindings share one lexical policy.

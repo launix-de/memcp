@@ -1066,7 +1066,11 @@ fact precedes estimates and never resolves a handle or grants row authority. */
 	"Collation" "Extra" "Computed" "EnumValues"))
 
 (define sql_source_column_declaration (lambda (column)
-	(merge (map sql_source_column_fields (lambda (key) (list key (column key)))))))
+	(begin
+		(define fields (merge (map sql_source_column_fields (lambda (key) (list key (column key))))))
+		(define properties (column "Properties"))
+		(if (empty_list? (coalesceNil properties '())) fields
+			(append fields "Properties" (sql_declaration_data properties))))))
 
 (define sql_relation_local_declarations (lambda (database name tx)
 	(if (equal?? database "information_schema")
@@ -7319,8 +7323,29 @@ other expressions before decorrelation can move a key into a group-stage. */
 		formula
 		(list (quote sql_type_expr) formula (sql_info_datatype info) (sql_info_collation info))))))
 
+/* A dialect can select a column by a declaration property. Resolve it
+in the nearest visible scope before applying the ordinary column compiler.
+A qualified name shadows outer aliases even when its marker is absent. */
+(define bind_property_column (lambda (scopes alias property title)
+	(match (coalesceNil scopes '())
+		(cons entries outer) (begin
+			(define sources (if (nil? alias) entries (binding_entries_for_alias entries alias true)))
+			(define matches (merge (map sources (lambda (entry) (begin
+				(define src (binding_entry_source entry))
+				(map (filter (source_columns src) (lambda (column)
+					(identical? (get_assoc (coalesceNil (column "Properties") '()) property nil) true)))
+					(lambda (column) (list 'get_column (source_alias src) false (column "Field") false))))))))
+			(if (single_source? matches) (car matches)
+				(not (empty_list? matches)) (sql_binding_error "ambiguous-column" (concat "ambiguous column: " title))
+				(and (not (nil? alias)) (not (empty_list? sources)))
+				(sql_binding_error "missing-column" (concat "Column does not exist: " alias "." title))
+				(bind_property_column outer alias property title)))
+		_ (sql_binding_error "missing-column" (concat "Column does not exist: " title)))))
+
 (define bind_query_expr (lambda (scopes expr path all_strings)
 	(match expr
+		((symbol sql_property_column) alias property title)
+		(bind_property_column scopes alias property title)
 		((symbol quote) _datum) expr
 		((symbol sql_compile_column) compiler expression) (begin
 			(define bound (bind_query_expr scopes expression path all_strings))
@@ -7382,6 +7407,8 @@ other expressions before decorrelation can move a key into a group-stage. */
 
 (define bind_group_expr (lambda (scopes fields expr path all_strings)
 	(match expr
+		((symbol sql_property_column) alias property title)
+		(bind_property_column scopes alias property title)
 		((symbol sql_compile_column) compiler expression) (begin
 			(define bound (bind_group_expr scopes fields expression path all_strings))
 			(define sources (map (merge scopes) binding_entry_source))

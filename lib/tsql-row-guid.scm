@@ -5,8 +5,8 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-transact-sql
 Only this frontend interprets the namespaced scalar property. The existing
 native declaration owns its publication, persistence and metadata lifetime.
-$ROWGUID and COLUMNPROPERTY require their own logical binding/catalog
-contracts and remain explicitly unsupported by the current grammar. */
+$ROWGUID binds this property at name resolution.
+https://learn.microsoft.com/en-us/sql/t-sql/queries/select-clause-transact-sql */
 (define tsql_row_guid_column? (lambda (column)
 	(if (nil? column) false (begin
 		(define properties (column "Properties"))

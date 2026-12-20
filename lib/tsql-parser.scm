@@ -505,6 +505,12 @@ bound. Quoted identifiers containing dots remain one token, never split text. */
 		(tsql_qualified_column_ref database namespace relation "*"))
 	(parser '((? (define namespace tsql_identifier)) "." (define relation tsql_identifier) "." "*")
 		(tsql_qualified_column_ref nil namespace relation "*")))))
+/* Quoted [$ROWGUID] remains an ordinary identifier. */
+(define tsql_row_guid_token (tsql_keyword_parser "$ROWGUID"))
+(define tsql_row_guid_reference (parser '(
+	(? (define alias tsql_identifier) ".") tsql_row_guid_token)
+	(list 'sql_compile_column 'tsql_compile_column
+		(list 'sql_property_column alias "tsql.rowguidcol" "$ROWGUID"))))
 (define tsql_column (parser (or
 	(parser '((? (define database tsql_identifier)) "." (? (define namespace tsql_identifier)) "."
 		(define relation tsql_identifier) "." (define name tsql_identifier))
@@ -5452,6 +5458,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		tsql_hex_literal
 		tsql_number
 		tsql_text_literal
+		tsql_row_guid_reference
 		tsql_column
 	)))
 
