@@ -230,3 +230,57 @@ test_cases:
 - name: Rollback and disconnected declarations remain absent after restart
   sql: SELECT name FROM sys.objects WHERE name IN (N'default_aborted',N'default_disconnected',N'default_after_rows')
   expect: {rows: 0}
+- name: Separate TDS batches publish all named defaults together across two new tables
+  cleanup:
+  - sql: DROP TABLE IF EXISTS batch_flags
+  - sql: DROP TABLE IF EXISTS batch_limits
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: CREATE TABLE batch_flags(id INT, enabled BIT NOT NULL, priority INT NOT NULL, label VARCHAR(8))
+    - connection: owner
+      sql: CREATE TABLE batch_limits(id INT, priority INT NOT NULL)
+    - connection: owner
+      sql: PRINT N'Adding enabled'
+    - connection: owner
+      sql: ALTER TABLE batch_flags ADD CONSTRAINT DF_flags_enabled DEFAULT ((1)) FOR enabled
+    - connection: owner
+      sql: PRINT N'Adding priority'
+    - connection: owner
+      sql: ALTER TABLE batch_flags ADD CONSTRAINT DF_flags_priority DEFAULT ((1)) FOR priority
+    - connection: owner
+      sql: PRINT N'Adding label'
+    - connection: owner
+      sql: ALTER TABLE batch_flags ADD CONSTRAINT DF_flags_label DEFAULT (('ready')) FOR label
+    - connection: owner
+      sql: PRINT N'Adding limit'
+    - connection: owner
+      sql: ALTER TABLE batch_limits ADD CONSTRAINT DF_limits_priority DEFAULT ((0)) FOR priority
+    - connection: owner
+      sql: INSERT batch_flags(id) VALUES(1)
+    - connection: owner
+      sql: INSERT batch_limits(id) VALUES(1)
+    - connection: owner
+      sql: SELECT f.id,f.enabled,f.priority,f.label,l.priority AS limit_value,@@TRANCOUNT AS depth FROM batch_flags f JOIN batch_limits l ON f.id=l.id ORDER BY f.id
+      expect: {rows: 1, data: [{id: 1, enabled: true, priority: 1, label: ready, limit_value: 0, depth: 1}]}
+    - connection: reader
+      sql: SELECT OBJECT_ID(N'dbo.batch_flags',N'U') AS flags_id, OBJECT_ID(N'dbo.batch_limits',N'U') AS limits_id
+      expect: {rows: 1, data: [{flags_id: null, limits_id: null}]}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: reader
+      sql: INSERT batch_flags(id) VALUES(2)
+    - connection: reader
+      sql: INSERT batch_limits(id) VALUES(2)
+    - connection: reader
+      sql: SELECT id,enabled,priority,label FROM batch_flags ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - {id: 1, enabled: true, priority: 1, label: ready}
+        - {id: 2, enabled: true, priority: 1, label: ready}
+    - connection: reader
+      sql: SELECT id,priority FROM batch_limits ORDER BY id
+      expect: {rows: 2, data: [{id: 1, priority: 0}, {id: 2, priority: 0}]}
