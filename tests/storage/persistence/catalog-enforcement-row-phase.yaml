@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
   isolated: true
-  description: Native catalog construction and default row admission share one monotone enforcement boundary
+  description: Late enforcement validates prior private rows and applies only to subsequent statements
 setup:
 - sql: CREATE TABLE catalog_phase_parent(id INT PRIMARY KEY)
 - sql: CREATE TABLE catalog_phase_rows(id INT PRIMARY KEY,value INT DEFAULT 3)
@@ -12,7 +12,10 @@ setup:
 - scm: |
     (begin
       (registertriggerlanguage "catalog-phase-statement"
-        (lambda (source _context) (lambda (OLD NEW session tx) source)) false false true)
+        (lambda (source _context) (lambda (OLD NEW session tx) (begin
+          (session "calls" (+ 1 (coalesceNil (session "calls") 0)))
+          (session "ids" (scan tx NEW '() '() '() (lambda () true) '("id")
+            (lambda (acc id) (append acc id)) '() merge))))) false false true)
       (registerprocedurelanguage "catalog-phase-literal"
         (lambda (source _context) (lambda () (simplify source)))))
 cleanup:
@@ -30,17 +33,26 @@ test_cases:
       (altercolumn target "value" "default" 9 tx)
       (insert target '("id") (list (list 1)) '() nil false nil tx)
       (define denied (try (lambda () (begin
-        (createcheck target "CK_catalog_phase_late" "tsql-check" "value >= 0" '("value") tx owner) false))
-        (lambda (failure) (strlike (concat failure) "%enforcement declarations must precede native row mutation%"))))
+        (createcheck target "CK_catalog_phase_late" "tsql-check" "value < 9" '("value") tx owner) false))
+        (lambda (failure) (expression_equal? (failure_value failure)
+          (list "constraint-violation" "check" "CK_catalog_phase_late" "check constraint CK_catalog_phase_late failed")))))
       (define intact (and
         (equal? ((show target "column" "value" false tx) "Default") 9)
         (empty_list? (coalesceNil ((show target "constraints" tx) "Checks") '()))
         (equal? (scan tx target '() '() '() (lambda () true) '("value") (lambda (acc value) (+ acc value)) 0 +) 9)))
+      (createcheck target "CK_catalog_phase_late" "tsql-check" "value >= 0" '("value") tx owner)
+      (define installed (equal? (count ((show target "constraints" tx) "Checks")) 1))
       (altercolumn target "value" "default" 11 tx)
-      (insert target '("id") (list (list 2)) '() nil false nil tx)
+      (with_table_mutation (list target) (list "insert" '()) tx owner (lambda (bound)
+        (insert target '("id") (list (list 2)) '() nil false nil bound)))
+      (define enforced (try (lambda () (begin
+        (with_table_mutation (list target) (list "insert" '()) tx owner (lambda (bound)
+          (insert target '("id" "value") (list (list 6 -1)) '() nil false nil bound)))
+        false)) (lambda (failure)
+          (strlike (string (failure_value failure)) "%check constraint CK_catalog_phase_late failed%"))))
       (define continuation (equal? (scan tx target '() '() '() (lambda () true) '("value") (lambda (acc value) (+ acc value)) 0 +) 20))
       (tx_rollback owner)
-      (and denied intact continuation
+      (and denied intact installed enforced continuation
         (equal? ((show target "column" "value" false) "Default") 3)
         (empty_list? (coalesceNil ((show target "constraints") "Checks") '()))
         (equal? (scan nil target '() '() '() (lambda () true) '() (lambda (acc) (+ acc 1)) 0 +) 0)))
@@ -55,13 +67,16 @@ test_cases:
       (altercolumn target "value" "default" 1 tx)
       (insert target '("id") (list (list 3)) '() nil false nil tx)
       (define denied (try (lambda () (begin
-        (createforeignkey target "FK_catalog_phase_late" '("value") parent '("id") "restrict" "restrict" tx) false))
-        (lambda (failure) (strlike (concat failure) "%enforcement declarations must precede native row mutation%"))))
+        (createforeignkey target "FK_catalog_phase_late" '("id") parent '("id") "restrict" "restrict" tx) false))
+        (lambda (failure) (expression_equal? (failure_value failure)
+          (list "constraint-violation" "foreign" "FK_catalog_phase_late" "foreign key constraint FK_catalog_phase_late failed: existing child row has no parent")))))
       (define intact (and
         (empty_list? ((show target "constraints" tx) "ForeignKeys"))
         (equal? (scan tx target '() '() '() (lambda () true) '("id" "value") (lambda (acc id value) (+ acc (+ (* id 100) value))) 0 +) 301)))
+      (createforeignkey target "FK_catalog_phase_late" '("value") parent '("id") "restrict" "restrict" tx)
+      (define installed (equal? (count ((show target "constraints" tx) "ForeignKeys")) 1))
       (tx_rollback owner)
-      (and denied intact (empty_list? ((show target "constraints") "ForeignKeys"))
+      (and denied intact installed (empty_list? ((show target "constraints") "ForeignKeys"))
         (equal? ((show target "column" "value" false) "Default") 3)
         (equal? (scan nil target '() '() '() (lambda () true) '() (lambda (acc) (+ acc 1)) 0 +) 0)))
   expect: {result: true}
@@ -73,13 +88,15 @@ test_cases:
       (define target (table "memcp-tests" false "catalog_phase_rows" false tx))
       (altercolumn target "value" "default" 13 tx)
       (insert target '("id") (list (list 4)) '() nil false nil tx)
-      (define denied (try (lambda () (begin
-        (createstatementtrigger target "catalog_phase_late_trigger" "after_statement" "catalog-phase-statement" "ok" '("insert") false false tx) false))
-        (lambda (failure) (strlike (concat failure) "%enforcement declarations must precede native row mutation%"))))
-      (define intact (and (empty_list? (show target "statement_triggers" tx))
+      (createstatementtrigger target "catalog_phase_late_trigger" "after_statement" "catalog-phase-statement" "ok" '("insert") false false tx)
+      (define intact (and (equal? (count (show target "statement_triggers" tx)) 1)
+        (nil? (owner "calls"))
         (equal? (scan tx target '() '() '() (lambda () true) '("id" "value") (lambda (acc id value) (+ acc (+ (* id 100) value))) 0 +) 413)))
+      (with_table_mutation (list target) (list "insert" '()) tx owner (lambda (bound)
+        (insert target '("id") (list (list 5)) '() nil false nil bound)))
+      (define fired (and (equal? (owner "calls") 1) (expression_equal? (owner "ids") '(5))))
       (tx_rollback owner)
-      (and denied intact (empty_list? (show target "statement_triggers"))
+      (and fired intact (empty_list? (show target "statement_triggers"))
         (equal? ((show target "column" "value" false) "Default") 3)
         (equal? (scan nil target '() '() '() (lambda () true) '() (lambda (acc) (+ acc 1)) 0 +) 0)))
   expect: {result: true}
@@ -98,7 +115,8 @@ test_cases:
         (equal? (count ((show target "constraints" tx) "ForeignKeys")) 1)))
       (define denied (try (lambda () (begin
         (insert target '("id") (list (list 2)) '() nil false nil tx) false))
-        (lambda (failure) (strlike (concat failure) "%metadata-only%"))))
+        (lambda (failure) (equal? (string (failure_value failure))
+          "check-constrained INSERT requires an outer native statement mutation producer"))))
       (tx_rollback owner)
       (and own denied (equal? ((show target "column" "value" false) "Default") 3)
         (empty_list? (coalesceNil ((show target "constraints") "Checks") '()))
