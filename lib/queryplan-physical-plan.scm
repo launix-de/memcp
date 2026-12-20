@@ -140,9 +140,12 @@ cost comparison still decides whether one memoized probe beats a carrier. */
 	(and (empty_list? (expr_probe_stages (list
 		(qassoc_get (gs_facts stage) (quote condition) true)
 		(gs_aggregates stage))))
-		(reduce (gs_aggregates stage) (lambda (ok ag)
-			(and ok (scalar_aggregate_probe_aggregate_safe? ag)))
-			true))))
+		/* The bound distinct consumer builds a native set and reads its
+		cardinality. Its initial set is never a scalar reduction seed. */
+		(or (caller_bound_count_distinct_stage? stage)
+			(reduce (gs_aggregates stage) (lambda (ok ag)
+				(and ok (scalar_aggregate_probe_aggregate_safe? ag)))
+				true)))))
 
 (define constant_scalar_aggregate_probe_sources? (lambda (stages sources) (and (not (empty_list? sources)) (reduce sources (lambda (constant_only src) (if (not constant_only) false (begin (define stage (source_stage_output_stage stages src)) (and (query_result_reusable_using_stages? stages stage) (scalar_aggregate_probe_supported? stage) (and (empty_list? (qassoc_get (gs_facts stage) (quote lookup-keys) (list))) (scalar_aggregate_probe_stage_safe? stage)))))) true))))
 

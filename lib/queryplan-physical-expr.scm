@@ -4035,6 +4035,7 @@ capability decision here, independently of the logical stage classification. */
 (define scalar_aggregate_probe_supported? (lambda (stage)
 	(if (not (scalar_aggregate_probe_stage? stage)) false
 		(scoped_relational_program_stage? stage) true
+		(caller_bound_count_distinct_stage? stage) true
 		(not (native_distinct_group_stage? stage)))))
 
 /* A derived driver may leave a single base scan in a query block.
