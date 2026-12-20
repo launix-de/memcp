@@ -488,14 +488,14 @@ func requireStoredColumnDependencies(t *table, tx *TxContext, name, operation st
 	needsKeyProof := false
 	constraints := snapshot.nativeConstraints().Slice()
 	for i := 0; i < len(constraints); i += 2 {
-		kind, field := constraints[i].String(), ""
+		kind, field, label := constraints[i].String(), "", ""
 		switch kind {
 		case "Unique":
-			field = "Cols"
+			field, label = "Cols", "unique key"
 		case "ForeignKeys":
-			field = "LocalColumns"
+			field, label = "LocalColumns", "foreign key"
 		case "Checks":
-			field = "Columns"
+			field, label = "Columns", "check constraint"
 		default:
 			panic("column declaration requires a supported native constraint directory")
 		}
@@ -508,7 +508,7 @@ func requireStoredColumnDependencies(t *table, tx *TxContext, name, operation st
 					needsKeyProof = true
 					continue
 				}
-				panic(newCatalogDeclarationProfileConflict("column-input-dependency", "column declaration is required by "+kind+" "+foreignMetadataValue(row, "Id").String()+": "+name))
+				panic(newCatalogDeclarationProfileConflict("column-input-dependency", "column declaration is required by "+label+" "+foreignMetadataValue(row, "Id").String()+": "+name))
 			}
 		}
 	}
