@@ -101,7 +101,12 @@ grant admits a login which lacks independent native database access. */
 		(if (nil? canonical) (error "database does not exist") true)
 		(if (sql_authority? actor canonical target action tx) true
 			(error "access denied: " (if (equal? action "NATIVE ADMIN")
-				"native administrator required" (concat "database " canonical)))))))
+				"native administrator required"
+				/* The table policy already has the requested spelling. Report it
+				without opening a relation or looking up its metadata on denial. */
+				(and (string? target) (or (equal? action "read") (equal? action "write")))
+				(concat "user '" (car actor) "' may not " action " " canonical "." target)
+				(concat "database " canonical)))))))
 	sql_authority?)))
 
 (define sql_public_object_actions (lambda (kind)

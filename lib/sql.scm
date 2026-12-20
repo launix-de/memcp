@@ -1307,6 +1307,7 @@ if the user is not allowed to access this property, the function will throw an e
 				(sql_database_create_actor actor schema (cadr tblname))
 				(sql_private_relation? tblname) (error "access denied to private SQL relation")
 				(equal?? schema "information_schema") true
+				(string? tblname) (sql_require_authority actor schema tblname (if write "write" "read") nil)
 				(sql_require_authority actor schema nil "DATABASE ACCESS" nil))))
 		sql_database_create_request? sql_database_create_actor sql_private_relation? sql_require_authority)))))
 
