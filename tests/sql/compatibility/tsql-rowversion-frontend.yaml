@@ -28,15 +28,13 @@ test_cases:
   expect:
     rows: 1
     data:
-    - affected_rows: 0
-  noncritical: true
+    - affected_rows: 1
 - name: Binary value without activation remains unchanged
   sql: SELECT id FROM dbo.tsql_frontend_plain_binary WHERE val=0x4142434445464748
   expect:
     rows: 1
     data:
     - id: 1
-  noncritical: true
 - name: Explicit generated token remains forbidden through another dialect
   syntax: mysql
   sql: INSERT INTO tsql_frontend_versions(id,val,rv) VALUES(4,40,'explicit')
