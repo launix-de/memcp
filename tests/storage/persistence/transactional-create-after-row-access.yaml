@@ -244,7 +244,11 @@ test_cases:
       (insert progress '("id" "value") (list (list 4 40)) '() nil false nil tx)
       (createtable "memcp-tests" "native_create_empty_order" (list (list "column" "id" "INT" (list) (list))) '("engine" "safe") false tx)
       (define target (table "memcp-tests" false "native_create_empty_order" false tx))
-      (define empty_result (scan_order tx target '() '() '() (lambda () true) '() '() 0 0 0 '("id") (lambda (acc id) (+ acc id)) 0 false nil '() nil))
+      (define empty_result (list
+        (scan_order tx target '() '() '() (lambda () true) '() '() 0 0 0 '("id")
+          (lambda (acc id) (+ acc id)) 0 false nil '() nil)
+        (scan_order tx target '() '() '() (lambda () true) '("id") (list <) 0 0 1 '("id")
+          (lambda (acc id) (+ acc id)) 0 false -1 '() nil)))
       (define added (createkey target "key_after_read" true '("id") tx))
       (insert target '("id") (list (list 42)) '() nil false nil tx)
       (define duplicate (try (lambda () (begin
@@ -256,7 +260,7 @@ test_cases:
       (list before (nil? (table "memcp-tests" false "native_create_empty_order" false nil))
         (scan nil progress '() '() '("id") (lambda (id) (equal? id 4)) '() (lambda (acc) (+ acc 1)) 0 +)))
   expect:
-    result: [[0,true,"Duplicate entry in table native_create_empty_order: key_after_read (errno 1062) (sqlstate 23000)",active,42],true,0]
+    result: [[[null,-1],true,"Duplicate entry in table native_create_empty_order: key_after_read (errno 1062) (sqlstate 23000)",active,42],true,0]
 - name: Concurrent UNIQUE and schema conflicts preserve both owners and permit CREATE after writer rollback
   scm: |
     (begin
