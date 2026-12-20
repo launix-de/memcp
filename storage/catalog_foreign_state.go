@@ -372,14 +372,25 @@ func replaceConstraintStateMetadata(base *tableShowColumnsSnapshot, updates map[
 			if state == nil {
 				continue
 			}
+			// Accepted constraint rows may omit both flags when trusted.
+			// Materialize missing fields only on the owner's immutable copy.
 			fields := append([]scm.Scmer(nil), row.Slice()...)
+			hasEnabled, hasTrusted := false, false
 			for j := 0; j < len(fields); j += 2 {
 				switch fields[j].String() {
 				case "Enabled":
+					hasEnabled = true
 					fields[j+1] = scm.NewBool(state.enabled)
 				case "Trusted":
+					hasTrusted = true
 					fields[j+1] = scm.NewBool(state.trusted)
 				}
+			}
+			if !hasEnabled {
+				fields = append(fields, scm.NewString("Enabled"), scm.NewBool(state.enabled))
+			}
+			if !hasTrusted {
+				fields = append(fields, scm.NewString("Trusted"), scm.NewBool(state.trusted))
 			}
 			rows[i] = scm.NewSlice(fields)
 			ownedRows += uint(cap(fields)) * uint(unsafe.Sizeof(scm.Scmer{}))

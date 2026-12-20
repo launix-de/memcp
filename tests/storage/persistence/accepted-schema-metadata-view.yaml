@@ -154,3 +154,29 @@ test_cases:
       (list result (nil? (table "memcp-tests" false "metadata_key_owner" false nil))))
   expect:
     result: [[true, true, true, true, true, 1, valid_key, [id, part]], true]
+- name: Pending CHECK metadata distinguishes disabled and untrusted from an omitted state
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin owner)
+      (define tx (owner "__memcp_tx"))
+      (define child (table "memcp-tests" false "metadata_view_child" false tx))
+      (define result (try (lambda () (begin
+        (createcheck child "CK_pending_state" "metadata-view-check" "true" '("id") tx owner)
+        (define state (lambda (constraints) (begin
+          (define row (car (constraints "Checks")))
+          (list (row "Id") (row "Enabled") (row "Trusted")))))
+        (define before (tx_savepoint tx))
+        (constraint_state child '("CK_pending_state") false false tx owner)
+        (define disabled (show child "constraints" tx))
+        (define private_count (count (coalesceNil ((show child "constraints") "Checks") '())))
+        (constraint_state child '("CK_pending_state") true false tx owner)
+        (define untrusted ((show child "declarations" tx) "constraints"))
+        (tx_rollback_to_savepoint tx before)
+        (define restored (car ((show child "constraints" tx) "Checks")))
+        (list (state disabled) (state untrusted) private_count (restored "Id")
+          (coalesceNil (restored "Enabled") true) (coalesceNil (restored "Trusted") true))))
+        (lambda (failure) (string (failure_value failure)))))
+      (tx_rollback owner)
+      (list result (count (coalesceNil ((show child "constraints") "Checks") '()))))
+  expect:
+    result: [[[CK_pending_state, false, false], [CK_pending_state, true, false], 0, CK_pending_state, true, true], 0]
