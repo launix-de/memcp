@@ -6,17 +6,45 @@ metadata:
   description: Typed scalar default source is independent of generic constant-fold support
 setup:
 - sql: DROP TABLE IF EXISTS scalar_default_recipe
+- sql: DROP TABLE IF EXISTS checked_default_bounds
 - sql: DROP TABLE IF EXISTS scalar_default_bad_value
 - sql: DROP TABLE IF EXISTS scalar_default_variable
 - sql: DROP TABLE IF EXISTS scalar_default_parameter
 - sql: DROP TABLE IF EXISTS scalar_default_clock
 cleanup:
 - sql: DROP TABLE IF EXISTS scalar_default_recipe
+- sql: DROP TABLE IF EXISTS checked_default_bounds
 - sql: DROP TABLE IF EXISTS scalar_default_bad_value
 - sql: DROP TABLE IF EXISTS scalar_default_variable
 - sql: DROP TABLE IF EXISTS scalar_default_parameter
 - sql: DROP TABLE IF EXISTS scalar_default_clock
 test_cases:
+- name: Only successful integer operations become native constant defaults
+  sql: |
+    CREATE TABLE checked_default_bounds(id INT PRIMARY KEY,
+      exact_value INT DEFAULT ((7-2)*2), boundary_value INT DEFAULT (2147483646+1),
+      overflow_value INT DEFAULT (2147483647+1))
+- name: A checked overflow stays deferred alongside two exact stored values
+  scm: |
+    (begin
+      (define t (table "memcp-tests" false "checked_default_bounds" false nil))
+      (define state (lambda (name) (begin
+        (define c (show t "column" name false))
+        (list (c "Default") (c "DefaultDeferred")))))
+      (list (state "exact_value") (state "boundary_value") (state "overflow_value")))
+  expect: {result: [[10, false], [2147483647, false], [null, true]]}
+- name: Supplying the overflowing column explicitly uses both stored defaults
+  sql: INSERT checked_default_bounds(id,overflow_value) VALUES (1,9)
+  expect: {affected_rows: 1}
+- name: The deferred overflow still fails under strict arithmetic at insertion
+  sql: |
+    SET ARITHABORT,ANSI_WARNINGS ON;
+    BEGIN TRY INSERT checked_default_bounds(id) VALUES (2); END TRY
+    BEGIN CATCH SELECT ERROR_NUMBER() AS number; END CATCH;
+  expect: {rows: 1, data: [{number: 8115}]}
+- name: The failed insertion leaves exactly the explicit row
+  sql: SELECT id,exact_value,boundary_value,overflow_value FROM checked_default_bounds ORDER BY id
+  expect: {rows: 1, data: [{id: 1, exact_value: 10, boundary_value: 2147483647, overflow_value: 9}]}
 - name: Closed typed CAST and CONVERT expressions retain valid scalar default recipes
   sql: |
     CREATE TABLE scalar_default_recipe(value INT DEFAULT CAST(N'7' AS INT),

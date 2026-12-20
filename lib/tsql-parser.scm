@@ -208,11 +208,20 @@ BIGINT endpoints: checking a wrapped result afterwards would lose overflow. */
 					"BIGINT" (tsql_parse_integer "-9223372036854775808") _ -2147483648))
 				(define maximum (match type "TINYINT" 255 "SMALLINT" 32767
 					"BIGINT" (tsql_parse_integer "9223372036854775807") _ 2147483647))
-				(list tsql_checked_integer_operation operation left right minimum maximum))
+				/* Fold literal integers with the same declared bounds as execution.
+				Overflow still belongs to the invocation's arithmetic settings. */
+				(define checked (list tsql_checked_integer_operation operation left right minimum maximum))
+				(if (and (int? left) (int? right))
+					(try (lambda () (tsql_cast_integer
+						(tsql_checked_integer_operation operation left right minimum maximum) minimum maximum))
+						(lambda (failure) (match (failure_value failure)
+							'("tsql-error" 8115 _message _state) checked
+							_ (error failure))))
+					checked))
 				(sql_info_formula input)))
 		_ (sql_info_formula input)) (sql_info_formula input)))
-	(define formula (if integer
-		(sql_type_formula '() (tsql_cast_expr
+	(define formula (if (and integer (int? operand) (list? (sql_info_formula input))) operand
+		integer (sql_type_formula '() (tsql_cast_expr
 			(list 'sql_type_expr operand (sql_info_datatype input) nil) type '()))
 		(has? '("FLOAT" "REAL") type) (list tsql_cast_float operand) operand))
 	(tsql_numeric_condition_result (list
