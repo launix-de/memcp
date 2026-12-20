@@ -66,10 +66,23 @@ test_cases:
       (define a (newsession)) (define b (newsession)) (a "username" "root") (b "username" "root")
       (tx_begin a) (tx_begin b)
       (define boundary (tx_savepoint (a "__memcp_tx")))
-      (define denied (try (lambda () (begin (tx_rollback_to_savepoint (b "__memcp_tx") boundary) false))
-        (lambda (failure) (strlike (concat failure) "%another native transaction%"))))
-      (tx_rollback a) (tx_rollback b) denied)
-  expect: {result: true}
+      (define tx (b "__memcp_tx"))
+      (define own (tx_savepoint tx))
+      (define name "native_savepoint_owner")
+      (createtable "memcp-tests" name (list (list "column" "id" "INT" (list) (list))) '("engine" "safe") false tx)
+      (define target (table "memcp-tests" false name false tx))
+      (insert target '("id") (list (list 37)) '() nil false nil tx)
+      (define denied (try (lambda () (begin (tx_rollback_to_savepoint tx boundary) false))
+        (lambda (failure) (string (failure_value failure)))))
+      (define retained (list denied (tx_state (a "__memcp_tx")) (tx_state tx)
+        (scan tx target '() '() '() (lambda () true) '("id") + 0 +)
+        (nil? (table "memcp-tests" false name false nil))))
+      (tx_rollback_to_savepoint tx own)
+      (define removed (nil? (table "memcp-tests" false name false tx)))
+      (tx_rollback a) (tx_rollback b)
+      (list retained removed (nil? (table "memcp-tests" false name false nil))))
+  expect:
+    result: [["savepoint does not belong to the active transaction", active, active, 37, true], true, true]
 - name: Catalog transactions retain native scoped memory scratch semantics
   scm: |
     (begin
@@ -119,17 +132,26 @@ test_cases:
       (define tx (s "__memcp_tx"))
       (define cols (list (list "column" "id" "INT" (list) (list))))
       (createtable "native_catalog_replaced" "old_private" cols (list "engine" "safe") false tx)
+      (define original (table "native_catalog_replaced" false "old_private" false tx))
+      (define address (table_address original tx))
+      (define denied (try (lambda () (begin (dropdatabase "native_catalog_replaced" false) false))
+        (lambda (failure) (string (failure_value failure)))))
+      (insert original '("id") (list (list 31)) '() nil false nil tx)
+      (define retained (list denied (tx_state tx)
+        (scan tx original '() '() '() (lambda () true) '("id") + 0 +)
+        (nil? (table "native_catalog_replaced" false "old_private" false nil))))
+      (tx_rollback s)
       (dropdatabase "native_catalog_replaced" false)
       (createdatabase "native_catalog_replaced" false)
       (createtable "native_catalog_replaced" "replacement" cols (list "engine" "safe") false nil)
-      (insert (table "native_catalog_replaced" false "replacement" false nil) '("id") (list (list 43)) '() nil false nil nil)
-      (define denied (try (lambda () (begin (tx_commit s) false))
-        (lambda (failure) (strlike (concat failure) "%replaced%"))))
-      (tx_rollback s)
-      (and denied (nil? (table "native_catalog_replaced" false "old_private" false nil))
-        (equal? (scan nil (table "native_catalog_replaced" false "replacement" false nil)
-          '() '() '() (lambda () true) '("id") (lambda (acc id) (+ acc id)) 0 +) 43)))
-  expect: {result: true}
+      (define replacement (table "native_catalog_replaced" false "replacement" false nil))
+      (insert replacement '("id") (list (list 43)) '() nil false nil nil)
+      (list retained (tx_state tx)
+        (table_address_visible? nil "native_catalog_replaced" address)
+        (nil? (table "native_catalog_replaced" false "old_private" false nil))
+        (scan nil replacement '() '() '() (lambda () true) '("id") + 0 +)))
+  expect:
+    result: [["native database has pending declarations; retry maintenance", active, 31, true], aborted, false, true, 43]
 - name: Restart retains only the committed declaration
   syntax: mysql
   sql: SHUTDOWN
