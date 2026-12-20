@@ -9997,6 +9997,24 @@ of values protected by COALESCE are the common generated two-valued forms. */
 				(boolean_recset_nonnull_value? expr)))
 		_ (boolean_recset_nonnull_value? expr))))
 
+/* A literal TRUE adds nothing to an intersection, a literal FALSE
+nothing to a union. Only remove identities, so every nonliteral
+operand is still evaluated. Keep one domain scan for an all-identity
+expression. SQL UNKNOWN is never treated as a two-valued literal. */
+(define boolean_recset_identity? (lambda (expr identity)
+	(match expr
+		((symbol sql_not) inner) (boolean_recset_identity? inner (not identity))
+		((symbol not) inner) (boolean_recset_identity? inner (not identity))
+		_ (and (or (number? expr) (string? expr) (identical? expr true) (identical? expr false))
+			(identical? (sql_not expr) (not identity))))))
+
+(define boolean_recset_terms (lambda (stage_catalog domain_src items intersection)
+	(begin
+		(define terms (filter items (lambda (item) (not (boolean_recset_identity? item intersection)))))
+		(if (empty_list? terms) (boolean_recset_domain_scan_plan domain_src intersection)
+			(boolean_recset_combine (if intersection 'recset_intersect 'recset_union)
+				(map terms (lambda (item) (boolean_recset_expr_plan stage_catalog domain_src item))))))))
+
 /* Compile true-row sets recursively. AND/OR are exact set intersection/union.
 CASE is a disjoint union of its true and false-condition branches; SQL treats a
 NULL WHEN condition like false, which is exactly the complement of its true-row
@@ -10066,13 +10084,9 @@ one ordinary scan_recset, while stage leaves use the carrier projection above. *
 					(list (symbol "if") condition then_expr else_expr))
 				(cons head items) (if (or (equal? head (quote and))
 					(equal? head (symbol "and")))
-					(boolean_recset_combine (quote recset_intersect)
-						(map items (lambda (item)
-							(boolean_recset_expr_plan stage_catalog domain_src item))))
+					(boolean_recset_terms stage_catalog domain_src items true)
 					(if (or (equal? head (quote or)) (equal? head (symbol "or")))
-						(boolean_recset_combine (quote recset_union)
-							(map items (lambda (item)
-								(boolean_recset_expr_plan stage_catalog domain_src item))))
+						(boolean_recset_terms stage_catalog domain_src items false)
 						(if (empty_list? (expr_probe_stages expr))
 							(boolean_recset_domain_scan_plan domain_src expr)
 							(neumann_fail "build_queryplan"
