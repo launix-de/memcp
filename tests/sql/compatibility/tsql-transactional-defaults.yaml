@@ -60,12 +60,16 @@ test_cases:
       (altercolumn target "DF_saved_value" "drop_default" nil tx)
       (altercolumn target "value" "add_default" '(9 "" "DF_retired_value") tx)
       (tx_rollback_to_savepoint tx boundary)
-      (define column (show target "column" "value" false))
-      (define restored (and (equal? (column "Default") 5) (equal? (column "DefaultName") "DF_saved_value")
-        (equal? (count (get_assoc (show target "constraints") "Unique")) 0)))
+      (define column (show target "column" "value" false tx))
+      (define restored (list (column "Default") (column "DefaultName")
+        (count (get_assoc (show target "constraints" tx) "Unique"))
+        (nil? (table "memcp-tests" false "default_aborted" false nil))))
+      (insert target '("id") (list (list 1) (list 1)) '() nil false nil tx)
+      (define values (scan tx target '() '() '() (lambda () true) '("value")
+        (lambda (acc v) (append acc v)) '() (lambda (a b) (merge (list a b))) false))
       (tx_rollback s)
-      (and restored (nil? (table "memcp-tests" false "default_aborted" false nil))))
-  expect: {result: true}
+      (list restored values (nil? (table "memcp-tests" false "default_aborted" false nil))))
+  expect: {result: [[5, DF_saved_value, 0, true], [5, 5], true]}
 - name: An unpublished handle cannot grant another transaction or no transaction alteration rights
   scm: |
     (begin
@@ -97,19 +101,29 @@ test_cases:
       (define unchanged (equal? before (show target)))
       (tx_rollback s) (and rejected unchanged))
   expect: {result: true}
-- name: The row phase rejects later declaration amendments without changing the used default
+- name: A default change affects only subsequent inserts and follows the original savepoint
   scm: |
     (begin
       (define s (newsession)) (s "username" "root") (tx_begin s)
       (define tx (s "__memcp_tx"))
       (createtable "memcp-tests" "default_after_rows" (list (list "column" "id" "INT" '() '("default" 7))) '("engine" "safe") false tx)
       (define target (table "memcp-tests" false "default_after_rows" false tx))
-      (insert target '() (list '()) '() nil false nil tx)
-      (define denied (try (lambda () (begin (altercolumn target "id" "default" 9 tx) false))
-        (lambda (failure) (strlike (concat failure) "%precede native row access%"))))
-      (define unchanged (equal? ((show target "column" "id" false) "Default") 7))
-      (tx_rollback s) (and denied unchanged))
-  expect: {result: true}
+      (define add (lambda () (insert target '() (list '()) '() nil false nil tx)))
+      (define snapshot (lambda () (list (tx_state tx) ((show target "column" "id" false tx) "Default")
+        (sort (scan tx target '() '() '() (lambda () true) '("id")
+          (lambda (acc id) (append acc id)) '() (lambda (a b) (merge (list a b))) false) <))))
+      (add)
+      (define boundary (tx_savepoint tx))
+      (altercolumn target "id" "default" 9 tx)
+      (add)
+      (define changed (snapshot))
+      (tx_rollback_to_savepoint tx boundary)
+      (define rewound (snapshot))
+      (add)
+      (define reused (snapshot))
+      (tx_rollback s)
+      (list changed rewound reused (nil? (table "memcp-tests" false "default_after_rows" false nil))))
+  expect: {result: [[active, 9, [7, 9]], [active, 7, [7]], [active, 7, [7, 7]], true]}
 - name: Real TDS rollback retires amended defaults and their inserted rows
   tds:
     statements:
