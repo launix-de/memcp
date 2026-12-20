@@ -1,6 +1,9 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
+  # The private catalog transaction creates 2500 tables before rollback.
+  # Concurrent fixture DDL in this database conflicts with its schema lease.
+  isolated: true
   version: '1.0'
   description: Exact physical access constraints on virtual catalog sources
 setup:
