@@ -2483,3 +2483,22 @@ func TestNodeSpecializedReplicationParameters(t *testing.T) {
 		t.Fatal("directory state changed", err, got)
 	}
 }
+
+// A statement can execute under a lexical session while its shards still
+// acquire read permission for the calling principal.
+func TestReplicationUserReadsTheInvocationSession(t *testing.T) {
+	if replicationUser(nil) != "" || replicationUser(&TxContext{}) != "" {
+		t.Fatal("an absent session supplied a replication principal")
+	}
+	session := scm.NewSession()
+	env := &scm.Env{Vars: scm.Vars{scm.Symbol("parent"): session}, Outer: &scm.Globalenv}
+	wrapped := scm.Eval(scm.Read(t.Name(), "(lambda (key) (parent key))", true), env)
+	for _, name := range []string{"reader_one", "reader_two"} {
+		scm.Apply(session, scm.NewString("username"), scm.NewString(name))
+		for _, current := range []scm.Scmer{session, wrapped} {
+			if got := replicationUser(&TxContext{Session: current}); got != name {
+				t.Fatalf("replication user = %q, want %q", got, name)
+			}
+		}
+	}
+}
