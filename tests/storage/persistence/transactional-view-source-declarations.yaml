@@ -603,9 +603,9 @@ test_cases:
             (error failure)))))
     expect:
       result: [7, true, 11, true, aborted]
-- name: Existing visible CS writes keep their original rollback and cannot become private declarations
+- name: A visible cursor stability insert and a private table roll back under the same owner
   steps:
-  - sql: DROP TABLE IF EXISTS source_view_cs_effect_denied
+  - sql: DROP TABLE IF EXISTS source_view_cs_after_write
   - scm: |
       (begin
         (define owner (newsession)) (owner "username" "root") (tx_begin owner)
@@ -613,21 +613,24 @@ test_cases:
         (define target (table "memcp-tests" false "source_view_cs_public_rows" false tx))
         (try (lambda () (begin
           (insert target '("id" "value") (list (list 2 13)) '() nil false nil tx)
-          (define denied (try (lambda () (begin
-            (createtable "memcp-tests" "source_view_cs_effect_denied"
-              (list (list "column" "id" "INT" (list) (list))) '("engine" "safe") false tx) false))
-            (lambda (failure) true)))
+          (define created (createtable "memcp-tests" "source_view_cs_after_write"
+            (list (list "column" "id" "INT" (list) (list))) '("engine" "safe") false tx))
+          (define own (table "memcp-tests" false "source_view_cs_after_write" false tx))
+          (insert own '("id") (list (list 42)) '() nil false nil tx)
+          (define proof (list created (tx_state tx)
+            (scan tx own '() '() '() (lambda () true) '("id") (lambda (acc id) (append acc id)) '() (lambda (a b) (merge (list a b))) false)
+            (nil? (table "memcp-tests" false "source_view_cs_after_write" false nil))))
           (define observed (scan nil target '() '() '() (lambda () true) '("value")
             (lambda (sum value) (+ sum value)) 0 +))
           (tx_rollback owner)
-          (list denied observed
+          (list proof observed
             (scan nil target '() '() '() (lambda () true) '("value") (lambda (sum value) (+ sum value)) 0 +)
-            (nil? (table "memcp-tests" false "source_view_cs_effect_denied" false nil)) (tx_state tx))))
+            (nil? (table "memcp-tests" false "source_view_cs_after_write" false nil)) (tx_state tx))))
           (lambda (failure) (begin
             (if (equal? (tx_state tx) "active") (tx_rollback owner) true)
             (error failure)))))
     expect:
-      result: [true, 20, 7, true, aborted]
+      result: [[true, active, [42], true], 20, 7, true, aborted]
 - name: MySQL public CS reads and successive private CREATE share the original commit owner
   steps:
   - sql: DROP TABLE IF EXISTS source_view_cs_mysql_one
