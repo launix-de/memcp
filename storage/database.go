@@ -3362,7 +3362,10 @@ func dropTableIdentity(sourceTx *TxContext, schema, name string, ifexists bool, 
 	// Pin the actual database and mode through cleanup. A distributed schema,
 	// explicit DROP or unrelated generation still needs the publication owner.
 	var inputLease *databaseLocalDeclarationLease
-	if expected != nil && expected.relationInput && expected.schema == db {
+	// The fixed system catalog has no public namespace lease. Retire its
+	// scoped inputs through the same publication path as other virtual tables.
+	localInput := expected != nil && expected.relationInput && expected.schema == db
+	if localInput && db != systemSchemaDB {
 		inputLease, _ = db.tryAdmitSelectedLocalSchema(false)
 	}
 	var schemaAccess WriteAccess
@@ -3413,7 +3416,7 @@ func dropTableIdentity(sourceTx *TxContext, schema, name string, ifexists bool, 
 		}
 		panic("Table " + schema + "." + name + " does not exist")
 	}
-	if inputLease != nil && (t != expected || !t.RuntimeOnly || !t.isHiddenFromShowTables() || !t.hasTransientSchemaLifetime(expected)) {
+	if (inputLease != nil || localInput && db == systemSchemaDB) && (t != expected || !t.RuntimeOnly || !t.isHiddenFromShowTables() || !t.hasTransientSchemaLifetime(expected)) {
 		db.schemalock.Unlock()
 		panic("relation input retirement lost its private generation")
 	}

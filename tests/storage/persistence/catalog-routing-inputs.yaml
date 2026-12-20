@@ -1,0 +1,39 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: sql
+  isolated: true
+  description: Database routing slots and caller-owned inputs on the fixed system catalog
+test_cases:
+- name: Catalog routing keys do not provide range pivots for group tables
+  scm: |
+    (begin
+      (define keys (table "system_schema" false "key_columns" false nil))
+      (define refs (table "system_schema" false "foreign_key_columns" false nil))
+      (list (shardcolumn keys "schema_name") (shardcolumn keys "column_name" 4)
+        (shardcolumn refs "column2") (shardcolumn refs "ordinal" 2)))
+  expect:
+    result: [[], [], [], []]
+- name: Catalog group hints leave an empty range plan intact and closing each scope retires only its input
+  scm: |
+    (begin
+      (define owner (newsession))
+      (owner "username" "root")
+      (define first (new_relation_scope owner))
+      (define second (new_relation_scope owner))
+      (define keys (table "system_schema" false "key_columns" false nil))
+      (define columns (list (list "column" "id" "INT" (list) (list))))
+      (define left (new_relation_input nil "system_schema" first columns))
+      (define right (new_relation_input nil "system_schema" second columns))
+      (define left_address (table_address left nil))
+      (define right_address (table_address right nil))
+      (define visible (lambda (address) (table_address_visible? nil "system_schema" address)))
+      (define state (lambda () (list (visible left_address) (visible right_address))))
+      (define changed (partitiontable left (list "id" (shardcolumn keys "ordinal")) keys))
+      (define before (state))
+      (close_relation_scope first)
+      (define between (state))
+      (close_relation_scope second)
+      (list changed before between (state)))
+  expect:
+    result: [false, [true, true], [false, true], [false, false]]

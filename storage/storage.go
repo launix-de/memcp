@@ -3330,6 +3330,11 @@ func Init(en scm.Env) {
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			t := TableFromScmer(a[0])
+			// Catalog partitions route by database identity. Their unmaterialized
+			// slots belong to the scan owner and cannot supply range samples.
+			if nativeCatalogRelation(t) {
+				return scm.NewSlice(nil)
+			}
 			numPartitions := 0
 			if len(a) > 2 {
 				numPartitions = scm.ToInt(a[2])
@@ -3387,7 +3392,7 @@ func Init(en scm.Env) {
 					}
 				}
 				ps = trimmed
-				if len(a) > 2 {
+				if len(a) > 2 && len(ps) != 0 {
 					ps = balancePartitionHints(ps, TableFromScmer(a[2]).Count())
 				}
 				if len(ps) == 0 {
