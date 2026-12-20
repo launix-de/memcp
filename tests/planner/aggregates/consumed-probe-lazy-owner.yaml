@@ -304,6 +304,22 @@ test_cases:
           n: 0
         - period: 2
           n: 0
+  - name: Bound DISTINCT reuses neither bound from the previous period
+    sql: |-
+      SELECT history.period,
+       (SELECT COUNT(DISTINCT value.v) FROM bcd_values value WHERE value.created BETWEEN history.lo AND history.hi LIMIT 1) AS n
+      FROM (SELECT 0 AS period,1 AS lo,4 AS hi UNION ALL SELECT 1,1,3
+            UNION ALL SELECT 2,4,3 UNION ALL SELECT 3,1,4
+            UNION ALL SELECT 4,5,5 UNION ALL SELECT 5,1,12) history ORDER BY history.period
+    expect:
+      rows: 6
+      data:
+        - {period: 0, n: 2}
+        - {period: 1, n: 1}
+        - {period: 2, n: 0}
+        - {period: 3, n: 2}
+        - {period: 4, n: 0}
+        - {period: 5, n: 3}
   - name: Actual selected DISTINCT finalizer binds original raw-read owner once
     scm: |
       (begin
