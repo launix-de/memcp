@@ -22,9 +22,10 @@ test_cases:
   scm: |
     (begin
       (define stored (car (showprocedures "memcp-tests" "context_owner" nil)))
-      (define declaration (stored "parameters"))
+      (define declaration (tsql_module_parameters (stored "parameters")))
       (define execution (tsql_procedure_execution declaration))
-      (and (equal? (declaration "__tsql_procedure_declaration") 1)
+      (and (not (nil? (tsql_module_parameter_identity (stored "parameters"))))
+        (equal? (declaration "__tsql_procedure_declaration") 1)
         (equal? (declaration "database") "memcp-tests")
         (equal? (declaration "creator") (list "root" (tsql_account_id "root")))
         (equal? execution (list "kind" "OWNER" "principal_id" -2))
@@ -43,7 +44,7 @@ test_cases:
   scm: |
     (begin
       (define stored (car (showprocedures "memcp-tests" "context_self" nil)))
-      (define declaration (stored "parameters"))
+      (define declaration (tsql_module_parameters (stored "parameters")))
       (and (equal? (tsql_procedure_execution declaration) (list "kind" "SELF" "principal_id" 1))
         (equal? (declaration "creator") (list "root" (tsql_account_id "root")))))
   expect: {result: true}
@@ -51,7 +52,7 @@ test_cases:
   scm: |
     (begin
       (define stored (car (showprocedures "memcp-tests" "context_legacy" nil)))
-      (define declaration (stored "parameters"))
+      (define declaration (tsql_module_parameters (stored "parameters")))
       (and (not (tsql_procedure_declaration? declaration))
         (equal? (car (car declaration)) "value")
         (equal? (tsql_procedure_parameters declaration) declaration)
@@ -110,7 +111,7 @@ test_cases:
   scm: |
     (begin
       (define stored (car (showprocedures "memcp-tests" "context_quoted" nil)))
-      (define declaration (stored "parameters"))
+      (define declaration (tsql_module_parameters (stored "parameters")))
       (and (equal? (declaration "source") "CREATE PROC context_quoted WITH EXEC /* request */ AS 'dBo' AS /* body */ SELECT 11 AS value;")
         (equal? ((tsql_procedure_execution declaration) "name") "dBo")
         (equal? (stored "source") "/* body */ SELECT 11 AS value;")))
@@ -158,7 +159,7 @@ test_cases:
   scm: |
     (begin
       (define stored (car (showprocedures "memcp-tests" "context_reset" nil)))
-      (and (not (tsql_procedure_declaration? (stored "parameters")))
+      (and (not (tsql_procedure_declaration? (tsql_module_parameters (stored "parameters"))))
         (equal? (tsql_procedure_execution (stored "parameters")) (list "kind" "CALLER"))))
   expect: {result: true}
   cleanup:

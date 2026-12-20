@@ -72,24 +72,27 @@ test_cases:
   scm: |
     (begin
       (define planning (newsession))
-      (planning "__tsql_database_access_requirements"
-        (list (list (list "root" (tsql_account_id "root")) "memcp-tests" "DATABASE ACCESS")))
+      (planning "username" "root")
+      (tsql_record_permission planning "memcp-tests" nil "DATABASE ACCESS" nil)
       (define formula (tsql_permission_formula (list '+ 1 2) planning))
-      (define wire (json_encode (list 'lambda (list 'tsql_require_permission)
-        (close_procedure (eval (list 'lambda '() formula))))))
-      (define restored ((json_decode_scmer wire)
-        (lambda args (error "unbound permission helper"))))
-      (equal? (restored) 3))
+      (define wire (json_encode (list 'lambda (list 'tsql_require_action 'sql_require_authority)
+        (close_procedure (eval (list 'lambda '(tx) formula))))))
+      (define missing (lambda args (error "unbound permission helper")))
+      (define restored ((json_decode_scmer wire) missing missing))
+      (equal? (restored nil) 3))
   expect: {result: true}
 - name: Portable permission checks still reject stale account identities
   scm: |
     (begin
       (define planning (newsession))
+      (planning "username" "root")
+      (tsql_record_permission planning "memcp-tests" nil "DATABASE ACCESS" nil)
+      (define requirement (car (planning "__tsql_database_access_requirements")))
       (planning "__tsql_database_access_requirements"
-        (list (list (list "root" "stale-account-incarnation") "memcp-tests" "DATABASE ACCESS")))
+        (list (cons (list "root" "stale-account-incarnation") (cdr requirement))))
       (define formula (tsql_permission_formula true planning))
-      (define restored (json_decode_scmer (json_encode (close_procedure (eval (list 'lambda '() formula))))))
-      (try (lambda () (begin (restored) false))
+      (define restored (json_decode_scmer (json_encode (close_procedure (eval (list 'lambda '(tx) formula))))))
+      (try (lambda () (begin (restored nil) false))
         (lambda (cause) (equal? (failure_value cause) "access denied: database memcp-tests"))))
   expect: {result: true}
 - name: Temporal style output retains its fractional formatter binding
