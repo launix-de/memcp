@@ -193,7 +193,7 @@ test_cases:
         (define addition (list tsql_checked_integer_operation "add" nil nil -2147483648 2147483647))
         (and (equal? (sql_info_type numeric) "INT")
           (expression_equal? (sql_info_formula numeric)
-            (guarded (guarded (list tsql_cast_integer addition -2147483648 2147483647))))
+            (guarded (list tsql_cast_integer addition -2147483648 2147483647)))
           (equal? (sql_info_type text) "NVARCHAR")
           (expression_equal? (sql_info_formula text)
             (guarded (list tsql_text_add_value (tsql_concat_null_formula) nil nil)))
