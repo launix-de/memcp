@@ -728,8 +728,11 @@ values by ordinal because a SELECT may project the same title twice. */
 	callback; current source variants are selected when the trigger fires. */
 	(define compiled (try (lambda () (compile_trigger_body schema timing (car (cdr body))))
 		(lambda (err) (if (and (not trigger_runtime_inputs)
-			(or (equal? err "table does not exist")
-				(match err (regex "^bind_query_names: (unknown relation alias:|Column does not exist:)" _ _) true _ false)))
+			(match err
+				'("sql-binding-error" kind _message)
+				(or (equal? kind "missing-relation") (equal? kind "missing-column"))
+				"table does not exist" true
+				_ false))
 			nil (error err)))))
 	(if trigger_runtime_inputs
 		compiled
