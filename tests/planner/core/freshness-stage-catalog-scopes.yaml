@@ -179,6 +179,26 @@ test_cases:
         (fresh (source "two") 1 target) (fresh target '(now) target)))
   expect:
     result: [true, false, true, true]
+- name: Grouped mutation binds only its own native generation and retains physical freshness
+  scm: |
+    (begin
+      (define source (lambda (alias database address)
+        (list alias database "rows" false nil (list "lifetime" "invocation" "storage_address" address))))
+      (define target (source "t" "memcp-tests" "first"))
+      (define check (lambda (input writer value)
+        (begin
+          (define key (list 'get_column "s" false "id" false))
+          (define query (make_query_block "memcp-tests" (list input) (list "id" key "v" value)
+            true (list key) nil nil nil nil nil nil nil))
+          (list (query_requires_fresh_invocation? query nil (grouped_mutation_input query writer))
+            (query_requires_fresh_invocation? query nil false)))))
+      (list (check (source "s" "memcp-tests" "first") target 1)
+        (check (source "s" "memcp-tests" "other") target 1)
+        (check (source "s" "other" "first") target 1)
+        (check (source "s" "memcp-tests" nil) (source "t" "memcp-tests" nil) 1)
+        (check (source "s" "memcp-tests" "first") target (list 'now))))
+  expect:
+    result: [[false, true], [true, true], [true, true], [true, true], [true, true]]
 cleanup:
 - syntax: mysql
   sql: DROP TABLE IF EXISTS freshness_scope_rows
