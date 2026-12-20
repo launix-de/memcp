@@ -76,7 +76,7 @@ test_cases:
       (tsql_record_permission planning "memcp-tests" nil "DATABASE ACCESS" nil)
       (define formula (tsql_permission_formula (list '+ 1 2) planning))
       (define wire (json_encode (list 'lambda (list 'tsql_require_action 'sql_require_authority)
-        (close_procedure (eval (list 'lambda '(tx) formula))))))
+        (close_procedure (eval (list 'lambda (list 'tx) formula))))))
       (define missing (lambda args (error "unbound permission helper")))
       (define restored ((json_decode_scmer wire) missing missing))
       (equal? (restored nil) 3))
@@ -91,7 +91,7 @@ test_cases:
       (planning "__tsql_database_access_requirements"
         (list (cons (list "root" "stale-account-incarnation") (cdr requirement))))
       (define formula (tsql_permission_formula true planning))
-      (define restored (json_decode_scmer (json_encode (close_procedure (eval (list 'lambda '(tx) formula))))))
+      (define restored (json_decode_scmer (json_encode (close_procedure (eval (list 'lambda (list 'tx) formula))))))
       (try (lambda () (begin (restored nil) false))
         (lambda (cause) (equal? (failure_value cause) "access denied: database memcp-tests"))))
   expect: {result: true}
