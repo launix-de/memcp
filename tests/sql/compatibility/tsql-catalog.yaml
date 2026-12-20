@@ -876,6 +876,37 @@ test_cases:
       label: text
 - name: Native base type qualifiers work in column declarations
   sql: ALTER TABLE dbo.ddl_alias_values ADD native [sys].[nvarchar](12)
+- name: An inline DEFAULT prevents dropping its alias column
+  sql: ALTER TABLE dbo.ddl_alias_values DROP COLUMN label
+  expect:
+    error: true
+    contains: "DROP COLUMN requires its DEFAULT constraint to be removed first: label"
+- name: The rejected DROP preserves both alias defaults
+  sql: SELECT c.name, CASE WHEN c.default_object_id=d.object_id THEN 1 ELSE 0 END AS same_identity
+    FROM sys.columns c JOIN sys.default_constraints d
+    ON c.object_id=d.parent_object_id AND c.column_id=d.parent_column_id
+    WHERE c.object_id=OBJECT_ID(N'dbo.ddl_alias_values') ORDER BY c.column_id
+  expect:
+    rows: 2
+    data:
+    - {name: number, same_identity: 1}
+    - {name: label, same_identity: 1}
+- name: Remove only the text default by its actual catalog name
+  sql: |
+    DECLARE @cmd NVARCHAR(4000);
+    SELECT @cmd=N'ALTER TABLE dbo.ddl_alias_values DROP CONSTRAINT '+QUOTENAME(d.name)
+      FROM sys.columns c JOIN sys.default_constraints d
+      ON c.object_id=d.parent_object_id AND c.column_id=d.parent_column_id
+      WHERE c.object_id=OBJECT_ID(N'dbo.ddl_alias_values') AND c.name=N'label';
+    EXEC sp_executesql @cmd;
+    SELECT c.name, CASE WHEN c.default_object_id=0 THEN 0 ELSE 1 END AS has_default
+      FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'dbo.ddl_alias_values')
+      AND c.name IN(N'number',N'label') ORDER BY c.column_id
+  expect:
+    rows: 2
+    data:
+    - {name: number, has_default: 1}
+    - {name: label, has_default: 0}
 - name: Alias DROP resolves a folded public spelling after dependency removal
   sql: ALTER TABLE dbo.ddl_alias_values DROP COLUMN label
 - name: Unused text alias is removable without touching storage types
