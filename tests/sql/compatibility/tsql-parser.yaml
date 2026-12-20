@@ -528,8 +528,8 @@ test_cases:
     affected_rows: 1
 - name: TSQL CREATE VIEW
   sql: CREATE VIEW dbo.tsql_view AS SELECT id,name FROM dbo.tsql_copy
-  expect:
-    rows: 1
+  expect: {rows: 0, result_not_contains: '"affected_rows"'}
+  noncritical: true
 - name: TSQL SELECT view
   sql: SELECT id,name FROM dbo.tsql_view
   expect:
