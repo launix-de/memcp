@@ -7061,11 +7061,6 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 					(define checked_fields (tsql_result_columns checked parameters))
 					(if (equal? (count checked_fields) (count declarations)) (list (quote quote) '())
 						(error "invalid prepared INSERT source"))) (begin
-						(define emit_count (symbol "__tsql_insert_emit_count"))
-						(define inserted (symbol "__tsql_insert_emitted"))
-						/* SELECT's completion is not the INSERT count (an empty constant
-						source can return nil, UNION can return its last branch). Reuse the
-						existing stream reducer to count actual native sink effects once. */
 						(define source_plan (build_queryplan_term expanded planning_session tx))
 						(define native_plan (if generated
 							(list (quote tsql_insert_identity_stream)
@@ -7074,13 +7069,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 										(list (quote lambda) (list (quote item))
 											(list (quote begin) (list (quote __tsql_emit) row_expr) 1))))
 								(list (quote lambda) (list (quote __tsql_batch) (quote __tsql_batch_size)) insert_expr))
-							(list (quote stream_window_reduce) 0 -1 (quote +)
-								(list (quote lambda) '() 0)
-								(list (quote lambda) (list emit_count)
-									(list (list (quote lambda) (list (quote resultrow)) source_plan)
-										(list (quote lambda) (list (quote item))
-											(list (quote match) insert_expr inserted
-												(list (quote begin) (list emit_count inserted) inserted))))))))
+							(physical_insert_select_count source_plan insert_expr)))
 
 						/* Completion is once per statement, outside the parallel row sink. */
 						(define plan (list (quote match) native_plan (quote __tsql_stream_result)

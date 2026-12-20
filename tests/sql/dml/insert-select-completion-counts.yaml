@@ -90,3 +90,37 @@ test_cases:
 - name: Empty native insertion does not create target rows
   sql: SELECT COUNT(*) AS n FROM count_sink WHERE id>=800
   expect: {rows: 1, data: [{n: 0}]}
+- name: psql counts both branches of a partitioned insert
+  syntax: psql
+  sql: INSERT INTO count_sink(id,amount) SELECT id+900,amount FROM count_source WHERE id<=2 UNION ALL SELECT id+900,amount FROM count_source WHERE id=32
+  expect: {affected_rows: 3}
+- name: psql counts zero when the source emits no rows
+  syntax: psql
+  sql: INSERT INTO count_sink(id,amount) SELECT id+900,amount FROM count_source WHERE id<0
+  expect: {affected_rows: 0}
+- name: psql writes each selected row exactly once
+  syntax: psql
+  sql: SELECT id,amount FROM count_sink WHERE id>900 ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 901, amount: 10}
+    - {id: 902, amount: 20}
+    - {id: 932, amount: 320}
+- name: tsql counts both branches of a partitioned insert
+  syntax: tsql
+  sql: INSERT INTO count_sink(id,amount) SELECT id+1000,amount FROM count_source WHERE id<=2 UNION ALL SELECT id+1000,amount FROM count_source WHERE id=32
+  expect: {affected_rows: 3}
+- name: tsql counts zero when the source emits no rows
+  syntax: tsql
+  sql: INSERT INTO count_sink(id,amount) SELECT id+1000,amount FROM count_source WHERE id<0
+  expect: {affected_rows: 0}
+- name: tsql writes each selected row exactly once
+  syntax: tsql
+  sql: SELECT id,amount FROM count_sink WHERE id>1000 ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 1001, amount: 10}
+    - {id: 1002, amount: 20}
+    - {id: 1032, amount: 320}

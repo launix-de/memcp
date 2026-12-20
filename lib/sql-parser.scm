@@ -1489,25 +1489,12 @@ assignments. The conflict callback always uses the same physical names. */
 		)
 	))
 	(define sql_insert_select_plan (lambda (schema2 tbl coldesc inner updatecols collision_expr) (begin
-		(define emit_count (symbol "__insert_select_emit_count"))
-		(define inserted_var (symbol "__insert_select_inserted"))
 		(define insert_expr '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (cons list '((cons list (mysql_insert_row_values (quote item) (count coldesc))))) (cons list updatecols)
 			collision_expr
 			nil '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))
 		(define plan (build_mutation_source_plan (sql_expand_views inner policy planning_session tx) planning_session tx))
-		/* SELECT owns row production, not an affected-row reduction. Consume the
-		actual INSERT count once after each mutation, outside the stream reducer's
-		serial boundary. Preserve that row callback's value for its producer, and
-		ignore the producer's independent completion value. No session RMW is safe
-		for an unordered producer which fans out across shards. */
 		(physical_mutation_producer (list (list (quote table) schema2 false tbl false (quote tx))) (list "insert" '())
-			(list (quote stream_window_reduce) 0 -1 (quote +)
-				(list (quote lambda) '() 0)
-				(list (quote lambda) (list emit_count)
-					(list (list (quote lambda) (list (quote resultrow)) plan)
-						(list (quote lambda) (list (quote item))
-							(list (quote match) insert_expr inserted_var
-								(list (quote begin) (list emit_count inserted_var) inserted_var)))))))
+			(physical_insert_select_count plan insert_expr))
 	)))
 
 	/* Datasets are bounded SQL syntax, not materialized query results. Validate
