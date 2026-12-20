@@ -188,10 +188,15 @@ test_cases:
         (define text (sql_expr_info (map '() (lambda (source) (sql_capture_source_declarations source nil nil false nil)))
           (tsql_add_expr (list (quote sql_type_expr) nil "NVARCHAR" '("bin" 2))
             (list (quote sql_type_expr) nil "VARCHAR" '("bin" 4)))))
+        (define guarded (lambda (formula)
+          (list tsql_arithmetic_value (tsql_arithmetic_enabled_formula) (list 'lambda '() formula))))
+        (define addition (list tsql_checked_integer_operation "add" nil nil -2147483648 2147483647))
         (and (equal? (sql_info_type numeric) "INT")
-          (expression_equal? (sql_info_formula numeric) (list (quote +) nil nil))
+          (expression_equal? (sql_info_formula numeric)
+            (guarded (guarded (list tsql_cast_integer addition -2147483648 2147483647))))
           (equal? (sql_info_type text) "NVARCHAR")
-          (expression_equal? (sql_info_formula text) (list (quote concat) nil nil))
+          (expression_equal? (sql_info_formula text)
+            (guarded (list tsql_text_add_value (tsql_concat_null_formula) nil nil)))
           (expression_equal? (sql_info_collation text) '("bin" 2))))
     expect: {result: true}
   - name: Addition compiler refuses unresolved contracts
@@ -440,11 +445,15 @@ test_cases:
     scm: '(empty_list? (((show "memcp-tests" "tsql_index_reserved" true) "meta") "Unique"))'
     expect: {result: true}
   - name: Unique index declaration emits the native key operation
-    scm: "(expression_equal?\n  (parse_tsql \"memcp-tests\" \"CREATE UNIQUE NONCLUSTERED INDEX uq_pair ON [dbo].[tsql_index_rows]\
-      \ ([tenant] DESC,[code] ASC)\" nil nil nil)\n  (list (quote if)\n    (list (quote createkey) (list (quote table) \"memcp-tests\"\
-      \ false \"tsql_index_rows\" false (quote tx)) \"uq_pair\" true\n      (list (quote list) \"tenant\" \"Code\") (quote tx)\
-      \ (list (quote list) \"nulls_not_distinct\" true))\n    true (list (quote error) \"index already exists: \" \"uq_pair\"\
-      )))\n"
+    scm: |
+      (expression_equal?
+        (parse_tsql "memcp-tests" "CREATE UNIQUE NONCLUSTERED INDEX uq_pair ON [dbo].[tsql_index_rows] ([tenant] DESC,[code] ASC)" nil nil nil)
+        (list 'if
+          (list 'create_index (list 'table "memcp-tests" false "tsql_index_rows" false 'tx)
+            "uq_pair" (list 'list "tenant" "Code") true 'tx
+            (list 'list "included" (list 'list) "descending" (list 'list true false)
+              "placement" "nonclustered" "nulls_not_distinct" true))
+          true (list 'error "index already exists: " "uq_pair")))
     expect:
       result: true
   - name: Standalone unique index uses native existing-row admission
