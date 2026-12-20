@@ -233,7 +233,6 @@ test_cases:
       bid: null
     - id: 4
       bid: null
-  noncritical: true
 - name: An explicit cursor-stability transaction keeps sort values private through rollback
   scm: |
     (begin
