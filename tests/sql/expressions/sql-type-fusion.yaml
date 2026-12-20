@@ -340,8 +340,6 @@ test_cases:
       rows: 1
       data:
       - id: 2
-    # Existing sql-mode ordering callbacks do not yet preserve NULL here.
-    noncritical: true
   - name: sql computed text comparison preserves unknown null result
     syntax: sql
     sql: SELECT id,SUBSTRING(nm,1,3)='FOO' AS same FROM stf_bin_compare ORDER BY id
@@ -876,20 +874,32 @@ test_cases:
       rows: 1
       data:
       - separate: true
+  - name: A shared merge direction resolves the declared direct text collation
+    scm: |
+      (begin
+        (define source (list "c" "memcp-tests" "stf_ci" false nil (sql_relation_declarations "memcp-tests" "stf_ci" nil)))
+        (define ordering (sql_type_order_item (list source)
+          (list (list (quote get_column) "c" false "nm" false) <) false))
+        (and (not (equal? (cadr ordering) <))
+          (not ((cadr ordering) "A" "a")) (not ((cadr ordering) "a" "A"))
+          ((cadr ordering) "alpha" "beta")))
+    expect:
+      result: true
+  - name: Nested annotation heads lower typed NULL while quoted contracts stay data
+    scm: |
+      (begin
+        (define typed (list 'sql_type_expr nil "INT" nil))
+        (define literal (list 'quote typed))
+        (define form (list (list typed 7) literal))
+        (and (sql_type_annotations_present? form)
+          (not (sql_type_annotations_present? (list (list literal 7) literal)))
+          (expression_equal? (sql_type_lower_annotations '() form)
+            (list (list nil 7) literal))))
+    expect:
+      result: true
 
 cleanup:
-- sql: DROP TABLE IF EXISTS stf_bin_compare
-- sql: DROP TABLE IF EXISTS stf_doc
-- sql: DROP TABLE IF EXISTS stf_ci
-- sql: DROP TABLE IF EXISTS stf_dept
-- name: A shared merge direction resolves the declared direct text collation
-  scm: |
-    (begin
-      (define source (list "c" "memcp-tests" "stf_ci" false nil (sql_relation_declarations "memcp-tests" "stf_ci" nil)))
-      (define ordering (sql_type_order_item (list source)
-        (list (list (quote get_column) "c" false "nm" false) <) false))
-      (and (not (equal? (cadr ordering) <))
-        (not ((cadr ordering) "A" "a")) (not ((cadr ordering) "a" "A"))
-        ((cadr ordering) "alpha" "beta")))
-  expect:
-    result: true
+  - sql: DROP TABLE IF EXISTS stf_bin_compare
+  - sql: DROP TABLE IF EXISTS stf_doc
+  - sql: DROP TABLE IF EXISTS stf_ci
+  - sql: DROP TABLE IF EXISTS stf_dept
