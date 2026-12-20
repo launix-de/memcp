@@ -161,7 +161,7 @@ test_cases:
   scm: "(begin\n(define query (make_query_block \"memcp-tests\" (list)\n  (list \"value\" (list 'sql_type_expr\n    (list\
     \ 'quote (list \"variant\" (list \"kind\" 231 \"size\" 14 \"precision\" 0 \"scale\" 0) \"value\" \"public7\"))\n    \"\
     SQL_VARIANT\" nil)) true nil nil nil nil nil (list) (list) (list)))\n(define operand (list 'inner_select query))\n (define\
-    \ first (sql_expr_info (list) (tsql_convert_expr operand \"NVARCHAR\" (list 7) nil)))\n (define second (sql_expr_info\
+    \ first (sql_expr_info (list) (tsql_convert_expr operand \"NVARCHAR\" (list 7) nil false)))\n (define second (sql_expr_info\
     \ (list) (sql_info_formula first)))\n (define request (newsession)) (request \"username\" \"root\")\n (define answer (newsession))\
     \ (answer \"rows\" (list))\n (define lowered (with_session request (lambda () (begin\n  (define output (make_query_block\
     \ \"memcp-tests\" (list)\n   (list \"value\" (sql_info_formula second)) true nil nil nil nil nil (list) (list) (list)))\n\

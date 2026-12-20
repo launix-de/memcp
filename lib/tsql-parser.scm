@@ -1137,7 +1137,7 @@ The target conversion still owns range checks and error reporting. */
 	(if (nil? value) nil
 		(has? '(38 48 50 52 56 104 127) ((value "variant") "kind")) (value "value")
 		(error "conversion from this SQL_VARIANT subtype to integer is not implemented")))))
-(define tsql_integer_compiler (lambda (type minimum maximum) (lambda (infos) (begin
+(define tsql_integer_compiler (lambda (type minimum maximum try_conversion) (lambda (infos) (begin
 	(define input (car infos))
 	(define converted (sql_info (if (tsql_binary_type? (sql_info_type input))
 		(list tsql_binary_to_integer (sql_info_formula input) (tsql_integer_width type) (< minimum 0))
@@ -1158,10 +1158,10 @@ The target conversion still owns range checks and error reporting. */
 			(expression_equal? (sql_info_formula converted) (list tsql_cast_integer value minimum maximum)))
 			(try (lambda () (begin (tsql_cast_integer value minimum maximum) true))
 				(lambda (_failure) false)) false)))
-	(if safe converted (tsql_numeric_condition_result (list converted)))))))
+	(if (or try_conversion safe) converted (tsql_numeric_condition_result (list converted)))))))
 (define tsql_money_integer (lambda (value) (if (nil? value) nil (round value))))
-(define tsql_cast_integer_expr (lambda (value type minimum maximum)
-	(list (quote sql_compile_expr) (list (quote tsql_integer_compiler) type minimum maximum) value)))
+(define tsql_cast_integer_expr (lambda (value type minimum maximum try_conversion)
+	(list (quote sql_compile_expr) (list (quote tsql_integer_compiler) type minimum maximum try_conversion) value)))
 (define tsql_cast_bit (close_procedure ((lambda (tsql_numeric_input)
 	(lambda (value)
 		(if (nil? value) nil
@@ -1421,18 +1421,15 @@ Reference: https://dbfiddle.uk/DaaI192M (SQL Server 2022). */
 		(equal? (count dimensions) 1) (> (car dimensions) 38)) '(38) dimensions))
 	(tsql_decl_dimensions type normalized)
 	normalized)))
-(define tsql_cast_expr (lambda (value type dimensions) (begin
-	(define name (toUpper type))
-	(define builtin (tsql_builtin_type_declaration name))
-	(define dimensions (tsql_conversion_dimensions name dimensions))
-	(define dimensions (if builtin (builtin "dimensions") dimensions))
-	(define name (if builtin (builtin "base_type") name))
+/* TRY owns conversion failures independently of the caller's arithmetic
+settings. Its source expression is still compiled and evaluated normally. */
+(define tsql_cast_recipe (lambda (value name dimensions try_conversion) (begin
 	(define formula (match name
-		"INT" (tsql_cast_integer_expr value name -2147483648 2147483647)
-		"INTEGER" (tsql_cast_integer_expr value name -2147483648 2147483647)
-		"SMALLINT" (tsql_cast_integer_expr value name -32768 32767)
-		"TINYINT" (tsql_cast_integer_expr value name 0 255)
-		"BIGINT" (tsql_cast_integer_expr value name (tsql_parse_integer "-9223372036854775808") (tsql_parse_integer "9223372036854775807"))
+		"INT" (tsql_cast_integer_expr value name -2147483648 2147483647 try_conversion)
+		"INTEGER" (tsql_cast_integer_expr value name -2147483648 2147483647 try_conversion)
+		"SMALLINT" (tsql_cast_integer_expr value name -32768 32767 try_conversion)
+		"TINYINT" (tsql_cast_integer_expr value name 0 255 try_conversion)
+		"BIGINT" (tsql_cast_integer_expr value name (tsql_parse_integer "-9223372036854775808") (tsql_parse_integer "9223372036854775807") try_conversion)
 		"FLOAT" (list tsql_cast_float value)
 		/* Approximate types use native floating precision. Binary32 rounding and
 		dialect precision boundaries remain noncritical compatibility work. */
@@ -1459,8 +1456,10 @@ Reference: https://dbfiddle.uk/DaaI192M (SQL Server 2022). */
 	(define typed (if (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "BINARY" "VARBINARY" "DECIMAL" "NUMERIC") name) formula
 		(list (quote sql_type_expr) formula
 			(if (empty_list? dimensions) name (list name (tsql_decl_dimensions name dimensions))) nil)))
-	(if (has? '("FLOAT" "REAL" "DECIMAL" "NUMERIC" "MONEY" "SMALLMONEY") name)
+	(if (and (not try_conversion) (has? '("FLOAT" "REAL" "DECIMAL" "NUMERIC" "MONEY" "SMALLMONEY") name))
 		(tsql_numeric_condition_expr typed) typed))))
+(define tsql_cast_expr (lambda (value type dimensions)
+	(tsql_convert_expr value type dimensions nil false)))
 /* Assignment conversion is distinct from explicit CAST/CONVERT. Inspect the
 SQL source contract before using the ordinary width/scale conversion compiler;
 the native value carrier cannot establish whether a legacy date is an integer.
@@ -1853,14 +1852,15 @@ syntax selects a source-dependent style through the separate factory below. */
 				(list (quote tsql_binary_to_hex) (sql_info_formula input) (equal? style 1) length)
 				length national "windows-1252") type nil))
 		((tsql_text_compiler length national fixed) infos))))))
-(define tsql_convert_expr (lambda (value type dimensions style) (begin
+(define tsql_convert_expr (lambda (value type dimensions style try_conversion) (begin
+	(define type (toUpper type))
 	(define builtin (tsql_builtin_type_declaration type))
 	(define dimensions (tsql_conversion_dimensions type dimensions))
 	(define dimensions (if builtin (builtin "dimensions") dimensions))
 	(define type (if builtin (builtin "base_type") type))
 	(match style
-		(symbol sql_null_style) (tsql_cast_expr (list (quote sql_type_expr) nil "NULL" nil) type dimensions)
-		_ (if (or (nil? style) (equal? style 0)) (tsql_cast_expr value type dimensions)
+		(symbol sql_null_style) (tsql_cast_recipe (list (quote sql_type_expr) nil "NULL" nil) type dimensions try_conversion)
+		_ (if (or (nil? style) (equal? style 0)) (tsql_cast_recipe value type dimensions try_conversion)
 			(equal? type "XML") (if (equal? style 1) (tsql_xml_cast_expr value true)
 				(error "XML DTD conversion styles require an internal DTD codec"))
 			(tsql_temporal_type? type) (tsql_temporal_cast_expr value type style dimensions)
@@ -1912,7 +1912,7 @@ cancellation and unsupported operations are never successful NULL casts. */
 	wrapper. Only its expr slot enters the emitted invocation lambda. */
 	(define operand (quote try_value))
 	(define converted (sql_expr_info '() (tsql_convert_expr
-		(list (quote sql_type_expr) operand source (sql_info_collation input)) type dimensions style)))
+		(list (quote sql_type_expr) operand source (sql_info_collation input)) type dimensions style true)))
 	/* Preserve the existing unsupported high-scale CAST contract. In
 	particular its native precision error must not silently become NULL. */
 	(define unsupported_scale (and (has? '("DECIMAL" "NUMERIC") type)
@@ -5133,7 +5133,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		(parser '(tsql_keyword_convert "(" (define type tsql_declared_type) (define dimensions tsql_type_dimensions)
 			"," (define value tsql_expression) (? "," (define style (or tsql_int
 				(parser tsql_keyword_null (quote sql_null_style))))) ")")
-			(tsql_convert_expr value type dimensions style))
+			(tsql_convert_expr value type dimensions style false))
 
 		(parser '(tsql_keyword_col_length "(" (define relation tsql_expression) ","
 			(define column tsql_expression) ")") (column_length_expr relation column))
