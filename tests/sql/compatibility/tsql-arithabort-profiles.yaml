@@ -149,3 +149,14 @@ test_cases:
       BEGIN TRY SELECT CAST(ISNULL(SERVERPROPERTY('Unknown'),CAST(256 AS INT)) AS TINYINT) AS value; END TRY
       BEGIN CATCH SELECT ERROR_NUMBER() AS number; END CATCH;
     expect: {rows: 1, data: [{number: 8115}]}
+  - name: A narrowing integer cast in a row still raises the declared overflow
+    sql: |
+      SET ARITHABORT,ANSI_WARNINGS ON;
+      BEGIN TRY SELECT CAST(v.n AS TINYINT) AS value FROM (SELECT 256 AS n) v; END TRY
+      BEGIN CATCH SELECT ERROR_NUMBER() AS number; END CATCH;
+    expect: {rows: 1, data: [{number: 8115}]}
+  - name: A narrowing integer cast respects the caller profile after a previous overflow
+    sql: |
+      SET ARITHABORT,ANSI_WARNINGS OFF;
+      SELECT CAST(v.n AS TINYINT) AS value FROM (SELECT 256 AS n) v;
+    expect: {rows: 1, data: [{value: null}]}

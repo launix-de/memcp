@@ -1139,7 +1139,7 @@ The target conversion still owns range checks and error reporting. */
 		(error "conversion from this SQL_VARIANT subtype to integer is not implemented")))))
 (define tsql_integer_compiler (lambda (type minimum maximum) (lambda (infos) (begin
 	(define input (car infos))
-	(sql_info (if (tsql_binary_type? (sql_info_type input))
+	(define converted (sql_info (if (tsql_binary_type? (sql_info_type input))
 		(list tsql_binary_to_integer (sql_info_formula input) (tsql_integer_width type) (< minimum 0))
 		(list tsql_cast_integer
 			(if (equal? (sql_info_type input) "SQL_VARIANT")
@@ -1147,7 +1147,18 @@ The target conversion still owns range checks and error reporting. */
 				(tsql_temporal_numeric_target? (sql_info_type input))
 				(list tsql_legacy_integer_days (tsql_calendar_formula input))
 				(has? '("MONEY" "SMALLMONEY") (sql_info_type input))
-				(list tsql_money_integer (sql_info_formula input)) (sql_info_formula input)) minimum maximum)) type nil)))))
+				(list tsql_money_integer (sql_info_formula input)) (sql_info_formula input)) minimum maximum)) type nil))
+	/* Retain the cast itself and its result type. A column already in the
+	target domain or a successfully checked literal cannot raise overflow,
+	so its window input needs no invocation-dependent arithmetic handler. */
+	(define value (sql_info_formula input))
+	(define safe (match value
+		((symbol get_column) _alias _ci _name _cci) (equal? (sql_info_type input) type)
+		_ (if (and (or (nil? value) (int? value) (string? value))
+			(expression_equal? (sql_info_formula converted) (list tsql_cast_integer value minimum maximum)))
+			(try (lambda () (begin (tsql_cast_integer value minimum maximum) true))
+				(lambda (_failure) false)) false)))
+	(if safe converted (tsql_numeric_condition_result (list converted)))))))
 (define tsql_money_integer (lambda (value) (if (nil? value) nil (round value))))
 (define tsql_cast_integer_expr (lambda (value type minimum maximum)
 	(list (quote sql_compile_expr) (list (quote tsql_integer_compiler) type minimum maximum) value)))
@@ -1448,7 +1459,7 @@ Reference: https://dbfiddle.uk/DaaI192M (SQL Server 2022). */
 	(define typed (if (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "BINARY" "VARBINARY" "DECIMAL" "NUMERIC") name) formula
 		(list (quote sql_type_expr) formula
 			(if (empty_list? dimensions) name (list name (tsql_decl_dimensions name dimensions))) nil)))
-	(if (has? '("INT" "INTEGER" "BIGINT" "SMALLINT" "TINYINT" "FLOAT" "REAL" "DECIMAL" "NUMERIC" "MONEY" "SMALLMONEY") name)
+	(if (has? '("FLOAT" "REAL" "DECIMAL" "NUMERIC" "MONEY" "SMALLMONEY") name)
 		(tsql_numeric_condition_expr typed) typed))))
 /* Assignment conversion is distinct from explicit CAST/CONVERT. Inspect the
 SQL source contract before using the ordinary width/scale conversion compiler;
