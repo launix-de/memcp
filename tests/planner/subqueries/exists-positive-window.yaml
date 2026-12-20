@@ -54,11 +54,9 @@ test_cases:
   sql: SELECT o.id FROM exists_positive_outer o WHERE EXISTS(SELECT COUNT(*) AS n FROM exists_positive_inner i WHERE i.owner=o.id HAVING COUNT(*)>0 ORDER BY n DESC LIMIT 2) ORDER BY o.id
   expect: {rows: 2, data: [{id: 1}, {id: 2}]}
 - name: A zero cap still removes the completed aggregate row
-  noncritical: true
   sql: SELECT o.id FROM exists_positive_outer o WHERE EXISTS(SELECT COUNT(*) AS n FROM exists_positive_inner i WHERE i.owner=o.id ORDER BY n DESC LIMIT 0) ORDER BY o.id
   expect: {rows: 0, data: []}
 - name: An offset past the single aggregate row still removes presence
-  noncritical: true
   syntax: psql
   sql: SELECT o.id FROM exists_positive_outer o WHERE EXISTS(SELECT COUNT(*) AS n FROM exists_positive_inner i WHERE i.owner=o.id ORDER BY n DESC LIMIT 2 OFFSET 1) ORDER BY o.id
   expect: {rows: 0, data: []}
@@ -160,3 +158,11 @@ test_cases:
       total: 20
     - id: 3
       total: null
+
+- name: A zero cap must still resolve SQL names before eliminating presence
+  sql: SELECT o.id FROM exists_positive_outer o WHERE EXISTS(SELECT i.id FROM exists_positive_inner i WHERE i.missing_filter=o.id LIMIT 0)
+  expect: {error: true, contains: missing_filter}
+- name: Skipping the only aggregate row makes NOT EXISTS true for every domain
+  syntax: psql
+  sql: SELECT o.id FROM exists_positive_outer o WHERE NOT EXISTS(SELECT COUNT(*) AS n FROM exists_positive_inner i WHERE i.owner=o.id ORDER BY n LIMIT 2 OFFSET 1) ORDER BY o.id
+  expect: {rows: 3, data: [{id: 1}, {id: 2}, {id: 3}]}

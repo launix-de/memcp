@@ -4046,9 +4046,33 @@ are validated before this presence-only rewrite. */
 				(if (exists_inner_supported? candidate) candidate inner))
 			inner))))
 
+/* After binding, an empty cap admits no row. For an ordered offset,
+one surviving row proves presence. Use the existing per-partition scalar
+window with a non-NULL witness rather than testing a nullable SQL value.
+Replacing the projection cannot cross a grouping or duplicate boundary. */
 (define make_exists_stage_rewrite (lambda (inner args) (begin
 	(define inner (exists_query_presence_input inner (nth args 1)))
-	(if (empty_list? (qb_group inner))
+	(define cap (logical_window_literal_value (qb_limit inner)))
+	(define skip (logical_window_literal_value (qb_offset inner)))
+	/* A global aggregate produces at most one row, even with HAVING.
+	An aggregate in a nested SELECT or OVER does not give that bound. */
+	(if (or (and (int? cap) (equal? cap 0))
+		(and (int? skip) (> skip 0) (empty_list? (qb_group inner))
+			(query_block_has_local_aggregates? inner) (not (exists_query_has_window? inner))))
+		(list false '() '())
+		(and (not (nil? (qb_offset inner))) (int? cap) (> cap 0)
+			(not (empty_list? (qb_order inner))) (scalar_source_shape_supported? (qb_sources inner))
+			(empty_list? (qb_group inner)) (nil? (qb_having inner))
+			(not (qassoc_get (qb_facts inner) 'select_distinct false))
+			(not (query_block_has_local_aggregates? inner)) (not (exists_order_has_local_aggregates? inner))
+			(not (exists_query_has_window? inner)))
+		(begin
+			(define window (make_query_block (qb_schema inner) (qb_sources inner)
+				(list "present" 1) (qb_where inner) '() nil (qb_order inner)
+				1 (qb_offset inner) (qb_hidden inner) (qb_stages inner) (qb_facts inner)))
+			(define witness (make_scalar_once_stage_rewrite window args))
+			(list (list 'not (list 'nil? (car witness))) (cadr witness) (nth witness 2)))
+		(empty_list? (qb_group inner))
 		(make_plain_exists_stage_rewrite inner args)
 		(make_grouped_exists_stage_rewrite inner args)))))
 
@@ -4715,6 +4739,7 @@ null extension. Do not move a window, a volatile probe or a shadowed name. */
 		(nil? (qb_limit inner)) (nil? (qb_offset inner)) (empty_list? (qb_order inner))
 		(equal? (count (qb_fields inner)) 2)
 		(not (nil? (find (qb_sources inner) source_outer? nil)))
+		(not (query_block_has_local_aggregates? inner)) (not (exists_query_has_window? inner))
 		(membership_probe_visible_inside? probe (qb_sources inner) outer_sources)
 		(not (empty_list? (btw2025_sources_outer_column_refs
 			(qb_sources inner) (qb_sources inner) outer_sources))))))

@@ -358,7 +358,6 @@ test_cases:
   expect:
     rows: 0
     data: []
-  noncritical: true
 - name: mysql EXISTS retains its per-caller row offset
   syntax: mysql
   sql: SELECT COALESCE(o.id,-1) AS id FROM membership_scope_outer o WHERE EXISTS(SELECT 1 FROM membership_scope_inner
@@ -368,7 +367,6 @@ test_cases:
     data:
     - id: 1
     - id: 1
-  noncritical: true
 - name: mysql Scalar row selection retains its ordered bound
   syntax: mysql
   sql: SELECT (SELECT i.amount FROM membership_scope_inner i WHERE i.owner=1 ORDER BY i.id LIMIT 1) AS value_result
@@ -389,7 +387,6 @@ test_cases:
   expect:
     rows: 0
     data: []
-  noncritical: true
 - name: tsql EXISTS retains its per-caller row offset
   syntax: tsql
   sql: SELECT COALESCE(o.id,-1) AS id FROM membership_scope_outer o WHERE EXISTS(SELECT 1 FROM membership_scope_inner
@@ -399,7 +396,6 @@ test_cases:
     data:
     - id: 1
     - id: 1
-  noncritical: true
 - name: tsql Scalar row selection retains its ordered bound
   syntax: tsql
   sql: SELECT (SELECT TOP(1) i.amount FROM membership_scope_inner i WHERE i.owner=1 ORDER BY i.id) AS value_result
@@ -420,7 +416,6 @@ test_cases:
   expect:
     rows: 0
     data: []
-  noncritical: true
 - name: psql EXISTS retains its per-caller row offset
   syntax: psql
   sql: SELECT COALESCE(o.id,-1) AS id FROM membership_scope_outer o WHERE EXISTS(SELECT 1 FROM membership_scope_inner
@@ -430,7 +425,6 @@ test_cases:
     data:
     - id: 1
     - id: 1
-  noncritical: true
 - name: psql Scalar row selection retains its ordered bound
   syntax: psql
   sql: SELECT (SELECT i.amount FROM membership_scope_inner i WHERE i.owner=1 ORDER BY i.id LIMIT 1) AS value_result
@@ -513,6 +507,36 @@ test_cases:
     rows: 1
     data:
     - id: 2
+- name: NOT EXISTS over a zero limit keeps NULL and duplicate callers
+  sql: |
+    SELECT COALESCE(o.id,-1) AS id FROM membership_scope_outer o
+    WHERE NOT EXISTS (SELECT i.amount FROM membership_scope_inner i WHERE i.owner=o.id LIMIT 0)
+    ORDER BY id
+  expect:
+    rows: 5
+    data: [{id: -1}, {id: 1}, {id: 1}, {id: 2}, {id: 3}]
+- name: Ordered offset presence counts a selected NULL and ignores a larger positive cap
+  syntax: tsql
+  sql: |
+    SELECT COALESCE(o.id,-1) AS id, CASE WHEN EXISTS (
+      SELECT i.amount FROM membership_scope_inner i WHERE i.owner=o.id
+      ORDER BY i.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+    ) THEN 1 ELSE 0 END AS found FROM membership_scope_outer o ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - {id: -1, found: 0}
+    - {id: 1, found: 1}
+    - {id: 1, found: 1}
+    - {id: 2, found: 0}
+    - {id: 3, found: 0}
+- name: An offset equal to the largest partition leaves no matching caller
+  syntax: psql
+  sql: |
+    SELECT o.id FROM membership_scope_outer o WHERE EXISTS (
+      SELECT i.amount FROM membership_scope_inner i WHERE i.owner=o.id ORDER BY i.id LIMIT 1 OFFSET 2
+    ) ORDER BY o.id
+  expect: {rows: 0, data: []}
 cleanup:
 - sql: DROP TABLE membership_scope_tags
 - sql: DROP TABLE membership_scope_inner
