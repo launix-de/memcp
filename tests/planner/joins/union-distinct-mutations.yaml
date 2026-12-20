@@ -183,6 +183,43 @@ test_cases:
     - id: 3
       amount: 301
       audit_rows: 1
+- name: Reading the same overlapping UNION ALL preserves both matches
+  syntax: tsql
+  sql: |
+    SELECT t.id,COUNT(*) AS matches FROM union_mut_target t
+    JOIN (SELECT id FROM union_mut_source WHERE id<=2
+          UNION ALL SELECT id FROM union_mut_source WHERE id>=2) p ON t.id=p.id
+    GROUP BY t.id ORDER BY t.id
+  expect:
+    data: [{id: 1, matches: 1}, {id: 2, matches: 2}, {id: 3, matches: 1}]
+- name: Overlapping arms increment each target once including matches unique to the second arm
+  syntax: tsql
+  session_id: union_mut_overlap
+  cleanup:
+  - sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    syntax: tsql
+  sql: |
+    BEGIN TRANSACTION;
+    DELETE FROM union_mut_audit;
+    UPDATE t SET amount=t.amount+1 FROM union_mut_target t
+    JOIN (SELECT id FROM union_mut_source WHERE id<=2
+          UNION ALL SELECT id FROM union_mut_source WHERE id>=2) p ON t.id=p.id;
+    SELECT t.id,t.amount,a.amount AS logged FROM union_mut_target t
+    LEFT JOIN union_mut_audit a ON a.id=t.id ORDER BY t.id;
+    ROLLBACK TRANSACTION;
+  expect:
+    data:
+    - {id: 1, amount: 101, logged: 101}
+    - {id: 2, amount: 201, logged: 201}
+    - {id: 3, amount: 301, logged: 301}
+- name: Rollback restores all three original trigger tuples and target values after overlap
+  sql: SELECT t.id,t.amount,a.amount AS logged FROM union_mut_target t
+    LEFT JOIN union_mut_audit a ON a.id=t.id ORDER BY t.id
+  expect:
+    data:
+    - {id: 1, amount: 100, logged: 100}
+    - {id: 2, amount: 200, logged: 200}
+    - {id: 3, amount: 300, logged: 300}
 - name: A partial composite key still selects one whole target effect
   syntax: tsql
   noncritical: true

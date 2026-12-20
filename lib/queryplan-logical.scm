@@ -9417,12 +9417,13 @@ records, not function applications; SQL type and collation records stay data. */
 			(neumann_fail "untangle_query" "window function is not allowed in WHERE, JOIN, GROUP BY or HAVING") true)
 		(define raw_block (normalize_grouped_window_block raw_block
 			(uctx_get ctx (quote outer-sources) '())))
+		(define mutation (qassoc_get (qb_facts raw_block) 'dml false))
 		(define block (normalize_group_representatives
 			(make_query_block (qb_schema raw_block)
 				(map (qb_sources raw_block) (lambda (source)
 					(begin
 						(define relation (normalize_derived_union_projections (source_relation source)))
-						(source_with_relation source (if (qassoc_get (qb_facts raw_block) 'dml false)
+						(source_with_relation source (if mutation
 							(mutation_union_input source relation) relation)))))
 				(qb_fields raw_block) (qb_where raw_block) (qb_group raw_block) (qb_having raw_block) (qb_order raw_block)
 				(qb_limit raw_block) (qb_offset raw_block) (qb_hidden raw_block) (qb_stages raw_block) (qb_facts raw_block))))
@@ -9444,7 +9445,7 @@ records, not function applications; SQL type and collation records stay data. */
 				(if (not (nil? union_count_rewrite))
 					union_count_rewrite
 					(begin
-						(define embedded_union_src (if (qassoc_get (qb_facts block) 'dml false) nil
+						(define embedded_union_src (if mutation nil
 							(first_embedded_union_source (qb_sources block))))
 						(define embedded_union_rewrite (if (nil? embedded_union_src) nil (rewrite_query_block_over_embedded_union_source block embedded_union_src)))
 						(if (not (nil? embedded_union_rewrite))
