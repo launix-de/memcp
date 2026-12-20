@@ -709,6 +709,56 @@ test_cases:
     sql: ROLLBACK
   - scm: (and (nil? (table "memcp-tests" false "source_view_cs_pg_one" false nil)) (nil? (table "memcp-tests" false "source_view_cs_pg_two" false nil)))
     expect: {result: true}
+- name: A script calls its own new procedure through its new view before committing the progress row
+  setup:
+  - sql: CREATE TABLE module_progress(id INT PRIMARY KEY, step_no INT)
+  - sql: INSERT module_progress VALUES(1,0)
+  cleanup:
+  - sql: DROP PROCEDURE IF EXISTS module_progress_read
+  - sql: DROP VIEW IF EXISTS module_progress_current
+  - sql: DROP TABLE IF EXISTS module_progress
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE module_progress SET step_no=1 WHERE id=1
+    - connection: owner
+      sql: CREATE VIEW module_progress_current AS SELECT id,step_no FROM module_progress
+    - connection: owner
+      sql: UPDATE module_progress SET step_no=2 WHERE id=1
+    - connection: owner
+      sql: CREATE PROCEDURE module_progress_read AS SELECT id,step_no,@@TRANCOUNT AS depth FROM module_progress_current
+    - connection: owner
+      sql: EXEC module_progress_read
+      expect: {rows: 1, data: [{id: 1, step_no: 2, depth: 1}]}
+    - connection: observer
+      sql: SELECT name FROM sys.objects WHERE name IN (N'module_progress_read',N'module_progress_current')
+      expect: {rows: 0, data: []}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: EXEC module_progress_read
+      expect: {rows: 1, data: [{id: 1, step_no: 2, depth: 0}]}
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE module_progress SET step_no=3 WHERE id=1
+    - connection: owner
+      sql: ALTER VIEW module_progress_current AS SELECT id,step_no+10 AS step_no FROM module_progress
+    - connection: owner
+      sql: ALTER PROCEDURE module_progress_read AS SELECT id,step_no+100 AS step_no,@@TRANCOUNT AS depth FROM module_progress_current
+    - connection: owner
+      sql: EXEC module_progress_read
+      expect: {rows: 1, data: [{id: 1, step_no: 113, depth: 1}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: EXEC module_progress_read
+      expect: {rows: 1, data: [{id: 1, step_no: 2, depth: 0}]}
+    - connection: observer
+      sql: SELECT id,step_no FROM module_progress
+      expect: {rows: 1, data: [{id: 1, step_no: 2}]}
 cleanup:
 - sql: DROP VIEW IF EXISTS source_view_created
 - sql: DROP VIEW IF EXISTS source_view_new
