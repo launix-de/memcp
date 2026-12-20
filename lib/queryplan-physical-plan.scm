@@ -238,9 +238,10 @@ Do not admit local programs, table functions, sets, grouping or row windows here
 			(and native (or (source_is_native_table? source)
 				(scalar_probe_native_query_operand? (source_relation source))))) true))))
 
-/* Residual bounded QB shapes execute only in their projected caller
-mapper, after filtering input locks are released. Preserve every other consumer
-as relational/unsupported; an output field alone is not general scope authority. */
+/* Residual bounded inputs require a caller mapper. A retained native query
+operand evaluates its outer WHERE on the exported tuple in
+build_join_operand_leaf_using_recipe. A base scan's filter runs earlier and
+cannot enter another producer under its input locks. */
 (define bounded_scalar_qb_projection_consumer? (lambda (stages block src stage probe_sources)
 	(if (not (query_block? block)) false (begin
 		(define input (gs_input stage))
@@ -251,7 +252,7 @@ as relational/unsupported; an output field alone is not general scope authority.
 				(if (empty_list? (qb_sources block)) nil (source_alias (car (qb_sources block))))))
 			(define fields (extract_assoc (qb_fields block) (lambda (_name expression) expression)))
 			(define blocked (merge (list
-				(list (qb_where block) (qb_having block) (qb_limit block) (qb_offset block))
+				(list (qb_having block) (qb_limit block) (qb_offset block))
 				(qb_group block) (map (qb_order block) car)
 				(extract_assoc (qb_hidden block) (lambda (_name expression) expression))
 				(map probe_sources source_join_expr))))
@@ -293,7 +294,13 @@ as relational/unsupported; an output field alone is not general scope authority.
 				(scalar_probe_bindings_complete? stage probe_sources)
 				(probe_source_owns_lookup_condition? stage src)
 				(not (scalar_probe_source_has_dependent? stages src (qb_sources block)))
-				(reads_alias? fields) (not (reads_alias? blocked))
+				(if (reads_alias? (list (qb_where block)))
+					(and (single_source? probe_sources)
+						(not (source_outer? (car probe_sources)))
+						(not (source_lateral? (car probe_sources)))
+						(scalar_probe_native_query_operand? (source_relation (car probe_sources))))
+					(reads_alias? fields))
+				(not (reads_alias? blocked))
 				(not (reduce (merge_unique (map blocked expr_probe_stages)) (lambda (used candidate)
 					(or used (and (group_stage? candidate) (expression_equal? (gs_id candidate) (gs_id stage))))) false)))))))))
 
