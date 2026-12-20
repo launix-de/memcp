@@ -503,6 +503,20 @@ func (topology *tableShardTopology) closeDrains() {
 	}
 }
 
+// A terminal table retains only operations admitted through a published
+// predecessor. A closed operation drain can never be reopened by a stale input.
+func (terminal *tableShardTopology) retainsScan(pin *tableShardTopology) bool {
+	if terminal == nil || !terminal.dropped || pin == nil || pin.drained == nil {
+		return false
+	}
+	select {
+	case <-pin.operationsDrained:
+		return false
+	default:
+		return terminal.previousDrained == pin.drained || slices.Contains(terminal.retirementDependencies, (<-chan struct{})(pin.drained))
+	}
+}
+
 func (topology *tableShardTopology) retire() <-chan struct{} {
 	topology.retired.Store(true)
 	topology.closeDrains()
@@ -5980,7 +5994,7 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 		resolvedShards := make(map[*storageShard]*storageShard)
 		for i, shard := range shardlist {
 			if needed[i] && !sharedClusterSource(t) {
-				readAccesses[i] = shard.acquireReadForScan(currentTx, nil)
+				readAccesses[i] = shard.acquireReadForScan(currentTx, nil, nil)
 				if current := readAccesses[i].shard; current != nil && current != shard {
 					// Acquisition may install a native successor while this check
 					// retains the preceding topology. Probe the generation actually

@@ -520,3 +520,52 @@ func TestLocalSchemaCannotAdoptAnotherOriginalStandaloneOwner(t *testing.T) {
 		t.Fatal("refused foreign adoption leaked a pin or whole-owner charge")
 	}
 }
+
+// Separate admission from execution so that DROP deterministically falls
+// before the first physical read, independent of the fanout worker count.
+func TestSchemaDropDrainsAdmittedInputAndRejectsLateReaders(t *testing.T) {
+	target, _ := createDurabilityTestTable(t, "schema-drop-input-drain", 1)
+	owner := statementAdmissionTransaction(false)
+	defer rollbackStatementAdmissionTransaction(owner)
+	read, input, release := target.readDataContext(nil, scanAccess{})
+	done := make(chan any, 1)
+	defer func() {
+		release.release()
+		select {
+		case failure := <-done:
+			if failure != nil {
+				t.Errorf("DROP failed: %v", failure)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("DROP did not finish after releasing its last reader")
+		}
+	}()
+	go func() {
+		done <- schemaSourceCaught(func() {
+			DropTable(owner, target.schema.Name, target.Name, false)
+			if err := owner.Commit(); err != nil {
+				panic(err)
+			}
+		})
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !target.retired.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("DROP never published retirement")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if failure := schemaSourceCaught(func() {
+		_, _, late := target.readDataContext(nil, scanAccess{})
+		late.release()
+	}); failure == nil {
+		t.Fatal("retained handle admitted a new reader after DROP")
+	}
+	result := target.scanWithBatchInput(read, nil, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, scanAccess{},
+		nil, scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), []string{"payload"},
+		scm.NewFunc(func(args ...scm.Scmer) scm.Scmer { return args[1] }),
+		scm.NewNil(), scm.NewFunc(func(args ...scm.Scmer) scm.Scmer { return args[1] }), false, 0, nil, input)
+	if !scm.Equal(result, scm.NewString("row-00000001")) {
+		t.Fatalf("admitted reader returned %v", result)
+	}
+}

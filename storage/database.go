@@ -3535,6 +3535,16 @@ func dropTableIdentity(sourceTx *TxContext, schema, name string, ifexists bool, 
 // finishDroppedTable runs only after the original transaction and catalog
 // export accepted DROP. It never participates in rollback or eviction.
 func finishDroppedTable(t *table) {
+	// A scan can already own every partition while only its first worker
+	// has a cache lease. Include retained shards from older directories.
+	if terminal := t.topology.Load(); terminal != nil && terminal.dropped {
+		if terminal.previousDrained != nil {
+			<-terminal.previousDrained
+		}
+		for _, done := range terminal.retirementDependencies {
+			<-done
+		}
+	}
 	if !t.RuntimeOnly {
 		t.retired.Store(true)
 	}

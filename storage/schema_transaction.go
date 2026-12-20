@@ -1530,7 +1530,7 @@ func (db *database) relatedSchemaTables(name string) []*table {
 	return result
 }
 
-func (tx *TxContext) finishSchemaDrops(completed *[]*table) {
+func (tx *TxContext) exportedSchemaDrops() []*table {
 	tx.schemas.mu.Lock()
 	var tables []*table
 	seen := make(map[*table]bool)
@@ -1541,12 +1541,8 @@ func (tx *TxContext) finishSchemaDrops(completed *[]*table) {
 		}
 	}
 	tx.schemas.mu.Unlock()
-	for i, t := range tables {
-		finishDroppedTable(t)
-		// Transfer only the completed prefix of this EXISTING local table list
-		// to its finalizer, including when a later retirement cannot complete.
-		*completed = tables[:i+1]
-	}
+	// Only an accepted export can transfer cleanup to the decision finalizer.
+	return tables
 }
 
 func (tx *TxContext) retireSchemaDrops() {
@@ -1554,7 +1550,18 @@ func (tx *TxContext) retireSchemaDrops() {
 	defer tx.schemas.mu.Unlock()
 	for _, change := range tx.schemas.undo {
 		if change.dropped {
-			change.table.retired.Store(true)
+			t := change.table
+			// Close topology admission before publishing retirement. The terminal
+			// directory carries only completion channels, never old payloads.
+			for previous := t.topology.Load(); previous != nil && !previous.dropped; previous = t.topology.Load() {
+				terminal := &tableShardTopology{dropped: true, previousDrained: previous.drained,
+					retirementDependencies: previous.retirementDependencies}
+				if t.topology.CompareAndSwap(previous, terminal) {
+					previous.retire()
+					break
+				}
+			}
+			t.retired.Store(true)
 		}
 	}
 }
