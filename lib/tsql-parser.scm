@@ -6128,17 +6128,20 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 						(if (and (nil? aliases) (tsql_cte_unnamed_output? body))
 							(error "CTE output expressions require column names") true)
 						(define bound (tsql_finalize_sources body "definition" available names))
-						/* CTE exports consume wildcard/name contracts before the outer
-						query reaches its binder. Acquire them through the same common
-						view/catalog boundary before expanding that export directory. */
-						(define exported (tsql_finalize_sources (sql_expand_views bound policy planning_session tx) "exports" available names))
-						(define titles (queryplan_result_titles exported))
-						(define output_names (coalesceNil aliases titles))
-						(if (equal? (count output_names) (count titles)) true
+						/* An unresolved CTE is still a logical input to the statement
+						binder. Expanding its views or wildcards would read missing
+						columns before the compile receipt can record the dependency. */
+						(define deferred (and compile_only
+							(not (empty_list? (tsql_compile_relation_dependencies bound tx)))))
+						(define exported (if deferred (begin (tsql_compile_require_parameters bound) bound)
+							(tsql_finalize_sources (sql_expand_views bound policy planning_session tx) "exports" available names)))
+						(define titles (if deferred nil (queryplan_result_titles exported)))
+						(define output_names (coalesceNil aliases titles '()))
+						(if (or deferred (equal? (count output_names) (count titles))) true
 							(error "CTE output alias count does not match query column count"))
 						(if (equal? (count output_names) (count (merge_unique (list (map output_names toLower))))) true
 							(error "duplicate CTE output column name"))
-						(cons (list name (if (nil? aliases) exported
+						(cons (list name (if (or deferred (nil? aliases)) exported
 							(tsql_apply_derived_column_aliases exported aliases))) available)))) bindings))
 			"source" (match node '(id database relation outer join declarations) (begin
 				(define resolved (match relation
