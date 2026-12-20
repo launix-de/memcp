@@ -416,8 +416,12 @@ Deferred SQL source remains bound by the later actual insertion session. */
 		(if (and (has? '("ROWVERSION" "TIMESTAMP") base)
 			(or (has_assoc? options "default") (has_assoc? options "default_expression")))
 			(error "generated version column cannot have a DEFAULT declaration") true)
-		(define null_options (if (or (nil? (contract "base_type")) (has_assoc? options "null")) options
-			(append options "null" (contract "nullable"))))
+		/* Generated versions default to binary(8) NOT NULL. Only an explicit
+		NULL permits an unstamped historical row. */
+		(define null_options (if (has_assoc? options "null") options
+			(has? '("ROWVERSION" "TIMESTAMP") base) (append options "null" false)
+			(contract "base_type") (append options "null" (contract "nullable"))
+			options))
 		/* Effective alias nullability is known here. NOT NULL ADD initializes
 		historical rows even when the spelling omitted an explicit NOT NULL. */
 		(define historical_options (if (and (has_assoc? null_options "fill_existing")
