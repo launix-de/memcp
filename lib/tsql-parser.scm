@@ -7947,6 +7947,12 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 				(parser '("(" (define text (capture tsql_expression)) ")")
 					(list "execute-dynamic" (car text)))
 				tsql_script_invocation)))
+			/* IF and WHILE have no grouping scope of their own. Check the
+			parsed expression before execution wraps it in a scalar SELECT. */
+			(define tsql_script_predicate (parser (define captured (capture tsql_expression))
+				(if (expr_has_local_aggregates? (cadr captured))
+					(error "aggregate in control predicate requires a subquery")
+					(car captured))))
 			(define tsql_script_command (parser (or
 				/* One grammar returns every admitted option list as command data.
 				Execution alone checks supported mode profiles; NOEXEC's flow
@@ -7970,8 +7976,8 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 					tsql_keyword_end tsql_keyword_try tsql_keyword_begin tsql_keyword_catch
 					(define recovery (* tsql_script_item empty)) tsql_keyword_end tsql_keyword_catch)
 					(list "try" body recovery))
-				(parser '(tsql_keyword_while (define condition (capture tsql_expression))
-					(define body tsql_script_command)) (list "while" (car condition) body))
+				(parser '(tsql_keyword_while (define condition tsql_script_predicate)
+					(define body tsql_script_command)) (list "while" condition body))
 				(parser tsql_keyword_break (list "break"))
 				(parser tsql_keyword_continue (list "continue"))
 				(parser '(tsql_keyword_goto (define name tsql_identifier_unquoted)) (list "goto" (toLower name)))
@@ -7985,10 +7991,10 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 				(parser '(tsql_keyword_throw (? (define arguments
 					'((capture tsql_expression) "," (capture tsql_expression) "," (capture tsql_expression)))))
 					(list "throw" (if arguments (list (car (nth arguments 0)) (car (nth arguments 2)) (car (nth arguments 4))) nil)))
-				(parser '(tsql_keyword_if (define condition (capture tsql_expression))
+				(parser '(tsql_keyword_if (define condition tsql_script_predicate)
 					(define yes tsql_script_command) (* ";")
 					(? tsql_keyword_else (define no tsql_script_command)))
-					(list "if" (car condition) yes no))
+					(list "if" condition yes no))
 				(parser '(tsql_keyword_begin (define commands (* tsql_script_item empty)) tsql_keyword_end)
 					(list "block" commands))
 				(parser '(tsql_keyword_declare (define name tsql_identifier) tsql_keyword_cursor
