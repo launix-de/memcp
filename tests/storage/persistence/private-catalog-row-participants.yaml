@@ -12,7 +12,8 @@ setup:
 - sql: DROP TABLE IF EXISTS private_row_cancel
 - sql: DROP TABLE IF EXISTS private_row_after_save
 - sql: DROP TABLE IF EXISTS private_row_unaccepted
-- sql: DROP TABLE IF EXISTS private_row_wrong_authority
+- sql: DROP TABLE IF EXISTS private_row_local_suffix
+- sql: DROP TABLE IF EXISTS [memcp-tests-private-row-peer].dbo.private_row_peer_suffix
 - sql: DROP TABLE IF EXISTS private_row_hold
 - sql: DROP TABLE IF EXISTS private_row_seed
 - sql: DROP TABLE IF EXISTS [memcp-tests-private-row-peer].dbo.private_row_peer
@@ -181,33 +182,43 @@ test_cases:
     - canceled_peer: 0
     - canceled_table: 1
   session_id: private-row-save
-- name: Local data participants do not authorize a second declaration database
-  sql: 'BEGIN TRANSACTION;
-
+- name: One transaction reads its own private declarations in both local databases
+  sql: |
+    BEGIN TRANSACTION;
     INSERT [memcp-tests-private-row-peer].dbo.private_row_peer VALUES(5,55);
-
-    CREATE TABLE private_row_wrong_authority(id INT);
-
-    CREATE TABLE [memcp-tests-private-row-peer].dbo.private_row_illegal_declaration(id INT);'
-  expect:
-    error: true
-    contains: limited to its original database
-  session_id: private-row-wrong
-- name: Explicit rollback of refused authority restores all prior accepted rows
-  sql: 'IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
-
-    SELECT COUNT(*) AS refused_peer FROM [memcp-tests-private-row-peer].dbo.private_row_peer WHERE id=5;
-
-    SELECT CASE WHEN OBJECT_ID(N''private_row_wrong_authority'',N''U'') IS NULL THEN 1 ELSE 0 END AS absent;
-
-    SELECT id,value FROM private_row_view;'
+    CREATE TABLE private_row_local_suffix(id INT);
+    CREATE TABLE [memcp-tests-private-row-peer].dbo.private_row_peer_suffix(id INT);
+    INSERT private_row_local_suffix VALUES(41);
+    INSERT [memcp-tests-private-row-peer].dbo.private_row_peer_suffix VALUES(42);
+    SELECT id FROM private_row_local_suffix;
+    SELECT id FROM [memcp-tests-private-row-peer].dbo.private_row_peer_suffix;
+    SELECT id,value FROM [memcp-tests-private-row-peer].dbo.private_row_peer WHERE id=5;
+    SELECT @@TRANCOUNT AS depth;
   expect:
     data:
-    - refused_peer: 0
+    - id: 41
+    - id: 42
+    - id: 5
+      value: 55
+    - depth: 1
+  session_id: private-row-pair
+- name: One rollback removes both private tables and the peer row while retaining the committed view
+  sql: |
+    ROLLBACK TRANSACTION;
+    SELECT @@TRANCOUNT AS depth;
+    SELECT COUNT(*) AS canceled_peer FROM [memcp-tests-private-row-peer].dbo.private_row_peer WHERE id=5;
+    SELECT CASE WHEN OBJECT_ID(N'private_row_local_suffix',N'U') IS NULL THEN 1 ELSE 0 END AS absent;
+    SELECT CASE WHEN OBJECT_ID(N'[memcp-tests-private-row-peer].dbo.private_row_peer_suffix',N'U') IS NULL THEN 1 ELSE 0 END AS absent_peer;
+    SELECT id,value FROM private_row_view;
+  expect:
+    data:
+    - depth: 0
+    - canceled_peer: 0
     - absent: 1
+    - absent_peer: 1
     - id: 0
       value: 111
-  session_id: private-row-wrong
+  session_id: private-row-pair
 - name: Rebuild/checkpoint every accepted physical row owner
   scm: "(begin\n (rebuild (table \"memcp-tests\" false \"private_row_seed\" false nil))\n (rebuild (table \"memcp-tests\"\
     \ false \"private_row_commit\" false nil))\n (rebuild (table \"memcp-tests\" false \"private_row_after_save\"\
@@ -277,7 +288,8 @@ cleanup:
 - sql: DROP TABLE IF EXISTS private_row_cancel
 - sql: DROP TABLE IF EXISTS private_row_after_save
 - sql: DROP TABLE IF EXISTS private_row_unaccepted
-- sql: DROP TABLE IF EXISTS private_row_wrong_authority
+- sql: DROP TABLE IF EXISTS private_row_local_suffix
+- sql: DROP TABLE IF EXISTS [memcp-tests-private-row-peer].dbo.private_row_peer_suffix
 - sql: DROP TABLE IF EXISTS private_row_hold
 - sql: DROP TABLE IF EXISTS private_row_seed
 - scm: (dropdatabase "memcp-tests-private-row-peer" true)
