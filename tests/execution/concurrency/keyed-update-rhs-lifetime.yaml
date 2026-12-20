@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
   isolated: true
+  requires_tds: true
   description: UPDATE evaluates scalar producers before key admission and replaces only its original physical version
 setup:
 - sql: DROP TABLE IF EXISTS rhs_guard_parallel_left
@@ -187,14 +188,13 @@ test_cases:
       (define owner (newsession)) (owner "username" "root") (tx_begin owner)
       (try (lambda () (begin
         (define h (table "memcp-tests" false "rhs_guard_version" false (owner "__memcp_tx")))
-        (define rejected (with_table_mutation (list h) (list "update" '("value"))
-          (owner "__memcp_tx") owner (lambda (tx)
-            (scan tx h '() '() '("id") (lambda (id) (equal? id 1)) '("$update")
-              (lambda (acc update)
-                (try (lambda () (begin (update) false))
-                  (lambda (failure)
-                    (regexp_test (string (failure_value failure)) "does not match its declared UPDATE operation"))))
-              false (lambda (left right) (or left right)) false))))
+        (define rejected (try (lambda () (begin
+          (with_table_mutation (list h) (list "update" '("value"))
+            (owner "__memcp_tx") owner (lambda (tx)
+              (scan tx h '() '() '("id") (lambda (id) (equal? id 1)) '("$update")
+                (lambda (acc update) (update)) false (lambda (left right) (or left right)) false)))
+          false)) (lambda (failure)
+            (regexp_test (string (failure_value failure)) "does not match its declared UPDATE operation"))))
         (tx_rollback owner) rejected))
         (lambda (failure) (begin (tx_rollback owner) (error failure)))))
   expect:
@@ -226,11 +226,13 @@ test_cases:
 - name: A local mutation input cannot silently lose its executor through JSON, source or a captured callback
   scm: |
     (begin
-      (define owner (newsession)) (owner "username" "root") (tx_begin owner)
-      (try (lambda () (begin
-        (define h (table "memcp-tests" false "rhs_guard_version" false (owner "__memcp_tx")))
-        (define rejected (with_table_mutation (list h) (list "update" '("value"))
-          (owner "__memcp_tx") owner (lambda (tx)
+      (define owner (newsession)) (owner "username" "root")
+      /* Explicit CS uses a checked statement invocation. Implicit CS on this
+         ordinary target supplies the local mutation input under test. */
+      (with_autocommit owner nil 0 "local mutation input" (lambda (parent)
+        (define h (table "memcp-tests" false "rhs_guard_version" false parent))
+        (with_table_mutation (list h) (list "update" '("value"))
+          parent owner (lambda (tx)
             (list
               (try (lambda () (json_encode tx))
                 (lambda (failure)
@@ -243,9 +245,7 @@ test_cases:
                   (regexp_test (string (failure_value failure)) "local and cannot be serialized")))
               (try (lambda () (serialize (close_procedure (lambda () tx))))
                 (lambda (failure)
-                  (regexp_test (string (failure_value failure)) "local and cannot be serialized")))))))
-        (tx_rollback owner) rejected))
-        (lambda (failure) (begin (tx_rollback owner) (error failure)))))
+                  (regexp_test (string (failure_value failure)) "local and cannot be serialized")))))))))
   expect:
     result: [true, true, true, true]
 - name: Install an actual BEFORE key normalizer
