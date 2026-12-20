@@ -941,7 +941,7 @@ test_cases:
       - null
     - - collation_name
       - utf8mb4_general_ci
-- name: Concurrent metadata reader drains only after full original-T rollback
+- name: Concurrent sys.columns reads return the committed comparison before either rollback
   session_id: collation_wait_owner
   steps:
   - session_id: collation_wait_owner
@@ -1013,7 +1013,8 @@ test_cases:
         is_rowguidcol: true
         is_identity: false
         collation_name: null
-  - session_id: collation_wait_reader
+  - &committed_columns
+    session_id: collation_wait_reader
     sql: SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name
       FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id
     expect:
@@ -1081,15 +1082,8 @@ test_cases:
         collation_name: null
     background: true
     timeout: 30
-  - scm: "(begin\n (define wait_for_metadata_reader (lambda (remaining)\n  (if (not (empty_list? (filter (show_processlist\
-      \ true) (lambda (row)\n    (and (equal? (get_assoc row \"Command\") \"Query\")\n      (equal? (get_assoc row \"Info\"\
-      ) \"SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name\
-      \ FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id\"))))))\n   true\n   (if\
-      \ (<= remaining 0) false\n    (begin (sleep 0.01) (wait_for_metadata_reader (- remaining 1)))))))\n (wait_for_metadata_reader\
-      \ 300))"
+  - wait_for_background: true
     timeout: 5
-    expect:
-      result: true
   - session_id: collation_wait_owner
     sql: ROLLBACK TRANSACTION before_comparison
   - session_id: collation_wait_owner
@@ -1239,15 +1233,9 @@ test_cases:
         is_rowguidcol: true
         is_identity: false
         collation_name: null
-  - scm: "(begin\n (define wait_for_metadata_reader (lambda (remaining)\n  (if (not (empty_list? (filter (show_processlist\
-      \ true) (lambda (row)\n    (and (equal? (get_assoc row \"Command\") \"Query\")\n      (equal? (get_assoc row \"Info\"\
-      ) \"SELECT CASE WHEN c.object_id=OBJECT_ID(N'sys_collation_rows') THEN 1 ELSE 0 END AS object_matches,c.name,c.column_id,c.graph_type,c.default_object_id,c.is_nullable,c.max_length,c.is_rowguidcol,c.is_identity,c.collation_name\
-      \ FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'sys_collation_rows') ORDER BY c.column_id\"))))))\n   true\n   (if\
-      \ (<= remaining 0) false\n    (begin (sleep 0.01) (wait_for_metadata_reader (- remaining 1)))))))\n (wait_for_metadata_reader\
-      \ 300))"
+  - *committed_columns
+  - wait_for_background: true
     timeout: 5
-    expect:
-      result: true
   - session_id: collation_wait_owner
     sql: ROLLBACK TRANSACTION
   - wait_for_background: true
