@@ -44,3 +44,13 @@ test_cases:
     data:
     - {name: precision, max_length: 1, precision: 3, scale: 0}
     - {name: scale, max_length: 1, precision: 3, scale: 0}
+- name: The two dimension fields describe their own TINYINT precision and scale
+  sql: |
+    SELECT name,column_id,max_length,precision,scale,is_nullable,collation_name
+    FROM sys.all_columns WHERE object_id=OBJECT_ID(N'sys.columns')
+      AND name IN (N'precision',N'scale') ORDER BY column_id
+  expect:
+    rows: 2
+    data:
+    - {name: precision, column_id: 11, max_length: 1, precision: 3, scale: 0, is_nullable: false, collation_name: null}
+    - {name: scale, column_id: 12, max_length: 1, precision: 3, scale: 0, is_nullable: false, collation_name: null}

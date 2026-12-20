@@ -274,7 +274,7 @@ test_cases:
     result: true
 - name: Virtual self catalog columns remain complete under relational restriction
   expect:
-    rows: 10
+    rows: 12
     data:
     - name: object_id
       column_id: 1
@@ -306,5 +306,11 @@ test_cases:
     - name: collation_name
       column_id: 10
       collation_name: utf8mb4_general_ci
+    - name: precision
+      column_id: 11
+      collation_name: null
+    - name: scale
+      column_id: 12
+      collation_name: null
   sql: SELECT name,column_id,collation_name FROM sys.all_columns WHERE object_id=OBJECT_ID(N'sys.columns') ORDER BY column_id
   syntax: tsql

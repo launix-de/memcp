@@ -143,7 +143,7 @@ test_cases:
     WHERE object_id=OBJECT_ID(N'sys.all_columns')
     ORDER BY column_id
   expect:
-    rows: 10
+    rows: 12
     data:
     - {name: object_id, column_id: 1, max_length: 4, collation_name: null, is_nullable: false}
     - {name: name, column_id: 2, max_length: 256, collation_name: utf8mb4_general_ci, is_nullable: false}
@@ -155,3 +155,5 @@ test_cases:
     - {name: is_rowguidcol, column_id: 8, max_length: 1, collation_name: null, is_nullable: false}
     - {name: is_identity, column_id: 9, max_length: 1, collation_name: null, is_nullable: false}
     - {name: collation_name, column_id: 10, max_length: 256, collation_name: utf8mb4_general_ci, is_nullable: true}
+    - {name: precision, column_id: 11, max_length: 1, collation_name: null, is_nullable: false}
+    - {name: scale, column_id: 12, max_length: 1, collation_name: null, is_nullable: false}
