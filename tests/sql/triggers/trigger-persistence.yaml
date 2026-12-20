@@ -65,9 +65,17 @@ test_cases:
         (context "name" "tp_source_scope_only")
         (context "timing" "after_insert")
         (context "schema_only" true)
-        (sql_trigger_source_compile
-          "INSERT INTO tp_vals(id,val) SELECT NEW.id,1 FROM system.user WHERE username='root'" context))
+        (define recipe (eval (sql_trigger_source_compile
+          "INSERT INTO tp_vals(id,val) SELECT NEW.id,1 FROM system.user WHERE username='root'" context)))
+        (match recipe
+          ((symbol deferred_trigger) body)
+          ((eval body) nil (list "id" 3 "val" 10) (newsession) nil)
+          _ (error "expected the source compiler deferred recipe")))
     expect: {error: true, contains: "replicated trigger may only access its own schema"}
+
+  - name: "Rejected trigger invocation leaves all target rows unchanged"
+    sql: "SELECT id,val FROM tp_vals ORDER BY id"
+    expect: {rows: 1, data: [{id: 1, val: 10}]}
 
   - name: "Create AFTER INSERT trigger with embedded literal"
     sql: |
