@@ -1146,7 +1146,10 @@ replacement walk, rather than starting a second name/type resolution pass. */
 	(match node
 		((symbol quote) _datum) false
 		(cons head tail) (or
-			(has? (list (quote sql_compile_expr) (quote sql_compile_column) (quote sql_type_expr)) head)
+			/* A nested form in operator position must be traversed below.
+			Comparing it to a marker with has? would render the whole tree. */
+			(and (not (list? head))
+				(has? (list (quote sql_compile_expr) (quote sql_compile_column) (quote sql_type_expr)) head))
 			(sql_type_annotations_present? head)
 			(reduce tail (lambda (found item) (or found (sql_type_annotations_present? item))) false))
 		_ false)))
