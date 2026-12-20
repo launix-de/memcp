@@ -379,20 +379,40 @@ test_cases:
     \ (list 'quote datum)) '()))\n  (expression_equal? (eval code) datum))"
   expect:
     result: true
+# Each request shares the cache but owns its statement transaction. The plan
+# and execution must observe one schema version while unrelated DDL can run.
 - name: MySQL cached INSERT SELECT rebinds a recreated source generation
-  scm: "(begin\n  (define cache (newcachemap))\n  (define input (newsession))\n  (input \"username\" \"root\")\n  (input \"\
-    schema\" \"memcp-tests\")\n  (define run (lambda (query) (begin\n    (define answer (newsession))\n    (answer \"rows\"\
-    \ '())\n    (sql_execute_formula input nil\n      (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\"\n     \
-    \   query nil \"root\" input true nil)\n      (lambda (row) (answer \"rows\"\n        (append (answer \"rows\") (list\
-    \ (row \"id\") (row \"payload\")))))\n      (lambda (_fields) true) (list))\n    (answer \"rows\"))))\n  (run \"DROP TABLE\
-    \ IF EXISTS publication_insert_target\")\n  (run \"DROP TABLE IF EXISTS publication_insert_source\")\n  (run \"CREATE\
-    \ TABLE publication_insert_source(id INT,payload INT)\")\n  (run \"CREATE TABLE publication_insert_target(id INT PRIMARY\
-    \ KEY,payload INT)\")\n  (run \"INSERT INTO publication_insert_source VALUES(1,11)\")\n  (define statement \"INSERT INTO\
-    \ publication_insert_target(id,payload) SELECT id,payload FROM publication_insert_source\")\n  (run statement)\n  (define\
-    \ before (run \"SELECT id,payload FROM publication_insert_target ORDER BY id\"))\n  (run \"DROP TABLE publication_insert_source\"\
-    )\n  (run \"CREATE TABLE publication_insert_source(payload INT,id INT)\")\n  (run \"INSERT INTO publication_insert_source(payload,id)\
-    \ VALUES(22,2)\")\n  (run statement)\n  (list before (run \"SELECT id,payload FROM publication_insert_target ORDER BY\
-    \ id\")))"
+  scm: |-
+    (begin
+      (define cache (newcachemap))
+      (define input (newsession))
+      (input "username" "root")
+      (input "schema" "memcp-tests")
+      (define run (lambda (query) (begin
+        (define answer (newsession))
+        (answer "rows" '())
+        (sql_with_statement input nil 0 query
+          (lambda (tx)
+            (sql_execute_formula input tx
+              (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+                query nil "root" input true tx)
+              (lambda (row) (answer "rows"
+                (append (answer "rows") (list (row "id") (row "payload")))))
+              (lambda (_fields) true) (list))))
+        (answer "rows"))))
+      (run "DROP TABLE IF EXISTS publication_insert_target")
+      (run "DROP TABLE IF EXISTS publication_insert_source")
+      (run "CREATE TABLE publication_insert_source(id INT,payload INT)")
+      (run "CREATE TABLE publication_insert_target(id INT PRIMARY KEY,payload INT)")
+      (run "INSERT INTO publication_insert_source VALUES(1,11)")
+      (define statement "INSERT INTO publication_insert_target(id,payload) SELECT id,payload FROM publication_insert_source")
+      (run statement)
+      (define before (run "SELECT id,payload FROM publication_insert_target ORDER BY id"))
+      (run "DROP TABLE publication_insert_source")
+      (run "CREATE TABLE publication_insert_source(payload INT,id INT)")
+      (run "INSERT INTO publication_insert_source(payload,id) VALUES(22,2)")
+      (run statement)
+      (list before (run "SELECT id,payload FROM publication_insert_target ORDER BY id")))
   expect:
     result:
     - - - 1
@@ -402,19 +422,37 @@ test_cases:
       - - 2
         - 22
 - name: PostgreSQL cached INSERT SELECT rebinds a recreated source generation
-  scm: "(begin\n  (define cache (newcachemap))\n  (define input (newsession))\n  (input \"username\" \"root\")\n  (input \"\
-    schema\" \"memcp-tests\")\n  (define run (lambda (query) (begin\n    (define answer (newsession))\n    (answer \"rows\"\
-    \ '())\n    (sql_execute_formula input nil\n      (cached_parse cache \"psql\" (list parse_psql) \"memcp-tests\"\n   \
-    \     query nil \"root\" input false nil)\n      (lambda (row) (answer \"rows\"\n        (append (answer \"rows\") (list\
-    \ (row \"id\") (row \"payload\")))))\n      (lambda (_fields) true) (list))\n    (answer \"rows\"))))\n  (run \"DROP TABLE\
-    \ IF EXISTS publication_insert_target\")\n  (run \"DROP TABLE IF EXISTS publication_insert_source\")\n  (run \"CREATE\
-    \ TABLE publication_insert_source(id INT,payload INT)\")\n  (run \"CREATE TABLE publication_insert_target(id INT PRIMARY\
-    \ KEY,payload INT)\")\n  (run \"INSERT INTO publication_insert_source VALUES(1,11)\")\n  (define statement \"INSERT INTO\
-    \ publication_insert_target(id,payload) SELECT id,payload FROM publication_insert_source\")\n  (run statement)\n  (define\
-    \ before (run \"SELECT id,payload FROM publication_insert_target ORDER BY id\"))\n  (run \"DROP TABLE publication_insert_source\"\
-    )\n  (run \"CREATE TABLE publication_insert_source(payload INT,id INT)\")\n  (run \"INSERT INTO publication_insert_source(payload,id)\
-    \ VALUES(22,2)\")\n  (run statement)\n  (list before (run \"SELECT id,payload FROM publication_insert_target ORDER BY\
-    \ id\")))"
+  scm: |-
+    (begin
+      (define cache (newcachemap))
+      (define input (newsession))
+      (input "username" "root")
+      (input "schema" "memcp-tests")
+      (define run (lambda (query) (begin
+        (define answer (newsession))
+        (answer "rows" '())
+        (sql_with_statement input nil 0 query
+          (lambda (tx)
+            (sql_execute_formula input tx
+              (cached_parse cache "psql" (list parse_psql) "memcp-tests"
+                query nil "root" input false tx)
+              (lambda (row) (answer "rows"
+                (append (answer "rows") (list (row "id") (row "payload")))))
+              (lambda (_fields) true) (list))))
+        (answer "rows"))))
+      (run "DROP TABLE IF EXISTS publication_insert_target")
+      (run "DROP TABLE IF EXISTS publication_insert_source")
+      (run "CREATE TABLE publication_insert_source(id INT,payload INT)")
+      (run "CREATE TABLE publication_insert_target(id INT PRIMARY KEY,payload INT)")
+      (run "INSERT INTO publication_insert_source VALUES(1,11)")
+      (define statement "INSERT INTO publication_insert_target(id,payload) SELECT id,payload FROM publication_insert_source")
+      (run statement)
+      (define before (run "SELECT id,payload FROM publication_insert_target ORDER BY id"))
+      (run "DROP TABLE publication_insert_source")
+      (run "CREATE TABLE publication_insert_source(payload INT,id INT)")
+      (run "INSERT INTO publication_insert_source(payload,id) VALUES(22,2)")
+      (run statement)
+      (list before (run "SELECT id,payload FROM publication_insert_target ORDER BY id")))
   expect:
     result:
     - - - 1
@@ -424,17 +462,35 @@ test_cases:
       - - 2
         - 22
 - name: MySQL cached INSERT rebinds a reused visible column
-  scm: "(begin\n  (define cache (newcachemap))\n  (define input (newsession))\n  (input \"username\" \"root\")\n  (input \"\
-    schema\" \"memcp-tests\")\n  (define run (lambda (query) (begin\n    (define answer (newsession))\n    (answer \"rows\"\
-    \ '())\n    (sql_execute_formula input nil\n      (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\"\n     \
-    \   query nil \"root\" input true nil)\n      (lambda (row) (answer \"rows\"\n        (append (answer \"rows\") (list\
-    \ (row \"id\") (row \"payload\")))))\n      (lambda (_fields) true) (list))\n    (answer \"rows\"))))\n  (run \"DROP TABLE\
-    \ IF EXISTS publication_insert_target\")\n  (run \"DROP TABLE IF EXISTS publication_insert_source\")\n  (run \"CREATE\
-    \ TABLE publication_insert_target(id INT PRIMARY KEY,payload INT)\")\n  (define statement \"INSERT INTO publication_insert_target(id,payload)\
-    \ VALUES(7,11)\")\n  (run statement)\n  (define before (run \"SELECT id,payload FROM publication_insert_target ORDER BY\
-    \ id\"))\n  (run \"DELETE FROM publication_insert_target\")\n  (run \"ALTER TABLE publication_insert_target DROP COLUMN\
-    \ payload\")\n  (run \"ALTER TABLE publication_insert_target ADD COLUMN payload INT\")\n  (run statement)\n  (list before\
-    \ (run \"SELECT id,payload FROM publication_insert_target ORDER BY id\")))"
+  scm: |-
+    (begin
+      (define cache (newcachemap))
+      (define input (newsession))
+      (input "username" "root")
+      (input "schema" "memcp-tests")
+      (define run (lambda (query) (begin
+        (define answer (newsession))
+        (answer "rows" '())
+        (sql_with_statement input nil 0 query
+          (lambda (tx)
+            (sql_execute_formula input tx
+              (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+                query nil "root" input true tx)
+              (lambda (row) (answer "rows"
+                (append (answer "rows") (list (row "id") (row "payload")))))
+              (lambda (_fields) true) (list))))
+        (answer "rows"))))
+      (run "DROP TABLE IF EXISTS publication_insert_target")
+      (run "DROP TABLE IF EXISTS publication_insert_source")
+      (run "CREATE TABLE publication_insert_target(id INT PRIMARY KEY,payload INT)")
+      (define statement "INSERT INTO publication_insert_target(id,payload) VALUES(7,11)")
+      (run statement)
+      (define before (run "SELECT id,payload FROM publication_insert_target ORDER BY id"))
+      (run "DELETE FROM publication_insert_target")
+      (run "ALTER TABLE publication_insert_target DROP COLUMN payload")
+      (run "ALTER TABLE publication_insert_target ADD COLUMN payload INT")
+      (run statement)
+      (list before (run "SELECT id,payload FROM publication_insert_target ORDER BY id")))
   expect:
     result:
     - - - 7
@@ -442,17 +498,34 @@ test_cases:
     - - - 7
         - 11
 - name: MySQL cached REPLACE rebinds a reused visible column
-  scm: "(begin\n  (define cache (newcachemap))\n  (define input (newsession))\n  (input \"username\" \"root\")\n  (input \"\
-    schema\" \"memcp-tests\")\n  (define run (lambda (query) (begin\n    (define answer (newsession))\n    (answer \"rows\"\
-    \ '())\n    (sql_execute_formula input nil\n      (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\"\n     \
-    \   query nil \"root\" input true nil)\n      (lambda (row) (answer \"rows\"\n        (append (answer \"rows\") (list\
-    \ (row \"id\") (row \"payload\")))))\n      (lambda (_fields) true) (list))\n    (answer \"rows\"))))\n  (run \"DROP TABLE\
-    \ IF EXISTS publication_insert_target\")\n  (run \"DROP TABLE IF EXISTS publication_insert_source\")\n  (run \"CREATE\
-    \ TABLE publication_insert_target(id INT PRIMARY KEY,payload INT)\")\n  (define statement \"REPLACE INTO publication_insert_target(id,payload)\
-    \ VALUES(7,11)\")\n  (run statement)\n  (define before (run \"SELECT id,payload FROM publication_insert_target ORDER BY\
-    \ id\"))\n  (run \"ALTER TABLE publication_insert_target DROP COLUMN payload\")\n  (run \"ALTER TABLE publication_insert_target\
-    \ ADD COLUMN payload INT\")\n  (run statement)\n  (list before (run \"SELECT id,payload FROM publication_insert_target\
-    \ ORDER BY id\")))"
+  scm: |-
+    (begin
+      (define cache (newcachemap))
+      (define input (newsession))
+      (input "username" "root")
+      (input "schema" "memcp-tests")
+      (define run (lambda (query) (begin
+        (define answer (newsession))
+        (answer "rows" '())
+        (sql_with_statement input nil 0 query
+          (lambda (tx)
+            (sql_execute_formula input tx
+              (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+                query nil "root" input true tx)
+              (lambda (row) (answer "rows"
+                (append (answer "rows") (list (row "id") (row "payload")))))
+              (lambda (_fields) true) (list))))
+        (answer "rows"))))
+      (run "DROP TABLE IF EXISTS publication_insert_target")
+      (run "DROP TABLE IF EXISTS publication_insert_source")
+      (run "CREATE TABLE publication_insert_target(id INT PRIMARY KEY,payload INT)")
+      (define statement "REPLACE INTO publication_insert_target(id,payload) VALUES(7,11)")
+      (run statement)
+      (define before (run "SELECT id,payload FROM publication_insert_target ORDER BY id"))
+      (run "ALTER TABLE publication_insert_target DROP COLUMN payload")
+      (run "ALTER TABLE publication_insert_target ADD COLUMN payload INT")
+      (run statement)
+      (list before (run "SELECT id,payload FROM publication_insert_target ORDER BY id")))
   expect:
     result:
     - - - 7
@@ -460,19 +533,37 @@ test_cases:
     - - - 7
         - 11
 - name: MySQL commented INSERT retains its recreated source dependency
-  scm: "(begin\n  (define cache (newcachemap))\n  (define input (newsession))\n  (input \"username\" \"root\")\n  (input \"\
-    schema\" \"memcp-tests\")\n  (define run (lambda (query) (begin\n    (define answer (newsession))\n    (answer \"rows\"\
-    \ '())\n    (sql_execute_formula input nil\n      (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\"\n     \
-    \   query nil \"root\" input true nil)\n      (lambda (row) (answer \"rows\"\n        (append (answer \"rows\") (list\
-    \ (row \"id\") (row \"payload\")))))\n      (lambda (_fields) true) (list))\n    (answer \"rows\"))))\n  (run \"DROP TABLE\
-    \ IF EXISTS publication_insert_target\")\n  (run \"DROP TABLE IF EXISTS publication_insert_source\")\n  (run \"CREATE\
-    \ TABLE publication_insert_source(id INT,payload INT)\")\n  (run \"CREATE TABLE publication_insert_target(id INT PRIMARY\
-    \ KEY,payload INT)\")\n  (run \"INSERT INTO publication_insert_source VALUES(1,11)\")\n  (define statement \"/* source\
-    \ dependency */ INSERT INTO publication_insert_target(id,payload) SELECT id,payload FROM publication_insert_source\")\n\
-    \  (run statement)\n  (define before (run \"SELECT id,payload FROM publication_insert_target ORDER BY id\"))\n  (run \"\
-    DROP TABLE publication_insert_source\")\n  (run \"CREATE TABLE publication_insert_source(payload INT,id INT)\")\n  (run\
-    \ \"INSERT INTO publication_insert_source(payload,id) VALUES(22,2)\")\n  (run statement)\n  (list before (run \"SELECT\
-    \ id,payload FROM publication_insert_target ORDER BY id\")))"
+  scm: |-
+    (begin
+      (define cache (newcachemap))
+      (define input (newsession))
+      (input "username" "root")
+      (input "schema" "memcp-tests")
+      (define run (lambda (query) (begin
+        (define answer (newsession))
+        (answer "rows" '())
+        (sql_with_statement input nil 0 query
+          (lambda (tx)
+            (sql_execute_formula input tx
+              (cached_parse cache "sql" (list parse_sql) "memcp-tests"
+                query nil "root" input true tx)
+              (lambda (row) (answer "rows"
+                (append (answer "rows") (list (row "id") (row "payload")))))
+              (lambda (_fields) true) (list))))
+        (answer "rows"))))
+      (run "DROP TABLE IF EXISTS publication_insert_target")
+      (run "DROP TABLE IF EXISTS publication_insert_source")
+      (run "CREATE TABLE publication_insert_source(id INT,payload INT)")
+      (run "CREATE TABLE publication_insert_target(id INT PRIMARY KEY,payload INT)")
+      (run "INSERT INTO publication_insert_source VALUES(1,11)")
+      (define statement "/* source dependency */ INSERT INTO publication_insert_target(id,payload) SELECT id,payload FROM publication_insert_source")
+      (run statement)
+      (define before (run "SELECT id,payload FROM publication_insert_target ORDER BY id"))
+      (run "DROP TABLE publication_insert_source")
+      (run "CREATE TABLE publication_insert_source(payload INT,id INT)")
+      (run "INSERT INTO publication_insert_source(payload,id) VALUES(22,2)")
+      (run statement)
+      (list before (run "SELECT id,payload FROM publication_insert_target ORDER BY id")))
   expect:
     result:
     - - - 1
@@ -482,19 +573,37 @@ test_cases:
       - - 2
         - 22
 - name: PostgreSQL line-commented INSERT retains its recreated source dependency
-  scm: "(begin\n  (define cache (newcachemap))\n  (define input (newsession))\n  (input \"username\" \"root\")\n  (input \"\
-    schema\" \"memcp-tests\")\n  (define run (lambda (query) (begin\n    (define answer (newsession))\n    (answer \"rows\"\
-    \ '())\n    (sql_execute_formula input nil\n      (cached_parse cache \"psql\" (list parse_psql) \"memcp-tests\"\n   \
-    \     query nil \"root\" input false nil)\n      (lambda (row) (answer \"rows\"\n        (append (answer \"rows\") (list\
-    \ (row \"id\") (row \"payload\")))))\n      (lambda (_fields) true) (list))\n    (answer \"rows\"))))\n  (run \"DROP TABLE\
-    \ IF EXISTS publication_insert_target\")\n  (run \"DROP TABLE IF EXISTS publication_insert_source\")\n  (run \"CREATE\
-    \ TABLE publication_insert_source(id INT,payload INT)\")\n  (run \"CREATE TABLE publication_insert_target(id INT PRIMARY\
-    \ KEY,payload INT)\")\n  (run \"INSERT INTO publication_insert_source VALUES(1,11)\")\n  (define statement \"-- source\
-    \ dependency\\nINSERT INTO publication_insert_target(id,payload) SELECT id,payload FROM publication_insert_source\")\n\
-    \  (run statement)\n  (define before (run \"SELECT id,payload FROM publication_insert_target ORDER BY id\"))\n  (run \"\
-    DROP TABLE publication_insert_source\")\n  (run \"CREATE TABLE publication_insert_source(payload INT,id INT)\")\n  (run\
-    \ \"INSERT INTO publication_insert_source(payload,id) VALUES(22,2)\")\n  (run statement)\n  (list before (run \"SELECT\
-    \ id,payload FROM publication_insert_target ORDER BY id\")))"
+  scm: |-
+    (begin
+      (define cache (newcachemap))
+      (define input (newsession))
+      (input "username" "root")
+      (input "schema" "memcp-tests")
+      (define run (lambda (query) (begin
+        (define answer (newsession))
+        (answer "rows" '())
+        (sql_with_statement input nil 0 query
+          (lambda (tx)
+            (sql_execute_formula input tx
+              (cached_parse cache "psql" (list parse_psql) "memcp-tests"
+                query nil "root" input false tx)
+              (lambda (row) (answer "rows"
+                (append (answer "rows") (list (row "id") (row "payload")))))
+              (lambda (_fields) true) (list))))
+        (answer "rows"))))
+      (run "DROP TABLE IF EXISTS publication_insert_target")
+      (run "DROP TABLE IF EXISTS publication_insert_source")
+      (run "CREATE TABLE publication_insert_source(id INT,payload INT)")
+      (run "CREATE TABLE publication_insert_target(id INT PRIMARY KEY,payload INT)")
+      (run "INSERT INTO publication_insert_source VALUES(1,11)")
+      (define statement "-- source dependency\nINSERT INTO publication_insert_target(id,payload) SELECT id,payload FROM publication_insert_source")
+      (run statement)
+      (define before (run "SELECT id,payload FROM publication_insert_target ORDER BY id"))
+      (run "DROP TABLE publication_insert_source")
+      (run "CREATE TABLE publication_insert_source(payload INT,id INT)")
+      (run "INSERT INTO publication_insert_source(payload,id) VALUES(22,2)")
+      (run statement)
+      (list before (run "SELECT id,payload FROM publication_insert_target ORDER BY id")))
   expect:
     result:
     - - - 1
