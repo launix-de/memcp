@@ -329,13 +329,13 @@ frontend compiler callback, backend lookup, runtime tag or inferred symbol type.
 		(and (expr_refs_stage_output_alias? (list (quote get_column) tblvar false col false)) true)
 		_ false)))
 
-(define scalar_first_query_probe_direct_nested_stages (lambda (all_stages stage)
+(define scalar_first_query_probe_direct_nested_stages (lambda (all_stages stage expand)
 	(begin
 		(define input (gs_input stage))
 		(define fact_catalog (group_stage_lowering_catalog stage))
 		(define probe_catalog (qassoc_get (gs_facts stage) (quote probe_catalog) '()))
 		(define stage_lookup (lowering_catalog_rebind all_stages
-			(stage_catalog_with_nested
+			(expand
 				(merge_stage_catalogs (list all_stages
 					(if (lowering_catalog? fact_catalog)
 						(lowering_catalog_stages fact_catalog)
@@ -786,7 +786,7 @@ so visibility and cancellation semantics remain unchanged. */
 			(quote tx)
 			(list (quote lambda) (list (quote tx)) lowered)))))
 
-(define lower_scalar_first_query_probe_expr (lambda (all_stages stage value_expr keys lookup_keys probe_work_rows fallback_probe_work_rows planning_session) (begin (define direct_stages (scalar_first_query_probe_direct_nested_stages all_stages stage)) (define probe_catalog (stage_catalog_with_nested (merge_stage_catalogs (list all_stages direct_stages)))) (define dependency_graph (stage_dependency_graph probe_catalog)) (define closure_index (stage_dependency_closure_index_using_graph dependency_graph direct_stages)) (define nested_stages (scalar_first_query_probe_nested_stages_using_index direct_stages closure_index)) (define fallback_probe_literal (planner_literal_value fallback_probe_work_rows)) (define decision_probe_work_rows (if (number? (planner_literal_value probe_work_rows)) probe_work_rows (if (and (equal? (count (gs_aggregates stage)) 1) (and (> (count (stage_dependency_closure_using_graph dependency_graph stage)) 1) (and (number? fallback_probe_literal) (<= fallback_probe_literal 1)))) fallback_probe_work_rows probe_work_rows))) (define cost_selected_presence_stages (if (number? (planner_literal_value decision_probe_work_rows)) (bounded_scalar_query_probe_inline_presence_stages closure_index probe_catalog direct_stages decision_probe_work_rows planning_session) (list))) (define residual_presence_stages (filter nested_stages (lambda (nested_stage) (and (presence_probe_stage? nested_stage) (stage_has_residual_outer_refs? nested_stage))))) (define iteration_stages (filter direct_stages (lambda (nested_stage) (or (scoped_program_probe_stage? probe_catalog nested_stage) (and (or (scalar_or_presence_probe_stage? nested_stage) (scalar_aggregate_probe_supported? nested_stage)) (not (query_result_reusable_using_stages? probe_catalog nested_stage))))))) (define inline_presence_stages (if (qassoc_get (gs_facts stage) (quote contribution_probe) false) direct_stages (unique_stages_by_id (merge (list cost_selected_presence_stages residual_presence_stages iteration_stages))))) (define inline_owned_stages (scalar_first_query_probe_nested_stages_using_index inline_presence_stages closure_index)) (define inline_ids (stage_id_set inline_owned_stages)) (define prepare_stages (filter nested_stages (lambda (nested_stage) (not (has_assoc? inline_ids (gs_id nested_stage)))))) (define parameters (mapIndex lookup_keys (lambda (i _key) (symbol (concat "__scalar_query_domain_" i))))) (define logical_lookup (qassoc_get (gs_facts stage) (quote lookup-keys) (list))) (define parameter_index (scalar_query_probe_param_index logical_lookup (qassoc_get (gs_facts stage) (quote btw2025_lookup_keys) logical_lookup) parameters)) (define bind_domain (scalar_query_probe_param_projector parameter_index)) (define lowered_body (lower_scalar_first_query_probe_expr_using (bind_domain stage) (bind_domain value_expr) (map keys bind_domain) parameters (map nested_stages bind_domain) (map prepare_stages bind_domain) (map inline_presence_stages bind_domain) (stage_partition_limit stage))) (define lowered (if (qassoc_get (gs_facts stage) (quote contribution_probe) false) lowered_body (memoize_scalar_query_probe probe_catalog stage parameters lowered_body))) (cons (list (quote lambda) parameters lowered) lookup_keys))))
+(define lower_scalar_first_query_probe_expr (lambda (all_stages stage value_expr keys lookup_keys probe_work_rows fallback_probe_work_rows planning_session) (begin (define direct_stages (scalar_first_query_probe_direct_nested_stages all_stages stage stage_catalog_with_nested)) (define probe_catalog (stage_catalog_with_nested (merge_stage_catalogs (list all_stages direct_stages)))) (define dependency_graph (stage_dependency_graph probe_catalog)) (define closure_index (stage_dependency_closure_index_using_graph dependency_graph direct_stages)) (define nested_stages (scalar_first_query_probe_nested_stages_using_index direct_stages closure_index)) (define fallback_probe_literal (planner_literal_value fallback_probe_work_rows)) (define decision_probe_work_rows (if (number? (planner_literal_value probe_work_rows)) probe_work_rows (if (and (equal? (count (gs_aggregates stage)) 1) (and (> (count (stage_dependency_closure_using_graph dependency_graph stage)) 1) (and (number? fallback_probe_literal) (<= fallback_probe_literal 1)))) fallback_probe_work_rows probe_work_rows))) (define cost_selected_presence_stages (if (number? (planner_literal_value decision_probe_work_rows)) (bounded_scalar_query_probe_inline_presence_stages closure_index probe_catalog direct_stages decision_probe_work_rows planning_session) (list))) (define residual_presence_stages (filter nested_stages (lambda (nested_stage) (and (presence_probe_stage? nested_stage) (stage_has_residual_outer_refs? nested_stage))))) (define iteration_stages (filter direct_stages (lambda (nested_stage) (or (scoped_program_probe_stage? probe_catalog nested_stage) (and (or (scalar_or_presence_probe_stage? nested_stage) (scalar_aggregate_probe_supported? nested_stage)) (not (query_result_reusable_using_stages? probe_catalog nested_stage))))))) (define inline_presence_stages (if (qassoc_get (gs_facts stage) (quote contribution_probe) false) direct_stages (unique_stages_by_id (merge (list cost_selected_presence_stages residual_presence_stages iteration_stages))))) (define inline_owned_stages (scalar_first_query_probe_nested_stages_using_index inline_presence_stages closure_index)) (define inline_ids (stage_id_set inline_owned_stages)) (define prepare_stages (filter nested_stages (lambda (nested_stage) (not (has_assoc? inline_ids (gs_id nested_stage)))))) (define parameters (mapIndex lookup_keys (lambda (i _key) (symbol (concat "__scalar_query_domain_" i))))) (define logical_lookup (qassoc_get (gs_facts stage) (quote lookup-keys) (list))) (define parameter_index (scalar_query_probe_param_index logical_lookup (qassoc_get (gs_facts stage) (quote btw2025_lookup_keys) logical_lookup) parameters)) (define bind_domain (scalar_query_probe_param_projector parameter_index)) (define lowered_body (lower_scalar_first_query_probe_expr_using (bind_domain stage) (bind_domain value_expr) (map keys bind_domain) parameters (map nested_stages bind_domain) (map prepare_stages bind_domain) (map inline_presence_stages bind_domain) (stage_partition_limit stage))) (define lowered (if (qassoc_get (gs_facts stage) (quote contribution_probe) false) lowered_body (memoize_scalar_query_probe probe_catalog stage parameters lowered_body))) (cons (list (quote lambda) parameters lowered) lookup_keys))))
 
 /* Keep the invariant property in its group keytable. Query-local RecSets
 project qualifying keys onto the entity scan; no duplicate Scheme relation is
@@ -1014,7 +1014,7 @@ preparing nested stages; no free caller SQL column may enter an inner program. *
 		/* Reuse the named-recipe dependency and compaction owner. Embedded
 		physical markers retain their declarations even after a source rewrite. */
 		(define direct (unique_stages_by_id (merge (list
-			(scalar_first_query_probe_direct_nested_stages broad stage)
+			(scalar_first_query_probe_direct_nested_stages broad stage stage_catalog_with_nested)
 			(query_block_probe_expr_stages (gs_input stage))
 			(expr_probe_stages value_expr)
 			(merge (map keys expr_probe_stages))
@@ -1259,7 +1259,7 @@ already reduced scalar passes through, and an absent group counts as zero. */
 								(lowering_catalog_planning_session probe_catalog)) nil recmap_value)))
 					(define mapped_value (rewrite_invariant_property_value property_cover mapped_value))
 					(define nested_stages (filter
-						(scalar_first_query_probe_direct_nested_stages all_stages stage)
+						(scalar_first_query_probe_direct_nested_stages all_stages stage stage_catalog_with_nested)
 						(lambda (candidate) (not (contains? consumed_stages (gs_id candidate))))))
 					(define prepared_input
 						(query_block_without_stages_after_eager_prepare_using nested_stages mapped_input))
@@ -1622,12 +1622,12 @@ a nested producer's scalar recipes in the enclosing block. */
 			(qb_stages block)
 			(qb_facts block)))))
 
-(define scalar_query_probe_recipe_seed (lambda (all_stages entry)
+(define scalar_query_probe_recipe_seed (lambda (all_stages entry expand)
 	(match entry
 		'(stage requested_col) (list
 			stage
 			requested_col
-			(scalar_first_query_probe_direct_nested_stages all_stages stage))
+			(scalar_first_query_probe_direct_nested_stages all_stages stage expand))
 		_ (neumann_fail "build_queryplan" "malformed scalar query probe recipe entry"))))
 
 /* A catalog stamped onto a stage is a lookup aid, not part of that stage's
@@ -1667,8 +1667,23 @@ still receives every transitive dependency through this compact catalog. */
 
 (define scalar_query_probe_recipe_plans_using_graph (lambda (all_stages dependency_graph entries bounded_recipe_keys)
 	(begin
+		/* Adjacent projections often resolve the same complete declaration
+		sequence. Expand it once, after merging variants. A matching ID alone
+		cannot stand in for the actual stage or its lexical bindings. */
+		(define previous (newsession))
+		(define expand (lambda (declarations) (begin
+			(define prior (previous "declarations"))
+			(if (and (not (nil? prior)) (equal? (count prior) (count declarations))
+				(nil? (find (produceN (count prior)) (lambda (i)
+					(not (identical? (nth prior i) (nth declarations i)))) nil)))
+				(previous "expanded")
+				(begin
+					(define expanded (stage_catalog_with_nested declarations))
+					(previous "declarations" declarations)
+					(previous "expanded" expanded)
+					expanded)))))
 		(define seeds (map (coalesceNil entries '()) (lambda (entry)
-			(scalar_query_probe_recipe_seed all_stages entry))))
+			(scalar_query_probe_recipe_seed all_stages entry expand))))
 		(define direct_stages (unique_stages_by_id (merge (map seeds (lambda (seed) (nth seed 2))))))
 		(define closure_index (stage_dependency_closure_index_using_graph dependency_graph direct_stages))
 		(map seeds (lambda (seed)

@@ -5490,7 +5490,7 @@ batch. This is intentionally separate from the direct-column fast path above. */
 		(define source_params (map source_cols (lambda (col)
 			(scan_callback_symbol_for_alias (source_alias driver) col))))
 		(define direct_previous_stages (if (nil? marker_stage) '()
-			(scalar_first_query_probe_direct_nested_stages previous_closure marker_stage)))
+			(scalar_first_query_probe_direct_nested_stages previous_closure marker_stage stage_catalog_with_nested)))
 		(define bounded_previous_value (if (or (nil? previous_parts)
 			(nil? previous_source_col)) nil
 			(lower_scalar_first_query_probe_expr_using marker_stage
