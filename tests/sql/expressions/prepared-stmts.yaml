@@ -1030,7 +1030,7 @@ test_cases:
   - name: "setup ps_unique table"
     sql: "CREATE TABLE ps_unique (id int, val text, UNIQUE KEY id_unique (id))"
     expect:
-      affected_rows: 1
+      affected_rows: 0
 
   - name: "INSERT IGNORE with ? placeholders"
     sql: "INSERT IGNORE INTO ps_unique (id, val) VALUES (?, ?)"
@@ -1043,6 +1043,12 @@ test_cases:
     params: [1, "second"]
     expect:
       affected_rows: 0
+
+  - name: "Duplicate key keeps the first bound row"
+    sql: "SELECT id,val FROM ps_unique ORDER BY id"
+    expect:
+      rows: 1
+      data: [{id: 1, val: "first"}]
 
   # --- ? placeholder with type coercion ---
 
