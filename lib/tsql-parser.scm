@@ -182,11 +182,26 @@ BIGINT endpoints: checking a wrapped result afterwards would lose overflow. */
 			(if overflow (raise_error 8115 "arithmetic integer overflow" 1)
 				(match operation "add" (+ left right) "subtract" (- left right)
 					"multiply" (* left right))))))) tsql_raise_error)))
+/* Generic constant folding deliberately leaves frontend procedures opaque.
+Only evaluate these two known conversions on independently proven constants.
+Do not replace the typed result formula with its sampled value. */
+(define tsql_numeric_constant_value (lambda (formula)
+	(match formula
+		'(convert value minimum maximum)
+		(if (identical? convert tsql_cast_integer)
+			(tsql_cast_integer (tsql_numeric_constant_value value)
+				(sql_constant_value minimum) (sql_constant_value maximum))
+			(sql_constant_value formula))
+		'(convert value)
+		(if (identical? convert tsql_cast_float)
+			(tsql_cast_float (tsql_numeric_constant_value value))
+			(sql_constant_value formula))
+		_ (sql_constant_value formula))))
 (define tsql_numeric_condition_result (lambda (infos) (begin
 	(define input (car infos))
 	/* A proven constant success cannot signal an arithmetic condition. Retain
 	its original typed formula; failed folding never samples invocation state. */
-	(define safe (try (lambda () (begin (sql_constant_value (sql_info_formula input)) true))
+	(define safe (try (lambda () (begin (tsql_numeric_constant_value (sql_info_formula input)) true))
 		(lambda (_cause) false)))
 	(if safe input
 		(sql_info (list tsql_arithmetic_value (tsql_arithmetic_enabled_formula)
@@ -1152,13 +1167,10 @@ The target conversion still owns range checks and error reporting. */
 	target domain or a successfully checked literal cannot raise overflow,
 	so its window input needs no invocation-dependent arithmetic handler. */
 	(define value (sql_info_formula input))
-	(define safe (match value
+	(define same_domain (match value
 		((symbol get_column) _alias _ci _name _cci) (equal? (sql_info_type input) type)
-		_ (if (and (or (nil? value) (int? value) (string? value))
-			(expression_equal? (sql_info_formula converted) (list tsql_cast_integer value minimum maximum)))
-			(try (lambda () (begin (tsql_cast_integer value minimum maximum) true))
-				(lambda (_failure) false)) false)))
-	(if (or try_conversion safe) converted (tsql_numeric_condition_result (list converted)))))))
+		_ false))
+	(if (or try_conversion same_domain) converted (tsql_numeric_condition_result (list converted)))))))
 (define tsql_money_integer (lambda (value) (if (nil? value) nil (round value))))
 (define tsql_cast_integer_expr (lambda (value type minimum maximum try_conversion)
 	(list (quote sql_compile_expr) (list (quote tsql_integer_compiler) type minimum maximum try_conversion) value)))
