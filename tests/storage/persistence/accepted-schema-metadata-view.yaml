@@ -86,6 +86,44 @@ test_cases:
      (tx_rollback owner) result)
   expect:
     result: true
+- name: Duplicate trigger creation reports a typed conflict and leaves the accepted recipe intact
+  scm: |
+    (begin
+      (define owner (newsession))
+      (owner "username" "root")
+      (tx_begin owner)
+      (define tx (owner "__memcp_tx"))
+      (define child (table "memcp-tests" false "metadata_view_child" false tx))
+      (define conflict (try
+        (lambda () (createstatementtrigger child "TR_metadata_view" "after_statement"
+          "metadata-view-statement" "99" '("delete") false false tx))
+        (lambda (failure) (failure_value failure))))
+      (define headers (show child "statement_triggers" tx))
+      (define result (list conflict (count headers) ((car headers) "source") ((car headers) "events")))
+      (tx_rollback owner)
+      result)
+  expect:
+    result:
+    - [catalog-declaration-conflict, statement-trigger-exists, 'statement trigger already exists: TR_metadata_view']
+    - 1
+    - '11'
+    - [update]
+- name: Missing table removal reports a typed conflict while conditional removal remains idempotent
+  scm: |
+    (begin
+      (define owner (newsession))
+      (owner "username" "root")
+      (tx_begin owner)
+      (define tx (owner "__memcp_tx"))
+      (define conflict (try (lambda () (droptable "memcp-tests" "metadata_view_missing" false tx))
+        (lambda (failure) (failure_value failure))))
+      (define ignored (droptable "memcp-tests" "metadata_view_missing" true tx))
+      (tx_rollback owner)
+      (list conflict ignored))
+  expect:
+    result:
+    - [catalog-declaration-conflict, drop-table-missing, 'Table memcp-tests.metadata_view_missing does not exist']
+    - true
 - name: Pending replacement and DROP keep accepted full SHOW and SHOW TRIGGERS while
     owner rewinds
   scm: |

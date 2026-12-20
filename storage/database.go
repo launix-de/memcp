@@ -3852,7 +3852,7 @@ func dropTableDeclaration(tx *TxContext, db *database, schema, name string, ifex
 		if ifexists {
 			return
 		}
-		panic("Table " + schema + "." + name + " does not exist")
+		panic(newCatalogDeclarationProfileConflict("drop-table-missing", "Table "+schema+"."+name+" does not exist"))
 	}
 	if intent == nil && !target.RuntimeOnly && !target.Ephemeral && !target.ScopedSchema {
 		intent = newNativeDeclarationIntent(db, target, target.catalogVisibleMetadata())
