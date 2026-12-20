@@ -1,0 +1,67 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: sql
+  isolated: true
+  description: Temporary column preparation follows the original table generation through DROP
+setup:
+- sql: DROP TABLE IF EXISTS temp_generation_owner
+- sql: CREATE TABLE temp_generation_owner(id INT PRIMARY KEY)
+- sql: INSERT INTO temp_generation_owner VALUES(77)
+cleanup:
+- sql: DROP TABLE IF EXISTS temp_generation_owner
+test_cases:
+- name: Pending DROP rejects new and repeated temporary preparation until rollback restores the original handle
+  timeout: 5
+  scm: |
+    (begin
+      (define original (table "memcp-tests" false "temp_generation_owner" false nil))
+      (define prepare (lambda (name tx)
+        (createcolumn original name "INT" '() '("temp" true) '() nil tx)))
+      (define first (prepare ".cached" nil))
+      (define owner (newsession))
+      (owner "username" "root")
+      (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (droptable "memcp-tests" "temp_generation_owner" false tx)
+      (define denied (lambda (name)
+        (try (lambda () (begin (prepare name tx) false))
+          (lambda (failure) (string (failure_value failure))))))
+      (define pending (list (denied ".new") (denied ".cached") (tx_state tx)))
+      (tx_rollback owner)
+      (list first pending (prepare ".new" nil) (prepare ".cached" nil)
+        (scan nil original '() '() '() (lambda () true) '("id") + 0 +)))
+  expect:
+    result:
+    - true
+    - - "table is outside its native catalog lifetime: temp_generation_owner"
+      - "table is outside its native catalog lifetime: temp_generation_owner"
+      - active
+    - true
+    - false
+    - 77
+- name: Same-name replacement keeps its own temporary declaration and data
+  timeout: 5
+  scm: |
+    (begin
+      (define original (table "memcp-tests" false "temp_generation_owner" false nil))
+      (createcolumn original ".cached" "INT" '() '("temp" true) '() nil nil)
+      (define owner (newsession))
+      (owner "username" "root")
+      (tx_begin_acid owner)
+      (droptable "memcp-tests" "temp_generation_owner" false (owner "__memcp_tx"))
+      (tx_commit owner)
+      (createtable "memcp-tests" "temp_generation_owner" (list (list "column" "id" "INT" (list) (list))) (list) false nil)
+      (define fresh (table "memcp-tests" false "temp_generation_owner" false nil))
+      (insert fresh '("id") (list (list 99)) '() nil false nil nil)
+      (define denied (lambda (name) (try (lambda () (begin
+        (createcolumn original name "INT" '() '("temp" true) '() nil nil) false))
+        (lambda (failure) (string (failure_value failure))))))
+      (list (denied ".cached") (denied ".late") (createcolumn fresh ".late" "INT" '() '("temp" true) '() nil nil)
+        (scan nil fresh '() '() '() (lambda () true) '("id") + 0 +)))
+  expect:
+    result:
+    - "table is outside its native catalog lifetime: temp_generation_owner"
+    - "table is outside its native catalog lifetime: temp_generation_owner"
+    - true
+    - 99
