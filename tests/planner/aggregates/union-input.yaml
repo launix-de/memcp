@@ -441,5 +441,33 @@ test_cases:
       total: 0
     - g: 9
       total: 0
+- name: Duplicate UNION bounds yield a single range result
+  syntax: sql
+  sql: |
+    SELECT d.lo,d.hi,(SELECT COUNT(*) FROM ug_rows r WHERE r.g BETWEEN d.lo AND d.hi) AS n
+    FROM (SELECT 1 AS lo,2 AS hi UNION SELECT 1 AS lo,2 AS hi) d ORDER BY d.lo,d.hi
+  expect: {rows: 1, data: [{lo: 1, hi: 2, n: 3}]}
+- name: Changed parameters restore distinct ranges and preserve an empty interval
+  syntax: sql
+  sql: |
+    SELECT d.lo,d.hi,(SELECT COUNT(*) FROM ug_rows r WHERE r.g BETWEEN d.lo AND d.hi) AS n
+    FROM (SELECT 5 AS lo,6 AS hi UNION SELECT 2 AS lo,3 AS hi) d ORDER BY d.lo,d.hi
+  expect: {rows: 2, data: [{lo: 2, hi: 3, n: 3}, {lo: 5, hi: 6, n: 0}]}
+- name: Duplicate UNION ALL bounds retain both range results
+  syntax: sql
+  sql: |
+    SELECT d.lo,d.hi,(SELECT COUNT(*) FROM ug_rows r WHERE r.g BETWEEN d.lo AND d.hi) AS n
+    FROM (SELECT 1 AS lo,2 AS hi UNION ALL SELECT 1 AS lo,2 AS hi) d ORDER BY d.lo,d.hi
+  expect: {rows: 2, data: [{lo: 1, hi: 2, n: 3}, {lo: 1, hi: 2, n: 3}]}
+- name: Populate the empty range
+  syntax: sql
+  sql: INSERT INTO ug_rows VALUES(6,9)
+  expect: {affected_rows: 1}
+- name: Parameterized ranges include later inserts without changing other bounds
+  syntax: sql
+  sql: |
+    SELECT d.lo,d.hi,(SELECT COUNT(*) FROM ug_rows r WHERE r.g BETWEEN d.lo AND d.hi) AS n
+    FROM (SELECT 5 AS lo,6 AS hi UNION SELECT 2 AS lo,3 AS hi) d ORDER BY d.lo,d.hi
+  expect: {rows: 2, data: [{lo: 2, hi: 3, n: 3}, {lo: 5, hi: 6, n: 1}]}
 cleanup:
 - sql: DROP TABLE IF EXISTS ug_rows
