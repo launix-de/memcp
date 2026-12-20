@@ -312,7 +312,7 @@ test_cases:
     rows: 1
     data:
     - total: 0
-- name: An unnamed DEFAULT publishes one native constraint
+- name: Unnamed DEFAULT naming needs a durable generated declaration name
   sql: SELECT COUNT(*) AS total FROM sys.default_constraints WHERE parent_object_id=OBJECT_ID(N'catalog_bundle_unnamed',N'U')
   expect:
     rows: 1
