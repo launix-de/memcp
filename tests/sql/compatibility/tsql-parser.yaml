@@ -1447,6 +1447,15 @@ test_cases:
 - name: Set query parenthesized star keeps its declared native columns
   sql: (SELECT * FROM tsql_data WHERE id=3) ORDER BY id
   expect: {rows: 1, data: [{id: 3,name: Charlie,val: 50}]}
+- name: Nested parenthesized SELECT retains the outer ordering across comments
+  sql: (( /* read */ SELECT TOP(2) id FROM tsql_data ORDER BY id DESC)) ORDER BY id
+  expect: {rows: 2, data: [{id: 3},{id: 4}]}
+- name: Parentheses do not turn a DELETE into a query
+  sql: (DELETE FROM tsql_data WHERE id=2)
+  expect: {error: true}
+- name: Rejected parenthesized mutation leaves its row intact
+  sql: SELECT id,val FROM tsql_data WHERE id=2
+  expect: {rows: 1, data: [{id: 2,val: 30}]}
 - name: Set query fixture cleanup
   sql: DROP TABLE IF EXISTS tsql_data
 - name: Omitted identity target columns leave allocation to the native sink

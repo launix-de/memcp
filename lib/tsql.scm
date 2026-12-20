@@ -920,7 +920,10 @@ Public DDL and transaction boundaries retain their separate owner. The full
 statement parser admits local temporary CREATE/DROP through the existing scoped
 schema journal; the lexer guard below retains every other unsafe boundary. */
 (define tsql_insert_exec_leaf_kind (parser '((* ";")
-	(define keyword (regex "[A-Za-z]+" false false))
+	/* The batch grammar has already validated this statement. A bracketed
+	query still owns SELECT row counts and read isolation. */
+	(define keyword (or (parser '("(" (* "(") tsql_keyword_select) "SELECT")
+		(regex "[A-Za-z]+" false false)))
 	(regex "(?s).*" false false)) (toUpper keyword)
 	"^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+"))
 /* A separate frontend entrypoint keeps dialect decisions out of existing SQL
