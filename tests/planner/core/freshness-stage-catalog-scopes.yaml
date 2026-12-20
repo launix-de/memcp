@@ -182,8 +182,8 @@ test_cases:
 - name: Grouped mutation binds only its own native generation and retains physical freshness
   scm: |
     (begin
-      (define source (lambda (alias database address)
-        (list alias database "rows" false nil (list "lifetime" "invocation" "storage_address" address))))
+      (define source (lambda (alias database generation)
+        (list alias database "rows" false nil (list "lifetime" "invocation" "generation" generation))))
       (define target (source "t" "memcp-tests" "first"))
       (define check (lambda (input writer value)
         (begin

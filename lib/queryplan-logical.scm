@@ -8706,9 +8706,10 @@ may treat that exact source as bound, including through a join operand. */
 				(define input (car (qb_sources query)))
 				(if (and (source_is_native_table? input) (source_invocation_lifetime? input)
 					(equal? (source_schema input) (source_schema target))
-					(not (nil? ((source_declarations target) "storage_address")))
-					(expression_equal? ((source_declarations input) "storage_address")
-						((source_declarations target) "storage_address")))
+					(expression_equal? (source_storage_relation input) (source_storage_relation target))
+					(not (nil? ((source_declarations target) "generation")))
+					(expression_equal? ((source_declarations input) "generation")
+						((source_declarations target) "generation")))
 					input nil)) nil)))
 	(if (or (nil? target) (not target)) false
 		(not (empty_list? (qb_group inner))) (matching_input inner)
