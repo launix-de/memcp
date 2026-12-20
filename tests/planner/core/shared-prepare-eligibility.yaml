@@ -297,6 +297,14 @@ test_cases:
     - *id004
     - *id005
   session_id: eligibility_original_t
+- name: A signed cast preserves the stability of its operand for semijoin planning
+  scm: |
+    (list
+      (semijoin_stable_expr? (list 'sql_cast_integer_value (list 'get_column "r" false "value" false)))
+      (semijoin_stable_expr? (list 'sql_cast_integer_value (list 'uuid)))
+      (semijoin_stable_expr? (list 'sql_cast_integer_value (list 'session "value"))))
+  expect:
+    result: [true, false, false]
 cleanup:
 - syntax: mysql
   sql: DROP VIEW IF EXISTS eligibility_aggregate_view
