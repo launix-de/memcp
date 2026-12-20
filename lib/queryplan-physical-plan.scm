@@ -6621,8 +6621,13 @@ admission, while the chosen logical tree and executable predicates stay intact. 
 			/* This is a dependency proof, independent of physical scan order. */
 			(define source (if membership_equivalent
 				(find remaining (lambda (candidate)
-					(source_is_unique_lookup_from_sources? sources default_alias bound candidate stages proof_condition
-						planning_session true comparison_contracts)) nil) (car remaining)))
+					/* A closed derived LIMIT 1 bounds the complete relation, not
+					just a partition. No key comparison can multiply its one row. */
+					(or (and (single_row_derived_supported? (source_relation candidate))
+						(not (source_lateral? candidate))
+						(empty_list? (logical_relation_free_column_refs (source_relation candidate))))
+						(source_is_unique_lookup_from_sources? sources default_alias bound candidate stages proof_condition
+							planning_session true comparison_contracts))) nil) (car remaining)))
 			(and (not (nil? source))
 				(or membership_equivalent (source_is_unique_lookup_from_sources? sources default_alias bound source stages
 					proof_condition planning_session false comparison_contracts))
