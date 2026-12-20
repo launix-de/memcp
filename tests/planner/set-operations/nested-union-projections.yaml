@@ -163,3 +163,23 @@ test_cases:
   expect: {rows: 1, data: [{n: 0}]}
   cleanup:
   - sql: DROP TABLE empty_insert_sink
+- name: Independent UNION inputs preserve every duplicate match and exclude NULL equality
+  sql: |
+    SELECT a.n AS lhs, b.n AS rhs
+    FROM (SELECT value AS n FROM nested_union_left UNION ALL SELECT value AS n FROM nested_union_right) a
+    JOIN (SELECT value AS n FROM nested_union_right UNION ALL SELECT value AS n FROM nested_union_left) b
+      ON b.n=a.n
+    ORDER BY a.n,b.n
+  expect:
+    rows: 10
+    data:
+    - {lhs: 1, rhs: 1}
+    - {lhs: 1, rhs: 1}
+    - {lhs: 1, rhs: 1}
+    - {lhs: 1, rhs: 1}
+    - {lhs: 1, rhs: 1}
+    - {lhs: 1, rhs: 1}
+    - {lhs: 1, rhs: 1}
+    - {lhs: 1, rhs: 1}
+    - {lhs: 1, rhs: 1}
+    - {lhs: 2, rhs: 2}

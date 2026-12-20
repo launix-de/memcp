@@ -19,12 +19,16 @@ logical UNION nodes and declaration facts contain no native identity. */
 		(define table (symbol (concat "__union_table:" (source_alias source))))
 		(define tx (physical_query_tx_symbol))
 		(define row (quote __union_source_row))
-		(define sink (list (quote lambda) (list row)
+		/* The scoped target belongs to this invocation. Delegated branches
+		emit complete rows to the native stream callback. Keep the table and
+		its mutation binding on the owner, outside the serialized producer. */
+		(define sink (list 'lambda (list '__previous_insert row)
 			(runtime_group_insert_expr table names
-				(mapIndex names (lambda (index _name) (list (quote nth) row (+ (* index 2) 1))))
-				'() (list (quote lambda) '() nil) '() tx)))
+				(mapIndex names (lambda (index _name) (list 'nth row (+ (* index 2) 1))))
+				'() (list 'lambda '() nil) '() tx)))
 		(define fill (physical_mutation_producer (list table) (list "insert" '())
-			(list (list (quote lambda) (list (quote resultrow)) (lower_union_block relation nil)) sink)))
+			(list 'stream_window_reduce 0 -1 sink 0
+				(list 'lambda (list 'resultrow) (lower_union_block relation nil)) nil)))
 		(define close (list (quote if) (list (quote nil?) tx)
 			(list (quote close_relation_scope) scope) true))
 		(define program (list (quote begin)
