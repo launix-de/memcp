@@ -6422,7 +6422,7 @@ test_cases:
       \ AS NVARCHAR(5)) AS n,TRY_CAST(0x01 AS VARBINARY(5)) AS b,TRY_CAST(N'x' AS NVARCHAR) AS dn,TRY_CAST(0x01 AS VARBINARY)\
       \ AS db WHERE 1=0\")\n  (lambda (_row) (output \"row\" true)) (lambda (fields) (output \"fields\" fields)) nil nil nil)\n\
       \ (and (nil? (output \"row\"))\n  (equal? (map (output \"fields\") (lambda (field) (field \"kind\"))) '(108 231 165 231\
-      \ 165))\n  (equal? (map (output \"fields\") (lambda (field) (field \"size\"))) '(17 10 5 60 30))\n  (equal? ((car (output\
+      \ 165))\n  (equal? (map (output \"fields\") (lambda (field) (field \"size\"))) '(5 10 5 60 30))\n  (equal? ((car (output\
       \ \"fields\")) \"precision\") 8) (equal? ((car (output \"fields\")) \"scale\") 2)))"
     expect:
       result: true
@@ -6435,7 +6435,7 @@ test_cases:
       \ AS n,TRY_CAST(NULL AS VARBINARY(5)) AS b,TRY_CAST(NULL AS NVARCHAR) AS dn,TRY_CAST(NULL AS VARBINARY) AS db WHERE 1=0\"\
       )\n  (lambda (_row) (output \"row\" true)) (lambda (fields) (output \"fields\" fields)) nil nil nil)\n (and (nil? (output\
       \ \"row\"))\n  (equal? (map (output \"fields\") (lambda (field) (field \"kind\"))) '(108 231 165 231 165))\n  (equal?\
-      \ (map (output \"fields\") (lambda (field) (field \"size\"))) '(17 10 5 60 30))\n  (equal? ((car (output \"fields\"))\
+      \ (map (output \"fields\") (lambda (field) (field \"size\"))) '(5 10 5 60 30))\n  (equal? ((car (output \"fields\"))\
       \ \"precision\") 8) (equal? ((car (output \"fields\")) \"scale\") 2)))"
     expect:
       result: true
@@ -6447,7 +6447,7 @@ test_cases:
       \ \"parameters\" (list) \"declarations\" \"\" \"text\" \"SELECT * FROM try_dimensions_view WHERE 1=0\")\n  (lambda (_row)\
       \ (output \"row\" true)) (lambda (fields) (output \"fields\" fields)) nil nil nil)\n (and (nil? (output \"row\"))\n  (equal?\
       \ (map (output \"fields\") (lambda (field) (field \"kind\"))) '(108 231 165 231 165))\n  (equal? (map (output \"fields\"\
-      ) (lambda (field) (field \"size\"))) '(17 10 5 60 30))\n  (equal? ((car (output \"fields\")) \"precision\") 8) (equal?\
+      ) (lambda (field) (field \"size\"))) '(5 10 5 60 30))\n  (equal? ((car (output \"fields\")) \"precision\") 8) (equal?\
       \ ((car (output \"fields\")) \"scale\") 2)))"
     expect:
       result: true
