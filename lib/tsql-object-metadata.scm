@@ -836,12 +836,13 @@ before the public scalar/ID projection and never produces a Scheme row bag. */
 		condition nil nil nil nil nil '() '()
 		(qassoc_set (cons (list 'fresh_invocation true) facts) 'tsql_output_columns columns)))))
 
-(define tsql_catalog_public_projection (lambda (database query columns) (begin
+(define tsql_catalog_public_projection (lambda (database query columns named_object) (begin
 	(define alias "__tsql_catalog_projection")
 	(make_query_block database (list (list alias database query false nil nil))
 		(merge (map columns (lambda (column) (list (car column) (list 'get_column alias false (car column) false)))))
 		true nil nil nil nil nil '() '()
-		(list (list 'fresh_invocation true) (list 'tsql_output_columns columns))))))
+		(list (list 'fresh_invocation true) (list 'tsql_named_object_catalog named_object)
+			(list 'tsql_output_columns columns))))))
 (define tsql_catalog_defaults_query (lambda (database selection)
 	(tsql_catalog_query database "defaults"
 		(append tsql_default_catalog_columns (list "__database" "NVARCHAR" '(128) false)) '() selection)))
@@ -906,6 +907,16 @@ runtime lookup. Database resolution and authority remain invocation inputs. */
 (define tsql_catalog_constraint_family (lambda (kind)
 	(match kind "TR" "triggers" "D" "defaults" "F" "foreign_keys" "C" "check_constraints"
 		"PK" "key_constraints" "UQ" "key_constraints" _ nil)))
+(define tsql_catalog_literal_address (lambda (expr) (begin
+	(define input_name (if (string? (tsql_catalog_unwrap expr))
+		(try (lambda () (sql_expr_info '() expr)) (lambda (_unbound_name) nil)) nil))
+	/* A short character literal has a fixed lexical owner and name.
+	Resolve the database from the live import mapping on every call.
+	A dynamic or malformed address retains the ordinary conversion. */
+	(if (and (not (nil? input_name))
+		(has? '("VARCHAR" "NVARCHAR") (sql_info_type input_name))
+		(string? (sql_info_formula input_name)) (<= (utf16_length (sql_info_formula input_name)) 776))
+		(sql_info_formula input_name) nil))))
 (define tsql_catalog_object_id_query (lambda (database arguments planning tx) (begin
 	(define name (tsql_implicit_cast_expr (car arguments) "NVARCHAR" '(776)))
 	(define kind (tsql_implicit_cast_expr (cadr arguments) "NVARCHAR" '(2)))
@@ -936,15 +947,7 @@ runtime lookup. Database resolution and authority remain invocation inputs. */
 		(begin
 			(define options (list 'list "tsql_import_target" (list 'session "tsql_import_target")
 				"tsql_import_source" (list 'session "tsql_import_source")))
-			(define input_name (if (string? (tsql_catalog_unwrap (car arguments)))
-				(try (lambda () (sql_expr_info '() (car arguments))) (lambda (_unbound_name) nil)) nil))
-			/* A short character literal has a fixed lexical owner and name.
-			Resolve the database from the live import mapping on every call.
-			A dynamic or malformed address retains the ordinary conversion. */
-			(define literal (if (and (not (nil? input_name))
-				(has? '("VARCHAR" "NVARCHAR") (sql_info_type input_name))
-				(string? (sql_info_formula input_name)) (<= (utf16_length (sql_info_formula input_name)) 776))
-				(sql_info_formula input_name) nil))
+			(define literal (tsql_catalog_literal_address (car arguments)))
 			(define parts (if (nil? literal) nil
 				(try (lambda () (tsql_object_name_parts literal)) (lambda (_invalid) nil))))
 			(define address (lambda (field)
@@ -1161,11 +1164,11 @@ Only a dominating positive equality and a literal address can narrow catalog
 production. The original predicate and its authority/incarnation checks stay. */
 (define tsql_catalog_object_literal (lambda (expr) (match (tsql_catalog_unwrap expr)
 	((symbol sql_compile_expr) ((symbol tsql_compile_object_id) context) name _kind)
-	(begin (define value (tsql_catalog_unwrap name))
+	(begin (define value (tsql_catalog_literal_address name))
 		(if (string? value) (list context value) nil))
 	((symbol tsql_relational_scalar_call) factory '(context name _kind))
 	(if (identical? factory tsql_catalog_object_id_factory) (begin
-		(define value (tsql_catalog_unwrap name))
+		(define value (tsql_catalog_literal_address name))
 		(if (string? value) (list context value) nil)) nil)
 	_ nil)))
 /* Only a required WHERE equality identifies the projection. Unqualified
@@ -1177,33 +1180,43 @@ production. The original predicate and its authority/incarnation checks stay. */
 	(if (column? left) (tsql_catalog_object_literal right)
 		(column? right) (tsql_catalog_object_literal left) nil)
 	_ nil)))
-(define tsql_catalog_expand_columns (lambda (src sources condition policy planning tx) (begin
+(define tsql_catalog_expand_source (lambda (src sources condition policy planning tx) (begin
 	(define query (source_relation src))
 	(define facts (if (query_block? query) (qb_facts query) '()))
 	(define legacy (equal? (qassoc_get facts 'tsql_legacy_catalog "") "syscolumns"))
-	(if (or (not (or legacy (qassoc_get facts 'tsql_column_catalog nil)))
+	(define named (and (equal? (count sources) 1) (qassoc_get facts 'tsql_named_object_catalog false)))
+	(if (or (not (or named legacy (qassoc_get facts 'tsql_column_catalog nil)))
 		(if (nil? planning) false (coalesceNil (planning "__sql_view_declaration_analysis") false))) query (begin
-		(define database (qb_schema query))
-		(define id (if legacy "id" "object_id"))
-		(define name (tsql_catalog_required_view_name src id sources condition))
-		(define address (tsql_catalog_literal_scope condition (lambda (expr)
-			(match (tsql_catalog_unwrap expr)
-				((symbol get_column) owner _ic field _fc)
-				(and (equal?? field id) (if (nil? owner) (equal? (count sources) 1)
-					(equal?? owner (source_alias src))))
-				_ false))))
-		(define target (if address (tsql_catalog_address_field (car address) (cadr address) nil "name") nil))
-		(define accepts (if target (lambda (candidate) (equal?? candidate target))
-			(nil? name) (lambda (_candidate) true) (begin
-			(define parameter '__view_name)
-			(define projection (list 'sql_type_expr parameter (list "NVARCHAR" '(128)) '("utf8mb4_general_ci" 2)))
-			(define predicate (list 'sql_compile_expr (list 'tsql_comparison_compiler "eq") projection name))
-			(eval (list 'lambda (list parameter) (sql_info_formula (sql_expr_info '() predicate)))))))
-		(define rows (tsql_catalog_view_columns database accepts policy planning tx))
-		(if (nil? rows) query (make_union_block 'all (list query
-			(tsql_catalog_projection database
-				(if legacy (tsql_catalog_legacy_projection database "syscolumns" rows) rows)
-				(qassoc_get facts 'tsql_output_columns nil) '() nil)) nil nil nil '())))))))
+			(define database (qb_schema query))
+			(define id (if legacy "id" "object_id"))
+			(define address (tsql_catalog_literal_scope condition (lambda (expr)
+				(match (tsql_catalog_unwrap expr)
+					((symbol get_column) owner _ic field _fc)
+					(and (equal?? field id) (if (nil? owner) (equal? (count sources) 1)
+						(equal?? owner (source_alias src))))
+					_ false))))
+			(define target (if address (tsql_catalog_address_field (car address) (cadr address) nil "name") nil))
+			/* Constraint and trigger identities include their declaration name.
+			Filter candidates before running the live identity lookup. Index
+			object_id denotes the parent table and gives no such implication. */
+			(if named (if (nil? target) query
+				(make_query_block database (qb_sources query) (qb_fields query)
+					(combine_where (qb_where query) (list 'equal?? (get_assoc (qb_fields query) "name") target))
+					(qb_group query) (qb_having query) (qb_order query) (qb_limit query) (qb_offset query)
+					(qb_hidden query) (qb_stages query) facts))
+				(begin
+					(define name (tsql_catalog_required_view_name src id sources condition))
+					(define accepts (if target (lambda (candidate) (equal?? candidate target))
+						(nil? name) (lambda (_candidate) true) (begin
+							(define parameter '__view_name)
+							(define projection (list 'sql_type_expr parameter (list "NVARCHAR" '(128)) '("utf8mb4_general_ci" 2)))
+							(define predicate (list 'sql_compile_expr (list 'tsql_comparison_compiler "eq") projection name))
+							(eval (list 'lambda (list parameter) (sql_info_formula (sql_expr_info '() predicate)))))))
+					(define rows (tsql_catalog_view_columns database accepts policy planning tx))
+					(if (nil? rows) query (make_union_block 'all (list query
+						(tsql_catalog_projection database
+							(if legacy (tsql_catalog_legacy_projection database "syscolumns" rows) rows)
+							(qassoc_get facts 'tsql_output_columns nil) '() nil)) nil nil nil '())))))))))
 
 /* Authentication and membership are checked when metadata is consumed, not
 frozen as authorized flags in a shared query plan. Principal numbers reuse the

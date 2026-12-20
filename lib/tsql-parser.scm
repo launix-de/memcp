@@ -5842,11 +5842,12 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 			(has? '("foreign_keys" "key_constraints" "check_constraints" "indexes") (toLower name))
 			(tsql_catalog_public_projection owner (tsql_catalog_constraints_query owner (toLower name) nil)
 				(if (equal?? name "indexes") tsql_index_catalog_columns
-					(has? '("foreign_keys" "check_constraints") (toLower name)) tsql_constraint_state_catalog_columns tsql_constraint_catalog_columns))
+					(has? '("foreign_keys" "check_constraints") (toLower name)) tsql_constraint_state_catalog_columns tsql_constraint_catalog_columns)
+				(not (equal?? name "indexes")))
 			(equal?? name "default_constraints")
-			(tsql_catalog_public_projection owner (tsql_catalog_defaults_query owner nil) tsql_default_catalog_columns)
+			(tsql_catalog_public_projection owner (tsql_catalog_defaults_query owner nil) tsql_default_catalog_columns true)
 			(equal?? name "triggers")
-			(tsql_catalog_public_projection owner (tsql_catalog_triggers_query owner nil) tsql_trigger_catalog_columns)
+			(tsql_catalog_public_projection owner (tsql_catalog_triggers_query owner nil) tsql_trigger_catalog_columns true)
 			(equal?? name "schemas") (tsql_catalog_schemas_query owner)
 			(equal?? name "databases") (tsql_catalog_databases_query owner) (begin
 				(tsql_catalog_objects_query owner planning_session tx))))

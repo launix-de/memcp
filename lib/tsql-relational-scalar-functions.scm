@@ -820,7 +820,7 @@ native binding entries retain the real source aliases used by the query. */
 	(begin
 		(define sources (map sources (lambda (src)
 			(source_with_relation src (tsql_expand_relational_scalar_calls_scoped
-				(tsql_catalog_expand_columns src sources condition policy planning tx)
+				(tsql_catalog_expand_source src sources condition policy planning tx)
 				(if (source_lateral? src)
 					(cons (source_prefix_for_alias sources (source_alias src)) source_scopes) '()) policy planning tx)))))
 		(define scope (cons sources source_scopes))
