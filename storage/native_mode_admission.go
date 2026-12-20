@@ -106,9 +106,7 @@ func (db *database) admitSelectedLocalSchema(maintenance bool) *databaseLocalDec
 func (db *database) tryAdmitSelectedLocalSchema(maintenance bool) (*databaseLocalDeclarationLease, bool) {
 	databases.namespaceMu.Lock()
 	defer databases.namespaceMu.Unlock()
-	// The fixed system catalog owns scoped relation inputs too. Its
-	// singleton identity is published outside the user database directory.
-	if db != systemSchemaDB && databases.ReadMap.Get(db.Name) != db {
+	if databases.ReadMap.Get(db.Name) != db {
 		panic("native database declaration owner was replaced")
 	}
 	if effectiveSchemaReplication(db) != nil {
