@@ -2511,7 +2511,12 @@ Only the explicit cost interface is copied, never request sessions, transaction
 handles, join trees or another block's stage catalog. Operator defaults belong
 to the cost model, not to an adapter that overwrites unknown values. */
 (define physical_membership_requirement_stage (lambda (stage facts)
-	(group_stage_with_facts stage
+	/* A probe embeds its own selected stage. Planning the block's stage
+	catalog does not update that copy. Resolve requirements in its nested
+	query or UNION under each child's own facts before attaching probe cost. */
+	(group_stage_with_facts
+		(if (or (query_block? (gs_input stage)) (union_block? (gs_input stage)))
+			(apply_join_optimizer_plan_stage stage) stage)
 		(merge (list
 			(list (list (quote physical_membership_requirement)
 				(not (nil? (qassoc_get facts (quote membership_stage_id)

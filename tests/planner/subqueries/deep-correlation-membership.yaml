@@ -385,6 +385,26 @@ test_cases:
         - id: 2
         - id: 4
 
+  - name: "IN over UNION ALL plans both nested EXISTS predicates and emits each parent once"
+    max_time: 1
+    max_plan_size: 30000
+    sql: |
+      SELECT p.id FROM dcm_parent p
+      WHERE p.id IN (
+        SELECT i.parent_id FROM dcm_item i
+        WHERE EXISTS (SELECT 1 FROM dcm_event e WHERE e.item_id=i.id AND e.status='open')
+        UNION ALL
+        SELECT j.parent_id FROM dcm_item j
+        WHERE EXISTS (SELECT 1 FROM dcm_event f WHERE f.item_id=j.id AND f.status='closed')
+      )
+      ORDER BY p.id
+    expect:
+      rows: 3
+      data:
+        - id: 1
+        - id: 2
+        - id: 3
+
   - name: "Correlated IN over UNION references the outer row in both branches"
     sql: |
       SELECT p.id
