@@ -121,7 +121,7 @@ test_cases:
     contains: invalid database name
 - name: Backend migration validates database identity before any lookup or backend
     effect
-  scm: (alterdatabase_storage "../outside_move" (list "backend" "filesystem"))
+  scm: (alterdatabase_storage "../outside_move" (list "backend" "filesystem") nil nil nil)
   expect:
     error: true
     contains: invalid database name
