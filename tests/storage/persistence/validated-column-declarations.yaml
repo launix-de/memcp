@@ -467,7 +467,6 @@ test_cases:
   expect:
     result: true
 - name: Affected-table writes after rebuilding foreign declarations retain original transaction semantics
-  noncritical: true
   tds:
     statements:
     - connection: owner
