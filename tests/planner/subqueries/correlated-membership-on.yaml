@@ -444,6 +444,75 @@ test_cases:
   expect:
     error: true
     contains: scalar subselect returned more than one row
+- name: mysql LEFT membership compares the caller column after null extension
+  syntax: mysql
+  sql: |
+    SELECT o.id FROM membership_scope_outer o
+    WHERE o.id IN (SELECT COALESCE(t.id,1) FROM membership_scope_inner i
+      LEFT JOIN membership_scope_tags t ON t.id=i.id AND i.owner=o.id)
+    ORDER BY o.id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 1
+- name: mysql LEFT membership excludes callers with no matching nonnull tag
+  syntax: mysql
+  sql: |
+    SELECT o.id FROM membership_scope_outer o
+    WHERE 20 IN (SELECT t.id FROM membership_scope_inner i
+      LEFT JOIN membership_scope_tags t ON t.id=i.id AND i.owner=o.id)
+    ORDER BY o.id
+  expect:
+    rows: 1
+    data:
+    - id: 2
+- name: psql LEFT membership compares the caller column after null extension
+  syntax: psql
+  sql: |
+    SELECT o.id FROM membership_scope_outer o
+    WHERE o.id IN (SELECT COALESCE(t.id,1) FROM membership_scope_inner i
+      LEFT JOIN membership_scope_tags t ON t.id=i.id AND i.owner=o.id)
+    ORDER BY o.id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 1
+- name: psql LEFT membership excludes callers with no matching nonnull tag
+  syntax: psql
+  sql: |
+    SELECT o.id FROM membership_scope_outer o
+    WHERE 20 IN (SELECT t.id FROM membership_scope_inner i
+      LEFT JOIN membership_scope_tags t ON t.id=i.id AND i.owner=o.id)
+    ORDER BY o.id
+  expect:
+    rows: 1
+    data:
+    - id: 2
+- name: tsql LEFT membership compares the caller column after null extension
+  syntax: tsql
+  sql: |
+    SELECT o.id FROM membership_scope_outer o
+    WHERE o.id IN (SELECT COALESCE(t.id,1) FROM membership_scope_inner i
+      LEFT JOIN membership_scope_tags t ON t.id=i.id AND i.owner=o.id)
+    ORDER BY o.id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 1
+- name: tsql LEFT membership excludes callers with no matching nonnull tag
+  syntax: tsql
+  sql: |
+    SELECT o.id FROM membership_scope_outer o
+    WHERE 20 IN (SELECT t.id FROM membership_scope_inner i
+      LEFT JOIN membership_scope_tags t ON t.id=i.id AND i.owner=o.id)
+    ORDER BY o.id
+  expect:
+    rows: 1
+    data:
+    - id: 2
 cleanup:
 - sql: DROP TABLE membership_scope_tags
 - sql: DROP TABLE membership_scope_inner

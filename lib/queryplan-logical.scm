@@ -4695,13 +4695,47 @@ still represents the original SQL equality and must keep its NULL rejection. */
 			join_condition nil))
 		(list true (list stage) (list source)))))
 
+/* Inspect the operand through type annotations for scope only. Keep the
+original typed formula and its collation in the equality itself. */
+(define membership_probe_visible_inside? (lambda (probe sources outer_sources)
+	(match probe
+		((symbol sql_type_expr) value _type _collation)
+		(membership_probe_visible_inside? value sources outer_sources)
+		((symbol get_column) alias _ _ _)
+		(and (not (nil? alias)) (not (contains? (source_aliases sources) alias))
+			(contains? (source_aliases outer_sources) alias))
+		_ (or (plain_literal_expr? probe) (query_session_read? probe)))))
+
+/* A positive filter needs only a TRUE match. A caller-dependent LEFT
+join cannot prepare a global set before its ON inputs exist. Keep that ON
+inside the bound presence producer and compare the projected value after
+null extension. Do not move a window, a volatile probe or a shadowed name. */
+(define membership_needs_bound_presence? (lambda (inner probe outer_sources)
+	(and (empty_list? (qb_group inner)) (nil? (qb_having inner))
+		(nil? (qb_limit inner)) (nil? (qb_offset inner)) (empty_list? (qb_order inner))
+		(equal? (count (qb_fields inner)) 2)
+		(not (nil? (find (qb_sources inner) source_outer? nil)))
+		(membership_probe_visible_inside? probe (qb_sources inner) outer_sources)
+		(not (empty_list? (btw2025_sources_outer_column_refs
+			(qb_sources inner) (qb_sources inner) outer_sources))))))
+
+(define membership_equality_input (lambda (inner probe)
+	(make_query_block (qb_schema inner) (qb_sources inner) (qb_fields inner)
+		(combine_where (qb_where inner) (list 'equal?? (query_block_first_expr inner) probe))
+		'() nil '() nil nil (qb_hidden inner) (qb_stages inner) (qb_facts inner))))
+
 (define make_in_stage_rewrite (lambda (probe inner args)
 	(begin
 		(define outer_sources (nth args 0))
 		(define negate (if (>= (count args) 3) (nth args 2) false))
 		(define semijoin_where (and (not negate) (if (>= (count args) 4) (nth args 3) false)))
 		(define membership_inner (normalize_membership_query_block inner outer_sources))
-		(if (empty_list? (qb_group membership_inner))
+		(if (and (expression_equal? semijoin_where true)
+			(membership_needs_bound_presence? membership_inner probe outer_sources))
+			(make_plain_exists_stage_rewrite (membership_equality_input membership_inner probe)
+				(list outer_sources (list 'positive-in probe (nth args 1))
+					(if (>= (count args) 5) (nth args 4) nil)))
+			(empty_list? (qb_group membership_inner))
 			(make_plain_in_stage_rewrite probe membership_inner args)
 			(if semijoin_where
 				(make_grouped_in_semijoin_rewrite probe membership_inner outer_sources)
@@ -6138,15 +6172,7 @@ below any of them could change which membership rows the subquery returns. */
 					(expr_guaranteed_nonnull_from_sources? rewritten_probe outer_sources nil)
 					(expr_guaranteed_nonnull_from_sources? rhs (qb_sources inner) inner_default))
 					(begin
-						(define exists_inner (make_query_block
-							(qb_schema inner)
-							(qb_sources inner)
-							(qb_fields inner)
-							(combine_where (qb_where inner) (list (quote equal??) rhs rewritten_probe))
-							'() nil '() nil nil
-							(qb_hidden inner)
-							(qb_stages inner)
-							(qb_facts inner)))
+						(define exists_inner (membership_equality_input inner rewritten_probe))
 						(define rewritten (make_exists_stage_rewrite exists_inner
 							(list outer_sources (list (quote nonnull-not-in) subquery) pending_info)))
 						(list (list (quote not) (nth rewritten 0))
