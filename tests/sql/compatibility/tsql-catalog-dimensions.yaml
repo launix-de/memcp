@@ -1,0 +1,46 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-columns-transact-sql
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Catalog precision and scale follow column declarations without sampling data
+setup:
+- sql: DROP VIEW IF EXISTS dimension_view
+- sql: DROP TABLE IF EXISTS dimension_input
+- sql: DROP TYPE IF EXISTS dbo.[dimension.fl]]ag]
+- sql: CREATE TYPE dbo.[dimension.fl]]ag] FROM SMALLINT NOT NULL
+- sql: CREATE TABLE dimension_input(id INT PRIMARY KEY,amount DECIMAL(12,2),flag dbo.[dimension.fl]]ag],title NVARCHAR(24),narrow FLOAT(1),wide FLOAT(25),stamp DATETIME2(3))
+- sql: CREATE VIEW dimension_view AS SELECT amount,flag,title FROM dimension_input
+cleanup:
+- sql: DROP VIEW IF EXISTS dimension_view
+- sql: DROP TABLE IF EXISTS dimension_input
+- sql: DROP TYPE IF EXISTS dbo.[dimension.fl]]ag]
+test_cases:
+- name: Numeric and temporal declarations define their dimensions even without any rows
+  sql: SELECT name,max_length,precision,scale FROM sys.columns WHERE object_id=OBJECT_ID(N'dimension_input') ORDER BY column_id
+  expect:
+    rows: 7
+    data:
+    - {name: id, max_length: 4, precision: 10, scale: 0}
+    - {name: amount, max_length: 9, precision: 12, scale: 2}
+    - {name: flag, max_length: 2, precision: 5, scale: 0}
+    - {name: title, max_length: 48, precision: 0, scale: 0}
+    - {name: narrow, max_length: 4, precision: 24, scale: 0}
+    - {name: wide, max_length: 8, precision: 53, scale: 0}
+    - {name: stamp, max_length: 7, precision: 23, scale: 3}
+- name: Direct view projections keep the dimensions of their bound inputs
+  sql: SELECT name,precision,scale FROM sys.columns WHERE object_id=OBJECT_ID(N'dimension_view') ORDER BY column_id
+  expect:
+    rows: 3
+    data:
+    - {name: amount, precision: 12, scale: 2}
+    - {name: flag, precision: 5, scale: 0}
+    - {name: title, precision: 0, scale: 0}
+- name: The catalog describes both dimension fields as tiny integers
+  sql: SELECT name,max_length,precision,scale FROM sys.all_columns WHERE object_id=OBJECT_ID(N'sys.columns') AND name IN(N'precision',N'scale') ORDER BY name
+  expect:
+    rows: 2
+    data:
+    - {name: precision, max_length: 1, precision: 3, scale: 0}
+    - {name: scale, max_length: 1, precision: 3, scale: 0}

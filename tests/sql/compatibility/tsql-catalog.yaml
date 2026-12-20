@@ -119,7 +119,6 @@ test_cases:
       precision: 0
       scale: 0
       is_nullable: 1
-  noncritical: true
 - name: Sys column and type catalogs join through alias identity
   sql: SELECT c.name,t.name AS alias_name FROM sys.columns AS c JOIN sys.types AS t ON c.user_type_id=t.user_type_id WHERE
     c.object_id=OBJECT_ID(N'dbo.catalog_items') AND t.is_user_defined=1 ORDER BY c.name

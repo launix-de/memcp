@@ -260,7 +260,8 @@ source. Finite virtual-view declarations describe the schema we actually expose.
 		(list "is_nullable" "BIT" '() false) (list "max_length" "SMALLINT" '() true)
 		(list "is_rowguidcol" "BIT" '() false)
 		(list "is_identity" "BIT" '() false)
-		(list "collation_name" "NVARCHAR" '(128) true)))
+		(list "collation_name" "NVARCHAR" '(128) true)
+		(list "precision" "TINYINT" '() false) (list "scale" "TINYINT" '() false)))
 /* Security catalogs project only the native database-wide authority of the
 current authenticated incarnation. They are descriptions, never ACL storage. */
 (define tsql_principal_catalog_columns (list
@@ -478,6 +479,25 @@ compatibility IDs; no SHOW enumeration or invocation-sized row list is built. */
 	(lambda (column) (begin
 		(define value (length column))
 		(if (nil? value) nil (and (>= value -1) (<= value 32767)) value nil)))) tsql_declared_byte_length)))
+/* sys.columns describes the declaration even when the relation is empty.
+Use only native type and dimensions so no scalar default needs decoding.
+https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-columns-transact-sql */
+(define tsql_catalog_type_dimension (close_procedure ((lambda (empty_list? float_class)
+	(lambda (raw dimensions scale_requested) (begin
+		(define type (toUpper raw))
+		(define dims (coalesceNil dimensions '()))
+		(if (has? '("DECIMAL" "NUMERIC") type)
+			(if scale_requested (if (< (count dims) 2) 0 (cadr dims)) (if (empty_list? dims) 18 (car dims)))
+			(has? '("TIME" "DATETIME2" "DATETIMEOFFSET") type) (begin
+				(define scale (if (empty_list? dims) 7 (car dims)))
+				(if scale_requested scale
+					(+ (match type "TIME" 8 "DATETIMEOFFSET" 26 _ 19) (if (> scale 0) (+ scale 1) 0))))
+			scale_requested (match type "MONEY" 4 "SMALLMONEY" 4 "DATETIME" 3 _ 0)
+			(match type
+				"BIT" 1 "BOOLEAN" 1 "TINYINT" 3 "SMALLINT" 5 "INT" 10 "INTEGER" 10 "BIGINT" 19
+				"REAL" 24 "FLOAT" (coalesceNil (float_class dims) 0) "DOUBLE" 53
+				"MONEY" 19 "SMALLMONEY" 10 "DATE" 10 "SMALLDATETIME" 16 "DATETIME" 23 _ 0)))))
+	empty_list? tsql_float_precision_class)))
 (define tsql_catalog_native_rowguid (close_procedure (lambda (column)
 	(coalesceNil (get_assoc (column "Properties") "tsql.rowguidcol" nil) false))))
 (define tsql_catalog_native_source (lambda (alias name)
@@ -610,22 +630,41 @@ constraints unless the actual logical directory owns their enforcing key. */
 	(list tsql_catalog_native_column (col "visible_name") (col "typ") (col "typdimensions")
 		(col "allow_null") (col "default") (col "default_expression") (col "default_deferred")
 		(col "declaration_properties") (col "collation") (col "auto_increment") (col "scmer_value_version")))))
+/* Keep both columns of the unique alias key visible to the ordinary
+left join optimizer. Native types have no alias lookup key. */
+(define tsql_catalog_alias_key (close_procedure ((lambda (parts)
+	(lambda (database type)
+		(if (equal? (substr type 0 1) "[") (begin
+			(define address (parts type))
+			(if (and (equal? database (car address)) (equal? "dbo" (cadr address)))
+				(nth address 2) nil)) nil))) tsql_object_name_parts)))
 (define tsql_catalog_native_columns (lambda (database include_system) (begin
 	(define col tsql_catalog_native_col)
 	(define schema (col "c" "schema_name"))
 	(define name (col "c" "visible_name"))
 	(define identity (col "catalog_parent" "runtime_identity"))
-	(define metadata (tsql_catalog_native_column_expr "c"))
+	/* Alias declarations are ordinary catalog inputs. Join on the canonical
+	database-qualified spelling used when creating the column. */
+	(define types (sql_catalog_backing_source (list "a" "system" "tsql_types" false nil nil)
+		(list "database" "name" "base_type")))
+	(define base (list 'coalesceNil (col "a" "base_type") (col "c" "typ")))
+	(define metadata (list 'list "RawType" base "Dimensions" (col "c" "typdimensions")))
+	(define native_column (tsql_catalog_native_column_expr "c"))
 	(define default_name (col "c" "default_name"))
 	(define default_id (list 'if (list 'or (list 'nil? default_name) (list 'equal? default_name "")) 0
 		(tsql_catalog_native_constraint_identity schema identity default_name "default")))
 	(define native (tsql_catalog_native_query database
-		(list (tsql_catalog_native_source "c" "columns") (tsql_catalog_native_source "catalog_parent" "tables"))
+		(list (tsql_catalog_native_source "c" "columns") (tsql_catalog_native_source "catalog_parent" "tables")
+			(list "a" "system" (source_relation types) true
+				(list 'and (list 'equal? schema (col "a" "database"))
+					(list 'equal? (col "a" "name") (list tsql_catalog_alias_key schema (col "c" "typ")))) nil))
 		(list "object_id" (tsql_catalog_native_identity schema identity) "name" name
 			"column_id" (list '+ (col "c" "ordinal") 1) "graph_type" nil "default_object_id" default_id
 			"is_nullable" (col "c" "allow_null") "max_length" (list tsql_catalog_native_length metadata)
-			"is_rowguidcol" (list tsql_catalog_native_rowguid metadata)
-			"is_identity" (col "c" "auto_increment") "collation_name" (list info_schema_column_collation metadata)
+			"is_rowguidcol" (list tsql_catalog_native_rowguid native_column)
+			"is_identity" (col "c" "auto_increment") "collation_name" (list info_schema_column_collation native_column)
+			"precision" (list tsql_catalog_type_dimension base (col "c" "typdimensions") false)
+			"scale" (list tsql_catalog_type_dimension base (col "c" "typdimensions") true)
 			"__database" schema "__table" (col "catalog_parent" "visible_name") "__catalog" nil)
 		(list 'and (tsql_catalog_native_parent "c")
 			(tsql_catalog_native_visible database schema (col "catalog_parent" "visible_name"))
@@ -640,7 +679,9 @@ literal row. Database visibility and native columns remain query inputs. */
 			(define metadata (tsql_catalog_column_metadata column))
 			(list "catalog" (car catalog) "name" (car column) "attributes"
 				(list (+ index 1) (nth column 3) (tsql_catalog_native_length metadata)
-					(info_schema_column_collation metadata))))))))))
+					(info_schema_column_collation metadata)
+					(tsql_catalog_type_dimension (cadr column) (nth column 2) false)
+					(tsql_catalog_type_dimension (cadr column) (nth column 2) true))))))))))
 (define tsql_catalog_native_virtual_columns (lambda (database) (begin
 	(define col tsql_catalog_native_col)
 	(define schema (col "d" "schema_name"))
@@ -652,6 +693,7 @@ literal row. Database visibility and native columns remain query inputs. */
 			"name" (col "v" "name") "column_id" (attribute 0) "graph_type" nil "default_object_id" 0
 			"is_nullable" (attribute 1) "max_length" (attribute 2)
 			"is_rowguidcol" false "is_identity" false "collation_name" (attribute 3)
+			"precision" (attribute 4) "scale" (attribute 5)
 			"__database" schema "__table" (col "v" "catalog") "__catalog" (col "v" "catalog"))
 		(tsql_catalog_native_visible database schema (col "v" "name")) tsql_catalog_column_declarations))))
 /* Each view contributes its bound projection declarations. The live
@@ -676,16 +718,19 @@ literal row. Database visibility and native columns remain query inputs. */
 		(mapIndex (tsql_metadata_view_columns database (car entry) policy scope tx)
 			(lambda (i column) (list "owner" (car entry) "name" (column "Field")
 				"ordinal" (+ i 1) "nullable" (column "Null") "width" (tsql_catalog_native_length column)
+				"precision" (tsql_catalog_type_dimension (column "RawType") (column "Dimensions") false)
+				"scale" (tsql_catalog_type_dimension (column "RawType") (column "Dimensions") true)
 				"collation" (info_schema_column_collation column))))))))
 	(if (empty_list? declarations) nil (begin
 		(define col tsql_catalog_native_col)
 		(define views (tsql_catalog_native_query database
 			(list (list "o" database (tsql_catalog_native_views database) false nil nil)
-				(list "c" database (list 'literal-rows '("owner" "name" "ordinal" "nullable" "width" "collation") declarations) false nil nil))
+				(list "c" database (list 'literal-rows '("owner" "name" "ordinal" "nullable" "width" "precision" "scale" "collation") declarations) false nil nil))
 			(list "object_id" (col "o" "object_id") "name" (col "c" "name")
 				"column_id" (col "c" "ordinal") "graph_type" nil "default_object_id" 0
 				"is_nullable" (col "c" "nullable") "max_length" (col "c" "width")
 				"is_rowguidcol" false "is_identity" false "collation_name" (col "c" "collation")
+				"precision" (col "c" "precision") "scale" (col "c" "scale")
 				"__database" (col "o" "__database") "__table" (col "o" "name") "__catalog" nil)
 			(list 'equal? (col "o" "name") (col "c" "owner")) tsql_catalog_column_declarations))
 		views)))))
@@ -1615,7 +1660,7 @@ SQL Server 2022 reference: https://dbfiddle.uk/ZelE9QQJ */
 /* Register actual values after their lexical captures have been closed. The
 common final-code publisher owns sharing across every SQL frontend and scalar
 compiler; logical metadata expressions continue to carry real callables. */
-(register_queryplan_callables (list tsql_catalog_native_column tsql_catalog_native_length tsql_catalog_native_rowguid tsql_catalog_native_selected? tsql_actor_value tsql_object_id_value
+(register_queryplan_callables (list tsql_catalog_alias_key tsql_catalog_native_column tsql_catalog_native_length tsql_catalog_type_dimension tsql_catalog_native_rowguid tsql_catalog_native_selected? tsql_actor_value tsql_object_id_value
 	tsql_native_object_id tsql_metadata_visible? tsql_object_registry_id
 	tsql_catalog_relation_id tsql_catalog_constraint_id tsql_catalog_module_id tsql_catalog_declaration_id
 	tsql_module_catalog_parameter_identity tsql_module_catalog_parameter_display_reference sql_definition_id sql_view_display_reference

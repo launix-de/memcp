@@ -438,6 +438,11 @@ Initialize their dependencies before constructing the metadata producers. */
 		(define fraction (intdiv (+ (* (mod ticks factor) 1000000000) (intdiv factor 2)) factor))
 		(tsql_calendar_range (date_from_parts (+ (car parts) carry) fraction (nth parts 2)) minimum))))) tsql_calendar_range)))
 
+(define tsql_float_precision_class (close_procedure ((lambda (empty_list?) (lambda (dimensions)
+	(if (empty_list? dimensions) 53
+		(and (equal? (count dimensions) 1) (int? (car dimensions))
+			(>= (car dimensions) 1) (<= (car dimensions) 53))
+		(if (<= (car dimensions) 24) 24 53) nil))) empty_list?)))
 (define tsql_declared_byte_length (close_procedure ((lambda (empty_list?) (lambda (column) (begin
 	(define type (toUpper (column "RawType")))
 	(define dimensions (column "Dimensions"))
@@ -842,11 +847,6 @@ it does not truncate, pad, replace, encode or convert the stored value. */
 				(raise_error 8152 "String or binary data would be truncated." 1) true)
 			value)))) width national encoding tsql_encode_character tsql_decode_character tsql_raise_error)))))
 
-(define tsql_float_precision_class (lambda (dimensions)
-	(if (empty_list? dimensions) 53
-		(and (equal? (count dimensions) 1) (int? (car dimensions))
-			(>= (car dimensions) 1) (<= (car dimensions) 53))
-		(if (<= (car dimensions) 24) 24 53) nil)))
 /* FLOAT defaults to 53 and admits only the 24/53 precision classes. Preserve
 the actual native header when the requested SQL contract is identical: native
 DDL must not learn dialect-specific precision equivalence or widen its proof.
