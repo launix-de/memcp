@@ -194,6 +194,8 @@ test_cases:
     SELECT id FROM [memcp-tests-private-row-peer].dbo.private_row_peer_suffix;
     SELECT id,value FROM [memcp-tests-private-row-peer].dbo.private_row_peer WHERE id=5;
     SELECT @@TRANCOUNT AS depth;
+    SELECT CASE WHEN OBJECT_ID(N'private_row_local_suffix',N'U') IS NULL THEN 1 ELSE 0 END AS absent;
+    SELECT CASE WHEN OBJECT_ID(N'[memcp-tests-private-row-peer].dbo.private_row_peer_suffix',N'U') IS NULL THEN 1 ELSE 0 END AS absent_peer;
   expect:
     data:
     - id: 41
@@ -201,6 +203,8 @@ test_cases:
     - id: 5
       value: 55
     - depth: 1
+    - absent: 0
+    - absent_peer: 0
   session_id: private-row-pair
 - name: One rollback removes both private tables and the peer row while retaining the committed view
   sql: |
