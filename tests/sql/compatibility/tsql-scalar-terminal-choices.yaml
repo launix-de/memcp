@@ -9,6 +9,7 @@ setup:
 - sql: DROP TABLE IF EXISTS return_choice_dates
 - sql: DROP TABLE IF EXISTS return_choice_callers
 - sql: DROP TABLE IF EXISTS return_choice_public
+- sql: DROP FUNCTION IF EXISTS dbo.dynamic_calendar_month
 - sql: DROP FUNCTION IF EXISTS dbo.terminal_calendar_month
 - sql: DROP FUNCTION IF EXISTS dbo.return_choice_mixed
 - sql: DROP FUNCTION IF EXISTS dbo.return_choice_nested
@@ -77,7 +78,7 @@ test_cases:
     time boundary results
   sql: SELECT id,CONVERT(VARCHAR(30),dbo.terminal_calendar_month(moment),121) AS result FROM return_choice_dates
     ORDER BY id
-  expect:
+  expect: &calendar_results
     rows: 17
     data:
     - id: 1
@@ -300,6 +301,92 @@ test_cases:
       bad_write: null
       bad_local: null
       bad_loop: null
+- name: Both month lengths are independently observable after the multi-variable assignment
+  setup:
+  - sql: DROP FUNCTION IF EXISTS dbo.calendar_lengths
+  - sql: |
+      CREATE FUNCTION dbo.calendar_lengths(@date DATETIME) RETURNS INT
+      AS BEGIN
+        DECLARE @next DATETIME
+        DECLARE @days INT
+        DECLARE @next_days INT
+        SELECT @next=DATEADD(month,1,@date)
+        SELECT @days=DAY(DATEADD(day,-1,DATEADD(month,1,CONVERT(datetime,LTRIM(YEAR(@date)*10000+MONTH(@date)*100+1))))),
+               @next_days=DAY(DATEADD(day,-1,DATEADD(month,1,CONVERT(datetime,LTRIM(YEAR(@next)*10000+MONTH(@next)*100+1)))))
+        RETURN @days*100+@next_days
+      END
+  sql: SELECT id,dbo.calendar_lengths(moment) AS lengths FROM return_choice_dates ORDER BY id
+  expect:
+    rows: 17
+    data:
+    - {id: 1, lengths: 3128}
+    - {id: 2, lengths: 3128}
+    - {id: 3, lengths: 3129}
+    - {id: 4, lengths: 3128}
+    - {id: 5, lengths: 3129}
+    - {id: 6, lengths: 3129}
+    - {id: 7, lengths: 3129}
+    - {id: 8, lengths: 3129}
+    - {id: 9, lengths: 2931}
+    - {id: 10, lengths: 2931}
+    - {id: 11, lengths: 3130}
+    - {id: 12, lengths: 3031}
+    - {id: 13, lengths: 3131}
+    - {id: 14, lengths: 3129}
+    - {id: 15, lengths: 3129}
+    - {id: 16, lengths: 3131}
+    - {id: 17, lengths: null}
+  cleanup:
+  - sql: DROP FUNCTION IF EXISTS dbo.calendar_lengths
+- name: Guarded dynamic calendar function shares the original transaction and can be retried after rollback
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: &create_calendar |
+        IF NOT EXISTS (SELECT 1 FROM sys.objects WHERE object_id=OBJECT_ID(N'dbo.dynamic_calendar_month')
+                       AND (type='IF' OR type='FN' OR type='TF'))
+        EXEC sp_executesql N'
+          CREATE FUNCTION dbo.dynamic_calendar_month(@date AS DATETIME) RETURNS DATETIME
+          AS BEGIN
+            DECLARE @next AS DATETIME
+            DECLARE @days AS INT
+            DECLARE @next_days AS INT
+            SELECT @next=DATEADD(month,1,@date)
+            SELECT @days=DAY(DATEADD(day,-1,DATEADD(month,1,CONVERT(datetime,LTRIM(YEAR(@date)*10000+MONTH(@date)*100+1))))),
+                   @next_days=DAY(DATEADD(day,-1,DATEADD(month,1,CONVERT(datetime,LTRIM(YEAR(@next)*10000+MONTH(@next)*100+1)))))
+            IF (@days>@next_days AND DAY(@date)>DAY(@next))
+              BEGIN RETURN(@next) END
+            ELSE
+              BEGIN RETURN(DATEADD(day,-1,@next)) END
+            RETURN(@next)
+          END'
+    - connection: owner
+      sql: &calendar_count SELECT COUNT(*) AS n,@@TRANCOUNT AS depth FROM sys.objects WHERE object_id=OBJECT_ID(N'dbo.dynamic_calendar_month') AND type='FN'
+      expect: {rows: 1, data: [{n: 1, depth: 1}]}
+    - connection: observer
+      sql: *calendar_count
+      expect: {rows: 1, data: [{n: 0, depth: 0}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: owner
+      sql: *calendar_count
+      expect: {rows: 1, data: [{n: 0, depth: 0}]}
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: *create_calendar
+    - connection: owner
+      sql: *create_calendar
+    - connection: owner
+      sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: *calendar_count
+      expect: {rows: 1, data: [{n: 1, depth: 0}]}
+    - connection: observer
+      sql: &dynamic_dates SELECT id,CONVERT(VARCHAR(30),dbo.dynamic_calendar_month(moment),121) AS result FROM return_choice_dates ORDER BY id
+      expect: *calendar_results
 - name: Runner restart rebuilds typed choice recipes from original stored source
   syntax: mysql
   sql: SHUTDOWN
@@ -326,7 +413,11 @@ test_cases:
       rows: 1
       data:
       - early_null: null
+- name: The dynamically declared function retains both month calculations after recovery
+  sql: *dynamic_dates
+  expect: *calendar_results
 cleanup:
+- sql: DROP FUNCTION IF EXISTS dbo.dynamic_calendar_month
 - sql: DROP FUNCTION IF EXISTS dbo.terminal_calendar_month
 - sql: DROP FUNCTION IF EXISTS dbo.return_choice_mixed
 - sql: DROP FUNCTION IF EXISTS dbo.return_choice_nested
