@@ -45,6 +45,19 @@ profile at their actual producer, before crossing the completed owner. */
 			(list (coalesceNil forced (tsql_failure_origin failure))
 				(or (tsql_xact_abort session) (tsql_arithmetic_batch_abort? session failure))
 				(coalesceNil (session "__tsql_handler_active") false)))))))
+/* Only the outer BEGIN selects the explicit transaction's error policy.
+A nested BEGIN or SAVE in a borrowed transaction does not transfer ownership.
+Keep this fact and the savepoint history in the same native lifetime. */
+(define tsql_transaction_controls (lambda (tx)
+	(tx_get_or_compute_resource tx "tsql-transaction-controls" (lambda () (newsession)))))
+(define tsql_statement_failure_policy (lambda (session policy) (begin
+	(define connection (tsql_connection_session session))
+	(if (connection "transaction") (begin
+		(define tx (connection "__memcp_tx"))
+		(if (equal? (tx_state tx) "active")
+			(if ((tsql_transaction_controls tx) "tsql_begin") policy nil)
+			policy))
+		policy))))
 /* The frontend names each implicit statement strategy before entering native
 execution. Atomic schema/DML owners and passive reads share the same request;
 explicit transactions keep their actual original state in the native owner. */
@@ -64,7 +77,7 @@ explicit transactions keep their actual original state in the native owner. */
 			(if (and (equal? (tx_state tx) "active")
 				(equal? (session "__tsql_isolation_level") "SERIALIZABLE"))
 				(tx_serializable tx) true)
-			(body tx))) record)) policy
+			(body tx))) record)) (tsql_statement_failure_policy session policy)
 		(if (equal? (session "__tsql_isolation_level") "SERIALIZABLE") "acid" strategy)))))
 
 /* A lexical handler flag follows procedure/dynamic/trigger calls but is not

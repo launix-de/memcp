@@ -1007,11 +1007,6 @@ https://learn.microsoft.com/sql/t-sql/language-elements/save-transaction-transac
 	(connection "__tsql_transaction_count" nil)
 	(connection "__tsql_transaction_name" nil)
 	true)))
-/* Capabilities stay in the existing native transaction resource scope, not
-enumerable session/planning bindings. Decision cleanup releases this metadata;
-the producer captures neither a connection nor a transaction. */
-(define tsql_transaction_savepoint_state (lambda (tx)
-	(tx_get_or_compute_resource tx "tsql-savepoints" (lambda () (newsession)))))
 /* A name/admission error has no storage effects. Report it after the existing
 native statement completes, so CATCH does not abort an earlier transaction.
 Native failures themselves are never converted to this SQL diagnostic. */
@@ -1027,6 +1022,7 @@ Native failures themselves are never converted to this SQL diagnostic. */
 		(connection "__tsql_transaction_count" (+ depth 1)))
 		(begin
 			(tx_begin_acid connection tx)
+			((tsql_transaction_controls tx) "tsql_begin" true)
 			(if (equal? (session "__tsql_isolation_level") "SERIALIZABLE") (tx_serializable tx) true)
 			(connection "__tsql_transaction_count" 1)
 			(connection "__tsql_transaction_name" (if (nil? name) nil (car name)))))
@@ -1060,7 +1056,7 @@ Native failures themselves are never converted to this SQL diagnostic. */
 		(nil? (car name))
 		(tsql_transaction_error session 3977 "The savepoint name cannot be NULL.")
 		(begin
-			(define state (tsql_transaction_savepoint_state tx))
+			(define state (tsql_transaction_controls tx))
 			(define boundary (tx_savepoint tx))
 			/* Most recent first: duplicate names select the latest SAVE.
 			This list holds control capabilities, never relational rows. */
@@ -1088,7 +1084,7 @@ Native failures themselves are never converted to this SQL diagnostic. */
 		(begin
 			(if (equal? (tx_state (connection "__memcp_tx")) "rollback-only")
 				(tsql_raise_error 3931 "The current transaction cannot roll back to a savepoint; roll back the transaction." 1) true)
-			(define state (tsql_transaction_savepoint_state (connection "__memcp_tx")))
+			(define state (tsql_transaction_controls (connection "__memcp_tx")))
 			(define remaining (tsql_savepoint_tail
 				(coalesceNil (state "history") '()) (car name)))
 			(if (empty_list? remaining)
