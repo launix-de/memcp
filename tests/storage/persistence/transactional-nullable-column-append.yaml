@@ -143,36 +143,48 @@ test_cases:
     session_id: nullable-append-pg
     sql: SELECT COUNT(*) AS n FROM sys.columns WHERE object_id=OBJECT_ID(N'nullable_append_pg') AND name=N'private_value'
     expect: {rows: 1,data: [{n: 0}]}
-- name: Native append vetoes earlier endpoint effects without losing the original row transaction
+- name: Append after INSERT supplies NULL to both committed and pending rows and rollback restores the predecessor
   scm: |
     (begin
       (define s (newsession)) (s "username" "root") (tx_begin s)
       (define tx (s "__memcp_tx"))
       (define target (table "memcp-tests" false "nullable_append_guard" false tx))
-      (insert target '("id" "value") (list (list 7 77)) '() nil false nil tx)
-      (define rejected (try (lambda () (begin
-        (createcolumn target "forbidden" "VARCHAR" '(15) '("null" true) nil nil tx) false))
-        (lambda (_failure) true)))
-      (define own (scan tx target '() '() '() (lambda () true) '("value") + 0 +))
-      (define hidden (nil? (show target "column" "forbidden" false tx)))
-      (tx_rollback s)
-      (list rejected hidden own (scan nil target '() '() '() (lambda () true) '("value") + 0 +)))
-  expect: {result: [true,true,132,55]}
-- name: Native append retains its write veto before any later endpoint effect
+      (define committed (lambda () (scan nil target '() '() '() (lambda () true) '("id" "value")
+        (lambda (rows id value) (cons (list id value) rows)) '() merge)))
+      (try (lambda () (begin
+        (insert target '("id" "value") (list (list 7 77)) '() nil false nil tx)
+        (createcolumn target "pending" "VARCHAR" '(15) '("null" true) nil nil tx)
+        (define own (lambda (key)
+          (scan tx target '() '() '("id") (lambda (id) (equal? id key)) '("id" "value" "pending")
+            (lambda (rows id value pending) (cons (list id value pending) rows)) '() merge)))
+        (define state (list (tx_state tx) (own 5) (own 7) (committed)
+          (nil? (show target "column" "pending" false nil))))
+        (tx_rollback s)
+        (list state (committed) (nil? (show target "column" "pending" false nil)))))
+        (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect:
+    result: [[active,[[5,55,null]],[[7,77,null]],[[5,55]],true],[[5,55]],true]
+- name: INSERT after append stores a supplied value in the new slot and rollback restores the predecessor
   scm: |
     (begin
       (define s (newsession)) (s "username" "root") (tx_begin s)
       (define tx (s "__memcp_tx"))
       (define target (table "memcp-tests" false "nullable_append_guard" false tx))
-      (createcolumn target "pending" "VARCHAR" '(15) '("null" true) nil nil tx)
-      (define rejected (try (lambda () (begin
-        (insert target '("id" "value") (list (list 7 77)) '() nil false nil tx) false))
-        (lambda (_failure) true)))
-      (define own (scan tx target '() '() '() (lambda () true) '("value") + 0 +))
-      (tx_rollback s)
-      (list rejected own (nil? (show target "column" "pending" false nil))
-        (scan nil target '() '() '() (lambda () true) '("value") + 0 +)))
-  expect: {result: [true,55,true,55]}
+      (define committed (lambda () (scan nil target '() '() '() (lambda () true) '("id" "value")
+        (lambda (rows id value) (cons (list id value) rows)) '() merge)))
+      (try (lambda () (begin
+        (createcolumn target "pending" "VARCHAR" '(15) '("null" true) nil nil tx)
+        (insert target '("id" "value" "pending") (list (list 7 77 "late")) '() nil false nil tx)
+        (define own (lambda (key)
+          (scan tx target '() '() '("id") (lambda (id) (equal? id key)) '("id" "value" "pending")
+            (lambda (rows id value pending) (cons (list id value pending) rows)) '() merge)))
+        (define state (list (tx_state tx) (own 5) (own 7) (committed)
+          (nil? (show target "column" "pending" false nil))))
+        (tx_rollback s)
+        (list state (committed) (nil? (show target "column" "pending" false nil)))))
+        (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect:
+    result: [[active,[[5,55,null]],[[7,77,late]],[[5,55]],true],[[5,55]],true]
 # Keep this historical case ID. The valid literal-default constructor moved to
 # the positive complete-value case below; it is no longer a rejection oracle.
 - name: Native constructor rejects defaults NOT NULL and retired names before effects
