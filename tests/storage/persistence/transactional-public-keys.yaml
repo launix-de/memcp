@@ -519,38 +519,60 @@ test_cases:
   sql: SHOW INDEX FROM public_key_missing_relation
   expect:
     error: true
-- name: Default-borrowed raw callbacks retain their actual capability without blocking unrelated native row semantics
-  scm: "(begin\n  (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n  (define tx (owner \"\
-    __memcp_tx\")) (define target (table \"memcp-tests\" false \"public_key_default_raw\" false tx))\n  (define receipt (newsession))\n\
-    \  (try (lambda () (begin\n    (altercolumn target \"value\" \"default\" 9 tx)\n    (scan tx target '() '() '() (lambda\
-    \ () true) '(\"$update\")\n      (lambda (n update) (begin\n        (receipt \"denied\" (try (lambda () (begin (createkey\
-    \ target \"default_raw_key\" true '(\"id\") tx) false)) (lambda (failure) true)))\n        (update '(\"value\" 13)) (+\
-    \ n 1))) 0 +)\n    (define values (list (receipt \"denied\") (count ((show target \"constraints\" tx) \"Unique\"))\n \
-    \     (scan tx target '() '() '() (lambda () true) '(\"value\") + 0 +)\n      (scan nil target '() '() '() (lambda ()\
-    \ true) '(\"value\") + 0 +)))\n    (tx_rollback owner)\n    (list values (scan nil target '() '() '() (lambda () true)\
-    \ '(\"value\") + 0 +))))\n    (lambda (failure) (begin (tx_rollback owner) (error failure)))))\n"
+- name: A guarded default refuses raw callbacks but still permits a checked UPDATE on the same input
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (define target (table "memcp-tests" false "public_key_default_raw" false tx))
+      (define receipt (newsession))
+      (define total (lambda (input) (scan input target '() '() '() (lambda () true) '("value") + 0 +)))
+      (try (lambda () (begin
+        (altercolumn target "value" "default" 9 tx)
+        (define rejected (try (lambda () (scan tx target '() '() '() (lambda () true) '("$update")
+          (lambda (n update) (begin (receipt "escaped" update) (+ n 1))) 0 +))
+          (lambda (failure) (string (failure_value failure)))))
+        (with_table_mutation (list target) (list "update" '("value")) tx owner (lambda (bound)
+          (scan bound target '() '() '() (lambda () true) '("$update")
+            (lambda (n update) (begin (update '("value" 13)) (+ n 1))) 0 +)))
+        (define values (list rejected (nil? (receipt "escaped")) (tx_state tx)
+          (count ((show target "constraints" tx) "Unique")) (total tx) (total nil)))
+        (tx_rollback owner)
+        (list values (total nil))))
+        (lambda (failure) (begin (tx_rollback owner) (error failure)))))
+  expect:
+    result: [["native metadata-only transaction does not admit row mutation",true,active,0,13,7],7]
+- name: Rewinding a default preserves the guard until the original transaction completes
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (define target (table "memcp-tests" false "public_key_rewind_raw" false tx))
+      (define receipt (newsession))
+      (define raw (lambda () (try (lambda ()
+        (scan tx target '() '() '() (lambda () true) '("$update")
+          (lambda (n update) (begin (receipt "escaped" update) (+ n 1))) 0 +))
+        (lambda (failure) (string (failure_value failure))))))
+      (define total (lambda (input) (scan input target '() '() '() (lambda () true) '("value") + 0 +)))
+      (try (lambda () (begin
+        (define boundary (tx_savepoint tx))
+        (altercolumn target "value" "default" 9 tx)
+        (define denied (raw))
+        (tx_rollback_to_savepoint tx boundary)
+        (define before (list denied (raw) (nil? (receipt "escaped")) (tx_state tx)
+          (count ((show target "constraints" tx) "Unique")) (total tx) (total nil)))
+        (tx_rollback owner)
+        (tx_begin_acid owner)
+        (createkey target "rewind_raw_key" true '("id") (owner "__memcp_tx"))
+        (tx_commit owner)
+        (list before (count ((show target "constraints" nil) "Unique")) (total nil))))
+        (lambda (failure) (begin (tx_rollback owner) (error failure)))))
   expect:
     result:
-    - - true
-      - 0
-      - 13
-      - 7
-    - 7
-- name: Rewinding an empty default phase cannot erase a raw capability from the same active transaction
-  scm: "(begin\n  (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n  (define tx (owner \"\
-    __memcp_tx\")) (define target (table \"memcp-tests\" false \"public_key_rewind_raw\" false tx))\n  (define escaped (newsession))\n\
-    \  (try (lambda () (begin\n    (define boundary (tx_savepoint tx))\n    (altercolumn target \"value\" \"default\" 9 tx)\n\
-    \    (scan tx target '() '() '() (lambda () true) '(\"$update\")\n      (lambda (n update) (begin (escaped \"update\"\
-    \ update) (+ n 1))) 0 +)\n    (tx_rollback_to_savepoint tx boundary)\n    (define denied (try (lambda () (begin (createkey\
-    \ target \"rewind_raw_key\" true '(\"id\") tx) false)) (lambda (failure) true)))\n    (define before (list denied (count\
-    \ ((show target \"constraints\" tx) \"Unique\"))\n      (scan tx target '() '() '() (lambda () true) '(\"value\") + 0\
-    \ +)\n      (scan nil target '() '() '() (lambda () true) '(\"value\") + 0 +)))\n    (tx_rollback owner)\n    (tx_begin_acid\
-    \ owner)\n    (createkey target \"rewind_raw_key\" true '(\"id\") (owner \"__memcp_tx\"))\n    (tx_commit owner)\n   \
-    \ (list before (count ((show target \"constraints\" nil) \"Unique\"))\n      (scan nil target '() '() '() (lambda () true)\
-    \ '(\"value\") + 0 +))))\n    (lambda (failure) (begin (tx_rollback owner) (error failure)))))\n"
-  expect:
-    result:
-    - - true
+    - - native metadata-only transaction does not admit row mutation
+      - native metadata-only transaction does not admit row mutation
+      - true
+      - active
       - 0
       - 7
       - 7
