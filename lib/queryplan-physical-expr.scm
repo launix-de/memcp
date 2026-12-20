@@ -10832,8 +10832,11 @@ empty subset from an unresolved/ambiguous caller coordinate. */
 									(gs_order stage)
 									(gs_limit stage)
 									(gs_offset stage)
-									(qassoc_set facts (quote condition)
-										(direct_group_probe_rebind_input_expr input_src condition))))))))))))
+									/* Rebinding to a base source changes the storage contract.
+									The query carrier stores ordinary payloads. Its cache name
+									cannot identify maintained computed columns on the base. */
+									(qassoc_set_without facts (quote condition)
+										(direct_group_probe_rebind_input_expr input_src condition) (quote group_cache))))))))))))
 
 (define presence_stage_output_source? (lambda (stages src)
 	(and (stage_output_relation? (source_relation src))
