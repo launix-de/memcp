@@ -15268,45 +15268,45 @@ carry their literal values. Both are fixed before request binding. */
 							(rewrite_projected_truth_recipes body repeated key)))))
 				(list (rewrite_projected_truth_recipes plan repeated nil)))))))))
 
-(define query_invariant_presence_memo_parts (lambda (expr)
-	(match expr
-		'(session_symbol "get_or_compute_scoped" scope_symbol key _tx producer)
-		(if (and (equal? session_symbol (physical_query_session_symbol))
-			(and (equal? scope_symbol (physical_query_scope_symbol))
-				(and (string? key) (strlike key "__query_presence_probe_%"))))
-			(list key producer)
-			nil)
-		_ nil)))
-
-/* A query-scoped memo can still depend on a surrounding lambda. In
-particular, group and UNION inputs bind the current actor before evaluating
-their presence probes. Keep captured probes at their memoized call site. */
+/* A memo producer can capture an actor or a different transaction.
+Only the five-argument session operation passes its explicit tx unchanged
+to its single-argument producer. Within that callback reuse a previously
+bound presence value, but never move a new evaluation out of the callback. */
 (define consolidate_query_invariant_presence_memos (lambda (plan)
 	(if (equal? (expression_call_depth plan (list (physical_query_session_symbol)) 1) 0) plan
 		(begin
 			(define entries (newsession))
 			(entries "values" '())
-			(define rewrite (lambda (expr bound) (match expr
-				((symbol quote) _value) expr
-				((symbol lambda) params body)
-				(list 'lambda params (rewrite body (query_invariant_probe_scope bound params)))
-				((symbol lambda) params body arity)
-				(list 'lambda params (rewrite body (query_invariant_probe_scope bound params)) arity)
-				(cons head tail) (begin
-					(define parts (query_invariant_presence_memo_parts expr))
-					(if (nil? parts)
-						(cons (rewrite head bound) (map tail (lambda (item) (rewrite item bound))))
-						(and (not (empty_list? bound))
+			(define rewrite (lambda (expr bound forwarded)
+				(match expr
+					((symbol quote) _value) expr
+					((symbol lambda) params body)
+					(list 'lambda params (rewrite body (query_invariant_probe_scope bound params) forwarded))
+					((symbol lambda) params body arity)
+					(list 'lambda params (rewrite body (query_invariant_probe_scope bound params) forwarded) arity)
+					((symbol session) "get_or_compute_scoped" ((symbol tx_query) (symbol tx)) key (symbol tx) producer)
+					(if (and (string? key) (strlike key "__query_presence_probe_%"))
+						(if (and (not (empty_list? bound))
 							(reduce (queryplan_code_symbols expr) (lambda (used name)
 								(or used (contains? bound name))) false))
-						expr
-						(begin
-							(define key (car parts))
-							(define name (symbol (concat "__query_presence_value_" (fnv_hash key))))
-							(entries "values" (set_assoc (entries "values") key (list 'define name expr)))
-							name)))
-				_ expr)))
-			(define body (rewrite plan '()))
+							expr
+							forwarded (begin
+								(define prior (get_assoc (entries "values") key nil))
+								(if (nil? prior) expr (cadr prior)))
+							(begin
+								(define name (symbol (concat "__query_presence_value_" (fnv_hash key))))
+								(entries "values" (set_assoc (entries "values") key (list 'define name expr)))
+								name))
+						(list 'session "get_or_compute_scoped" (physical_query_scope_symbol)
+							(rewrite key bound forwarded) 'tx
+							(match producer
+								((symbol lambda) (list (symbol tx)) body)
+								(list 'lambda '(tx) (rewrite body bound true))
+								_ (rewrite producer bound forwarded))))
+					(cons head tail) (cons (rewrite head bound forwarded)
+						(map tail (lambda (item) (rewrite item bound forwarded))))
+					_ expr)))
+			(define body (rewrite plan '() false))
 			(define values (entries "values"))
 			(if (empty_list? values) plan
 				(cons '!begin (append (extract_assoc values (lambda (_key definition) definition)) body)))))))
