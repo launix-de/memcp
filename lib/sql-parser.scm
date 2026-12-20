@@ -702,7 +702,12 @@ values by ordinal because a SELECT may project the same title twice. */
 									'('get_assoc 'NEW col) (list (quote get_assoc) changed_rows_sym col)
 									((symbol get_assoc) ((symbol nth) (symbol __sql_runtime_inputs) 1) col)
 									(list (quote get_assoc) changed_rows_sym col)
-									(cons head tail) (cons head (map tail current_new))
+									/* A scan reducer can be an immediately applied lambda.
+									Visit its operator too, keeping literal data and binders intact. */
+									((symbol quote) _datum) expr
+									((symbol lambda) parameters body)
+									(list 'lambda parameters (current_new body))
+									(cons head tail) (cons (current_new head) (map tail current_new))
 									expr)))
 								(current_new stmt)))))
 							changed_rows_sym)))
