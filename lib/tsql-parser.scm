@@ -5987,6 +5987,12 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		((symbol union-block) _mode branches _order _limit _offset _facts)
 		(tsql_cte_unnamed_output? (car branches))
 		_ false)))
+	/* Even a missing relation cannot change the arity of an explicit
+	projection. Only a star needs the missing column directory. */
+	(define tsql_cte_open_projection? (lambda (query)
+		(if (union_block? query) (tsql_cte_open_projection? (car (union_branches query)))
+			(reduce (extract_assoc (qb_fields query) (lambda (_title expr) (star_expr? expr)))
+				(lambda (found star) (or found star)) false))))
 	(define tsql_select_logical_facts (lambda (facts)
 		(filter facts (lambda (fact) (not (has?
 			(list 'tsql_parser_query_hint 'tsql_parser_unnamed_output
@@ -6135,9 +6141,10 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 							(not (empty_list? (tsql_compile_relation_dependencies bound tx)))))
 						(define exported (if deferred (begin (tsql_compile_require_parameters bound) bound)
 							(tsql_finalize_sources (sql_expand_views bound policy planning_session tx) "exports" available names)))
-						(define titles (if deferred nil (queryplan_result_titles exported)))
+						(define open_projection (and deferred (tsql_cte_open_projection? exported)))
+						(define titles (if open_projection nil (queryplan_result_titles exported)))
 						(define output_names (coalesceNil aliases titles '()))
-						(if (or deferred (equal? (count output_names) (count titles))) true
+						(if (or open_projection (equal? (count output_names) (count titles))) true
 							(error "CTE output alias count does not match query column count"))
 						(if (equal? (count output_names) (count (merge_unique (list (map output_names toLower))))) true
 							(error "duplicate CTE output column name"))

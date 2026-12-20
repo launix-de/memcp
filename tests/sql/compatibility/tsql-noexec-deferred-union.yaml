@@ -47,6 +47,33 @@ test_cases:
   sql: >-
     SET NOEXEC ON; INSERT deferred_union_sink SELECT @undeclared FROM #pending_dates UNION ALL SELECT datum FROM deferred_union_dates
   expect: {error: true,contains: Must declare the scalar variable}
+- name: Deferred CTEs still reject duplicate explicit aliases
+  sql: >-
+    SET NOEXEC ON; WITH c(a,a) AS (SELECT * FROM #pending_dates) INSERT deferred_union_sink SELECT a FROM c
+  expect: {error: true,contains: duplicate CTE output}
+- name: Explicit projections retain their width even before relation binding
+  sql: >-
+    SET NOEXEC ON; WITH c(a,b) AS (SELECT datum FROM #pending_dates) INSERT deferred_union_sink SELECT a FROM c
+  expect: {error: true,contains: CTE output alias count}
+- name: A variable in a deferred CTE still needs a declaration
+  sql: >-
+    SET NOEXEC ON; WITH c(a) AS (SELECT @missing FROM #pending_dates) INSERT deferred_union_sink SELECT a FROM c
+  expect: {error: true,contains: Must declare the scalar variable}
+- name: A deferred wildcard binds both named columns once the table exists
+  tds:
+    statements:
+    - sql: SET NOEXEC ON
+    - sql: >-
+        WITH c(k,d) AS (SELECT * FROM #later_dates) INSERT deferred_union_sink SELECT d FROM c WHERE k=1
+    - sql: SET NOEXEC OFF; SELECT COUNT(*) AS inserted FROM deferred_union_sink
+      expect: {rows: 1,data: [{inserted: 0}]}
+    - sql: >-
+        CREATE TABLE #later_dates(id INT,datum DATETIME); INSERT #later_dates VALUES(1,'2024-01-03'),(2,'2024-01-04')
+    - sql: >-
+        WITH c(k,d) AS (SELECT * FROM #later_dates) INSERT deferred_union_sink SELECT d FROM c WHERE k=1
+    - sql: SELECT DAY(datum) AS chosen FROM deferred_union_sink
+      expect: {rows: 1,data: [{chosen: 3}]}
+    - sql: DELETE FROM deferred_union_sink
 - name: The same SQL binds and executes after a real temporary declaration becomes available
   tds:
     statements:
