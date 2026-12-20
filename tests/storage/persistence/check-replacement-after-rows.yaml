@@ -594,7 +594,7 @@ test_cases:
                 (lambda (bound) (insert target '("id" "v") (list (list 9 9)) '() nil false nil bound))))
               (lambda (_cause _completion) "preserve"))))
           (define rejected (try (lambda () (begin (dropcheck target "CK_check_row_probe" tx) false))
-            (lambda (failure) (if (strlike (concat failure) "%active table writer%") true (error failure)))))
+            (lambda (failure) (if (equal? (string (failure_value failure)) "schema change conflicts with another transaction; retry transaction") true (error failure)))))
           (define other_active (tx_state other))
           (tx_rollback writer)
           (dropcheck target "CK_check_row_probe" tx)
