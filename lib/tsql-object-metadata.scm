@@ -76,6 +76,7 @@ catalog reflection. Import this classifier before closing metadata helpers. */
 	"foreign_keys" "key_constraints" "indexes" "check_constraints" "default_constraints" "triggers" "syscomments" "syslogins"))
 /* Native metadata consumes passive incarnation data from the actual accepted
 namespace. Strong execution/DDL callers keep tsql_native_relation_handle. */
+(define tsql_module_description (close_procedure (lambda (database name tx) (describe_procedure tx database (toLower name)))))
 (define tsql_native_description_input (close_procedure (lambda (database name tx)
 	(describe_table tx database name true))))
 (define tsql_native_object_id_factory (close_procedure (lambda (visible describe identity registry)
@@ -235,7 +236,7 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 									nil))))))))))))
 	tsql_object_name_parts tsql_qualifier_database tsql_metadata_visible? tsql_native_object_id_factory
 	tsql_view_name tsql_object_registry_id tsql_virtual_catalog_names
-	(lambda (database name tx) (describe_procedure tx database (toLower name)))
+	tsql_module_description
 	tsql_source_module_kind_factory tsql_catalog_module_id_factory tsql_legacy_catalog_name? tsql_system_procedure_declaration
 	tsql_native_description_input tsql_source_language_profile sql_view_definition_identity)))
 

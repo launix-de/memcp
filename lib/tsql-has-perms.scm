@@ -73,7 +73,7 @@ syntax conversion is caught; metadata/native failures retain their own cause. */
 	(lambda (name) (if (nil? name) nil
 		(try (lambda () (nth (parse_name (concat "__permission_db.__permission_owner." name)) 2))
 			(lambda (_invalid_address) nil))))) tsql_object_name_parts)))
-(define tsql_has_perms_value (close_procedure ((lambda (vocabulary permission parse_name single_name qualifier native_relation view_name module_definition module_kind system_procedure catalog_declarations legacy_name? authority)
+(define tsql_has_perms_value (close_procedure ((lambda (vocabulary permission parse_name single_name qualifier table_description view_name module_description module_kind system_procedure catalog_declarations legacy_name? authority)
 	(lambda (context arguments actor tx options) (begin
 		(define name (nth arguments 0))
 		(define class (if (nil? (nth arguments 1)) nil (toUpper (regexp_replace (nth arguments 1) " +$" ""))))
@@ -116,9 +116,9 @@ syntax conversion is caught; metadata/native failures retain their own cause. */
 					(define object (nth parts 2))
 					(define system? (equal?? owner "sys"))
 					(define dbo? (equal?? owner "dbo"))
-					(define native (if dbo? (native_relation database object tx) nil))
+					(define native (if dbo? (table_description database object tx) nil))
 					(define view (if dbo? (view_name database object tx) nil))
-					(define module (if dbo? (module_definition database object tx) nil))
+					(define module (if dbo? (module_description database object tx) nil))
 					(define builtin (if (or system? (and dbo? (nil? native) (nil? view) (nil? module)))
 						(system_procedure object) nil))
 					(define catalog (if (or system? (and dbo? (legacy_name? object)))
@@ -131,7 +131,7 @@ syntax conversion is caught; metadata/native failures retain their own cause. */
 						(if builtin (not (permission actor database (nth builtin 3))) false) 0
 						column? (begin
 							(define column (single_name sub))
-							(define columns (if native ((show native "declarations" tx) "columns")
+							(define columns (if native (describe_columns native)
 								catalog (map (cadr catalog) (lambda (declaration) (list "Field" (car declaration))))
 								view (error "HAS_PERMS_BY_NAME stored view column declarations are not implemented") '()))
 							(if (if column (find columns (lambda (declaration) (equal?? (declaration "Field") column)) nil) false) 1 0))
@@ -143,7 +143,7 @@ syntax conversion is caught; metadata/native failures retain their own cause. */
 						(has? '("P" "PC" "X" "RF") kind) (if (equal? requested "EXECUTE") (effective requested) 0)
 						0))))))))
 	tsql_named_permission_vocabulary tsql_permission? tsql_object_name_parts tsql_permission_single_name
-	tsql_qualifier_database tsql_native_relation_handle tsql_view_name tsql_catalog_module_definition
+	tsql_qualifier_database tsql_native_description_input tsql_view_name tsql_module_description
 	tsql_source_module_kind tsql_system_procedure_declaration
 	tsql_virtual_catalog_declarations tsql_legacy_catalog_name?
 	sql_authority?)))
