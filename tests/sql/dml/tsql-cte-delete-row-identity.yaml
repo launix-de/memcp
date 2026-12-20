@@ -575,6 +575,23 @@ test_cases:
         - *id006
         - *id007
         - *id004
+- name: A CTE named like its own base deletes only the projected row and preserves rollback
+  tds:
+    statements:
+    - sql: DELETE FROM cte_dedup_rows
+    - sql: INSERT cte_dedup_rows VALUES(1,1,10,'a'),(2,1,10,'b')
+    - sql: DELETE FROM cte_delete_audit
+    - sql: BEGIN TRANSACTION
+    - sql: WITH cte_dedup_rows AS (SELECT id FROM dbo.cte_dedup_rows WHERE id=1) DELETE FROM cte_dedup_rows
+    - sql: SELECT id,k1,k2,payload FROM dbo.cte_dedup_rows ORDER BY id
+      expect: {rows: 1, data: [{id: 2, k1: 1, k2: 10, payload: b}]}
+    - sql: SELECT id,k1,k2,payload FROM cte_delete_audit ORDER BY id
+      expect: {rows: 1, data: [{id: 1, k1: 1, k2: 10, payload: a}]}
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT id,k1,k2,payload FROM dbo.cte_dedup_rows ORDER BY id
+      expect: {rows: 2, data: [{id: 1, k1: 1, k2: 10, payload: a}, {id: 2, k1: 1, k2: 10, payload: b}]}
+    - sql: SELECT COUNT(*) AS n FROM cte_delete_audit
+      expect: {rows: 1, data: [{n: 0}]}
 - name: A lexical CTE wins over an unrelated native table with the same name
   tds:
     statements:
