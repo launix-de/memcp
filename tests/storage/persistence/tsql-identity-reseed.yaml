@@ -320,6 +320,43 @@ test_cases:
           v: 1
         - id: 51
           v: 2
+- name: Repeated identity observations retain the seed and separate private reservations from the accepted cursor
+  setup:
+  - sql: DROP TABLE IF EXISTS reseed_observe
+  - sql: CREATE TABLE reseed_observe(id INT IDENTITY(7,1),v INT)
+  - sql: INSERT reseed_observe(v) VALUES(1)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS reseed_observe
+  tds:
+    statements:
+    - connection: observer
+      sql: &observe_identity SELECT IDENT_SEED(N'dbo.RESEED_OBSERVE') AS initial_value,IDENT_CURRENT(N'dbo.RESEED_OBSERVE') AS current_value
+      expect: &initial_identity {rows: 1, data: [{initial_value: 7, current_value: 7}]}
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: DBCC CHECKIDENT(reseed_observe,RESEED,80) WITH NO_INFOMSGS
+    - connection: owner
+      sql: INSERT reseed_observe(v) VALUES(2)
+    - connection: owner
+      sql: *observe_identity
+      expect: {rows: 1, data: [{initial_value: 7, current_value: 81}]}
+    - connection: observer
+      sql: *observe_identity
+      expect: *initial_identity
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: owner
+      sql: *observe_identity
+      expect: *initial_identity
+    - connection: observer
+      sql: INSERT reseed_observe(v) VALUES(3)
+    - connection: observer
+      sql: *observe_identity
+      expect: {rows: 1, data: [{initial_value: 7, current_value: 8}]}
+    - connection: observer
+      sql: SELECT id,v FROM reseed_observe ORDER BY id
+      expect: {rows: 2, data: [{id: 7, v: 1}, {id: 8, v: 3}]}
 - name: The highest signed value is generated once and later generation fails without wrapping
   sql: 'CREATE TABLE reseed_exhausted(id BIGINT IDENTITY,v INT);
 
