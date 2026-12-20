@@ -1,0 +1,66 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Transactional column dependencies identify the actual constraint and column
+setup:
+- sql: DROP TABLE IF EXISTS diag_child
+- sql: DROP TABLE IF EXISTS diag_parent
+- sql: CREATE TABLE diag_parent(id INT PRIMARY KEY, code VARCHAR(8) UNIQUE)
+- sql: CREATE TABLE diag_child(id INT PRIMARY KEY, ref VARCHAR(8), amount INT)
+- sql: INSERT INTO diag_parent VALUES(1,'seed')
+- sql: INSERT INTO diag_child VALUES(2,'seed',5)
+- scm: |
+    (begin
+      (define parent (table "memcp-tests" false "diag_parent" false nil))
+      (define child (table "memcp-tests" false "diag_child" false nil))
+      (createforeignkey child "fk_diag_ref" '("ref") parent '("code") "restrict" "restrict")
+      (registertriggerlanguage "diag-amount" (lambda (source context)
+        (lambda (OLD NEW session tx) (>= (NEW "amount") 0))) false true)
+      (define owner (newsession))
+      (owner "username" "root")
+      (tx_begin owner)
+      (try (lambda () (begin
+        (createcheck child "ck_diag_amount" "diag-amount" "amount >= 0" '("amount") (owner "__memcp_tx") owner)
+        (tx_commit owner)))
+        (lambda (failure) (begin (tx_rollback owner) (error failure)))))
+cleanup:
+- sql: DROP TABLE IF EXISTS diag_child
+- sql: DROP TABLE IF EXISTS diag_parent
+test_cases:
+- name: Both endpoints and the CHECK input retain their named dependencies in the transaction
+  scm: |
+    (begin
+      (define parent (table "memcp-tests" false "diag_parent" false nil))
+      (define child (table "memcp-tests" false "diag_child" false nil))
+      (define column (show child "column" "ref" false))
+      (define before (list (column "RawType") (column "Dimensions") (column "Null") (column "Collation")))
+      (define after (list (column "RawType") (list 16) (column "Null") (column "Collation")))
+      (define refusal (lambda (change) (begin
+        (define owner (newsession))
+        (owner "username" "root")
+        (tx_begin_acid owner)
+        (define reason (try (lambda () (change (owner "__memcp_tx")))
+          (lambda (failure) (string (failure_value failure)))))
+        (tx_rollback owner)
+        reason)))
+      (list
+        (refusal (lambda (tx) (dropcolumn parent "code" tx)))
+        (refusal (lambda (tx) (altercolumn child "ref" "drop" nil tx)))
+        (refusal (lambda (tx) (altercolumn child "ref" "declaration" (list after before) tx)))
+        (refusal (lambda (tx) (dropcolumn child "amount" tx)))))
+  expect:
+    result:
+    - "column declaration is required by foreign key fk_diag_ref: code"
+    - "column declaration is required by foreign key fk_diag_ref: ref"
+    - "(catalog-declaration-conflict column-input-dependency column declaration is required by foreign key fk_diag_ref: ref)"
+    - "column declaration is required by check constraint ck_diag_amount: amount"
+- name: Foreign enforcement survives rejected changes
+  sql: INSERT INTO diag_child VALUES(3,'missing',7)
+  expect: {error: true, contains: "fk_diag_ref"}
+- name: Check enforcement survives rejected changes
+  sql: INSERT INTO diag_child VALUES(4,'seed',-1)
+  expect: {error: true, contains: "ck_diag_amount"}
+- name: Both endpoints retain their original values
+  sql: SELECT p.id AS pid,p.code,c.id AS cid,c.ref,c.amount FROM diag_parent p JOIN diag_child c ON p.code=c.ref
+  expect: {rows: 1, data: [{pid: 1, code: seed, cid: 2, ref: seed, amount: 5}]}

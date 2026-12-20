@@ -133,7 +133,7 @@ func (t *table) projectStoredColumnDrop(d *catalogColumnDrop, columns []*column,
 	for _, group := range projection.foreign {
 		for _, fk := range group {
 			if fk.Foreign.Tbl1 == t.Name && slices.Contains(fk.Foreign.Cols1, d.Storage) || fk.Foreign.Tbl2 == t.Name && slices.Contains(fk.Foreign.Cols2, d.Storage) {
-				panic("column retirement is required by a native foreign key")
+				panic("column declaration is required by foreign key " + fk.Foreign.Id + ": " + d.Storage)
 			}
 		}
 	}
@@ -142,8 +142,8 @@ func (t *table) projectStoredColumnDrop(d *catalogColumnDrop, columns []*column,
 			panic("column retirement is required by a native key")
 		}
 	}
-	if t.checkColumnDependency(d.Storage) != nil {
-		panic("column retirement requires an unchanged native check directory")
+	if dependency := t.checkColumnDependency(d.Storage); dependency != nil {
+		panic("column declaration is required by check constraint " + dependency.Id + ": " + d.Storage)
 	}
 	updated := append([]*column(nil), columns[:d.Ordinal]...)
 	updated = append(updated, columns[d.Ordinal+1:]...)
