@@ -15301,7 +15301,7 @@ bound presence value, but never move a new evaluation out of the callback. */
 							(rewrite key bound forwarded) 'tx
 							(match producer
 								((symbol lambda) (list (symbol tx)) body)
-								(list 'lambda '(tx) (rewrite body bound true))
+								(list 'lambda (list (physical_query_tx_symbol)) (rewrite body bound true))
 								_ (rewrite producer bound forwarded))))
 					(cons head tail) (cons (rewrite head bound forwarded)
 						(map tail (lambda (item) (rewrite item bound forwarded))))
