@@ -622,6 +622,15 @@ SQL spelling after a rename. Ordinary SQL sources retain their visible names. */
 			(error "alias declaration changed before DDL execution")) true)
 	(merge (extract_assoc attributes (lambda (key value)
 		(if (equal? key "__tsql_alias_id") '() (list key value))))))))
+/* CREATE and ADD publish inline DEFAULTs as addressable constraints.
+Generate the name once at execution so renames and recovery retain it in
+the same declaration as an explicit name. */
+(define tsql_publish_column_attributes (lambda (type attributes) (begin
+	(define options (tsql_publish_alias_attributes type attributes))
+	(if (and (not (has_assoc? options "default_name"))
+		(or (has_assoc? options "default") (has_assoc? options "default_expression")))
+		(append options "default_name" (concat "DF__" (replace (uuid) "-" "")))
+		options))))
 (define tsql_rebuild_relation (lambda (database name tx) (begin
 	(define handle (table database false name false tx))
 	(if (nil? handle) (tsql_raise_error 4902 (concat "table does not exist: " name) 1) true)
@@ -682,7 +691,7 @@ column, including ordinary siblings of a generated column. */
 		(error "ROWGUIDCOL in ALTER ADD requires its atomic initialized declaration") true)
 	(define publish (lambda () (begin
 		(define published_columns (map columns (lambda (column)
-			(match column (list "column" column_name type dimensions attributes) (list column_name type dimensions (tsql_publish_alias_attributes type attributes))))))
+			(match column (list "column" column_name type dimensions attributes) (list column_name type dimensions (tsql_publish_column_attributes type attributes))))))
 		(define initialized (find published_columns (lambda (column) (not (nil? (tsql_add_column_initializer (nth column 1) (nth column 2) (nth column 3) clock)))) nil))
 		(define identities (filter published_columns (lambda (column) ((nth column 3) "auto_increment"))))
 		(if (> (count identities) 1) (error "only one IDENTITY column is allowed") true)
