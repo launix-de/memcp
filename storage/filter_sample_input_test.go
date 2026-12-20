@@ -473,3 +473,35 @@ func TestFilterSampleDirectLoadedRows(t *testing.T) {
 		filterSamplingRows(t, target, 3)
 	}
 }
+
+func TestFilterSampleSkipsComputedOrderingSuffix(t *testing.T) {
+	target := filterSamplingFixture(t, "filter_sample_mapped_suffix", 2)
+	shard := target.ActiveShards()[0]
+	var calls atomic.Int64
+	mapped := &StorageIndex{
+		t: shard, Cols: []string{"payload", ".rank"},
+		ColMatchers: []IndexAnalyzer{LikeMatcher, nil},
+		ColMapCols:  [][]string{nil, {"id"}},
+		ColMapFn: []scm.Scmer{scm.NewNil(), scm.NewFunc(func(...scm.Scmer) scm.Scmer {
+			calls.Add(1)
+			return scm.NewNil()
+		})},
+	}
+	shard.indexMutex.Lock()
+	before := shard.Indexes
+	shard.Indexes = append([]*StorageIndex{mapped}, before...)
+	shard.indexMutex.Unlock()
+	defer func() { shard.indexMutex.Lock(); shard.Indexes = before; shard.indexMutex.Unlock() }()
+	schema := scm.NewSlice([]scm.Scmer{newScanAccessHeader(1, scanAccessConsumerScan, 0, -1), newScanBoundarySpec("payload", LikeMatcher, 0, 0, true, true, "", false, -1, nil, nil, "", false)})
+	for pattern, want := range map[string]int64{"%00000001%": 1, "%absent%": 0} {
+		value := scm.NewString(pattern)
+		estimate := filterSamplingNative(target, filterSamplingCondition(t, "strlike", value), schema, []scm.Scmer{value})
+		if !estimate.IsSlice() || filterSamplingMetric(estimate, "rows").Int() != want || filterSamplingMetric(estimate, "sampled").Int() != 2 || filterSamplingMetric(estimate, "coverage").String() != "exact" {
+			t.Fatalf("loaded predicate %q lost its exact estimate: %v", pattern, estimate)
+		}
+	}
+	if calls.Load() != 0 || mapped.baseState != nil {
+		t.Fatal("sampling invoked or built the execution mapper")
+	}
+	filterSamplingRows(t, target, 2)
+}
