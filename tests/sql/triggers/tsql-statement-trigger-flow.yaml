@@ -86,7 +86,7 @@ test_cases:
 - name: Selected label continuations leave the earlier audit rows unchanged
   sql: SELECT id,event_code FROM flow_audit ORDER BY id
   expect: {rows: 2, data: [{id: 1, event_code: 1}, {id: 2, event_code: 1}]}
-- name: An aborting branch rolls back prior work and skips both trigger and outer suffixes
+- name: An explicit trigger rollback restores prior work and cancels the caller batch suffix
   session_id: flow_owner
   sql: |
     BEGIN TRANSACTION;
@@ -102,10 +102,13 @@ test_cases:
     data:
     - {id: 1, state_value: 0, note_value: 10, open_transactions: 0}
     - {id: 2, state_value: 12, note_value: 99, open_transactions: 0}
-- name: An observer sees neither aborted row work nor skipped audit suffixes
+# ROLLBACK inside a trigger continues the trigger itself. Its remaining
+# INSERT sees the rejected transition row, but the caller's id 99 is skipped.
+# https://learn.microsoft.com/en-us/sql/t-sql/language-elements/rollback-transaction-transact-sql#interoperability
+- name: An observer sees one additional trigger audit row and no caller suffix
   session_id: flow_observer
   sql: SELECT id,event_code FROM flow_audit ORDER BY id
-  expect: {rows: 2, data: [{id: 1, event_code: 1}, {id: 2, event_code: 1}]}
+  expect: {rows: 3, data: [{id: 1, event_code: 1}, {id: 1, event_code: 1}, {id: 2, event_code: 1}]}
 - name: A backward label iterates inside one INSERT trigger invocation
   sql: INSERT flow_scope_input VALUES(1,5),(2,6)
   expect: {rows: 1, data: [{affected_rows: 2}]}
