@@ -1,0 +1,59 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Private resets and ordinary nontransactional reservations have different WAL authority
+setup:
+- sql: DROP TABLE IF EXISTS epoch_rolled
+- sql: DROP TABLE IF EXISTS epoch_issued
+- sql: CREATE TABLE epoch_rolled(id INT AUTO_INCREMENT PRIMARY KEY, payload INT) ENGINE=SAFE
+- sql: CREATE TABLE epoch_issued(id INT AUTO_INCREMENT PRIMARY KEY, payload INT) ENGINE=SAFE
+- sql: INSERT INTO epoch_rolled(payload) VALUES(7)
+- sql: INSERT INTO epoch_issued(payload) VALUES(7)
+cleanup:
+- sql: DROP TABLE IF EXISTS epoch_rolled
+- sql: DROP TABLE IF EXISTS epoch_issued
+test_cases:
+- name: Only the ordinary reservation advances the surviving counter after rollback
+  scm: |
+    (begin
+      (define attempt (lambda (name reset) (begin
+        (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+        (define tx (owner "__memcp_tx"))
+        (try (lambda () (begin
+          (define target (table "{database}" false name false tx))
+          (define before (table_id_state target tx))
+          (if reset (reset_table_ids target "id" (before "token") "500" "501" tx) true)
+          (insert target (list "payload") (list (list 8)) (list) nil false nil tx)
+          (define during (table_id_state target tx))
+          (tx_rollback owner)
+          (define after (table_id_state target nil))
+          (list (before "high") (if reset (during "current") (during "high")) (after "high"))))
+          (lambda (cause) (begin (tx_rollback owner) (error cause)))))))
+      (list (attempt "epoch_rolled" true) (attempt "epoch_issued" false)))
+  expect: {result: [['1','501','1'],['1','2','2']]}
+- name: Crash after the two rollback decisions
+  scm: (crash)
+  expect: {interrupted_ok: true}
+- name: Reopen the original table generations
+  action: restart
+- name: Both unpublished rows remain invisible after loading their shard logs
+  sql: SELECT id,payload FROM epoch_rolled UNION ALL SELECT id,payload FROM epoch_issued
+  expect: {rows: 2, data: [{id: 1,payload: 7},{id: 1,payload: 7}]}
+- name: The two surviving reservations remain distinct after cold replay
+  scm: |
+    (map (list "epoch_rolled" "epoch_issued") (lambda (name)
+      ((table_id_state (table "{database}" false name false nil) nil) "high")))
+  expect: {result: ['1','2']}
+- name: Append using the pre-reset sequence
+  sql: INSERT INTO epoch_rolled(payload) VALUES(9)
+  expect: {affected_rows: 1}
+- name: Append after the issued but rolled back reservation
+  sql: INSERT INTO epoch_issued(payload) VALUES(9)
+  expect: {affected_rows: 1}
+- name: A discarded private reset cannot consume a public number
+  sql: SELECT id,payload FROM epoch_rolled ORDER BY id
+  expect: {rows: 2, data: [{id: 1,payload: 7},{id: 2,payload: 9}]}
+- name: A discarded ordinary row cannot give its issued number back
+  sql: SELECT id,payload FROM epoch_issued ORDER BY id
+  expect: {rows: 2, data: [{id: 1,payload: 7},{id: 3,payload: 9}]}
