@@ -7385,14 +7385,34 @@ test_cases:
           data:
           - quoted output: 0
             is_null: 1
-  - name: Combined declarations do not enable unsupported OFF semantics
+  - name: Combined OFF disables both lexical and legacy NULL comparison settings
+    session_id: native_combined_options
     sql: SET ANSI_NULLS, QUOTED_IDENTIFIER OFF
-    expect:
-      error: true
-  - name: Combined fixed mode declarations do not absorb another session setting
+    expect: {rows: 0}
+  - name: The next statement parses quoted literals and compares NULLs in legacy mode
+    session_id: native_combined_options
+    sql: >-
+      SELECT "literal" AS label,CASE WHEN NULL=NULL THEN 1 ELSE 0 END AS same_null,
+      SESSIONPROPERTY('ANSI_NULLS') AS ansi,SESSIONPROPERTY('QUOTED_IDENTIFIER') AS quoted
+    expect: {rows: 1, data: [{label: literal, same_null: 1, ansi: 0, quoted: 0}]}
+  - name: A combined ON accepts NULL comparisons and the NOCOUNT option
+    session_id: native_combined_options
     sql: SET ANSI_NULLS, NOCOUNT ON
-    expect:
-      error: true
+    expect: {rows: 0}
+  - name: The next statement sees three valued logic and NOCOUNT with unchanged quoting
+    session_id: native_combined_options
+    sql: >-
+      SELECT "literal" AS label,CASE WHEN NULL=NULL THEN 1 WHEN NOT(NULL=NULL) THEN 0 ELSE -1 END AS same_null,
+      SESSIONPROPERTY('ANSI_NULLS') AS ansi,@@OPTIONS&512 AS nocount
+    expect: {rows: 1, data: [{label: literal, same_null: -1, ansi: 1, nocount: 512}]}
+  - name: An invalid option in a combined declaration leaves the original settings intact
+    tds:
+      statements:
+      - sql: SET ANSI_NULLS, NOCOUNT OFF
+      - sql: SET ANSI_NULLS, UNKNOWN_SETTING, NOCOUNT ON
+        expect: {error: true, contains: ['Parser failed']}
+      - sql: SELECT SESSIONPROPERTY('ANSI_NULLS') AS ansi,@@OPTIONS&512 AS nocount
+        expect: {rows: 1, data: [{ansi: 0, nocount: 0}]}
   - name: Combined fixed mode declarations reject a dangling option separator
     sql: SET ANSI_NULLS, ON
     expect:
