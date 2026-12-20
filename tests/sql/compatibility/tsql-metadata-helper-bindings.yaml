@@ -38,6 +38,8 @@ cleanup:
 - sql: DROP PROCEDURE metadata_capture_proc
 - sql: DROP TABLE metadata_capture_anchor
 - sql: DROP TABLE metadata_capture_parent
+# sys.objects.type is CHAR(2). Both procedure codecs must retain its padding.
+# https://learn.microsoft.com/sql/relational-databases/system-catalog-views/sys-objects-transact-sql
 test_cases:
 - name: json metadata producer retains nil database and actual declaration values
   scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
@@ -46,7 +48,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_anchor
-      - U
+      - "U "
       - true
 - name: json metadata producer retains database selection and actual declaration values
   scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
@@ -55,7 +57,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_anchor
-      - U
+      - "U "
       - true
 - name: json metadata producer retains false selection and actual declaration values
   scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
@@ -85,7 +87,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_proc
-      - P
+      - "P "
       - true
 - name: source metadata producer retains nil database and actual declaration values
   scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
@@ -94,7 +96,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_anchor
-      - U
+      - "U "
       - true
 - name: source metadata producer retains database selection and actual declaration values
   scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
@@ -103,7 +105,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_anchor
-      - U
+      - "U "
       - true
 - name: source metadata producer retains false selection and actual declaration values
   scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
@@ -133,7 +135,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_proc
-      - P
+      - "P "
       - true
 - name: json metadata selector keeps NULL distinct from FALSE and absent databases
   scm: (list (equal? ((globalvars "__restore_metadata_query") "json" "SELECT name FROM sys.databases WHERE name=N'memcp-tests'"
@@ -190,7 +192,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_anchor
-      - U
+      - "U "
       - true
 - name: json declaration producer retains database selection and actual declaration values
   scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
@@ -199,7 +201,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_anchor
-      - U
+      - "U "
       - true
 - name: json declaration producer retains false selection and actual declaration values
   scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
@@ -220,7 +222,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_proc
-      - P
+      - "P "
       - true
 - name: source declaration producer retains nil database and actual declaration values
   scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
@@ -229,7 +231,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_anchor
-      - U
+      - "U "
       - true
 - name: source declaration producer retains database selection and actual declaration values
   scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
@@ -238,7 +240,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_anchor
-      - U
+      - "U "
       - true
 - name: source declaration producer retains false selection and actual declaration values
   scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
@@ -259,7 +261,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_proc
-      - P
+      - "P "
       - true
 - name: json declaration producer retains actual F constraint metadata
   scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
@@ -268,7 +270,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_fk
-      - F
+      - "F "
       - true
 - name: json declaration producer retains actual C constraint metadata
   scm: (map ((globalvars "__restore_metadata_query") "json" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS valid_id
@@ -277,7 +279,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_check
-      - C
+      - "C "
       - true
 - name: json declaration producer keeps DEFAULT text and syscomments projections
   scm: (list ((globalvars "__restore_metadata_query") "json" "SELECT name,definition FROM sys.default_constraints WHERE name=N'metadata_capture_default'"
@@ -305,7 +307,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_fk
-      - F
+      - "F "
       - true
 - name: source declaration producer retains actual C constraint metadata
   scm: (map ((globalvars "__restore_metadata_query") "source" "SELECT name,type,CASE WHEN object_id>0 THEN 1 ELSE 0 END AS
@@ -314,7 +316,7 @@ test_cases:
   expect:
     result:
     - - metadata_capture_check
-      - C
+      - "C "
       - true
 - name: source declaration producer keeps DEFAULT text and syscomments projections
   scm: (list ((globalvars "__restore_metadata_query") "source" "SELECT name,definition FROM sys.default_constraints WHERE
