@@ -216,3 +216,66 @@ test_cases:
         chosen: 1
   cleanup:
   - sql: DROP TABLE IF EXISTS frozen_tuple_boundary
+- name: mysql singleton derived UPDATE chooses one ordered row even without a source key
+  syntax: mysql
+  setup:
+  - sql: DROP TABLE IF EXISTS bounded_lookup_target
+  - sql: DROP TABLE IF EXISTS bounded_lookup_source
+  - sql: CREATE TABLE bounded_lookup_target(id INT PRIMARY KEY,amount INT)
+  - sql: CREATE TABLE bounded_lookup_source(id INT,amount INT)
+  - sql: INSERT INTO bounded_lookup_target VALUES(1,10),(2,20),(3,30)
+  - sql: INSERT INTO bounded_lookup_source VALUES(2,42),(1,41),(2,40)
+  steps:
+  - sql: UPDATE bounded_lookup_target t JOIN (SELECT id,amount FROM bounded_lookup_source WHERE amount>100 ORDER BY amount DESC LIMIT 1) q ON t.id=q.id SET amount=q.amount
+    expect: {affected_rows: 0}
+  - sql: UPDATE bounded_lookup_target t JOIN (SELECT id,amount FROM bounded_lookup_source WHERE amount>0 ORDER BY amount DESC LIMIT 1) q ON t.id=q.id SET amount=q.amount
+    expect: {affected_rows: 1}
+  - sql: SELECT id,amount FROM bounded_lookup_target ORDER BY id
+    expect:
+      rows: 3
+      data: [{id: 1, amount: 10}, {id: 2, amount: 42}, {id: 3, amount: 30}]
+  cleanup:
+  - sql: DROP TABLE bounded_lookup_source
+  - sql: DROP TABLE bounded_lookup_target
+- name: postgresql singleton derived UPDATE chooses one ordered row even without a source key
+  syntax: postgresql
+  setup:
+  - sql: DROP TABLE IF EXISTS bounded_lookup_target
+  - sql: DROP TABLE IF EXISTS bounded_lookup_source
+  - sql: CREATE TABLE bounded_lookup_target(id INT PRIMARY KEY,amount INT)
+  - sql: CREATE TABLE bounded_lookup_source(id INT,amount INT)
+  - sql: INSERT INTO bounded_lookup_target VALUES(1,10),(2,20),(3,30)
+  - sql: INSERT INTO bounded_lookup_source VALUES(2,42),(1,41),(2,40)
+  steps:
+  - sql: UPDATE bounded_lookup_target t SET amount=q.amount FROM (SELECT id,amount FROM bounded_lookup_source WHERE amount>100 ORDER BY amount DESC LIMIT 1) q WHERE t.id=q.id
+    expect: {affected_rows: 0}
+  - sql: UPDATE bounded_lookup_target t SET amount=q.amount FROM (SELECT id,amount FROM bounded_lookup_source WHERE amount>0 ORDER BY amount DESC LIMIT 1) q WHERE t.id=q.id
+    expect: {affected_rows: 1}
+  - sql: SELECT id,amount FROM bounded_lookup_target ORDER BY id
+    expect:
+      rows: 3
+      data: [{id: 1, amount: 10}, {id: 2, amount: 42}, {id: 3, amount: 30}]
+  cleanup:
+  - sql: DROP TABLE bounded_lookup_source
+  - sql: DROP TABLE bounded_lookup_target
+- name: tsql singleton derived UPDATE chooses one ordered row even without a source key
+  syntax: tsql
+  setup:
+  - sql: DROP TABLE IF EXISTS bounded_lookup_target
+  - sql: DROP TABLE IF EXISTS bounded_lookup_source
+  - sql: CREATE TABLE bounded_lookup_target(id INT PRIMARY KEY,amount INT)
+  - sql: CREATE TABLE bounded_lookup_source(id INT,amount INT)
+  - sql: INSERT INTO bounded_lookup_target VALUES(1,10),(2,20),(3,30)
+  - sql: INSERT INTO bounded_lookup_source VALUES(2,42),(1,41),(2,40)
+  steps:
+  - sql: UPDATE t SET amount=q.amount FROM bounded_lookup_target t JOIN (SELECT TOP(1) id,amount FROM bounded_lookup_source WHERE amount>100 ORDER BY amount DESC) q ON t.id=q.id
+    expect: {affected_rows: 0}
+  - sql: UPDATE t SET amount=q.amount FROM bounded_lookup_target t JOIN (SELECT TOP(1) id,amount FROM bounded_lookup_source WHERE amount>0 ORDER BY amount DESC) q ON t.id=q.id
+    expect: {affected_rows: 1}
+  - sql: SELECT id,amount FROM bounded_lookup_target ORDER BY id
+    expect:
+      rows: 3
+      data: [{id: 1, amount: 10}, {id: 2, amount: 42}, {id: 3, amount: 30}]
+  cleanup:
+  - sql: DROP TABLE bounded_lookup_source
+  - sql: DROP TABLE bounded_lookup_target
