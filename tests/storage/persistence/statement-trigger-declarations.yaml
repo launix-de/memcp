@@ -230,6 +230,33 @@ test_cases:
     data: [{id: 11, value: 11}, {id: 12, value: 21}]
 - name: Remove the row callback before testing terminal native transaction abort
   sql: DROP TRIGGER statement_decl_nested
+- name: Two source rows feed one nested INSERT SELECT
+  sql: INSERT INTO statement_decl_other (id,value) VALUES (41,101),(42,202)
+- name: A row callback streams a filtered source into the observed target
+  sql: CREATE TRIGGER statement_decl_stream AFTER INSERT ON statement_decl_origin FOR EACH ROW INSERT INTO statement_decl_input (id,value) SELECT id,value FROM statement_decl_other WHERE id < NEW.value
+- name: The nested statement completes once for two rows and once for an empty stream
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin owner)
+      (define tx (owner "__memcp_tx"))
+      (define origin (table "memcp-tests" false "statement_decl_origin" false tx))
+      (define push_row (lambda (id cutoff) (begin
+        (with_table_mutation (list origin) (list "insert" '()) tx owner (lambda (tx)
+          (insert origin '("id" "value") (list (list id cutoff)) '() nil false nil tx)))
+        (list (owner "calls") (owner "old_count") (owner "new_count") (owner "new_total")))))
+      (define first_event (push_row 1 43))
+      (define second_event (push_row 2 41))
+      (tx_rollback owner)
+      (list first_event second_event))
+  expect: {result: [[1, 0, 2, 303], [2, 0, 0, 0]]}
+- name: Rewinding the nested stream retains exactly the previous target rows
+  sql: SELECT id,value FROM statement_decl_input ORDER BY id
+  expect: {rows: 2, data: [{id: 11, value: 11}, {id: 12, value: 21}]}
+- name: Remove the streaming callback
+  sql: DROP TRIGGER statement_decl_stream
+- name: Remove the two stream source rows
+  sql: DELETE FROM statement_decl_other WHERE id IN (41,42)
+  expect: {affected_rows: 2}
 - name: Terminal completion abort rolls back earlier explicit transaction work as well as the DELETE
   scm: |
     (begin
@@ -283,12 +310,13 @@ test_cases:
         (define rejected (try (lambda () (begin
           (with_autocommit owner nil 0 "cross-target native completion" (lambda (tx)
             (with_table_mutation (list origin) (list "insert" '()) tx owner (lambda (tx)
-              (insert origin '("id" "value") (list (list 1 7)) '() nil false nil tx)))))
+              (insert origin '("id" "value") (list (list 1 7)) '() nil false nil tx))))
+            (lambda (_failure completion) (if (equal? completion "restored") "preserve" "abort")))
           false)) (lambda (failure) (strlike (string failure) "%native child completion rejected%"))))
         (define count_id (lambda (handle wanted)
           (scan tx handle '() '() '("id") (lambda (id) (equal? id wanted)) '("id")
             (lambda (acc id) (+ acc 1)) 0 +)))
-        (define result (and rejected (equal? (owner "transaction") true)
+        (define result (and rejected (equal? (owner "transaction") true) (equal? (tx_state tx) "active")
           (equal? (count_id origin 1) 0) (equal? (count_id input 101) 0)
           (equal? (count_id prior 90) 1)))
         (tx_rollback owner) result))
