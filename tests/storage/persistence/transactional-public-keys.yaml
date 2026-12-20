@@ -519,6 +519,29 @@ test_cases:
   sql: SHOW INDEX FROM public_key_missing_relation
   expect:
     error: true
+- name: Savepoint rollback cannot revoke a previously issued update callback to authorize UNIQUE
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (define target (table "memcp-tests" false "public_key_default_raw" false tx))
+      (define receipt (newsession))
+      (try (lambda () (begin
+        (define boundary (tx_savepoint tx))
+        (scan tx target '() '() '() (lambda () true) '("$update")
+          (lambda (n update) (begin (receipt "escaped" update) (+ n 1))) 0 +)
+        (tx_rollback_to_savepoint tx boundary)
+        (define rejected (try (lambda () (createkey target "default_raw_key" true '("id") tx))
+          (lambda (failure) (string (failure_value failure)))))
+        (define before (list rejected (not (nil? (receipt "escaped"))) (tx_state tx)
+          (count ((show target "constraints" tx) "Unique"))
+          (scan tx target '() '() '() (lambda () true) '("value") + 0 +)))
+        (tx_rollback owner)
+        (list before (count ((show target "constraints" nil) "Unique"))
+          (scan nil target '() '() '() (lambda () true) '("value") + 0 +))))
+        (lambda (failure) (begin (tx_rollback owner) (error failure)))))
+  expect:
+    result: [["native unique declaration conflicts with retained unframed mutation callbacks; finish the original transaction", true, active, 0, 7], 0, 7]
 - name: A guarded default refuses raw callbacks but still permits a checked UPDATE on the same input
   scm: |
     (begin
