@@ -478,16 +478,20 @@ the native charset codec remains strict. Derive its repertoire once from the
 codec rather than maintaining a second copy of its character mapping.
 Best-fit transliterations beyond that repertoire remain unsupported.
 https://learn.microsoft.com/sql/t-sql/data-types/constants-transact-sql */
-(define tsql_ansi_literal ((lambda (unsupported)
-	(lambda (text) (regexp_replace
-		(regexp_replace text "[\\x{10000}-\\x{10ffff}]" "??") unsupported "?")))
+(define tsql_cp1252_text (close_procedure ((lambda (unsupported)
+	(lambda (text limit) (if (nil? text) nil (begin
+		/* Every scalar contributes at least one byte. Bound work before
+		replacement, then let the encoder apply the exact byte limit. */
+		(define prefix (if (or (< limit 0) (<= (strlen text) limit)) text (text_prefix text limit "rune")))
+		(regexp_replace
+			(regexp_replace prefix "[\\x{10000}-\\x{10ffff}]" "??") unsupported "?")))))
 	(concat "[^\\x00-\\x7f" (apply concat (filter
 		(map (produceN 128) (lambda (code) (single_byte_decode (byte_char (+ 128 code)) "windows-1252")))
-		string?)) "]")))
+		string?)) "]"))))
 (define tsql_text_literal (parser (define token tsql_string_token)
 	(begin
 		(define type (if (cadr token) "NVARCHAR" "VARCHAR"))
-		(define value (if (cadr token) (car token) (tsql_ansi_literal (car token))))
+		(define value (if (cadr token) (car token) (tsql_cp1252_text (car token) -1)))
 		(list 'sql_type_expr value
 			(list type (tsql_character_info_dimensions (sql_info value type nil))) nil))))
 /* A multipart identifier is syntax data until its declared FROM name is
@@ -1205,6 +1209,14 @@ that wire profile. Unknown code pages fail before choosing any row operator. */
 		(regexp_test name "^latin1_general(_|$)") "windows-1252"
 		(regexp_test name "^sql_latin1_general_cp1(_|$)") "windows-1252"
 		(error "unsupported T-SQL character code page for collation: " name)))))
+/* Select lossy conversion only for declared national input to the
+non-SC database code page. Comparisons, stored values, binary and UTF8
+inputs retain their own strict encoders. */
+(define tsql_narrow_text_formula (lambda (info formula encoding limit) (begin
+	(define collation (sql_info_collation info))
+	(if (and (equal? encoding "windows-1252") (has? '("NCHAR" "NVARCHAR" "NTEXT") (sql_info_type info))
+		(if (nil? collation) true (not (regexp_test (car collation) "(?i)_sc(_|$)"))))
+		(list tsql_cp1252_text formula limit) formula))))
 (define tsql_encode_character (lambda (value encoding limit)
 	(if (nil? value) nil
 		(equal? encoding "utf-8") (utf8_prefix value (if (equal? limit -1) (strlen value) limit))
@@ -1800,8 +1812,10 @@ six significant digits, with a three-digit scientific exponent. */
 		(list tsql_cast_numeric_text formula length national fixed
 			(and (not national) (has? '("TINYINT" "SMALLINT" "INT" "INTEGER") source))
 			(has? '("BIT" "BOOL" "BOOLEAN") source))
-		(list (if fixed tsql_cast_fixed_text tsql_cast_text) formula length national
-			(if national "windows-1252" (tsql_character_encoding info)))))
+		(begin
+			(define encoding (if national "windows-1252" (tsql_character_encoding info)))
+			(list (if fixed tsql_cast_fixed_text tsql_cast_text)
+				(if national formula (tsql_narrow_text_formula info formula encoding length)) length national encoding))))
 	((if (equal? source "SQL_VARIANT")
 		(lambda (formula datatype collation)
 			(sql_typed_operation_info formula (list info) datatype collation)) sql_info) converted
@@ -4317,8 +4331,8 @@ runtime primitives know only explicit encodings and raw byte coordinates. */
 		(error "ASCII requires a convertible character or binary declaration") true)
 	(define converted (if (or binary (has? '("NULL" "CHAR" "VARCHAR" "NCHAR" "NVARCHAR") (sql_info_type input))) input
 		((tsql_text_compiler -1 false false) infos)))
-	(sql_info (list tsql_ascii (sql_info_formula converted)
-		(if binary "windows-1252" (tsql_character_encoding converted)) binary) "INT" nil))))
+	(define encoding (if binary "windows-1252" (tsql_character_encoding converted)))
+	(sql_info (list tsql_ascii (tsql_narrow_text_formula converted (sql_info_formula converted) encoding 1) encoding binary) "INT" nil))))
 (define tsql_fixed_datalength (lambda (value width) (if (nil? value) nil width)))
 (define tsql_encoded_datalength (lambda (value encoding)
 	(if (nil? value) nil (strlen (tsql_encode_character value encoding -1)))))
@@ -8369,4 +8383,4 @@ contain source positions only; validation finishes before any SQL leaf runs. */
 Date, language and ANSI inputs remain explicit executable arguments. */
 (register_queryplan_callables (list tsql_arithmetic_value tsql_checked_integer_operation
 	tsql_cast_integer tsql_variant_integer_input tsql_calendar_range tsql_calendar_text tsql_shift_numeric_days
-	tsql_cast_text tsql_read_fixed_char tsql_padded_text_equal tsql_padded_text_in tsql_ordered_text_in tsql_left tsql_right tsql_substring))
+	tsql_cp1252_text tsql_cast_text tsql_read_fixed_char tsql_padded_text_equal tsql_padded_text_in tsql_ordered_text_in tsql_left tsql_right tsql_substring))
