@@ -15271,8 +15271,9 @@ carry their literal values. Both are fixed before request binding. */
 /* A memo producer can capture an actor or a different transaction.
 Only the five-argument session operation passes its explicit tx unchanged
 to its single-argument producer. Within that callback reuse a previously
-bound presence value, but never move a new evaluation out of the callback. */
-/* Bind presence values before factoring projected recipes. Their generated
+bound presence value, but never move a new evaluation out of the callback.
+
+Bind presence values before factoring projected recipes. Their generated
 tx/session parameters would otherwise hide the original invocation.
 Keep the recipe definitions inside the resulting lexical scope. */
 (define consolidate_query_invariant_presence_memos (lambda (plan)
@@ -15311,7 +15312,7 @@ Keep the recipe definitions inside the resulting lexical scope. */
 					_ expr)))
 			(define body (deduplicate_projected_truth_recipes (rewrite plan '() false)))
 			(define values (entries "values"))
-			(if (empty_list? values) plan
+			(if (empty_list? values) body
 				(cons '!begin (append (extract_assoc values (lambda (_key definition) definition)) body)))))))
 
 /* Fuse only after physical lowering. The carrier keeps its producer and
