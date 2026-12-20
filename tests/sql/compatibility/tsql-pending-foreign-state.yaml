@@ -179,3 +179,52 @@ test_cases:
       expect: {rows: 2, data: [{id: 10, parent_id: 1}, {id: 12, parent_id: 1}]}
     - sql: INSERT state_tds_child VALUES(13,999)
       expect: {error: true, contains: ['foreign key constraint']}
+- name: Consecutive foreign declarations with progress messages roll back and replay on one connection
+  setup:
+  - sql: CREATE TABLE batch_region(tenant_id INT,region_id INT,PRIMARY KEY(tenant_id,region_id))
+  - sql: CREATE TABLE batch_owner(id INT PRIMARY KEY)
+  - sql: CREATE TABLE batch_item(id INT PRIMARY KEY,tenant_id INT,region_id INT,owner_id INT)
+  - sql: INSERT batch_region VALUES(1,7),(2,7)
+  - sql: INSERT batch_owner VALUES(10),(20)
+  - sql: INSERT batch_item VALUES(1,1,7,10),(2,2,7,20)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS batch_item
+  - sql: DROP TABLE IF EXISTS batch_owner
+  - sql: DROP TABLE IF EXISTS batch_region
+  tds:
+    statements:
+    - {connection: writer, sql: BEGIN TRANSACTION}
+    - {connection: writer, sql: "PRINT N'Adding region reference'"}
+    - connection: writer
+      sql: ALTER TABLE batch_item ADD CONSTRAINT fk_batch_region FOREIGN KEY(tenant_id,region_id) REFERENCES batch_region(tenant_id,region_id)
+    - {connection: writer, sql: "PRINT N'Adding owner reference'"}
+    - connection: writer
+      sql: ALTER TABLE batch_item ADD CONSTRAINT fk_batch_owner FOREIGN KEY(owner_id) REFERENCES batch_owner(id) ON DELETE CASCADE
+    - connection: writer
+      sql: SELECT name,@@TRANCOUNT AS depth FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID(N'batch_item') ORDER BY name
+      expect: {rows: 2, data: [{name: fk_batch_owner, depth: 1}, {name: fk_batch_region, depth: 1}]}
+    - connection: reader
+      sql: SELECT name FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID(N'batch_item')
+      expect: {rows: 0, data: []}
+    - {connection: writer, sql: ROLLBACK TRANSACTION}
+    - connection: writer
+      sql: SELECT name FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID(N'batch_item')
+      expect: {rows: 0, data: []}
+    - {connection: writer, sql: BEGIN TRANSACTION}
+    - {connection: writer, sql: "PRINT N'Adding region reference'"}
+    - connection: writer
+      sql: ALTER TABLE batch_item ADD CONSTRAINT fk_batch_region FOREIGN KEY(tenant_id,region_id) REFERENCES batch_region(tenant_id,region_id)
+    - {connection: writer, sql: "PRINT N'Adding owner reference'"}
+    - connection: writer
+      sql: ALTER TABLE batch_item ADD CONSTRAINT fk_batch_owner FOREIGN KEY(owner_id) REFERENCES batch_owner(id) ON DELETE CASCADE
+    - {connection: writer, sql: COMMIT TRANSACTION}
+    - connection: reader
+      sql: SELECT name FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID(N'batch_item') ORDER BY name
+      expect: {rows: 2, data: [{name: fk_batch_owner}, {name: fk_batch_region}]}
+    - connection: reader
+      sql: INSERT batch_item VALUES(3,3,7,20)
+      expect: {error: true, contains: ['fk_batch_region']}
+    - {connection: reader, sql: DELETE FROM batch_owner WHERE id=10}
+    - connection: reader
+      sql: SELECT id,tenant_id,region_id,owner_id FROM batch_item ORDER BY id
+      expect: {rows: 1, data: [{id: 2, tenant_id: 2, region_id: 7, owner_id: 20}]}
