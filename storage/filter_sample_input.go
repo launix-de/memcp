@@ -425,9 +425,23 @@ func (sample *filterSampleInput) bindLoaded(shard *storageShard) bool {
 		// coversAccessPrefix itself asks analyzer methods. Exclude opaque
 		// directory entries BEFORE calling that existing selector, not afterward.
 		var nativeIndexes []*StorageIndex
+	candidates:
 		for _, candidate := range shard.indexDirectorySnapshot() {
 			if candidate == nil {
 				continue
+			}
+			// An execution index can include a computed ORDER BY suffix.
+			// Skip it before ranking prefixes so an unusable mapper cannot
+			// hide a raw index or suppress the loaded predicate walk.
+			for _, cols := range candidate.ColMapCols {
+				if len(cols) != 0 {
+					continue candidates
+				}
+			}
+			for _, mapper := range candidate.ColMapFn {
+				if !mapper.IsNil() {
+					continue candidates
+				}
 			}
 			known := true
 			for _, analyzer := range candidate.ColMatchers {
@@ -450,16 +464,6 @@ func (sample *filterSampleInput) bindLoaded(shard *storageShard) bool {
 		}
 		if selected.columnInput != nil {
 			return false
-		}
-		for _, cols := range selected.ColMapCols {
-			if len(cols) != 0 {
-				return false
-			}
-		}
-		for _, mapper := range selected.ColMapFn {
-			if !mapper.IsNil() {
-				return false
-			}
 		}
 		for _, order := range selected.ColOrder {
 			if order != nil {
