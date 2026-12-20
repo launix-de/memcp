@@ -5,6 +5,21 @@ metadata:
   syntax: tsql
   description: T-SQL statement trigger declarations validate their real SQL command recipes
 
+setup:
+- sql: CREATE TABLE trigger_suffix_rows(id INT PRIMARY KEY, day_number INT)
+- sql: INSERT INTO trigger_suffix_rows VALUES(1,7)
+- sql: |
+    CREATE TRIGGER trigger_suffix_delete ON trigger_suffix_rows AFTER DELETE AS BEGIN
+      DECLARE @local INT=9;
+      ROLLBACK;
+      SET NOCOUNT OFF;
+      PRINT N'observed';
+      SET @local=2;
+      SET DATEFIRST 2;
+      INSERT INTO trigger_suffix_rows VALUES(@local,@@DATEFIRST);
+    END
+cleanup:
+- sql: DROP TABLE trigger_suffix_rows
 test_cases:
 - name: Statement delete trigger retains its real conditional error and rollback recipe
   scm: |
@@ -60,12 +75,13 @@ test_cases:
         "BEGIN IF EXISTS(SELECT value FROM deleted WHERE value>5) BEGIN RAISERROR(N'rejected',16,1); ROLLBACK; END END")))
       (expression_equal? (tsql_validate_trigger_body "memcp-tests" commands false) commands))
   expect: {result: true}
-- name: Trigger admission rejects an executable suffix instead of pretending post rollback DML is transactional
+- name: Trigger admission preserves the insert following ROLLBACK
   scm: |
     (begin
-      (tsql_validate_trigger_body "memcp-tests" (cadr (parse_tsql_batch "memcp-tests"
-        "BEGIN ROLLBACK; INSERT INTO statement_input VALUES(1); END")) false))
-  expect: {error: true, contains: executable trigger suffix after ROLLBACK}
+      (define commands (cadr (parse_tsql_batch "memcp-tests"
+        "BEGIN ROLLBACK; INSERT INTO statement_input VALUES(1); END")))
+      (expression_equal? (tsql_validate_trigger_body "memcp-tests" commands false) commands))
+  expect: {result: true}
 - name: Trigger recovery admission distinguishes the real COMMIT semantic recipe
   scm: |
     (begin
@@ -132,14 +148,16 @@ test_cases:
     (begin
       (tsql_prepare_trigger_body "memcp-tests" (cadr (parse_tsql_batch "memcp-tests"
         "RAISERROR(N'rejected',16,1);")) false))
-  expect: {error: true, contains: immediately following terminal ROLLBACK}
+  expect: {error: true, contains: trigger RAISERROR requires its explicit ROLLBACK or RETURN diagnostic path}
 - name: A literal module local NOCOUNT tail is preserved after a conditional terminal abort
   scm: |
     (begin
       (define commands (cadr (parse_tsql_batch "memcp-tests"
         "BEGIN SET NOCOUNT ON; IF 1=1 BEGIN RAISERROR(N'rejected',16,1); ROLLBACK; END; SET NOCOUNT OFF; END")))
       (define prepared (tsql_prepare_trigger_body "memcp-tests" commands false))
-      (equal? (car (reverse (cadr (car prepared)))) (list "statement" "SET NOCOUNT OFF")))
+      (define tail (car (reverse (cadr (car prepared)))))
+      (and (expression_equal? tail (list "set-options" (list "NOCOUNT") false))
+        (tsql_trigger_option_cleanup? "memcp-tests" tail)))
   expect: {result: true}
 - name: Both static NOCOUNT values have the exact ordinary parser setter contract
   scm: |
@@ -148,18 +166,60 @@ test_cases:
       (not (tsql_trigger_option_cleanup? "memcp-tests" (list "statement" "SET DATEFIRST 2")))
       (not (tsql_trigger_option_cleanup? "memcp-tests" (list "assign" "local" nil "1"))))
   expect: {result: true}
-- name: A later observable PRINT still rejects after an option cleanup tail
-  scm: (tsql_prepare_trigger_body "memcp-tests" (cadr (parse_tsql_batch "memcp-tests" "ROLLBACK; SET NOCOUNT OFF; PRINT N'observed';")) false)
-  expect: {error: true, contains: executable trigger suffix after ROLLBACK}
+- name: A later observable PRINT is retained after an option cleanup tail
+  scm: |
+    (begin
+      (define commands (cadr (parse_tsql_batch "memcp-tests" "ROLLBACK; SET NOCOUNT OFF; PRINT N'observed';")))
+      (define prepared (tsql_prepare_trigger_body "memcp-tests" commands false))
+      (and (expression_equal? (car prepared) (list "trigger-rollback"))
+        (expression_equal? (cdr prepared) (cdr commands))
+        (not (tsql_trigger_option_cleanup? "memcp-tests" (car (reverse prepared))))))
+  expect: {result: true}
 - name: Post rollback row effects are not reclassified as option cleanup
-  scm: (tsql_prepare_trigger_body "memcp-tests" (cadr (parse_tsql_batch "memcp-tests" "ROLLBACK; SET NOCOUNT OFF; INSERT INTO statement_input VALUES(1);")) false)
-  expect: {error: true, contains: executable trigger suffix after ROLLBACK}
+  scm: |
+    (begin
+      (define commands (cadr (parse_tsql_batch "memcp-tests" "ROLLBACK; SET NOCOUNT OFF; INSERT INTO statement_input VALUES(1);")))
+      (define prepared (tsql_prepare_trigger_body "memcp-tests" commands false))
+      (and (expression_equal? (car prepared) (list "trigger-rollback"))
+        (expression_equal? (cdr prepared) (cdr commands))
+        (not (tsql_trigger_option_cleanup? "memcp-tests" (car (reverse prepared))))))
+  expect: {result: true}
 - name: A local variable assignment after abort is not option cleanup
-  scm: (tsql_prepare_trigger_body "memcp-tests" (cadr (parse_tsql_batch "memcp-tests" "ROLLBACK; SET @local=1;")) false)
-  expect: {error: true, contains: executable trigger suffix after ROLLBACK}
+  scm: |
+    (begin
+      (define commands (cadr (parse_tsql_batch "memcp-tests" "ROLLBACK; SET @local=1;")))
+      (define prepared (tsql_prepare_trigger_body "memcp-tests" commands false))
+      (and (expression_equal? (car prepared) (list "trigger-rollback"))
+        (expression_equal? (cdr prepared) (cdr commands))
+        (not (tsql_trigger_option_cleanup? "memcp-tests" (car (reverse prepared))))))
+  expect: {result: true}
 - name: Other SET options do not inherit the exact NOCOUNT proof
-  scm: (tsql_prepare_trigger_body "memcp-tests" (cadr (parse_tsql_batch "memcp-tests" "ROLLBACK; SET DATEFIRST 2;")) false)
-  expect: {error: true, contains: executable trigger suffix after ROLLBACK}
+  scm: |
+    (begin
+      (define commands (cadr (parse_tsql_batch "memcp-tests" "ROLLBACK; SET DATEFIRST 2;")))
+      (define prepared (tsql_prepare_trigger_body "memcp-tests" commands false))
+      (and (expression_equal? (car prepared) (list "trigger-rollback"))
+        (expression_equal? (cdr prepared) (cdr commands))
+        (not (tsql_trigger_option_cleanup? "memcp-tests" (car (reverse prepared))))))
+  expect: {result: true}
 - name: NOCOUNT cleanup does not permit rollback inside a trigger invoked dynamic module
   scm: (tsql_prepare_trigger_body "memcp-tests" (cadr (parse_tsql_batch "memcp-tests" "ROLLBACK; SET NOCOUNT OFF;")) true)
   expect: {error: true, contains: transaction control in a trigger-invoked module is not supported}
+- name: ROLLBACK ends the caller batch but permits local statements and PRINT in the trigger
+  scm: |
+    (begin
+      (define parent (newsession)) (parent "username" "root")
+      (define output (newsession)) (output "messages" (list))
+      (define session (tsql_message_session parent (lambda (message)
+        (output "messages" (merge (output "messages") (list (message "text")))))))
+      (define rejected (try (lambda () (begin
+        (tsql_execute_request "memcp-tests"
+          "SET NOCOUNT ON; SET DATEFIRST 5; BEGIN TRANSACTION; INSERT INTO trigger_suffix_rows VALUES(3,3); DELETE FROM trigger_suffix_rows WHERE id=1; INSERT INTO trigger_suffix_rows VALUES(4,4);"
+          session nil 0 (lambda (_row) true) (lambda args true)) false))
+        (lambda (failure) (strlike (string failure) "%3609%"))))
+      (list rejected (nil? (session "transaction")) (session "__tsql_nocount")
+        (session "__tsql_datefirst") (output "messages")))
+  expect: {result: [true, true, true, 5, [observed]]}
+- name: Only the restored row and the trigger insert with its local DATEFIRST survive
+  sql: SELECT id, day_number FROM trigger_suffix_rows ORDER BY id
+  expect: {rows: 2, data: [{id: 1, day_number: 7}, {id: 2, day_number: 2}]}
