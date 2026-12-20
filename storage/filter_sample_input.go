@@ -498,6 +498,13 @@ func (sample *filterSampleInput) bindLoaded(shard *storageShard) bool {
 					continue candidates
 				}
 			}
+			// A custom ordering also belongs to execution. Even a suffix
+			// outside the requested prefix must not suppress a raw scan.
+			for _, order := range candidate.ColOrder {
+				if order != nil {
+					continue candidates
+				}
+			}
 			known := true
 			for _, analyzer := range candidate.ColMatchers {
 				if analyzer != nil && analyzer != EqualMatcher && analyzer != RangeMatcher && analyzer != LikeMatcher && analyzer != InMatcher {
@@ -519,11 +526,6 @@ func (sample *filterSampleInput) bindLoaded(shard *storageShard) bool {
 		}
 		if selected.columnInput != nil {
 			return false
-		}
-		for _, order := range selected.ColOrder {
-			if order != nil {
-				return false
-			}
 		}
 		for _, analyzer := range selected.ColMatchers {
 			if analyzer != nil && analyzer != LikeMatcher && analyzer != InMatcher {

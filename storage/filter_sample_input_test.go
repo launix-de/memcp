@@ -562,3 +562,31 @@ func TestFilterSampleResidentBlobDefersWithoutChangingAdmission(t *testing.T) {
 	shard.mu.Unlock()
 	filterSamplingRows(t, target, 4)
 }
+
+func TestFilterSampleSkipsCustomOrderingSuffix(t *testing.T) {
+	target := filterSamplingFixture(t, "filter_sample_custom_suffix", 2)
+	shard := target.ActiveShards()[0]
+	var calls atomic.Int64
+	ordered := &StorageIndex{
+		t: shard, Cols: []string{"payload", "id"},
+		ColMatchers: []IndexAnalyzer{LikeMatcher, nil},
+		ColOrder: []func(scm.Scmer, scm.Scmer) bool{nil, func(a, b scm.Scmer) bool {
+			calls.Add(1)
+			return a.Int() > b.Int()
+		}},
+	}
+	shard.indexMutex.Lock()
+	before := shard.Indexes
+	shard.Indexes = []*StorageIndex{ordered}
+	shard.indexMutex.Unlock()
+	defer func() { shard.indexMutex.Lock(); shard.Indexes = before; shard.indexMutex.Unlock() }()
+	schema := scm.NewSlice([]scm.Scmer{newScanAccessHeader(1, scanAccessConsumerScan, 0, -1), newScanBoundarySpec("payload", LikeMatcher, 0, 0, true, true, "", false, -1, nil, nil, "", false)})
+	value := scm.NewString("%00000001%")
+	estimate := filterSamplingNative(target, filterSamplingCondition(t, "strlike", value), schema, []scm.Scmer{value})
+	if !estimate.IsSlice() || filterSamplingMetric(estimate, "rows").Int() != 1 || filterSamplingMetric(estimate, "sampled").Int() != 2 || filterSamplingMetric(estimate, "coverage").String() != "exact" {
+		t.Fatalf("custom ordering suppressed the raw predicate walk: %v", estimate)
+	}
+	if calls.Load() != 0 || ordered.baseState != nil {
+		t.Fatal("sampling invoked or built the execution ordering")
+	}
+}
