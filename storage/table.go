@@ -4189,15 +4189,6 @@ func (col *column) evict(_ evictionMode, currentSize int64, freedByType *[numEvi
 
 func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []int, extrainfo []scm.Scmer, queryTx *TxContext) bool {
 	t.requireCatalogDataVisibility(queryTx)
-	// Ordinary DDL retains its existing fast path. Statement preparation must
-	// find and pin the current definition atomically with cache eviction.
-	if queryTx == nil {
-		for _, c := range t.columnDeclarations() {
-			if c.displayName() == name {
-				return false
-			}
-		}
-	}
 	// A fresh nullable declaration whose old value is NULL needs only sparse
 	// storage unless its equal-NULL unique key must validate existing rows.
 	// Retired names and untracked restored schemas retain recovery extents so
@@ -4221,6 +4212,16 @@ func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []i
 			valueDefault = !extrainfo[i+1].IsNil()
 		case "default_expression":
 			expressionDefault = scm.String(extrainfo[i+1]) != ""
+		}
+	}
+	// Ordinary DDL retains its existing fast path. Statement preparation must
+	// find and pin the current definition atomically with cache eviction.
+	checkGeneration := isTemp && !t.RuntimeOnly && !t.Ephemeral && !t.ScopedSchema && t.dataOwner == nil
+	if queryTx == nil && (!checkGeneration || t.schema.tables.Get(t.Name) == t) {
+		for _, c := range t.columnDeclarations() {
+			if c.displayName() == name {
+				return false
+			}
 		}
 	}
 	initializeExisting := !isTemp && (!allowNull || unique && nullsNotDistinct || fillExisting && (valueDefault || expressionDefault) || t.DroppedColumns == nil || t.DroppedColumns[name])
@@ -4259,7 +4260,7 @@ func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []i
 	// DROP detaches the public generation under this same lock before commit
 	// marks it retired. Do not bind a new or existing column to that old handle.
 	// Pinned runtime caches retain their independent eviction lifetime.
-	if isTemp && !t.RuntimeOnly && t.schema.tables.Get(t.Name) != t {
+	if checkGeneration && t.schema.tables.Get(t.Name) != t {
 		panic("table is outside its native catalog lifetime: " + t.Name)
 	}
 	for _, c := range t.Columns {
