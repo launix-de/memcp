@@ -8,6 +8,7 @@ metadata:
 setup:
 - sql: CREATE TABLE compat_items(id INT PRIMARY KEY,label NVARCHAR(20))
 - sql: INSERT INTO compat_items VALUES(1,N'kept')
+- sql: CREATE VIEW dbo.compat_items_view AS SELECT id FROM dbo.compat_items
 test_cases:
 - name: Unqualified compatibility objects project actual user relation identities
   sql: SELECT name,RTRIM(xtype) AS kind FROM sysobjects WHERE id=OBJECT_ID(N'compat_items')
@@ -87,8 +88,15 @@ test_cases:
     data:
     - is_view: 1
       shipped: 1
+- name: Legacy catalog name filter includes the matching table and view
+  sql: SELECT name,RTRIM(xtype) AS kind FROM sysobjects WHERE name LIKE 'compat_items%' ORDER BY name
+  expect:
+    rows: 2
+    data:
+    - {name: compat_items, kind: U}
+    - {name: compat_items_view, kind: V}
 - name: Legacy catalog predicate combines OBJECTPROPERTY with LIKE
-  sql: SELECT name FROM sysobjects WHERE OBJECTPROPERTY(id,N'IsUserTable')=1 AND name LIKE 'compat_%' ORDER BY name
+  sql: SELECT name FROM sysobjects WHERE OBJECTPROPERTY(id,N'IsUserTable')=1 AND name LIKE 'compat_items%' ORDER BY name
   expect:
     rows: 1
     data:
@@ -136,4 +144,5 @@ test_cases:
         - {name: id, type: INT}
         - {name: colid, type: SMALLINT}
 cleanup:
+- sql: DROP VIEW dbo.compat_items_view
 - sql: DROP TABLE compat_items
