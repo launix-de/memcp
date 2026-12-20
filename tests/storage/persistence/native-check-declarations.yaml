@@ -340,7 +340,7 @@ test_cases:
       (createcheck h "CK_native_additional" "tsql-check" "other_value >= 0" '("other_value") tx owner)
       (define before (show h "declarations" tx))
       (define rejected (try (lambda () (begin (constraint_state h true false false tx owner) false))
-        (lambda (failure) (regexp_test (string failure) "not an owned pending declaration"))))
+        (lambda (failure) (equal? (failure_value failure) "committed CHECK state requires an owned pending declaration"))))
       (define unchanged (identical? before (show h "declarations" tx)))
       (tx_rollback owner) (and rejected unchanged))
   expect:
@@ -349,7 +349,10 @@ test_cases:
   scm: |-
     (begin
       (define h (table "memcp-tests" false "check_native_pending" false nil))
-      (define memory (lambda () ((show h "memory") "metadata_size_bytes")))
+      /* The table owns the active declaration. Database metadata owns undo
+      projections and the reusable savepoint capacity. Check each separately. */
+      (define memory (lambda () (list ((show h "memory") "metadata_size_bytes")
+        (simplify (car (split (cadr (split (stat "memcp-tests") "Database metadata bytes = ")) "\n"))))))
       (define base (memory))
       (define owner (newsession)) (owner "username" "root") (tx_begin owner)
       (define tx (owner "__memcp_tx"))
@@ -357,8 +360,14 @@ test_cases:
       (define staged (memory)) (define first (tx_savepoint tx))
       (constraint_state h true false false tx owner) (constraint_state h true true true tx owner)
       (define grown (memory)) (tx_rollback_to_savepoint tx first)
-      (define restored (memory)) (tx_rollback owner)
-      (and (> staged base) (> grown staged) (equal? restored staged) (equal? (memory) base)))
+      (define restored (memory))
+      (constraint_state h true false false tx owner) (constraint_state h true true true tx owner)
+      (define repeated (memory)) (tx_rollback_to_savepoint tx first)
+      (define rewound (memory)) (tx_rollback owner)
+      (and (> (car staged) (car base)) (> (cadr staged) (cadr base))
+        (> (cadr grown) (cadr staged)) (> (cadr grown) (cadr restored))
+        (> (car restored) (car base)) (equal? grown repeated)
+        (equal? restored rewound) (equal? (memory) base)))
   expect:
     result: true
 - name: A dependent input cannot change its native comparison contract
@@ -580,7 +589,8 @@ test_cases:
               (insert h '("id" "v") (list (list 2 1)) '() nil false nil tx)
               (scan tx h '() '() '("id") (lambda (id) (equal? id 2)) '("$update")
                 (lambda (acc update) (begin (update (list "v" 2)) (+ acc 1))) 0 +)
-              (insert h '("id" "v") (list (list 3 -1)) '() nil false nil tx))))))
+              (insert h '("id" "v") (list (list 3 -1)) '() nil false nil tx)))))
+            (lambda (_failure completion) (if (equal? completion "restored") "preserve" "abort")))
           false)) (lambda (failure) (regexp_test (string failure) "check constraint CK_statement_versions failed"))))
         (define tx (owner "__memcp_tx"))
         (define count (scan tx h '() '() '() (lambda () true) '("id") (lambda (acc id) (+ acc 1)) 0 +))
@@ -625,7 +635,8 @@ test_cases:
                 (lambda (acc v update) (begin (update (list "v" (+ v 1))) (+ acc 1))) 0 +)
               (scan tx h '() '() '("id") (lambda (id) (equal? id 1)) '("$update")
                 (lambda (acc update) (begin (update) (+ acc 1))) 0 +)
-              (insert h '("id" "v") (list (list 3 -1)) '() nil false nil tx))))) (lambda (failure) (error failure)))))
+              (insert h '("id" "v") (list (list 3 -1)) '() nil false nil tx))))) (lambda (failure) (error failure))))
+            (lambda (_failure completion) (if (equal? completion "restored") "preserve" "abort")))
           false)) (lambda (failure) (strlike (string failure) "%check constraint CK_acid_versions failed%"))))
         (define tx (owner "__memcp_tx"))
         (define count_rows (lambda (reader)
