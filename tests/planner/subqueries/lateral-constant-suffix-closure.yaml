@@ -323,5 +323,79 @@ test_cases:
       - true
       - true
     - true
+- name: sql volatile predicate null extends the whole row together
+  syntax: sql
+  sql: |
+    SELECT i.id, CASE WHEN (v.code=7 AND v.marker=9) OR
+      (v.code IS NULL AND v.marker IS NULL) THEN 1 ELSE 0 END AS coherent
+    FROM lcc_rows i LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON RAND()>0.5
+    ORDER BY i.id
+  expect: {rows: 3, data: [{id: 1, coherent: 1}, {id: 2, coherent: 1}, {id: 3, coherent: 1}]}
+- name: psql volatile predicate null extends the whole row together
+  syntax: psql
+  sql: |
+    SELECT i.id, CASE WHEN (v.code=7 AND v.marker=9) OR
+      (v.code IS NULL AND v.marker IS NULL) THEN 1 ELSE 0 END AS coherent
+    FROM lcc_rows i LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON RANDOM()>0.5
+    ORDER BY i.id
+  expect: {rows: 3, data: [{id: 1, coherent: 1}, {id: 2, coherent: 1}, {id: 3, coherent: 1}]}
+- name: tsql volatile predicate null extends the whole row together
+  syntax: tsql
+  sql: |
+    SELECT i.id, CASE WHEN (v.code=7 AND v.marker=9) OR
+      (v.code IS NULL AND v.marker IS NULL) THEN 1 ELSE 0 END AS coherent
+    FROM lcc_rows i LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON RAND()>0.5
+    ORDER BY i.id
+  expect: {rows: 3, data: [{id: 1, coherent: 1}, {id: 2, coherent: 1}, {id: 3, coherent: 1}]}
+- name: The same SQL sees the current session value on every invocation
+  steps:
+  - session_id: volatile-outer
+    sql: SET @application_value=1
+  - session_id: volatile-outer
+    sql: |
+      SELECT i.id,v.code,v.marker FROM lcc_rows i
+      LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON @application_value=1 ORDER BY i.id
+    expect:
+      rows: 3
+      data:
+      - {id: 1, code: 7, marker: 9}
+      - {id: 2, code: 7, marker: 9}
+      - {id: 3, code: 7, marker: 9}
+  - session_id: volatile-outer
+    sql: SET @application_value=0
+  - session_id: volatile-outer
+    sql: |
+      SELECT i.id,v.code,v.marker FROM lcc_rows i
+      LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON @application_value=1 ORDER BY i.id
+    expect:
+      rows: 3
+      data:
+      - {id: 1, code: null, marker: null}
+      - {id: 2, code: null, marker: null}
+      - {id: 3, code: null, marker: null}
+  - session_id: volatile-outer
+    sql: SET @application_value=NULL
+  - session_id: volatile-outer
+    sql: |
+      SELECT i.id,v.code,v.marker FROM lcc_rows i
+      LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON @application_value=1 ORDER BY i.id
+    expect:
+      rows: 3
+      data:
+      - {id: 1, code: null, marker: null}
+      - {id: 2, code: null, marker: null}
+      - {id: 3, code: null, marker: null}
+  - session_id: volatile-outer
+    sql: SET @application_value=1
+  - session_id: volatile-outer
+    sql: |
+      SELECT i.id,v.code,v.marker FROM lcc_rows i
+      LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON @application_value=1 ORDER BY i.id
+    expect:
+      rows: 3
+      data:
+      - {id: 1, code: 7, marker: 9}
+      - {id: 2, code: 7, marker: 9}
+      - {id: 3, code: 7, marker: 9}
 cleanup:
 - sql: DROP TABLE IF EXISTS lcc_rows
