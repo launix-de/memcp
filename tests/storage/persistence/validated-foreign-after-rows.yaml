@@ -249,7 +249,7 @@ test_cases:
     \t\t(insert child '(\"id\" \"parent_id\") (list (list 2 1)) '() nil false nil tx)\n\
     \t\t(define rejected (try (lambda () (begin\n\
     \t\t\t(createforeignkey child \"late_probe_busy\" '(\"parent_id\") parent '(\"id\") \"restrict\" \"restrict\" tx)\n\
-    \t\t\tfalse)) (lambda (failure) (if (strlike (concat failure) \"%active table writer%\") true (error failure)))))\n\
+    \t\t\tfalse)) (lambda (failure) (if (strlike (concat failure) \"schema change conflicts with another transaction; retry transaction\") true (error failure)))))\n\
     \t\t(define before (list rejected (tx_state tx) (tx_state (writer \"__memcp_tx\"))\n\
     \t\t\t(scan tx child '() '() '() (lambda () true) '(\"id\") + 0 +)\n\
     \t\t\t(scan nil child '() '() '() (lambda () true) '(\"id\") + 0 +)\n\
@@ -286,29 +286,30 @@ test_cases:
     "
   expect:
     result: [[1, true, active, 1, 0], 1]
-- name: Accepted public FK input still refuses later unframed endpoint DML before effects
-  scm: "(begin\n\
-    \t(define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n\
-    \t(define tx (owner \"__memcp_tx\"))\n\
-    \t(try (lambda () (begin\n\
-    \t\t(define child (table \"memcp-tests\" false \"late_probe_child\" false tx))\n\
-    \t\t(define parent (table \"memcp-tests\" false \"late_probe_parent\" false tx))\n\
-    \t\t(insert child '(\"id\" \"parent_id\") (list (list 2 1)) '() nil false nil tx)\n\
-    \t\t(createforeignkey child \"late_probe_protected\" '(\"parent_id\") parent '(\"id\") \"restrict\" \"restrict\" tx)\n\
-    \t\t(define denied (try (lambda () (begin\n\
-    \t\t\t(insert child '(\"id\" \"parent_id\") (list (list 3 1)) '() nil false nil tx) false))\n\
-    \t\t\t(lambda (failure) (if (strlike (concat failure) \"%metadata-only%\") true (error failure)))))\n\
-    \t\t(define before (list denied (tx_state tx)\n\
-    \t\t\t(scan tx child '() '() '() (lambda () true) '(\"id\") + 0 +)\n\
-    \t\t\t(scan nil child '() '() '() (lambda () true) '(\"id\") + 0 +)\n\
-    \t\t\t(count ((show child \"constraints\" tx) \"ForeignKeys\"))))\n\
-    \t\t(tx_rollback owner)\n\
-    \t\t(list before (scan nil child '() '() '() (lambda () true) '(\"id\") + 0 +)\n\
-    \t\t\t(count ((show child \"constraints\") \"ForeignKeys\")))))\n\
-    \t\t(lambda (failure) (begin (tx_rollback owner) (error failure)))))\n\
-    "
+- name: Validated FK checks new references and rolls back both the declaration and valid inserts
+  scm: |-
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (try (lambda () (begin
+        (define child (table "memcp-tests" false "late_probe_child" false tx))
+        (define parent (table "memcp-tests" false "late_probe_parent" false tx))
+        (insert child '("id" "parent_id") (list (list 2 1)) '() nil false nil tx)
+        (createforeignkey child "late_probe_protected" '("parent_id") parent '("id") "restrict" "restrict" tx)
+        (insert child '("id" "parent_id") (list (list 3 1)) '() nil false nil tx)
+        (define denied (try (lambda () (begin
+          (insert child '("id" "parent_id") (list (list 4 777)) '() nil false nil tx) false))
+          (lambda (failure) (equal? (string (failure_value failure))
+            "foreign key constraint late_probe_protected failed: value does not exist in late_probe_parent (errno 1452) (sqlstate 23000)"))))
+        (define rows (lambda (input) (sort (scan input child '() '() '() (lambda () true) '("id" "parent_id")
+          (lambda (acc id parent_id) (append acc (list id parent_id))) '() (lambda (left right) (merge (list left right))) false)
+          (lambda (left right) (< (car left) (car right))))))
+        (define before (list denied (tx_state tx) (rows tx) (rows nil) (count ((show child "constraints" tx) "ForeignKeys"))))
+        (tx_rollback owner)
+        (list before (rows nil) (count ((show child "constraints") "ForeignKeys")))))
+        (lambda (failure) (begin (tx_rollback owner) (error failure)))))
   expect:
-    result: [[true, active, 3, 1, 1], 1, 0]
+    result: [[true, active, [[1, 1], [2, 1], [3, 1]], [[1, 1]], 1], [[1, 1]], 0]
 - name: A fresh unrelated writer retains existing late public rights and rolls back with the same original owner
   scm: "(begin\n\
     \t(define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n\
