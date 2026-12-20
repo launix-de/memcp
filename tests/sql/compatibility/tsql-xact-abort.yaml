@@ -369,3 +369,35 @@ test_cases:
         message: procedure diagnostic
         code: 7
         state: -1
+  - name: The outer transaction selects error handling across nested controls and connection reuse
+    session_id: xact_mixed_owner
+    syntax: tsql
+    steps:
+    - {syntax: mysql, sql: START ACID TRANSACTION}
+    - sql: SET XACT_ABORT OFF
+    - sql: INSERT INTO xact_option_rows VALUES(701,11)
+    - sql: BEGIN TRANSACTION
+    - sql: SAVE TRANSACTION point_one
+    - sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+      expect: {rows: 1, data: [{state: 1, depth: 2}]}
+    - sql: INSERT INTO xact_option_rows VALUES(702,22),(701,33)
+      expect: {error: true, contains: [Duplicate entry, xact_option_rows, PRIMARY]}
+    - sql: SELECT id,value FROM xact_option_rows WHERE id>=701 ORDER BY id
+      expect: {error: true, contains: aborted}
+    - {syntax: mysql, sql: ROLLBACK}
+    - sql: SELECT id,value FROM xact_option_rows WHERE id>=701 ORDER BY id
+      expect: {rows: 0, data: []}
+    - sql: BEGIN TRANSACTION
+    - sql: INSERT INTO xact_option_rows VALUES(701,44)
+    - sql: SAVE TRANSACTION point_one
+    - sql: INSERT INTO xact_option_rows VALUES(702,55),(701,66)
+      expect: {error: true, contains: [Duplicate entry, xact_option_rows, PRIMARY]}
+    - sql: SELECT id,value,XACT_STATE() AS state,@@TRANCOUNT AS depth FROM xact_option_rows WHERE id>=701 ORDER BY id
+      expect: {rows: 1, data: [{id: 701, value: 44, state: 1, depth: 1}]}
+    - sql: ROLLBACK TRANSACTION point_one
+    - sql: COMMIT TRANSACTION
+    - sql: SELECT id,value FROM xact_option_rows WHERE id>=701 ORDER BY id
+      session_id: xact_mixed_observer
+      expect: {rows: 1, data: [{id: 701, value: 44}]}
+    cleanup:
+    - {syntax: mysql, sql: ROLLBACK, session_id: xact_mixed_owner}
