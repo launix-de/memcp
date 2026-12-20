@@ -15,6 +15,10 @@ setup:
 - sql: INSERT float_decl_small_precision VALUES(1,1.5)
 - sql: CREATE TABLE float_decl_null_guard(id INT PRIMARY KEY,value FLOAT(53) NULL)
 - sql: INSERT float_decl_null_guard VALUES(1,NULL),(2,2.5)
+- sql: CREATE TABLE float_fill_progress(id INT PRIMARY KEY,step_no INT NOT NULL)
+- sql: INSERT float_fill_progress VALUES(1,0)
+- sql: CREATE TABLE float_fill_rows(id INT PRIMARY KEY,amount FLOAT(53) NULL DEFAULT (1.25))
+- sql: INSERT float_fill_rows VALUES(1,NULL),(2,-2.5)
 test_cases:
 - name: Replace default fill historical NULL and tighten the equivalent FLOAT in one transaction
   tds:
@@ -99,7 +103,48 @@ test_cases:
   expect: {rows: 2,data: [{id: 1,value: null},{id: 2,value: 2.5}]}
 - name: Dynamic SQL uses the same declaration owner
   sql: EXEC sp_executesql N'ALTER TABLE float_decl_rows ALTER COLUMN value FLOAT(53) NOT NULL'
+- name: Interleaved progress updates and a default fill share both decisions with ALTER COLUMN
+  tds:
+    statements:
+    - {connection: owner, sql: BEGIN TRANSACTION}
+    - {connection: owner, sql: UPDATE float_fill_progress SET step_no=1 WHERE id=1}
+    - {connection: owner, sql: UPDATE float_fill_rows SET amount=DEFAULT WHERE amount IS NULL}
+    - {connection: owner, sql: UPDATE float_fill_progress SET step_no=1 WHERE id=1}
+    - {connection: owner, sql: ALTER TABLE float_fill_rows ALTER COLUMN amount FLOAT NOT NULL}
+    - connection: owner
+      sql: SELECT @@TRANCOUNT AS depth,id,amount FROM float_fill_rows ORDER BY id
+      expect: {rows: 2,data: [{depth: 1,id: 1,amount: 1.25},{depth: 1,id: 2,amount: -2.5}]}
+    - connection: owner
+      sql: SELECT CAST(is_nullable AS INT) AS nullable_flag FROM sys.columns WHERE object_id=OBJECT_ID(N'float_fill_rows') AND name=N'amount'
+      expect: {rows: 1,data: [{nullable_flag: 0}]}
+    - connection: observer
+      sql: SELECT CAST(is_nullable AS INT) AS nullable_flag FROM sys.columns WHERE object_id=OBJECT_ID(N'float_fill_rows') AND name=N'amount'
+      expect: {rows: 1,data: [{nullable_flag: 1}]}
+    - {connection: owner, sql: ROLLBACK TRANSACTION}
+    - connection: observer
+      sql: SELECT id,step_no FROM float_fill_progress
+      expect: {rows: 1,data: [{id: 1,step_no: 0}]}
+    - connection: observer
+      sql: SELECT id,amount FROM float_fill_rows ORDER BY id
+      expect: {rows: 2,data: [{id: 1,amount: null},{id: 2,amount: -2.5}]}
+    - {connection: owner, sql: BEGIN TRANSACTION}
+    - {connection: owner, sql: UPDATE float_fill_progress SET step_no=2 WHERE id=1}
+    - {connection: owner, sql: UPDATE float_fill_rows SET amount=DEFAULT WHERE amount IS NULL}
+    - {connection: owner, sql: UPDATE float_fill_progress SET step_no=2 WHERE id=1}
+    - {connection: owner, sql: ALTER TABLE float_fill_rows ALTER COLUMN amount FLOAT NOT NULL}
+    - {connection: owner, sql: COMMIT TRANSACTION}
+    - connection: observer
+      sql: SELECT id,step_no FROM float_fill_progress
+      expect: {rows: 1,data: [{id: 1,step_no: 2}]}
+    - connection: observer
+      sql: SELECT id,amount FROM float_fill_rows ORDER BY id
+      expect: {rows: 2,data: [{id: 1,amount: 1.25},{id: 2,amount: -2.5}]}
+    - connection: observer
+      sql: SELECT CAST(is_nullable AS INT) AS nullable_flag FROM sys.columns WHERE object_id=OBJECT_ID(N'float_fill_rows') AND name=N'amount'
+      expect: {rows: 1,data: [{nullable_flag: 0}]}
 cleanup:
+- sql: DROP TABLE IF EXISTS float_fill_progress
+- sql: DROP TABLE IF EXISTS float_fill_rows
 - sql: DROP TABLE IF EXISTS float_decl_rows
 - sql: DROP TABLE IF EXISTS float_decl_default_precision
 - sql: DROP TABLE IF EXISTS float_decl_small_precision
