@@ -8423,7 +8423,7 @@ inner key, caller domain and live lookup must denote one external column. */
 	(map (filter (produceN (count (gs_keys stage))) (lambda (i) (not (has? labels i))))
 		(lambda (i) (nth (gs_keys stage) i))))))
 
-/* A scalar producer labels each preserved caller partition with its complete
+/* A scalar or presence producer labels each preserved caller partition with its complete
 binding, including NULL. An exact generated join on a self-binding is not a
 selection predicate on the producer's rows. Keep the executable join intact;
 only its contribution proof can omit that already established label. */
@@ -8436,19 +8436,22 @@ only its contribution proof can omit that already established label. */
 		(begin
 			(define values (qassoc_get (gs_facts producer) 'lookup-keys '()))
 			(define names (group_key_cols (gs_keys producer)))
-			(define scalar (scalar_value_stage? producer))
-			/* A strict presence label rejects NULL. It is redundant only when
-			a mandatory comparison in the producer already rejects that NULL.
-			Keep the comparison itself for the affected-row proof. */
-			(define labels (filter (contribution_caller_label_indices producer) (lambda (i)
-				(or scalar (reduce (split_and_terms (range_stage_raw_condition producer))
-					(lambda (found term) (or found (match term
+			(define labels (contribution_caller_label_indices producer))
+			(define identities (map labels (lambda (i)
+				(make_stage_binding_join_condition (source_alias source) (list (nth names i))
+					(list (nth (gs_keys producer) i)) (list (nth values i))))))
+			/* Strict presence joins also reject NULL. Only a mandatory
+			producer comparison can prove that rejection redundant. */
+			(define identities (if (scalar_value_stage? producer) identities (begin
+				(define terms (split_and_terms (range_stage_raw_condition producer)))
+				(define strict (filter labels (lambda (i)
+					(reduce terms (lambda (found term) (or found (match term
 						'(op left right) (and (contains? '("<" "<=" ">" ">=" "equal??") (string op))
 							(or (expression_equal? left (nth values i)) (expression_equal? right (nth values i))))
-						_ false))) false)))))
-			(define identities (map labels (lambda (i)
-				(make_exists_stage_join_condition (source_alias source)
-					(list (nth names i)) (list (nth values i)) scalar))))
+						_ false))) false))))
+				(merge (list identities (map strict (lambda (i)
+					(make_exists_stage_join_condition (source_alias source)
+						(list (nth names i)) (list (nth values i)) false))))))))
 			(if (empty_list? identities) condition
 				(combine_where_terms (filter (split_and_terms condition) (lambda (term)
 					(not (reduce identities (lambda (found identity)

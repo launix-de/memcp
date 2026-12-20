@@ -23,17 +23,20 @@ setup:
         (define keys (list (column "h" "entity_id") key))
         (define lookups (if (equal? mode "misaligned") (list (column "e" "id"))
           (list (column "e" "id") lookup)))
+        (define presence (contains? (list "presence" "strict" "bounded-strict" "presence-filter") mode))
         (define stage (make_group_stage "caller_predicate"
           (list input_alias "unused" "unused" false nil nil)
           (if (equal? mode "domain-mismatch") (list (column "e" "id") (column "d" "y")) lookups) keys (list '(1 + 0)) true (list) (list) nil nil
-          (list (list 'null_semantics (if (equal? mode "non-scalar") 'aggregate 'scalar))
+          (list (list 'presence_only presence)
+            (list 'condition (if (equal? mode "bounded-strict") (list '<= (column "h" "coordinate") lookup) true))
+            (list 'null_semantics (if presence 'exists (equal? mode "non-scalar") 'aggregate 'scalar))
             (list 'result_max_rows_per_partition 1)
             (list 'preserve_empty_domain (not (equal? mode "not-preserved")))
             (list 'lookup-keys lookups))))
-        (define identity (make_exists_stage_join_condition "p" (list "k1") (list lookup) true))
+        (define identity (make_exists_stage_join_condition "p" (list "k1") (list lookup) (not (contains? (list "strict" "bounded-strict") mode))))
         (define parent (make_exists_stage_join_condition "p" (list "k0") (list (column "e" "id")) false))
         (define actual_selection (list '<= (column "d" "x") 5))
-        (define predicate (if (equal? mode "real") (combine_where identity actual_selection)
+        (define predicate (if (or (equal? mode "real") (equal? mode "presence-filter")) (combine_where identity actual_selection)
           (equal? mode "or") (list 'or (list 'not identity) actual_selection)
           (equal? mode "nullable") (list 'or (list 'nil? (column "d" "x")) actual_selection)
           identity))
@@ -51,6 +54,18 @@ cleanup:
 - sql: DROP TABLE caller_binding_categories
 - sql: DROP TABLE caller_binding_coordinates
 test_cases:
+- name: A preserved EXISTS caller coordinate imposes no selection on producer rows
+  scm: ((globalvars "__test_contribution_predicate") "presence" 7 2 3)
+  expect: {result: true}
+- name: A separate axis comparison still filters the EXISTS producer
+  scm: ((globalvars "__test_contribution_predicate") "presence-filter" 7 2 7)
+  expect: {result: false}
+- name: A strict EXISTS comparison without a rejecting bound stays in the predicate
+  scm: ((globalvars "__test_contribution_predicate") "strict" 7 2 3)
+  expect: {result: false}
+- name: A mandatory range bound already rejects the NULL coordinate of a strict presence label
+  scm: ((globalvars "__test_contribution_predicate") "bounded-strict" 7 2 3)
+  expect: {result: true}
 - name: A NULL caller label remains a complete nullable binding
   scm: ((globalvars "__test_contribution_predicate") "label" nil 2 nil)
   expect:
