@@ -2,7 +2,7 @@ metadata:
   syntax: tsql
   isolated: true
   requires_tds: true
-  description: Exact-endpoint retirement-only declaration composition and unchanged mixed profile guards; commit rollback savepoint and recovery
+  description: Transactional table removal after changes to keys, defaults, checks and triggers with rollback and recovery
 setup:
 - sql: DROP TRIGGER IF EXISTS TR_retire_cut_trigger
 - &id001
@@ -206,7 +206,7 @@ test_cases:
         data:
         - absent: 1
           depth: 0
-- name: An enforcing ADD cannot borrow the retirement-only profile
+- name: Rollback restores the table without the pending unique key
   tds:
     statements:
     - connection: owner
@@ -215,14 +215,16 @@ test_cases:
     - connection: owner
       sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_add ADD CONSTRAINT UQ_retire_cut_add UNIQUE(note)
     - connection: owner
-      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DROP TABLE retire_cut_add; END TRY BEGIN CATCH
-        SET @rejected=1; END CATCH; SELECT @rejected AS rejected
-      expect:
-        rows: 1
-        data:
-        - rejected: 1
+      sql: DROP TABLE retire_cut_add
     - connection: owner
-      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_add',N'U') IS NULL THEN 1 ELSE 0 END AS absent,
+        @@TRANCOUNT AS depth,XACT_STATE() AS active_state
+      expect: {rows: 1, data: [{absent: 1, depth: 1, active_state: 1}]}
+    - connection: observer
+      sql: SELECT name FROM sys.objects WHERE type=N'U' AND name=N'retire_cut_add'
+      expect: {rows: 1, data: [{name: retire_cut_add}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
     - connection: owner
       sql: SELECT id,note FROM retire_cut_add ORDER BY id,note
       expect:
@@ -232,7 +234,12 @@ test_cases:
           note: 10
         - id: 2
           note: null
-- name: A predecessor removal on another endpoint does not authorize this cut
+    - connection: observer
+      sql: INSERT retire_cut_add(id,note) VALUES(3,10)
+    - connection: observer
+      sql: SELECT id,note FROM retire_cut_add ORDER BY id
+      expect: {rows: 3, data: [{id: 1, note: 10}, {id: 2, note: null}, {id: 3, note: 10}]}
+- name: Rollback restores both the unrelated primary key and the removed table
   tds:
     statements:
     - connection: owner
@@ -243,14 +250,16 @@ test_cases:
     - connection: owner
       sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_unrelated DROP CONSTRAINT PK_retire_cut_unrelated
     - connection: owner
-      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DROP TABLE retire_cut_other; END TRY BEGIN CATCH
-        SET @rejected=1; END CATCH; SELECT @rejected AS rejected
-      expect:
-        rows: 1
-        data:
-        - rejected: 1
+      sql: DROP TABLE retire_cut_other
     - connection: owner
-      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_other',N'U') IS NULL THEN 1 ELSE 0 END AS absent,
+        @@TRANCOUNT AS depth,XACT_STATE() AS active_state
+      expect: {rows: 1, data: [{absent: 1, depth: 1, active_state: 1}]}
+    - connection: observer
+      sql: SELECT name FROM sys.objects WHERE type=N'U' AND name=N'retire_cut_other'
+      expect: {rows: 1, data: [{name: retire_cut_other}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
     - connection: owner
       sql: SELECT id,note FROM retire_cut_other ORDER BY id,note
       expect:
@@ -276,7 +285,7 @@ test_cases:
           note: 10
         - id: 2
           note: null
-- name: Foreign retirement remains under its existing joint endpoint owner
+- name: Rollback restores the parent and child foreign key after both key removals
   tds:
     statements:
     - connection: owner
@@ -288,14 +297,16 @@ test_cases:
       sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_child DROP CONSTRAINT FK_retire_cut_child; ALTER TABLE retire_cut_parent
         DROP CONSTRAINT PK_retire_cut_parent
     - connection: owner
-      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DROP TABLE retire_cut_parent; END TRY BEGIN CATCH
-        SET @rejected=1; END CATCH; SELECT @rejected AS rejected
-      expect:
-        rows: 1
-        data:
-        - rejected: 1
+      sql: DROP TABLE retire_cut_parent
     - connection: owner
-      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_parent',N'U') IS NULL THEN 1 ELSE 0 END AS absent,
+        @@TRANCOUNT AS depth,XACT_STATE() AS active_state
+      expect: {rows: 1, data: [{absent: 1, depth: 1, active_state: 1}]}
+    - connection: observer
+      sql: SELECT name FROM sys.objects WHERE type=N'U' AND name=N'retire_cut_parent'
+      expect: {rows: 1, data: [{name: retire_cut_parent}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
     - connection: owner
       sql: SELECT id,note FROM retire_cut_parent ORDER BY id,note
       expect:
@@ -319,7 +330,7 @@ test_cases:
         data:
         - id: 1
           parent_id: 1
-- name: CHECK removal does not become exact-key retirement authority
+- name: Rollback restores table rows and CHECK enforcement together
   tds:
     statements:
     - connection: owner
@@ -329,14 +340,16 @@ test_cases:
     - connection: owner
       sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_check DROP CONSTRAINT CK_retire_cut_check
     - connection: owner
-      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DROP TABLE retire_cut_check; END TRY BEGIN CATCH
-        SET @rejected=1; END CATCH; SELECT @rejected AS rejected
-      expect:
-        rows: 1
-        data:
-        - rejected: 1
+      sql: DROP TABLE retire_cut_check
     - connection: owner
-      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_check',N'U') IS NULL THEN 1 ELSE 0 END AS absent,
+        @@TRANCOUNT AS depth,XACT_STATE() AS active_state
+      expect: {rows: 1, data: [{absent: 1, depth: 1, active_state: 1}]}
+    - connection: observer
+      sql: SELECT name FROM sys.objects WHERE type=N'U' AND name=N'retire_cut_check'
+      expect: {rows: 1, data: [{name: retire_cut_check}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
     - connection: owner
       sql: SELECT id,note FROM retire_cut_check ORDER BY id,note
       expect:
@@ -353,7 +366,7 @@ test_cases:
         rows: 1
         data:
         - rejected: 1
-- name: Constraint state changes retain their existing publication profile
+- name: Rollback removes the pending disabled CHECK and restores the original CHECK
   tds:
     statements:
     - connection: owner
@@ -364,14 +377,16 @@ test_cases:
       sql: BEGIN TRANSACTION; ALTER TABLE retire_cut_state ADD CONSTRAINT CK_retire_cut_state_pending CHECK(note<100);
         ALTER TABLE retire_cut_state NOCHECK CONSTRAINT CK_retire_cut_state_pending
     - connection: owner
-      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DROP TABLE retire_cut_state; END TRY BEGIN CATCH
-        SET @rejected=1; END CATCH; SELECT @rejected AS rejected
-      expect:
-        rows: 1
-        data:
-        - rejected: 1
+      sql: DROP TABLE retire_cut_state
     - connection: owner
-      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_state',N'U') IS NULL THEN 1 ELSE 0 END AS absent,
+        @@TRANCOUNT AS depth,XACT_STATE() AS active_state
+      expect: {rows: 1, data: [{absent: 1, depth: 1, active_state: 1}]}
+    - connection: observer
+      sql: SELECT name FROM sys.objects WHERE type=N'U' AND name=N'retire_cut_state'
+      expect: {rows: 1, data: [{name: retire_cut_state}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
     - connection: owner
       sql: SELECT id,note FROM retire_cut_state ORDER BY id,note
       expect:
@@ -388,6 +403,9 @@ test_cases:
         rows: 1
         data:
         - rejected: 1
+    - connection: observer
+      sql: SELECT name FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.retire_cut_state') ORDER BY name
+      expect: {rows: 1, data: [{name: CK_retire_cut_state}]}
 - name: A retired endpoint cannot accept a later key mutation
   tds:
     statements:
@@ -422,7 +440,7 @@ test_cases:
         rows: 1
         data:
         - rejected: 1
-- name: User trigger removals cannot borrow exact-key retirement authority
+- name: Rollback restores both the dropped table and its UPDATE trigger
   tds:
     statements:
     - connection: owner
@@ -435,14 +453,16 @@ test_cases:
     - connection: owner
       sql: BEGIN TRANSACTION; DROP TRIGGER TR_retire_cut_trigger
     - connection: owner
-      sql: SET XACT_ABORT OFF; DECLARE @rejected INT=0; BEGIN TRY DROP TABLE retire_cut_trigger; END TRY BEGIN CATCH
-        SET @rejected=1; END CATCH; SELECT @rejected AS rejected
-      expect:
-        rows: 1
-        data:
-        - rejected: 1
+      sql: DROP TABLE retire_cut_trigger
     - connection: owner
-      sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+      sql: SELECT CASE WHEN OBJECT_ID(N'dbo.retire_cut_trigger',N'U') IS NULL THEN 1 ELSE 0 END AS absent,
+        @@TRANCOUNT AS depth,XACT_STATE() AS active_state
+      expect: {rows: 1, data: [{absent: 1, depth: 1, active_state: 1}]}
+    - connection: observer
+      sql: SELECT name FROM sys.objects WHERE type=N'U' AND name=N'retire_cut_trigger'
+      expect: {rows: 1, data: [{name: retire_cut_trigger}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
     - connection: owner
       sql: SELECT id,note FROM retire_cut_trigger ORDER BY id,note
       expect:
