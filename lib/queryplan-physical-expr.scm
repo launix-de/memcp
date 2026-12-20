@@ -5986,21 +5986,22 @@ repeated identically on both sides, that resolves as a column on neither --
 it folds into the filter condition as a constant equality term against the
 cache's own key symbol, as long as it doesn't reach into target_src some
 other way (which would mean it can't be evaluated against the cache alone). */
-(define cache_recset_projection_parts_acc (lambda (key_names lookup_keys target_src source_cols target_cols constant_terms)
+(define cache_recset_projection_parts_acc (lambda (key_names keys lookup_keys target_src source_cols target_cols constant_terms)
 	(match key_names
 		(cons key_name key_name_rest) (match lookup_keys
 			(cons lookup_expr lookup_rest) (begin
 				(define target_col (direct_column_name_for_alias target_src lookup_expr))
 				(if (not (nil? target_col))
-					(cache_recset_projection_parts_acc key_name_rest lookup_rest target_src
+					(cache_recset_projection_parts_acc key_name_rest (cdr keys) lookup_rest target_src
 						(cons key_name source_cols)
 						(cons target_col target_cols)
 						constant_terms)
 					(if (expr_refs_sources? nil (list target_src) lookup_expr)
 						nil
-						(cache_recset_projection_parts_acc key_name_rest lookup_rest target_src
+						(cache_recset_projection_parts_acc key_name_rest (cdr keys) lookup_rest target_src
 							source_cols target_cols
-							(cons (list (quote equal??) (symbol key_name) lookup_expr) constant_terms)))))
+							(cons (stage_binding_comparison (symbol key_name) lookup_expr
+								(correlation_binding_identity? (car keys) lookup_expr)) constant_terms)))))
 			_ nil)
 		_ (if (empty_list? lookup_keys)
 			(list (reverse source_cols) (reverse target_cols) (reverse constant_terms))
@@ -6042,7 +6043,7 @@ alternative is a raw RecSet or direct probe. */
 	(begin
 		(define lookup_keys (qassoc_get (gs_facts stage) (quote lookup-keys) '()))
 		(define key_names (group_key_cols (gs_keys stage)))
-		(define parts (cache_recset_projection_parts_acc key_names lookup_keys target_src '() '() '()))
+		(define parts (cache_recset_projection_parts_acc key_names (gs_keys stage) lookup_keys target_src '() '() '()))
 		(if (or (nil? parts) (empty_list? (nth parts 0)))
 			nil
 			(begin

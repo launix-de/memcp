@@ -2900,20 +2900,20 @@ NULL = NULL is UNKNOWN. Window partitions instead request nulls_not_distinct
 because their keys identify GROUP BY partitions, including NULL components.
 The canonical OR form retains the keyed-lookup proof without changing ordinary
 correlation, IN or EXISTS semantics. */
+(define stage_binding_comparison (lambda (key_expr domain_value nulls_not_distinct)
+	(begin
+		(define equality (list (quote equal??) key_expr domain_value))
+		(if (or nulls_not_distinct (query_session_read? domain_value))
+			(list (quote or) equality
+				(list (quote and) (list (quote nil?) key_expr) (list (quote nil?) domain_value)))
+			equality))))
+
 (define make_exists_stage_join_condition (lambda (stage_alias key_names outer_domain nulls_not_distinct)
-	(if (empty_list? outer_domain)
-		true
-		(combine_where_terms
-			(map (produceN (count outer_domain)) (lambda (i)
-				(begin
-					(define domain_value (nth outer_domain i))
-					(define key_expr (list (quote get_column) stage_alias false (nth key_names i) false))
-					(if (or nulls_not_distinct (query_session_read? domain_value))
-						(list (quote or)
-							(list (quote equal??) key_expr domain_value)
-							(list (quote and) (list (quote nil?) key_expr) (list (quote nil?) domain_value)))
-						(list (quote equal??) key_expr domain_value)))))
-			true))))
+	(combine_where_terms
+		(map (produceN (count outer_domain)) (lambda (i)
+			(stage_binding_comparison (list (quote get_column) stage_alias false (nth key_names i) false)
+				(nth outer_domain i) nulls_not_distinct)))
+		true)))
 
 (define make_positive_in_join_condition (lambda (input stage_alias key_names lookup_keys probe match_ag)
 	(combine_where_terms
@@ -3925,7 +3925,10 @@ general recursive boolean proof above. */
 			(group_stage_schema stage)
 			(make_stage_output_relation stage_id)
 			(stage_source_outer? outer_sources)
-			(make_exists_stage_join_condition stage_alias key_names lookup_keys false) nil))
+			/* An already bound outer helper may be absent. Its NULL
+			coordinates still name this caller. Actual inner-to-outer
+			equalities retain their SQL NULL rejection. */
+			(make_stage_binding_join_condition stage_alias key_names keys lookup_keys) nil))
 		(define count_col (aggregate_col_name aggregate_count_descriptor))
 		(list
 			(list (quote >)

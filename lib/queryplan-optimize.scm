@@ -5121,7 +5121,7 @@ needs its value. This proof belongs before join search, not in scan emission. */
 				(and (not (empty_list? base_sources))
 					(and (not (nil? (direct_column_name_for_alias (car base_sources) probe)))
 						(not (nil? (cache_recset_projection_parts_acc
-							(group_key_cols (gs_keys stage))
+							(group_key_cols (gs_keys stage)) (gs_keys stage)
 							(qassoc_get (gs_facts stage) (quote lookup-keys) '())
 							(car base_sources) '() '() '()))))))))))
 

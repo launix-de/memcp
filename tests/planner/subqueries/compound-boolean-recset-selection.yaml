@@ -1174,6 +1174,39 @@ test_cases:
     - sql: DROP TABLE IF EXISTS inv_probe_gate
     - sql: DROP TABLE IF EXISTS inv_probe_outer
 
+  - name: Shared absent EXISTS bindings survive membership projection and follow the current actor
+    session_id: shared_gate
+    steps:
+    - sql: SET @gate_actor = 7
+    - sql: &shared_small |
+        SELECT t.id FROM (SELECT id FROM cbr_scope WHERE NOT EXISTS
+          (SELECT 1 FROM cbr_fallback_acl g WHERE g.id=@gate_actor AND g.scope_id IS NULL LIMIT 1)) t
+        WHERE t.id IN (SELECT i.scope_id FROM cbr_item i WHERE NOT EXISTS
+          (SELECT 1 FROM cbr_fallback_acl g WHERE g.id=@gate_actor AND g.scope_id IS NULL LIMIT 1)
+          AND i.scope_id IN (1,2))
+        ORDER BY t.id LIMIT 72
+      expect: &two_scopes
+        rows: 2
+        data: [{id: 1}, {id: 2}]
+    - sql: &shared_large |
+        SELECT t.id FROM (SELECT id FROM cbr_scope WHERE NOT EXISTS
+          (SELECT 1 FROM cbr_fallback_acl g WHERE g.id=@gate_actor AND g.scope_id IS NULL LIMIT 1)) t
+        WHERE t.id IN (SELECT i.scope_id FROM cbr_large_item i WHERE NOT EXISTS
+          (SELECT 1 FROM cbr_fallback_acl g WHERE g.id=@gate_actor AND g.scope_id IS NULL LIMIT 1)
+          AND i.scope_id IN (1,2))
+        ORDER BY t.id LIMIT 72
+      expect: *two_scopes
+    - sql: SET @gate_actor = 2
+    - sql: *shared_small
+      expect: {rows: 0}
+    - sql: *shared_large
+      expect: {rows: 0}
+    - sql: SET @gate_actor = NULL
+    - sql: *shared_small
+      expect: *two_scopes
+    - sql: *shared_large
+      expect: *two_scopes
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS cbr_duplicate_scope"
   - sql: "DROP TABLE IF EXISTS cbr_global_acl"
