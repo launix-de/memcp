@@ -359,3 +359,25 @@ test_cases:
       quoted_right: 1
       trailing_right: 1
       leading_right: 0
+- name: Permission metadata follows private column and procedure declarations without blocking the observer
+  tds:
+    statements:
+    - connection: observer
+      sql: SELECT HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'SELECT',N'id',N'COLUMN') AS existing_right,HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'SELECT',N'new_field',N'COLUMN') AS field_right,HAS_PERMS_BY_NAME(N'permission_pending_proc',N'OBJECT',N'EXECUTE') AS proc_right
+      expect: {rows: 1, data: [{existing_right: 1, field_right: 0, proc_right: 0}]}
+    - {connection: owner, sql: BEGIN TRANSACTION}
+    - {connection: owner, sql: ALTER TABLE permission_named_rows ADD new_field INT NULL}
+    - {connection: owner, sql: CREATE PROCEDURE permission_pending_proc AS SELECT 1 AS value}
+    - connection: owner
+      sql: SELECT HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'SELECT',N'id',N'COLUMN') AS existing_right,HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'SELECT',N'new_field',N'COLUMN') AS field_right,HAS_PERMS_BY_NAME(N'permission_pending_proc',N'OBJECT',N'EXECUTE') AS proc_right
+      expect: {rows: 1, data: [{existing_right: 1, field_right: 1, proc_right: 1}]}
+    - connection: observer
+      sql: SELECT HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'SELECT',N'id',N'COLUMN') AS existing_right,HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'SELECT',N'new_field',N'COLUMN') AS field_right,HAS_PERMS_BY_NAME(N'permission_pending_proc',N'OBJECT',N'EXECUTE') AS proc_right
+      expect: {rows: 1, data: [{existing_right: 1, field_right: 0, proc_right: 0}]}
+    - {connection: owner, sql: ROLLBACK TRANSACTION}
+    - connection: owner
+      sql: SELECT HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'SELECT',N'id',N'COLUMN') AS existing_right,HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'SELECT',N'new_field',N'COLUMN') AS field_right,HAS_PERMS_BY_NAME(N'permission_pending_proc',N'OBJECT',N'EXECUTE') AS proc_right
+      expect: {rows: 1, data: [{existing_right: 1, field_right: 0, proc_right: 0}]}
+    - connection: observer
+      sql: SELECT HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'SELECT',N'id',N'COLUMN') AS existing_right,HAS_PERMS_BY_NAME(N'permission_named_rows',N'OBJECT',N'SELECT',N'new_field',N'COLUMN') AS field_right,HAS_PERMS_BY_NAME(N'permission_pending_proc',N'OBJECT',N'EXECUTE') AS proc_right
+      expect: {rows: 1, data: [{existing_right: 1, field_right: 0, proc_right: 0}]}
