@@ -4187,19 +4187,27 @@ func (col *column) evict(_ evictionMode, currentSize int64, freedByType *[numEvi
 	return evictionResult{freedBytes: currentSize, fullyEvicted: true, success: true}
 }
 
-func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []int, extrainfo []scm.Scmer, queryTx *TxContext) bool {
+func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []int, extrainfo []scm.Scmer, isTemp bool, queryTx *TxContext) bool {
 	t.requireCatalogDataVisibility(queryTx)
+	// Ordinary DDL retains its existing fast path. Statement preparation must
+	// find and pin the current definition atomically with cache eviction.
+	checkGeneration := isTemp && !t.RuntimeOnly && !t.Ephemeral && !t.ScopedSchema && t.dataOwner == nil
+	if queryTx == nil && (!checkGeneration || t.schema.tables.Get(t.Name) == t) {
+		for _, c := range t.columnDeclarations() {
+			if c.displayName() == name {
+				return false
+			}
+		}
+	}
 	// A fresh nullable declaration whose old value is NULL needs only sparse
 	// storage unless its equal-NULL unique key must validate existing rows.
 	// Retired names and untracked restored schemas retain recovery extents so
 	// old files/WAL cannot resurrect an incarnation.
-	allowNull, fillExisting, isTemp := true, true, false
+	allowNull, fillExisting := true, true
 	valueDefault, expressionDefault := false, false
 	unique, nullsNotDistinct := false, false
 	for i := 0; i+1 < len(extrainfo); i += 2 {
 		switch scm.String(extrainfo[i]) {
-		case "temp":
-			isTemp = scm.ToBool(extrainfo[i+1])
 		case "null":
 			allowNull = scm.ToBool(extrainfo[i+1])
 		case "fill_existing":
@@ -4212,16 +4220,6 @@ func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []i
 			valueDefault = !extrainfo[i+1].IsNil()
 		case "default_expression":
 			expressionDefault = scm.String(extrainfo[i+1]) != ""
-		}
-	}
-	// Ordinary DDL retains its existing fast path. Statement preparation must
-	// find and pin the current definition atomically with cache eviction.
-	checkGeneration := isTemp && !t.RuntimeOnly && !t.Ephemeral && !t.ScopedSchema && t.dataOwner == nil
-	if queryTx == nil && (!checkGeneration || t.schema.tables.Get(t.Name) == t) {
-		for _, c := range t.columnDeclarations() {
-			if c.displayName() == name {
-				return false
-			}
 		}
 	}
 	initializeExisting := !isTemp && (!allowNull || unique && nullsNotDistinct || fillExisting && (valueDefault || expressionDefault) || t.DroppedColumns == nil || t.DroppedColumns[name])
@@ -4308,8 +4306,8 @@ func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []i
 func (t *table) CreateColumn(tx *TxContext, name string, typ string, typdimensions []int, extrainfo []scm.Scmer) bool {
 	temporary := false
 	for i := 0; i+1 < len(extrainfo); i += 2 {
-		if scm.String(extrainfo[i]) == "temp" && scm.ToBool(extrainfo[i+1]) {
-			temporary = true
+		if scm.String(extrainfo[i]) == "temp" {
+			temporary = scm.ToBool(extrainfo[i+1])
 		}
 	}
 	effect := schemaMutationDefinitions
@@ -4326,7 +4324,7 @@ func (t *table) CreateColumn(tx *TxContext, name string, typ string, typdimensio
 		}
 		t.ddlMu.Lock()
 		defer t.ddlMu.Unlock()
-		return t.createColumnDDLLocked(name, typ, typdimensions, extrainfo, tx)
+		return t.createColumnDDLLocked(name, typ, typdimensions, extrainfo, temporary, tx)
 	}
 	if temporary || t.RuntimeOnly {
 		return body(tx)

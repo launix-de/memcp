@@ -6683,10 +6683,15 @@ func nativeCreateColumn(a ...scm.Scmer) scm.Scmer {
 	var orcFilterCols []string
 	var orcMapCols []string
 	var orcFilterFn, orcMapReduceFn, orcReduceInit scm.Scmer
+	temporary, runtimeOnlyColumn := false, t.RuntimeOnly
 	for i := 0; i+1 < len(typeparams); i += 2 {
 		key := scm.String(typeparams[i])
 		val := typeparams[i+1]
 		switch key {
+		case "temp":
+			temporary = scm.ToBool(val)
+		case "runtime_only":
+			runtimeOnlyColumn = runtimeOnlyColumn || scm.ToBool(val)
 		case "sortcols":
 			orcSortCols = scmerSliceToStrings(mustScmerSlice(val, "sortcols"))
 		case "sortdirs":
@@ -6707,16 +6712,6 @@ func nativeCreateColumn(a ...scm.Scmer) scm.Scmer {
 			orcMapReduceFn = val
 		case "reduceinit":
 			orcReduceInit = val
-		}
-	}
-	temporary := false
-	runtimeOnlyColumn := t.RuntimeOnly
-	for i := 0; i+1 < len(typeparams); i += 2 {
-		if scm.String(typeparams[i]) == "runtime_only" && scm.ToBool(typeparams[i+1]) {
-			runtimeOnlyColumn = true
-		}
-		if scm.String(typeparams[i]) == "temp" && scm.ToBool(typeparams[i+1]) {
-			temporary = true
 		}
 	}
 	var queryTx *TxContext
@@ -6808,7 +6803,7 @@ func nativeCreateColumn(a ...scm.Scmer) scm.Scmer {
 	}
 	t.ddlMu.Lock()
 	defer t.ddlMu.Unlock()
-	created := t.createColumnDDLLocked(colname, typename, dimensions, typeparams, queryTx)
+	created := t.createColumnDDLLocked(colname, typename, dimensions, typeparams, temporary, queryTx)
 
 	// Software contract:
 	// createcolumn is the table-local DDL entrypoint for both "create a new
