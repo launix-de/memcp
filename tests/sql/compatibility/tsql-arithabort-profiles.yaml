@@ -134,8 +134,18 @@ test_cases:
       SELECT 8/2 AS value,SESSIONPROPERTY('ARITHABORT') AS abort_setting;
     expect: {rows: 1, data: [{value: 4, abort_setting: 1}]}
   - name: A numeric session property supports its declared explicit integer conversion
-    noncritical: true
     sql: |
       SET ANSI_WARNINGS,ARITHABORT ON;
       SELECT CAST(SESSIONPROPERTY('ARITHABORT') AS INT) AS abort_setting;
     expect: {rows: 1, data: [{abort_setting: 1}]}
+  - name: Explicit integer conversion preserves disabled and absent session properties
+    sql: |
+      SET ARITHABORT OFF;
+      SELECT CONVERT(SMALLINT,SESSIONPROPERTY('ARITHABORT')) AS disabled_value,
+        CAST(SESSIONPROPERTY('unrecognized') AS BIGINT) AS absent_value;
+    expect: {rows: 1, data: [{disabled_value: 0, absent_value: null}]}
+  - name: An integral variant still respects the destination range
+    sql: |
+      BEGIN TRY SELECT CAST(ISNULL(SERVERPROPERTY('Unknown'),CAST(256 AS INT)) AS TINYINT) AS value; END TRY
+      BEGIN CATCH SELECT ERROR_NUMBER() AS number; END CATCH;
+    expect: {rows: 1, data: [{number: 8115}]}

@@ -1131,12 +1131,20 @@ Complementing the nonnegative magnitude avoids negating the int64 minimum. */
 			(define digit (tsql_hex_digit_integer (substr hex index 1)))
 			(if (and signed (equal? count width) (equal? index 0) (>= digit 8))
 				(- digit 16) (+ (* acc 16) digit)))) 0))))) tsql_hex_digit_integer)))
+/* An integral variant carries its SQL subtype separately from the value.
+The target conversion still owns range checks and error reporting. */
+(define tsql_variant_integer_input (close_procedure (lambda (value)
+	(if (nil? value) nil
+		(has? '(38 48 50 52 56 104 127) ((value "variant") "kind")) (value "value")
+		(error "conversion from this SQL_VARIANT subtype to integer is not implemented")))))
 (define tsql_integer_compiler (lambda (type minimum maximum) (lambda (infos) (begin
 	(define input (car infos))
 	(sql_info (if (tsql_binary_type? (sql_info_type input))
 		(list tsql_binary_to_integer (sql_info_formula input) (tsql_integer_width type) (< minimum 0))
 		(list tsql_cast_integer
-			(if (tsql_temporal_numeric_target? (sql_info_type input))
+			(if (equal? (sql_info_type input) "SQL_VARIANT")
+				(list tsql_variant_integer_input (sql_info_formula input))
+				(tsql_temporal_numeric_target? (sql_info_type input))
 				(list tsql_legacy_integer_days (tsql_calendar_formula input))
 				(has? '("MONEY" "SMALLMONEY") (sql_info_type input))
 				(list tsql_money_integer (sql_info_formula input)) (sql_info_formula input)) minimum maximum)) type nil)))))
@@ -8310,5 +8318,5 @@ contain source positions only; validation finishes before any SQL leaf runs. */
 /* Share these immutable runtime values through the common emitted-code owner.
 Date, language and ANSI inputs remain explicit executable arguments. */
 (register_queryplan_callables (list tsql_arithmetic_value tsql_checked_integer_operation
-	tsql_cast_integer tsql_calendar_range tsql_calendar_text tsql_shift_numeric_days
+	tsql_cast_integer tsql_variant_integer_input tsql_calendar_range tsql_calendar_text tsql_shift_numeric_days
 	tsql_cast_text tsql_read_fixed_char tsql_padded_text_equal tsql_padded_text_in tsql_left tsql_right tsql_substring))
