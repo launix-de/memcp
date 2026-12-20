@@ -121,6 +121,7 @@ test_cases:
   session_id: union_mut_rollback
   cleanup:
   - sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    syntax: tsql
   sql: "BEGIN TRANSACTION;\nDELETE FROM union_mut_audit;\nUPDATE t SET amount=a.amount+7\
     \ FROM union_mut_target t JOIN union_mut_source a ON t.id=a.id\n  JOIN (SELECT\
     \ id FROM union_mut_source WHERE id<=2 UNION SELECT id FROM union_mut_source WHERE\
@@ -164,6 +165,7 @@ test_cases:
   session_id: union_mut_future
   cleanup:
   - sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    syntax: tsql
   sql: "BEGIN TRANSACTION;\nDELETE FROM union_mut_audit;\nUPDATE t SET amount=a.amount+1\
     \ FROM union_mut_target t JOIN union_mut_source a ON t.id=a.id\n  JOIN (SELECT\
     \ id FROM union_mut_source UNION ALL SELECT id FROM union_mut_source) p ON a.id=p.id;\n\
@@ -187,6 +189,7 @@ test_cases:
   session_id: union_mut_future
   cleanup:
   - sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    syntax: tsql
   sql: "BEGIN TRANSACTION;\nDELETE FROM union_mut_audit;\nUPDATE t SET amount=a.amount+1\
     \ FROM union_mut_target t JOIN union_mut_source a ON t.id=a.id\n  JOIN (SELECT\
     \ id,slot FROM union_mut_pairs WHERE id<=2 UNION SELECT id,slot FROM union_mut_pairs\
@@ -210,6 +213,7 @@ test_cases:
   session_id: union_mut_future
   cleanup:
   - sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    syntax: tsql
   sql: "BEGIN TRANSACTION;\nDELETE FROM union_mut_audit;\nUPDATE t SET amount=a.amount+1\
     \ FROM union_mut_target t JOIN union_mut_source a ON t.id=a.id\n  JOIN (SELECT\
     \ token FROM union_mut_text UNION SELECT token FROM union_mut_text) p ON a.id=p.token;\n\
@@ -354,6 +358,7 @@ test_cases:
   session_id: union_zero_serial
   cleanup:
   - sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    syntax: tsql
   sql: COMMIT TRANSACTION; SELECT 1 AS committed
   expect:
     data:
