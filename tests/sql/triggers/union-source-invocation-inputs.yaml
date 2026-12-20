@@ -125,6 +125,7 @@ test_cases:
   session_id: union_input_rollback
   cleanup:
   - sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+    syntax: tsql
   sql: 'BEGIN TRANSACTION;
 
     INSERT INTO union_input_event VALUES(33,1,4);
