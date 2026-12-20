@@ -659,18 +659,24 @@ column, including ordinary siblings of a generated column. */
 		"UUIDV7" (lambda () (uuid_v7))
 		_ nil)))
 
+(define tsql_existing_primary? (lambda (target tx)
+	(find ((show target "constraints" tx) "Unique") (lambda (key) (equal? (key "Id") "PRIMARY")) nil)))
 (define tsql_add_columns (lambda (database name columns tx session) (begin
 	/* Validate under the original schema writer before any sibling effects.
 	The retained transaction lease also covers the existing atomic initialized
 	producer below; do not nest that producer in another checked statement. */
 	(define versions (filter columns (lambda (column)
 		(has? (list "ROWVERSION" "TIMESTAMP") (toUpper (nth column 2))))))
-	(if (empty_list? versions) true
-		(with_schema_mutation (list (table database false name false tx)) tx (lambda (tx)
-			(if (or (> (count versions) 1)
-				(find (get_schema database name tx) (lambda (column)
-					(has? (list "ROWVERSION" "TIMESTAMP") (toUpper (column "RawType")))) nil))
-				(tsql_raise_error 2738 "only one generated version column is allowed" 1) true))))
+	(define primary_count (count (filter columns (lambda (column) ((nth column 4) "primary")))))
+	(if (and (empty_list? versions) (equal? primary_count 0)) true (begin
+		(define handle (table database false name false tx))
+		(with_schema_mutation (list handle) tx (lambda (binding) (begin
+			(if (or (> primary_count 1) (and (> primary_count 0) (tsql_existing_primary? handle binding)))
+				(tsql_primary_conflict name) true)
+			(if (and (not (empty_list? versions)) (or (> (count versions) 1)
+				(find (get_schema database name binding) (lambda (column)
+					(has? (list "ROWVERSION" "TIMESTAMP") (toUpper (column "RawType")))) nil)))
+				(tsql_raise_error 2738 "only one generated version column is allowed" 1) true))))))
 	/* Allocation is inert: no clock is sampled while checking any sibling.
 	Empty or nullable-without-VALUES history need not request it at all. */
 	(define clock (once (lambda () (convert_tz (now) "UTC" "SYSTEM"))))
@@ -1714,7 +1720,11 @@ different diagnostic from a later INSERT. Retain the native failure for the
 transaction owner and distinguish the operation only at the dialect boundary.
 https://learn.microsoft.com/sql/relational-databases/errors-events/mssqlserver-1505-database-engine-error */
 (define tsql_add_unique_key (lambda (target name columns tx options)
-	(try (lambda () (createkey target name true columns tx options))
+	(try (lambda ()
+		(if (createkey target name true columns tx options) true
+			(and (equal? name "PRIMARY") (tsql_existing_primary? target tx))
+			(tsql_primary_conflict (show target "name" tx))
+			false))
 		(lambda (failure) (error (failure_annotate failure "tsql-key-build" true))))))
 (define tsql_native_error_number (lambda (diagnostic cause)
 	(if (nil? diagnostic) nil

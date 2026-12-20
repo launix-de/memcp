@@ -2923,6 +2923,8 @@ https://learn.microsoft.com/sql/t-sql/statements/create-table-transact-sql */
 		(if (and (find attrs (lambda (attr) (attr "auto_increment")))
 			(find attrs (lambda (attr) (attr "null"))))
 			(error "IDENTITY column was declared NULL") true)
+		(if (> (count (filter attrs (lambda (attr) (attr "primary")))) 1)
+			(error "duplicate PRIMARY KEY declaration") true)
 		(if (and (find attrs (lambda (attr) (attr "primary")))
 			(find attrs (lambda (attr) (attr "null"))))
 			(error "PRIMARY KEY column was declared NULL") true)
@@ -2932,6 +2934,8 @@ https://learn.microsoft.com/sql/t-sql/statements/create-table-transact-sql */
 		(merge attrs)))))
 /* PRIMARY KEY nullability is a frontend decision expressed through native
 column options; the engine does not infer SQL semantics from the key ID. */
+(define tsql_primary_conflict (lambda (name)
+	(tsql_raise_error 1779 (concat "Table '" name "' already has a primary key defined on it.") 1)))
 (define tsql_table_primary_columns (lambda (name definitions) (begin
 	(define names (merge (map definitions (lambda (definition) (match definition
 		'((symbol list) "column" name _type _dimensions _attributes) (list name)
@@ -2947,6 +2951,11 @@ column options; the engine does not infer SQL semantics from the key ID. */
 			(reduce (cdr columns) (lambda (prefix column) (concat prefix "_" column)) name))
 			(cons (quote list) (map (cdr columns) canonical)) options)
 		_ definition))))
+	/* Count declarations, not coordinates of a composite key. */
+	(if (> (count (filter normalized (lambda (definition) (match definition
+		'((symbol list) "unique" "PRIMARY" _columns _options) true
+		'((symbol list) "column" _name _type _dimensions attributes) ((cdr attributes) "primary")
+		_ false)))) 1) (tsql_primary_conflict name) true)
 	(define primary_columns (merge (map normalized (lambda (definition) (match definition
 		'((symbol list) "unique" "PRIMARY" columns _) (cdr columns)
 		_ '())))))
