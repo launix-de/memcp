@@ -395,22 +395,41 @@ test_cases:
     - id: 2
       stamp: '2024-02-03 04:05:00.000'
       value: 20
+- name: Recovery retains the exact progress row committed with the ordered declarations
+  sql: SELECT id,value FROM validated_widen_marker ORDER BY id
+  expect: {rows: 1, data: [{id: 1, value: 7}]}
 - name: A native value-changing declaration fails before effects and preserves the caller transaction
-  scm: "(begin\n\t(define owner (newsession)) (owner \"username\" \"root\")\n\t(tx_begin_acid owner) (define tx (owner\
-    \ \"__memcp_tx\"))\n\t(define marker (table \"memcp-tests\" false \"validated_widen_marker\" false tx))\n\t(insert\
-    \ marker '(\"id\" \"value\") (list (list 99 123)) '() nil false nil tx)\n\t(define target (table \"memcp-tests\"\
-    \ false \"validated_widen_loss\" false tx))\n\t(define previous (show target \"column\" \"value\" true tx))\n\t\
-    (define collation (coalesceNil (previous \"Collation\") \"\"))\n\t(define before (list (previous \"RawType\")\
-    \ (coalesceNil (previous \"Dimensions\") '()) (previous \"Null\") collation))\n\t(define rejected (try (lambda\
-    \ () (begin\n\t\t(altercolumn target \"value\" \"validated_declaration\" (list (list \"VARCHAR\" '(10) false collation)\
-    \ before) tx)\n\t\tfalse))\n\t\t(lambda (cause) (strlike (string (failure_value cause)) \"%would convert an existing\
-    \ native value%\"))))\n\t(define current (show target \"column\" \"value\" true tx))\n\t(define local_sum (scan\
-    \ tx marker '() '() '() (lambda () true) '(\"value\") (lambda (sum value) (+ sum value)) 0 +))\n\t(define foreign_sum\
-    \ (scan nil marker '() '() '() (lambda () true) '(\"value\") (lambda (sum value) (+ sum value)) 0 +))\n\t(define\
-    \ active (equal? (tx_state tx) \"active\"))\n\t(tx_rollback owner)\n\t(and rejected active (equal? (current \"\
-    RawType\") \"INT\") (equal? local_sum 130) (equal? foreign_sum 7)))\n\n\n\n"
+  setup:
+  - sql: DROP TABLE IF EXISTS validated_type_marker
+  - sql: CREATE TABLE validated_type_marker(id INT PRIMARY KEY,value INT)
+  - sql: INSERT validated_type_marker VALUES(1,7)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS validated_type_marker
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root")
+      (tx_begin_acid owner) (define tx (owner "__memcp_tx"))
+      (define marker (table "memcp-tests" false "validated_type_marker" false tx))
+      (insert marker '("id" "value") (list (list 99 123)) '() nil false nil tx)
+      (define target (table "memcp-tests" false "validated_widen_loss" false tx))
+      (define previous (show target "column" "value" true tx))
+      (define collation (coalesceNil (previous "Collation") ""))
+      (define before (list (previous "RawType") (coalesceNil (previous "Dimensions") '()) (previous "Null") collation))
+      (define rejected (try (lambda () (begin
+        (altercolumn target "value" "validated_declaration" (list (list "VARCHAR" '(10) false collation) before) tx)
+        false))
+        (lambda (cause) (strlike (string (failure_value cause)) "%would convert an existing native value%"))))
+      (define current (show target "column" "value" true tx))
+      (define local_sum (scan tx marker '() '() '() (lambda () true) '("value") (lambda (sum value) (+ sum value)) 0 +))
+      (define foreign_sum (scan nil marker '() '() '() (lambda () true) '("value") (lambda (sum value) (+ sum value)) 0 +))
+      (define active (equal? (tx_state tx) "active"))
+      (tx_rollback owner)
+      (list rejected active (current "RawType") local_sum foreign_sum
+        (scan nil marker '() '() '() (lambda () true) '("value") (lambda (sum value) (+ sum value)) 0 +)
+        (scan nil target '() '() '() (lambda () true) '("value") (lambda (sum value) (+ sum value)) 0 +)
+        ((show target "column" "value" true nil) "RawType")))
   expect:
-    result: true
+    result: [true, true, INT, 130, 7, 7, 7, INT]
 - name: A default mutation preserves ordered declaration atomicity across admission profiles
   scm: "(begin\n\t(define owner (newsession)) (owner \"username\" \"root\")\n\t(tx_begin_acid owner) (define tx (owner\
     \ \"__memcp_tx\"))\n\t(define target (table \"memcp-tests\" false \"validated_widen_constants\" false tx))\n\t\
