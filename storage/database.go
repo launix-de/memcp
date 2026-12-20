@@ -739,7 +739,11 @@ func RebuildTable(tbl *table, all bool, repartition bool, tx *TxContext) tableRe
 		scope.mu.Lock()
 		retainedLifecycle := scope.entries[tableDropLifecycleResourceKey] != nil
 		scope.mu.Unlock()
-		if retainedLifecycle || tx.retainedColumnDDL(tbl) {
+		// Public rebuilds must durably publish replacement shards before
+		// retiring their predecessors. Both checkpoints acquire definitionMu
+		// for reading, even if this caller changed a different table. Refuse
+		// before starting workers when the caller already owns the writer.
+		if retainedLifecycle || tx.retainedColumnDDL(tbl) || (!tbl.RuntimeOnly && tx.hasSchemaWriter(tbl.schema)) {
 			return tableRebuildResult{err: fmt.Errorf("rebuild cannot consume pending physical declaration ownership")}
 		}
 		// A concurrent same-owner constructor may acquire its lifecycle after
