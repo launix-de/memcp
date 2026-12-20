@@ -117,3 +117,61 @@ test_cases:
     WITH sysobjects AS (SELECT OBJECT_ID(N'key_object_parent') AS id, N'V' AS xtype)
     SELECT o.xtype AS supplied, OBJECTPROPERTY(o.id, N'IsUserTable') AS flag FROM sysobjects o
   expect: {rows: 1, data: [{supplied: V, flag: 1}]}
+- name: Guarded primary key creation follows progress and target writes in the same transaction
+  setup:
+  - sql: DROP TABLE IF EXISTS key_progress
+  - sql: DROP TABLE IF EXISTS key_populated
+  - sql: CREATE TABLE key_progress(id INT PRIMARY KEY, step_no INT)
+  - sql: INSERT key_progress VALUES(1,0)
+  - sql: CREATE TABLE key_populated(id INT NOT NULL, detail INT)
+  - sql: INSERT key_populated VALUES(1,7)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS key_populated
+  - sql: DROP TABLE IF EXISTS key_progress
+  tds:
+    statements:
+    - sql: SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
+    - sql: BEGIN TRANSACTION
+    - sql: &progress_update UPDATE key_progress SET step_no=step_no+1 WHERE id=1
+      expect: {affected_rows: 1}
+    - sql: &append_row INSERT key_populated VALUES(2,9)
+      expect: {affected_rows: 1}
+    - sql: &ensure_pk |
+        IF NOT EXISTS (SELECT 1 FROM sys.objects
+          WHERE object_id=OBJECT_ID(N'[dbo].[PK_key_populated]',N'PK')
+            AND parent_object_id=OBJECT_ID(N'[dbo].[key_populated]',N'U'))
+        ALTER TABLE [dbo].[key_populated] ADD CONSTRAINT [PK_key_populated] PRIMARY KEY CLUSTERED ([id])
+    - sql: &visible_pk |
+        SELECT name FROM sys.objects WHERE object_id=OBJECT_ID(N'dbo.PK_key_populated',N'PK')
+          AND parent_object_id=OBJECT_ID(N'dbo.key_populated',N'U')
+      expect: &published_pk {rows: 1, data: [{name: PK_key_populated}]}
+    - connection: observer
+      sql: *visible_pk
+      expect: &absent_pk {rows: 0, data: []}
+    - sql: ROLLBACK TRANSACTION
+    - sql: *visible_pk
+      expect: *absent_pk
+    - sql: &progress_read SELECT id,step_no FROM key_progress
+      expect: {rows: 1, data: [{id: 1, step_no: 0}]}
+    - sql: &target_read SELECT id,detail FROM key_populated ORDER BY id
+      expect: {rows: 1, data: [{id: 1, detail: 7}]}
+    - sql: BEGIN TRANSACTION
+    - sql: *progress_update
+      expect: {affected_rows: 1}
+    - sql: *append_row
+      expect: {affected_rows: 1}
+    - sql: *ensure_pk
+    - sql: *ensure_pk
+    - sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: *visible_pk
+      expect: *published_pk
+    - connection: observer
+      sql: *progress_read
+      expect: {rows: 1, data: [{id: 1, step_no: 1}]}
+    - connection: observer
+      sql: INSERT key_populated VALUES(2,99)
+      expect: {error: true, contains: [Duplicate entry]}
+    - connection: observer
+      sql: *target_read
+      expect: {rows: 2, data: [{id: 1, detail: 7}, {id: 2, detail: 9}]}
