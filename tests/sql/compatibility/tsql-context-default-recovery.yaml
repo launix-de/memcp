@@ -85,11 +85,14 @@ test_cases:
       (define boundary (tx_savepoint tx))
       (altercolumn target "DF_original" "drop_default" nil tx)
       (altercolumn target "id" "add_default" '(7 "" "DF_replacement") tx)
+      (define replacement (show target "column" "id" false tx))
+      (define replaced (and (equal? (replacement "DefaultName") "DF_replacement")
+        (equal? (replacement "Default") 7) (not (replacement "DefaultDeferred"))))
       (tx_rollback_to_savepoint tx boundary)
-      (define column (show target "column" "id" false))
+      (define column (show target "column" "id" false tx))
       (define restored (and (column "DefaultDeferred") (nil? (column "Default"))
         (equal? (column "DefaultExpression") "opaque-native-source") (equal? (column "DefaultName") "DF_original")))
-      (tx_rollback owner) (and restored (nil? (table "memcp-tests" false "contextual_retired" false nil))))
+      (tx_rollback owner) (and replaced restored (nil? (table "memcp-tests" false "contextual_retired" false nil))))
   expect: {result: true}
 - name: Invalid deferred tuples are rejected before changing any published declaration
   scm: |
