@@ -1377,11 +1377,14 @@ own. Every operand must be safe and at least one must read diagnostic state. */
 	(reduce expressions (lambda (prior expression)
 		(if (equal? prior "invalid") prior
 			(match (tsql_recovery_role expression) "constant" prior role role))) "constant")))
-(define tsql_recovery_required? (lambda (session)
-	(and (or (session "__tsql_error_context") (session "transaction")) (begin
+/* Recovery admission is a control flag. An absent session value must
+return false so SQL AND never parses a diagnostic on the ordinary path. */
+(define tsql_recovery_required? (lambda (session) (begin
+	(define context (session "__tsql_error_context"))
+	(if (or context (session "transaction")) (begin
 		(define state (tx_state ((tsql_connection_session session) "__memcp_tx")))
-		(and (not (equal? state "deciding"))
-			(or (session "__tsql_error_context") (equal? state "aborted")))))))
+		(if (equal? state "deciding") false context true (equal? state "aborted")))
+		false))))
 (define tsql_recovery_syntax (lambda (schema text session expression) (begin
 	(define planning (newsession))
 	(planning "__tsql_parameter_declarations" (session "__tsql_parameter_declarations"))
