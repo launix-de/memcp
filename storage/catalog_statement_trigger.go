@@ -138,7 +138,7 @@ func (tx *TxContext) stageSchemaStatementTriggers(t *table, changes []schemaStat
 					panic("statement trigger does not exist: " + name)
 				}
 				if definition != nil && current != nil && !change.replace {
-					panic("statement trigger already exists: " + name)
+					panic(newCatalogDeclarationProfileConflict("statement-trigger-exists", "statement trigger already exists: "+name))
 				}
 				if index != -1 {
 					headers = append(headers[:index:index], headers[index+1:]...)
