@@ -9,7 +9,7 @@ https://learn.microsoft.com/sql/t-sql/statements/set-ansi-warnings-transact-sql 
 (define tsql_module_declaration? (close_procedure ((lambda (sql_definition_id sql_display_allocator_id)
 	(lambda (parameters)
 		(if (list? parameters)
-			(if (empty_list? parameters) false (equal? (car parameters) "__tsql_object_declaration")
+			(if (equal? (count parameters) 0) false (equal? (car parameters) "__tsql_object_declaration")
 				(begin
 					(if (and (equal? (count parameters) 8) (expression_equal? (cadr parameters) "2")
 						(expression_equal? (nth parameters 2) "definition_id") (expression_equal? (nth parameters 4) "display_reference")
