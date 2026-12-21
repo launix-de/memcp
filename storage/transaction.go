@@ -203,6 +203,7 @@ type transactionState struct {
 	Depth                    uint32 // nesting depth for savepoints / triggers
 	walTxID                  atomic.Pointer[string]
 	shards                   atomic.Pointer[sync.Map]
+	savepointCapacity        int                                                         // allocation hint only, protected by mu
 	readViews                atomic.Pointer[map[*storageShard]*storageShardTransaction]  // immutable S copies
 	visibilityProjections    atomic.Pointer[map[uint64]*transactionVisibilityProjection] // immutable native visibility directory
 	visibilityClosed         atomic.Bool
@@ -1136,19 +1137,24 @@ func (tx *TxContext) createSavepointLocked() Savepoint {
 		sp.catalogCount = len(*intents)
 	}
 	tx.Depth++
-	directory := tx.shardTransactions()
-	if len(directory) > 0 {
-		sp.shardLens = make(map[*storageShard]shardSavepoint, len(directory))
-		for s, st := range directory {
+	// Membership is stable under tx.mu. Capture journal lengths directly
+	// instead of building a second, temporary map of the same participants.
+	if directory := tx.shards.Load(); directory != nil {
+		sp.shardLens = make(map[*storageShard]shardSavepoint, tx.savepointCapacity)
+		directory.Range(func(key, value any) bool {
+			st := value.(*storageShardTransaction)
 			st.mu.Lock()
-			sp.shardLens[s] = shardSavepoint{
+			lens := shardSavepoint{
 				InsertLen:   len(st.InsertRecids),
 				DeletedLen:  len(st.DeletedRecids),
 				DeleteLen:   len(st.DeleteRecids),
 				UndeleteLen: len(st.UndeleteRecids),
 			}
 			st.mu.Unlock()
-		}
+			sp.shardLens[key.(*storageShard)] = lens
+			return true
+		})
+		tx.savepointCapacity = len(sp.shardLens)
 	}
 	for _, action := range tx.repartitionDeletes {
 		lens := sp.shardLens[action.shard]
