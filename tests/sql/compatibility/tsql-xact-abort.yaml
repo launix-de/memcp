@@ -401,6 +401,21 @@ test_cases:
       expect: {rows: 1, data: [{id: 701, value: 44}]}
     cleanup:
     - {syntax: mysql, sql: ROLLBACK, session_id: xact_mixed_owner}
+  - name: Duplicate keys under the default option preserve the caller until a real rollback
+    tds:
+      statements:
+        - sql: BEGIN TRANSACTION; INSERT xact_option_rows VALUES(901,71)
+        - sql: INSERT xact_option_rows VALUES(902,72),(901,73)
+          expect: {error: true, contains: [Duplicate entry, xact_option_rows, PRIMARY]}
+        - sql: SELECT N'ROLLBACK' AS value
+          expect: {rows: 1, data: [{value: ROLLBACK}]}
+        - sql: SELECT id,value,XACT_STATE() AS state,@@TRANCOUNT AS depth FROM xact_option_rows WHERE id IN (901,902) ORDER BY id
+          expect: {rows: 1, data: [{id: 901, value: 71, state: 1, depth: 1}]}
+        - sql: /* recover */ ROLLBACK TRANSACTION
+        - sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+          expect: {rows: 1, data: [{state: 0, depth: 0}]}
+        - sql: SELECT id,value FROM xact_option_rows WHERE id IN (901,902) ORDER BY id
+          expect: {rows: 0, data: []}
   - name: A missing DROP target and a duplicate trigger preserve earlier writes with XACT_ABORT OFF
     tds:
       statements:

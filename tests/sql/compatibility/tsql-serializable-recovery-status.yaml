@@ -55,6 +55,9 @@ test_cases:
           sql: SELECT (SELECT COUNT(*) FROM serializable_recovery_rows) AS hidden_rows
           expect: {error: true, contains: ['transaction is aborted', 'ROLLBACK required']}
         - connection: reader
+          sql: SELECT N'ROLLBACK' AS value
+          expect: {error: true, contains: ['transaction is aborted', 'ROLLBACK required']}
+        - connection: reader
           sql: SELECT NEWID() AS fresh_value
           expect: {error: true, contains: ['transaction is aborted', 'ROLLBACK required']}
         - connection: reader
