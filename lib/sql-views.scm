@@ -50,16 +50,19 @@ modules, never persisted view values or row-time SQL interpreters. */
 				(error "incomplete SQL view display reference")))))
 	sql_display_allocator_id)))
 
-(define sql_view_definition_identity (lambda (tx database name)
-	(scan tx (table "system" false "views" false tx)
-		(list 369436443803648 (scan_boundary "equal" "database" 0 0 true true "" false)
-			(scan_boundary "equal" "name" 1 1 true true "" false)) (list database name)
-		'() (lambda () true) '("name" "definition_id" "display_allocator" "display_database" "display_key")
-		(lambda (_ canonical identity allocator slot_database key) (begin
-			(define identity (sql_definition_id identity))
-			(list "VIEW" identity canonical
-				(sql_checked_display_reference "VIEW" identity (sql_view_display_reference allocator slot_database key)))))
-		nil (lambda (a b) (if (nil? a) b (nil? b) a (error "ambiguous view definition"))))))
+(define sql_view_definition_identity (close_procedure
+	((lambda (sql_definition_id sql_checked_display_reference sql_view_display_reference)
+		(lambda (tx database name)
+		(scan tx (table "system" false "views" false tx)
+				(list 369436443803648 (scan_boundary "equal" "database" 0 0 true true "" false)
+					(scan_boundary "equal" "name" 1 1 true true "" false)) (list database name)
+				'() (lambda () true) '("name" "definition_id" "display_allocator" "display_database" "display_key")
+				(lambda (_ canonical identity allocator slot_database key) (begin
+					(define identity (sql_definition_id identity))
+					(list "VIEW" identity canonical
+						(sql_checked_display_reference "VIEW" identity (sql_view_display_reference allocator slot_database key)))))
+				nil (lambda (a b) (if (nil? a) b (nil? b) a (error "ambiguous view definition"))))))
+		sql_definition_id sql_checked_display_reference sql_view_display_reference)))
 
 (define sql_prepare_view_identity (lambda (database name existing)
 	(if (if (nil? existing) false (not (nil? (nth existing 1)))) (list (nth existing 1) (nth existing 3))

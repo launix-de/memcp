@@ -182,7 +182,7 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 			(if (or (and (equal? (car names) "") (not omitted_leading)) (equal? (nth names 2) "")) (error "invalid object address")
 				(list (if omitted_leading nil (car names)) (if (equal? (cadr names) "") "dbo" (cadr names)) (nth names 2)))))))
 	sql_private_relation?)))
-(define tsql_object_id_value (close_procedure ((lambda (captured_parse_name captured_qualifier captured_visible captured_native_id captured_view_name captured_registry captured_catalogs captured_module_definition captured_module_kind captured_module_id captured_legacy_name? captured_system_procedure captured_description captured_profile captured_view_identity)
+(define tsql_object_id_value (close_procedure ((lambda (captured_parse_name captured_qualifier captured_visible captured_native_id captured_view_name captured_registry captured_catalogs captured_module_definition captured_module_kind captured_module_id captured_legacy_name? captured_system_procedure captured_description captured_profile captured_view_identity captured_display_id)
 	(lambda (context name kind actor tx options)
 		(begin
 			(define parse_name captured_parse_name)
@@ -195,7 +195,7 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 			(define catalogs captured_catalogs)
 			(define module_definition captured_module_definition)
 			(define module_kind (captured_module_kind captured_profile))
-			(define module_id (captured_module_id tsql_catalog_declaration_id))
+			(define module_id (captured_module_id captured_display_id))
 			(define legacy_name? captured_legacy_name?)
 			(define system_procedure captured_system_procedure)
 			(if (nil? name) nil (begin
@@ -227,7 +227,7 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 									(and (not (nil? view)) (or (nil? kind) (equal?? kind "V")))
 									(begin
 										(define declaration (captured_view_identity tx database view))
-										(if declaration (tsql_catalog_declaration_id database "VIEW" (nth declaration 1)
+										(if declaration (captured_display_id database "VIEW" (nth declaration 1)
 											(nth declaration 2) (nth declaration 3)) nil))
 									(and (not (nil? declared_kind)) (or (nil? kind) (equal?? kind declared_kind)))
 									(module_id database (module "name") declared_kind (module "parameters"))
@@ -240,7 +240,7 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 	tsql_view_name tsql_object_registry_id tsql_virtual_catalog_names
 	tsql_module_description
 	tsql_source_module_kind_factory tsql_catalog_module_id_factory tsql_legacy_catalog_name? tsql_system_procedure_declaration
-	tsql_native_description_input tsql_source_language_profile sql_view_definition_identity)))
+	tsql_native_description_input tsql_source_language_profile sql_view_definition_identity tsql_catalog_declaration_id)))
 
 /* SQL conversions and result contracts are selected once by the expression
 compiler. Runtime lookup receives only plain names, authority and native tx. */
