@@ -632,8 +632,8 @@ including its SQL_VARIANT refusal, NULLs and heterogeneous native semantics. */
 
 /* CAST owns its declared SQL target and consumes the operand triple. Its
 conversion is emitted as plain code; the target descriptor stays at compile time. */
-/* Named conversion boundaries remain stable parser data through stored-view
-JSON. They carry no runtime SQL descriptors and consume one already evaluated
+/* Stored views keep the named compiler as parser data. After binding, emit
+the actual conversion procedure. Each consumes one already evaluated
 operand; only SQL NULL propagation is added to the existing native formulas. */
 (define sql_cast_numeric_value (lambda (value)
 	(if (nil? value) nil (simplify value))))
@@ -641,8 +641,9 @@ operand; only SQL NULL propagation is added to the existing native formulas. */
 	(if (nil? value) nil (intdiv (simplify value) 1))))
 (define sql_cast_text_value (lambda (value)
 	(if (nil? value) nil (concat value))))
-(define sql_cast_decimal_value (lambda (value scale)
-	(if (nil? value) nil (sql_decimal_value (simplify value) scale))))
+(define sql_cast_decimal_value (close_procedure ((lambda (decimal_value)
+	(lambda (value scale) (if (nil? value) nil (decimal_value (simplify value) scale))))
+	sql_decimal_value)))
 
 (define sql_cast_compiler (lambda (type dimensions) (lambda (infos)
 	(begin
@@ -654,11 +655,11 @@ operand; only SQL NULL propagation is added to the existing native formulas. */
 		/* The operand is evaluated once as the selected helper argument. A
 		declared NULL source retains its protected formula and any source effects;
 		all other nullable values are checked before native conversion. */
-		(define converted (if (sql_text_type? type) (list (quote sql_cast_text_value) value)
-			(equal? type "BIGINT") (list (quote sql_cast_integer_value) value)
+		(define converted (if (sql_text_type? type) (list sql_cast_text_value value)
+			(equal? type "BIGINT") (list sql_cast_integer_value value)
 			(and (equal? type "DECIMAL") (> (count dimensions) 1))
-			(list (quote sql_cast_decimal_value) value (cadr dimensions))
-			(list (quote sql_cast_numeric_value) value)))
+			(list sql_cast_decimal_value value (cadr dimensions))
+			(list sql_cast_numeric_value value)))
 		(define formula (if (equal? (sql_info_type input) "NULL")
 			(if (or (nil? value) (logical_sql_null_literal? value)) (sql_null_literal) value)
 			converted))

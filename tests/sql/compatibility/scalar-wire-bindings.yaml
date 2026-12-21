@@ -1,0 +1,115 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Compiled scalar operations survive transport without frontend globals
+  isolated: true
+setup:
+- sql: CREATE TABLE scalar_wire_rows(id INT CONSTRAINT scalar_wire_pk PRIMARY KEY, amount INT)
+  syntax: tsql
+- sql: INSERT INTO scalar_wire_rows VALUES (1,17),(2,NULL)
+- sql: CREATE TABLE scalar_wire_child(id INT PRIMARY KEY, parent_id INT, CONSTRAINT scalar_wire_fk FOREIGN KEY(parent_id) REFERENCES scalar_wire_rows(id) ON DELETE CASCADE)
+- sql: CREATE TRIGGER scalar_wire_bi BEFORE INSERT ON scalar_wire_child FOR EACH ROW SET NEW.parent_id = COALESCE(NEW.parent_id, 1)
+- scm: |
+    (begin
+      (define restore_scalar_query (lambda (codec parser text columns)
+        (begin
+          (define s (newsession)) (s "username" "root") (s "schema" "memcp-tests")
+          (define output (newsession)) (output "rows" (list))
+          (with_autocommit s nil nil text (lambda (tx) (begin
+            (define compiled (sql_queryplan_compile_formula tx (parser "memcp-tests" text nil s tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs)))
+            (define names (list 'sql_catalog_constraint_name 'sql_catalog_fk_action 'sql_catalog_trigger_part
+              'sql_cast_integer_value 'sql_cast_text_value
+              'sql_cast_numeric_value 'sql_cast_decimal_value 'sql_decimal_value))
+            (define source_lists (lambda (node)
+              (match node '() '() (cons head tail) (cons (source_lists head) (source_lists tail)) _ node)))
+            (define code (list 'lambda names (close_procedure compiled)))
+            (define decoded (if (equal? codec "json") (json_decode_scmer (json_encode code))
+              (apply (eval (optimize (list 'lambda (list) (source_lists (scheme (serialize code)))))) (list))))
+            (define restored (apply decoded (map names (lambda (name)
+              (lambda args (error (concat "unbound scalar helper: " name)))))))
+            (define runtime_actor (tsql_session_actor s)) (define executing (newsession)) (executing "username" (car runtime_actor))
+            (executing "__tsql_principal_id" (cadr runtime_actor)) (executing "schema" "memcp-tests")
+            (sql_execute_formula executing tx restored
+              (lambda (row) (output "rows" (append (output "rows")
+                (map columns (lambda (name) (row name)))))) (lambda fields true) (list)))))
+          (output "rows"))))
+      (globalvars "__restore_scalar_query" (close_procedure restore_scalar_query)) true)
+cleanup:
+- scm: (globalvars "__restore_scalar_query" nil)
+- sql: DROP TRIGGER scalar_wire_bi
+- sql: DROP TABLE IF EXISTS scalar_wire_child
+- sql: DROP TABLE IF EXISTS scalar_wire_rows
+test_cases:
+- name: json restores ordered numeric and character casts with shadowed frontend helpers
+  scm: |
+    ((globalvars "__restore_scalar_query") "json" parse_sql
+      "SELECT id,CAST(amount AS DECIMAL(18,2)) AS d,CAST(amount AS DECIMAL) AS n,CAST(amount AS INTEGER) AS i,CAST(amount AS VARCHAR(8)) AS txt FROM scalar_wire_rows ORDER BY id" (list "id" "d" "n" "i" "txt"))
+  expect:
+    result: [[1,17,17,17,"17"],[2,null,null,null,null]]
+- name: json restores integer and character casts with shadowed frontend helpers
+  scm: |
+    ((globalvars "__restore_scalar_query") "json" parse_psql
+      "SELECT id,CAST(amount AS INTEGER) AS i,CAST(amount AS VARCHAR(8)) AS txt FROM scalar_wire_rows ORDER BY id" (list "id" "i" "txt"))
+  expect:
+    result: [[1,17,"17"],[2,null,null]]
+- name: json restores decimal aggregate with shadowed frontend helpers
+  scm: |
+    ((globalvars "__restore_scalar_query") "json" parse_sql
+      "SELECT SUM(CAST(amount AS DECIMAL(18,2))) AS total FROM scalar_wire_rows" (list "total"))
+  expect:
+    result: [[17]]
+- name: json restores foreign key actions with shadowed frontend helpers
+  scm: |
+    ((globalvars "__restore_scalar_query") "json" parse_sql
+      "SELECT update_rule,delete_rule FROM information_schema.referential_constraints WHERE constraint_name='scalar_wire_fk'" (list "update_rule" "delete_rule"))
+  expect:
+    result: [["RESTRICT","CASCADE"]]
+- name: json restores trigger event and timing with shadowed frontend helpers
+  scm: |
+    ((globalvars "__restore_scalar_query") "json" parse_sql
+      "SELECT event_manipulation,action_timing FROM information_schema.triggers WHERE trigger_name='scalar_wire_bi'" (list "event_manipulation" "action_timing"))
+  expect:
+    result: [["INSERT","BEFORE"]]
+- name: json restores named primary key identity with shadowed frontend helpers
+  scm: |
+    ((globalvars "__restore_scalar_query") "json" parse_tsql
+      "SELECT name,type FROM sys.objects WHERE name=N'scalar_wire_pk'" (list "name" "type"))
+  expect:
+    result: [["scalar_wire_pk","PK"]]
+- name: source restores numeric and character casts with shadowed frontend helpers
+  scm: |
+    (sort ((globalvars "__restore_scalar_query") "source" parse_sql
+      "SELECT id,CAST(amount AS DECIMAL(18,2)) AS d,CAST(amount AS DECIMAL) AS n,CAST(amount AS INTEGER) AS i,CAST(amount AS VARCHAR(8)) AS txt FROM scalar_wire_rows" (list "id" "d" "n" "i" "txt")) (lambda (a b) (< (car a) (car b))))
+  expect:
+    result: [[1,17,17,17,"17"],[2,null,null,null,null]]
+- name: source restores integer and character casts with shadowed frontend helpers
+  scm: |
+    (sort ((globalvars "__restore_scalar_query") "source" parse_psql
+      "SELECT id,CAST(amount AS INTEGER) AS i,CAST(amount AS VARCHAR(8)) AS txt FROM scalar_wire_rows" (list "id" "i" "txt")) (lambda (a b) (< (car a) (car b))))
+  expect:
+    result: [[1,17,"17"],[2,null,null]]
+- name: source restores decimal aggregate with shadowed frontend helpers
+  scm: |
+    ((globalvars "__restore_scalar_query") "source" parse_sql
+      "SELECT SUM(CAST(amount AS DECIMAL(18,2))) AS total FROM scalar_wire_rows" (list "total"))
+  expect:
+    result: [[17]]
+- name: source restores foreign key actions with shadowed frontend helpers
+  scm: |
+    ((globalvars "__restore_scalar_query") "source" parse_sql
+      "SELECT update_rule,delete_rule FROM information_schema.referential_constraints WHERE constraint_name='scalar_wire_fk'" (list "update_rule" "delete_rule"))
+  expect:
+    result: [["RESTRICT","CASCADE"]]
+- name: source restores trigger event and timing with shadowed frontend helpers
+  scm: |
+    ((globalvars "__restore_scalar_query") "source" parse_sql
+      "SELECT event_manipulation,action_timing FROM information_schema.triggers WHERE trigger_name='scalar_wire_bi'" (list "event_manipulation" "action_timing"))
+  expect:
+    result: [["INSERT","BEFORE"]]
+- name: source restores named primary key identity with shadowed frontend helpers
+  scm: |
+    ((globalvars "__restore_scalar_query") "source" parse_tsql
+      "SELECT name,type FROM sys.objects WHERE name=N'scalar_wire_pk'" (list "name" "type"))
+  expect:
+    result: [["scalar_wire_pk","PK"]]

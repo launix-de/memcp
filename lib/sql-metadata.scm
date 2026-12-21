@@ -91,6 +91,7 @@ before emitting DDL. Clock defaults use the storage's statement-stable marker. *
 				(quote sql_cast_integer_value) (quote sql_cast_text_value)
 				(quote sql_cast_numeric_value) (quote sql_cast_decimal_value)
 				(quote concat) (quote sql_concat)
+				sql_cast_integer_value sql_cast_text_value sql_cast_numeric_value sql_cast_decimal_value
 				+ - * / mod div_null intdiv simplify concat sql_concat) operator)
 				(reduce arguments (lambda (valid argument)
 					(and valid (sql_add_default_constant? argument))) true))
@@ -676,7 +677,7 @@ native tables. This also keeps unused statistics out of the union rows. */
 					"constraint_type" type "enforced" enforced)))
 			(make_union_block 'all (list
 				(catalog_view_query (list (catalog_source "k" "keys"))
-					(fields "k" (list 'sql_catalog_constraint_name (catalog_col "k" "constraint_name") (catalog_col "k" "id"))
+					(fields "k" (list sql_catalog_constraint_name (catalog_col "k" "constraint_name") (catalog_col "k" "id"))
 						(list 'if (list 'equal? (catalog_col "k" "id") "PRIMARY") "PRIMARY KEY" "UNIQUE") "YES")
 					(list 'and (catalog_visible_expr "k") (list 'not (sql_catalog_standalone_key "k"))))
 				(catalog_view_query (list (catalog_source "f" "foreign_keys"))
@@ -703,7 +704,7 @@ native tables. This also keeps unused statistics out of the union rows. */
 		"key_column_usage" (make_union_block (quote all) (list
 			(catalog_view_query (list (catalog_source "k" "keys") (catalog_source "kc" "key_columns"))
 				(list "constraint_catalog" "def" "constraint_schema" (catalog_col "k" "schema_name")
-					"constraint_name" (list (quote sql_catalog_constraint_name) (catalog_col "k" "constraint_name") (catalog_col "k" "id"))
+					"constraint_name" (list sql_catalog_constraint_name (catalog_col "k" "constraint_name") (catalog_col "k" "id"))
 					"table_catalog" "def" "table_schema" (catalog_col "k" "schema_name") "table_name" (sql_catalog_display_table (catalog_col "k" "schema_name") (catalog_col "k" "table_name"))
 					"column_name" (sql_catalog_display_column (catalog_col "kc" "schema_name") (catalog_col "kc" "table_name") (catalog_col "kc" "column_name")) "ordinal_position" (list (quote +) (catalog_col "kc" "ordinal") 1)
 					"position_in_unique_constraint" nil "referenced_table_schema" nil "referenced_table_name" nil "referenced_column_name" nil)
@@ -740,7 +741,7 @@ native tables. This also keeps unused statistics out of the union rows. */
 						(list (quote equal?) (catalog_col "k" "ordinal") (catalog_col "kc" "key_ordinal"))))))
 			(define matching_key (list (quote inner_select)
 				(make_query_block "system_schema" (list (catalog_source "k" "keys"))
-					(list "constraint_name" (list (quote sql_catalog_constraint_name) (catalog_col "k" "constraint_name") (catalog_col "k" "id")))
+					(list "constraint_name" (list sql_catalog_constraint_name (catalog_col "k" "constraint_name") (catalog_col "k" "id")))
 					(list (quote and) (catalog_equal_col "f" "k" "schema_name")
 						(list (quote equal?) (catalog_col "f" "tbl2") (catalog_col "k" "table_name"))
 						(list (quote equal?) key_columns referenced_columns))
@@ -749,21 +750,21 @@ native tables. This also keeps unused statistics out of the union rows. */
 				(list "constraint_catalog" "def" "constraint_schema" (catalog_col "f" "schema_name")
 					"constraint_name" (catalog_col "f" "id") "unique_constraint_catalog" "def"
 					"unique_constraint_schema" (catalog_col "f" "schema_name") "unique_constraint_name" matching_key
-					"match_option" "NONE" "update_rule" (list (quote sql_catalog_fk_action) (catalog_col "f" "updatemode"))
-					"delete_rule" (list (quote sql_catalog_fk_action) (catalog_col "f" "deletemode"))
+					"match_option" "NONE" "update_rule" (list sql_catalog_fk_action (catalog_col "f" "updatemode"))
+					"delete_rule" (list sql_catalog_fk_action (catalog_col "f" "deletemode"))
 					"table_name" (sql_catalog_display_table (catalog_col "f" "schema_name") (catalog_col "f" "tbl1")) "referenced_table_name" (sql_catalog_display_table (catalog_col "f" "schema_name") (catalog_col "f" "tbl2")))
 				(list (quote and) (catalog_visible_expr "f")
 					(list (quote sql_catalog_visible_table) (catalog_col "f" "tbl1"))
 					(list (quote equal?) (catalog_col "f" "table_name") (catalog_col "f" "tbl1")))))
 		"triggers" (catalog_view_query (list (catalog_source "tr" "triggers"))
 			(list "trigger_catalog" "def" "trigger_schema" (catalog_col "tr" "schema_name") "trigger_name" (catalog_col "tr" "name")
-				"event_manipulation" (list (quote sql_catalog_trigger_part) (catalog_col "tr" "timing") (catalog_col "tr" "statement_events") 1)
+				"event_manipulation" (list sql_catalog_trigger_part (catalog_col "tr" "timing") (catalog_col "tr" "statement_events") 1)
 				"event_object_catalog" "def" "event_object_schema" (catalog_col "tr" "schema_name") "event_object_table" (sql_catalog_display_table (catalog_col "tr" "schema_name") (catalog_col "tr" "table_name"))
 				"action_order" 1 "action_condition" nil "action_statement" (list 'if
 					(list 'or (list 'equal? (catalog_col "tr" "language") "sql")
 						(list 'has? (list 'quote '("after_statement" "replace_statement")) (catalog_col "tr" "timing")))
 					(list 'coalesceNil (catalog_col "tr" "source") "") "") "action_orientation" "ROW"
-				"action_timing" (list (quote sql_catalog_trigger_part) (catalog_col "tr" "timing") (catalog_col "tr" "statement_events") 0)
+				"action_timing" (list sql_catalog_trigger_part (catalog_col "tr" "timing") (catalog_col "tr" "statement_events") 0)
 				"created" nil "sql_mode" "" "definer" "" "character_set_client" "utf8mb4"
 				"collation_connection" "utf8mb4_general_ci" "database_collation" "utf8mb4_general_ci")
 			(list (quote and) (catalog_visible_expr "tr")

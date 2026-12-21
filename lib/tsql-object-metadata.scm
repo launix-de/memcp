@@ -593,7 +593,7 @@ constraints unless the actual logical directory owns their enforcing key. */
 	(define relation (match family "key_constraints" "keys" "defaults" "columns" "check_constraints" "checks" _ family))
 	(define schema (col alias "schema_name"))
 	(define name (match family
-		"key_constraints" (list 'sql_catalog_constraint_name (col alias "constraint_name") (col alias "id"))
+		"key_constraints" (list sql_catalog_constraint_name (col alias "constraint_name") (col alias "id"))
 		"defaults" (col alias "default_name") "triggers" (col alias "name") _ (col alias "id")))
 	(define primary (list 'equal? (col alias "id") "PRIMARY"))
 	(define kind (match family "key_constraints" (list 'if primary "PK" "UQ")
