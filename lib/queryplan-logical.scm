@@ -9198,11 +9198,11 @@ names in projections, predicates, and correlated subqueries. */
 				'() nil nil (qb_hidden outer) (qb_stages outer) (qb_facts outer))
 			(begin
 				(define alias (source_alias source))
-				/* Importing a UNION branch also imports its local binders. Keep
-				correlated coordinates already present in the enclosing consumer
-				free before those scopes are merged. */
+				/* Only the projection and predicate move into this branch.
+				Protect their free references without walking the UNION source
+				and all its siblings again for each branch. */
 				(define inner (avoid_derived_projection_capture alias
-					(derived_operator_reference_exprs outer) inner))
+					(list (qb_fields outer) (qb_where outer)) inner))
 				(define projection (qb_fields inner))
 				(make_query_block (qb_schema inner) (qb_sources inner)
 					(rewrite_derived_fields alias projection (qb_fields outer))
