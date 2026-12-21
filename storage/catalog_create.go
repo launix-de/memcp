@@ -279,8 +279,19 @@ func createNativeTable(construction *nativeTableConstruction, currentTx scm.Scme
 	// unpublished shard logs. A remote schema grant may need to install
 	// metadata through that same lifecycle boundary.
 	var schemaAccess WriteAccess
-	if declarationEffects {
-		schemaAccess = db.GetWrite(tx)
+	if declarationEffects || scopedMemory {
+		// Workers resolve a captured MEMORY table against the live schema.
+		// Pin local mode or publish the generation through the same database
+		// writer as retirement. Its scope still owns cleanup and durability.
+		var local *databaseLocalDeclarationLease
+		if !declarationEffects && db != systemSchemaDB {
+			local, _ = db.tryAdmitSelectedLocalSchema(false)
+		}
+		if local != nil {
+			schemaAccess = WriteAccess{release: func() { _ = local.Close() }}
+		} else {
+			schemaAccess = db.GetWrite(tx)
+		}
 		defer func() { schemaAccess.Release() }()
 	}
 
