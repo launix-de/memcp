@@ -1223,7 +1223,8 @@ func (t *table) ExecuteTriggers(timing TriggerTiming, oldRow, newRow dataset, tx
 		}
 		// Build arguments: pass OLD and NEW as dicts with column names
 		var oldDict, newDict scm.Scmer = scm.NewNil(), scm.NewNil()
-		if tr.needsTriggerRow() {
+		unchanged := timing == AfterUpdate && tr.unchangedCacheInputs(t, input, oldRow, newRow)
+		if !unchanged && tr.needsTriggerRow() {
 			switch timing {
 			case BeforeInsert, AfterInsert:
 				newDict = t.rowToDict(newRow, input)
@@ -1275,6 +1276,9 @@ func (t *table) ExecuteTriggers(timing TriggerTiming, oldRow, newRow dataset, tx
 					panic(triggerExecutionFailure(tr.Name, timing, t.Name, r))
 				}
 			}()
+			if unchanged {
+				return
+			}
 			scm.Apply(tr.Func, oldDict, newDict, session, txContextScmer(tx))
 		}()
 	}

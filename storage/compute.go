@@ -2668,7 +2668,7 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 					return body
 				}
 				recipe := nativeGeneratedCacheRecipe(srcTable, t, triggerName, timing, name, buildBody)
-				recipe.rowIndependent = wholeColumn && (timing != AfterUpdate || len(relevantCols) == 0)
+				recipe.setCacheRowInputs(wholeColumn, relevantCols)
 				body := buildBody(scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), t.nativeAddressExpression(), scm.NewBool(false), scm.NewSymbol("tx")}))
 				srcTable.installComputeDependencyTrigger(TriggerDescription{
 					Name:         triggerName,
@@ -2813,7 +2813,7 @@ func (t *table) registerORCDependencyTriggers(name string, col *column, refs []s
 				return body
 			}
 			recipe := nativeGeneratedCacheRecipe(srcTable, t, triggerName, timing, name, buildBody)
-			recipe.rowIndependent = !selective && (timing != AfterUpdate || len(relevantCols) == 0)
+			recipe.setCacheRowInputs(!selective, relevantCols)
 			body := buildBody(scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), t.nativeAddressExpression(), scm.NewBool(false), scm.NewSymbol("tx")}))
 			srcTable.installComputeDependencyTrigger(TriggerDescription{
 				Name:         triggerName,
