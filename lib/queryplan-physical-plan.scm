@@ -8717,6 +8717,9 @@ carrier into thousands of fictional downstream probes. */
 						lookup_input_rows lookup_rows requested_rows work))
 					(define batch_cost (ordered_batch_accept_cost work))
 					(define lookup_cols (extract_columns_for_alias lookup lookup_condition))
+					/* The ordered consumer needs keys only. A shared lookup must
+					project them on its workers instead of exporting row addresses. */
+					(define lookup_keys (quoted_runtime_list (car edge_columns)))
 					(define lookup_recset (compile_scan_plan (quote scan_recset)
 						(physical_query_tx_symbol)
 						(source_table_expr lookup)
@@ -8724,10 +8727,10 @@ carrier into thousands of fictional downstream probes. */
 						(list (quote lambda)
 							(map lookup_cols (lambda (col)
 								(scan_callback_symbol_for_alias (source_alias lookup) col)))
-							(lower_column_expr_for_alias lookup lookup_condition))))
+							(lower_column_expr_for_alias lookup lookup_condition))
+						lookup_keys))
 					(define carrier (list (quote recset_project_join)
-						(physical_query_tx_symbol) lookup_recset
-						(quoted_runtime_list (car edge_columns))
+						(physical_query_tx_symbol) lookup_recset lookup_keys
 						(source_table_expr src)
 						(quoted_runtime_list (cadr edge_columns))))
 					(list carrier candidate_cost driver_cost lookup_rows
