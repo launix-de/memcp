@@ -2510,6 +2510,15 @@ def run_cluster_placement(args, artifacts, journal):
         source.sql("INSERT INTO operator_keys VALUES(42000),(90000),(175000),(245000)")
         source.scm(f'(rebuild (table "{DATABASE}" false "operator_keys" false nil) true false)')
         if args.cluster_operators_only:
+            if (suite or OPERATOR_SUITE).resolve() == OPERATOR_SUITE.resolve():
+                # Load the nonunique source before copying the shared generations.
+                # A heap populated on the live coordinator stays in its local delta.
+                source.sql("CREATE TABLE operator_outer_heap(id INT,value INT,marker INT)")
+                source.sql("INSERT INTO operator_outer_heap SELECT id,id+10,id+100 FROM big_items")
+                source.sql("INSERT INTO operator_outer_heap VALUES(245000,245020,245200)")
+                heap = f'(table "{DATABASE}" false "operator_outer_heap" false nil)'
+                source.scm(f'(partitiontable {heap} (list (list "id" (list 80000 160000 240000))))')
+                source.scm(f'(rebuild {heap} true false)')
             # Both executions must start from the same committed fixture.
             # Rollback restores visibility, but not physical delta generations;
             # copying after the oracle would also propagate committed changes.
