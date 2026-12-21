@@ -320,3 +320,33 @@ test_cases:
       permission_name: UPDATE
       first_status: 0
       last_status: -1
+- name: A composite cursor rechecks both keys after a changing exclusion set and a savepoint rollback
+  sql: |
+    BEGIN TRANSACTION;
+    CREATE TABLE #digits(n int NOT NULL PRIMARY KEY);
+    INSERT #digits VALUES(0),(1),(2),(3),(4),(5),(6),(7);
+    CREATE TABLE #items(a varchar(100) NOT NULL,b varchar(100) NOT NULL,PRIMARY KEY(a,b));
+    CREATE TABLE #excluded(a varchar(100) NOT NULL,b varchar(100) NOT NULL,PRIMARY KEY(a,b));
+    INSERT #items SELECT 'z' + CAST(x.n AS varchar(1)) + CAST(y.n AS varchar(1)),
+      CAST(d.n AS varchar(1)) FROM #digits x CROSS JOIN #digits y CROSS JOIN #digits d;
+    INSERT #items VALUES('a','1'),('a','2'),('a','3'),('a','4'),('beyond','5');
+    DECLARE walk CURSOR FOR SELECT i.a,i.b FROM #items i
+      LEFT JOIN #excluded e ON i.a COLLATE Latin1_General_CI_AS=e.a
+        AND i.b COLLATE Latin1_General_CI_AS=e.b WHERE e.a IS NULL;
+    DECLARE @a varchar(100),@b varchar(100),@c varchar(100),@d varchar(100),
+      @e varchar(100),@f varchar(100),@g varchar(100),@h varchar(100);
+    OPEN walk;
+    FETCH NEXT FROM walk INTO @a,@b;
+    SAVE TRANSACTION before_exclusion;
+    INSERT #excluded VALUES('A','2'),('a','4');
+    FETCH NEXT FROM walk INTO @c,@d;
+    ROLLBACK TRANSACTION before_exclusion;
+    FETCH NEXT FROM walk INTO @e,@f;
+    FETCH NEXT FROM walk INTO @g,@h;
+    DEALLOCATE walk;
+    COMMIT;
+    SELECT @a AS a1,@b AS b1,@c AS a2,@d AS b2,@e AS a3,@f AS b3,@g AS a4,@h AS b4,@@TRANCOUNT AS depth;
+  expect:
+    rows: 1
+    data:
+    - {a1: a, b1: '1', a2: a, b2: '3', a3: a, b3: '4', a4: beyond, b4: '5', depth: 0}

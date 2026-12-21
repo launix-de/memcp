@@ -8425,7 +8425,7 @@ invalidation certificate; only the existing cost/observation budget decides. */
 		(+ (* batches (+ planner_membership_ordered_scan_invocation_ns
 			planner_membership_scan_invocation_ns planner_membership_recset_startup_ns))
 			(* visited (+ row_ns (* 3 planner_membership_recset_build_row_ns)
-				planner_membership_downstream_probe_row_ns (* steps seek_row_ns)
+				planner_scalar_presence_probe_row_ns (* steps seek_row_ns)
 				(* input_bytes planner_membership_broad_text_match_byte_ns)))))))
 
 (define ordered_join_antipresence_choice (lambda (sources default_alias src remaining_sources condition output_exprs order_items offset limit planning_session tx)
@@ -8467,7 +8467,10 @@ invalidation certificate; only the existing cost/observation budget decides. */
 					(define seek_steps (membership_integer_log2_ceil_from (max 1 (cadr rows)) 1 0))
 					(define seek_row_ns (+ (* (car on_work) planner_membership_expression_operation_row_ns)
 						(* (nth on_work 1) planner_membership_broad_text_match_byte_ns)))
-					(define probe_cost (planner_cost_add (planner_membership_downstream_probe_cost visited)
+					/* The batch emits one direct scan_exists per visited key. Only the
+					eager alternative runs the downstream LEFT reduction. Price the same
+					operator here and when reconsidering the compiled access. */
+					(define probe_cost (planner_cost_add (planner_direct_presence_probe_cost visited)
 						(planner_cost 0 (* visited seek_steps seek_row_ns) 0 0 0 0 0 0 visited 0.35) visited 0.35))
 					(define eager_probe_cost (planner_cost_add (planner_membership_downstream_probe_cost visited)
 						/* The old complete LEFT reduction has no early anti-presence
@@ -15725,17 +15728,21 @@ Every byte term is charged both during candidate choice and at invocation reuse.
 						"FLOAT" "REAL" "DOUBLE" "DECIMAL" "NUMERIC" "DATE" "DATETIME" "TIMESTAMP") type) 0.0 nil))))
 		_ nil)))
 
+/* A binary expression need not be a comparison. Only resolve a shared
+collation for an actual order relation, never for arbitrary arguments. */
 (define parameter_access_native_relation? (lambda (relation left right sources)
-	(begin
-		(define collation (sql_merge_collation
-			(sql_info_collation (sql_expr_info sources left))
-			(sql_info_collation (sql_expr_info sources right))))
-		(define name (if (nil? collation) "bin" (car collation)))
-		(or (identical? relation (collate name false))
-			(match relation
-				(list factory declared reverse) (and (identical? factory collate)
-					(expression_equal? declared name) (expression_equal? reverse false))
-				_ false)))))
+	(and (or (not (nil? (collation_info relation)))
+		(match relation (list factory _declared _reverse) (identical? factory collate) _ false))
+		(begin
+			(define collation (sql_merge_collation
+				(sql_info_collation (sql_expr_info sources left))
+				(sql_info_collation (sql_expr_info sources right))))
+			(define name (if (nil? collation) "bin" (car collation)))
+			(or (identical? relation (collate name false))
+				(match relation
+					(list factory declared reverse) (and (identical? factory collate)
+						(expression_equal? declared name) (expression_equal? reverse false))
+					_ false))))))
 
 (define parameter_access_comparison_work (lambda (profiles passes)
 	(if (reduce profiles (lambda (unknown profile)
@@ -15865,7 +15872,7 @@ compilation break-even estimate smaller and hide a later specialization. */
 	(begin
 		(define selected (nth access 6))
 		(list (quote native-ordered-access)
-			(map (car access) (lambda (source) (list (source_schema source) (source_relation source))))
+			(map (car access) (lambda (source) (list (source_schema source) (source_storage_relation source))))
 			(nth selected 7) (nth selected 3)))))
 
 (define parameter_access_reuse_work (lambda (profile session tx)
@@ -15885,76 +15892,8 @@ compilation break-even estimate smaller and hide a later specialization. */
 				(define work (ordered_join_antipresence_batch_work (car rows) (cadr rows)
 					(car formula) (cadr formula) (nth formula 2) (nth formula 3) bytes))
 				(define visited (min (car rows) (/ (car formula) (cadr formula))))
-				/* Match Root's existing [admission-work, additional-byte-work] API. */
+				/* Return both total admission work and additional byte work. */
 				(list work (* visited bytes planner_membership_broad_text_match_byte_ns)))))))
-
-
-(define parameter_plan_merge_scalar_work (lambda (profiles)
-	(if (reduce profiles (lambda (unknown profile) (or unknown (nil? profile))) false) nil
-		(list
-			(reduce profiles (lambda (total profile) (+ total (nth profile 0))) 0)
-			(reduce profiles (lambda (total profile) (+ total (nth profile 1))) 0.0)
-			(merge (map profiles (lambda (profile) (nth profile 2)))) nil '()))))
-
-(define parameter_plan_text_comparison_work (lambda (profiles passes)
-	(if (reduce profiles (lambda (unknown profile)
-		(or unknown (nil? profile) (and (not (nil? profile)) (nil? (nth profile 3))))) false) nil
-		(begin
-			(define merged (parameter_plan_merge_scalar_work profiles))
-			(list (+ passes (car merged))
-				(+ (nth merged 1) (* passes (reduce profiles (lambda (total profile) (+ total (nth profile 3))) 0.0)))
-				(merge (list (nth merged 2) (merge (map (produceN passes) (lambda (_pass)
-					(map (merge (map profiles (lambda (profile) (nth profile 4)))) (lambda (key) (list key true)))))))) nil '())))))
-
-/* Character dimensions belong to the bound native declaration; scalar return
-contracts intentionally retain dimensions only for decimal/enum arithmetic. */
-(define parameter_plan_column_byte_bound (lambda (expr sources)
-	(match (sql_info_formula (sql_expr_info sources expr))
-		((symbol get_column) alias _alias_ci column _column_ci) (begin
-			(define src (source_for_alias sources nil alias false))
-			(define declaration (if (or (nil? src) (not (source_is_native_table? src))) nil
-				(source_column_declaration src column false)))
-			(define dimensions (if (nil? declaration) '() (coalesceNil (declaration "Dimensions") '())))
-			(if (and (not (nil? declaration))
-				(has? '("CHAR" "VARCHAR") (toUpper (declaration "RawType")))
-				(not (empty_list? dimensions)) (number? (car dimensions)) (> (car dimensions) 0))
-				(* 4.0 (car dimensions)) nil))
-		_ nil)))
-
-(define parameter_plan_scalar_work (lambda (expr)
-	(if (or (query_session_read? expr) (sql_column_ref? expr)) 1
-		(match expr
-			((symbol quote) _value) 0
-			(cons head tail)
-			(if (and (symbol? head) (contains? (list (quote and) (quote or) (quote not) (quote if)
-				(quote equal?) (quote equal??) (quote <) (quote >) (quote <=) (quote >=) (quote nil?)
-				(quote sql_is_null) (quote sql_is_not_null) (quote sql_not) (quote sql_and)
-				(quote sql_or) (quote sql_compare)) head))
-				(reduce tail (lambda (total part) (begin
-					(define cost (parameter_plan_scalar_work part))
-					(if (and (number? total) (number? cost)) (+ total cost 1) nil))) 0)
-				nil)
-			_ (if (or (nil? expr) (string? expr) (number? expr)
-				(expression_equal? expr true) (expression_equal? expr false)) 0 nil)))))
-
-/* Fold input multiplicities once at compile time; invocation guards read each
-current scalar once. No input expression or caller procedure is evaluated. */
-(define parameter_plan_input_byte_terms (lambda (terms)
-	(begin
-		(define counts (newsession))
-		(map terms (lambda (term) (begin
-			(define previous (coalesceNil (counts (car term)) '(0 false)))
-			(counts (car term) (list (+ 1 (car previous)) (or (cadr previous) (cadr term)))))))
-		(map (sort (counts) <) (lambda (key) (cons key (counts key)))))))
-
-(define parameter_plan_input_byte_work (lambda (terms session)
-	(reduce terms (lambda (total term) (begin
-		(define value (session (car term)))
-		(if (nil? total) nil
-			(string? value) (+ total (* (cadr term) (+ 0.0 (strlen value))))
-			(nil? value) total
-			(and (not (nth term 2)) (or (number? value) (or (expression_equal? value true) (expression_equal? value false)))) total
-			nil))) 0.0)))
 
 (define parameter_plan_work_profile (lambda (ir)
 	(begin
@@ -15962,31 +15901,34 @@ current scalar once. No input expression or caller procedure is evaluated. */
 		(if (or (not (query_block? root)) (not (empty_list? (ir_stages ir)))) nil
 			(begin
 				(define sources (qb_sources root))
-				(define expressions (merge (list
-					(extract_assoc (qb_fields root) (lambda (_title expr) expr))
-					(extract_assoc (qb_hidden root) (lambda (_title expr) expr))
-					(map (qb_order root) car)
-					(map sources source_join_expr)
-					(list (qb_where root) (qb_limit root) (qb_offset root)))))
-				(define scalar_work (reduce expressions (lambda (total expr) (begin
-					(define cost (parameter_plan_scalar_work expr))
-					(if (and (number? total) (number? cost)) (+ total cost) nil))) 0))
-				(if (and (not (empty_list? sources)) (<= (count sources) 5)
-					(empty_list? (qb_group root)) (not (query_block_has_aggregates? root))
-					(number? scalar_work)
-					(reduce sources (lambda (known src) (and known (source_is_native_table? src))) true))
-					(list sources scalar_work (count (qb_order root))) nil))))))
+				/* Decline unsupported domains before walking scalar programs or
+				reading column declarations for work we cannot price. */
+				(if (or (empty_list? sources) (> (count sources) 5)
+					(not (empty_list? (qb_group root))) (query_block_has_aggregates? root)
+					(not (reduce sources (lambda (known src) (and known (source_is_native_table? src))) true))) nil
+					(begin
+						(define expressions (merge (list
+							(extract_assoc (qb_fields root) (lambda (_title expr) expr))
+							(extract_assoc (qb_hidden root) (lambda (_title expr) expr))
+							(map (qb_order root) car) (map sources source_join_expr)
+							(list (qb_where root) (qb_limit root) (qb_offset root)))))
+						(define scalar_work (parameter_access_merge_work
+							(map expressions (lambda (expr) (parameter_access_scalar_work expr sources)))))
+						(if (nil? scalar_work) nil
+							(list sources (car scalar_work) (count (qb_order root)) (nth scalar_work 1)
+								(parameter_access_input_terms (nth scalar_work 2)))))))))))
 
 (define parameter_plan_work_cost (lambda (profile session tx)
 	(if (nil? profile) nil
 		(expression_equal? (car profile) (quote native-ordered-access)) (parameter_access_reuse_work profile session tx)
 		(begin
 			(define statistics (map (car profile) (lambda (src)
-				(table_planner_statistics (table (source_schema src) false (source_storage_relation src) false tx)))))
-			(define rows (map statistics (lambda (stats) (stats "row_count"))))
-			(define input_bytes (parameter_plan_input_byte_work (nth profile 4) session))
+				(begin (define handle (table (source_schema src) false (source_storage_relation src) false tx))
+					(if (nil? handle) nil (table_planner_statistics handle))))))
+			(define rows (map statistics (lambda (stats) (if (nil? stats) nil (stats "row_count")))))
+			(define input_bytes (parameter_access_input_bytes (nth profile 4) session))
 			(if (or (not (reduce statistics (lambda (known stats)
-				(and known (expression_equal? (stats "has_read_program") false))) true))
+				(and known (if (nil? stats) false (expression_equal? (stats "has_read_program") false)))) true))
 				(not (reduce rows (lambda (known value) (and known (number? value))) true))
 				(nil? input_bytes)) nil
 				(begin
@@ -16027,10 +15969,12 @@ current scalar once. No input expression or caller procedure is evaluated. */
 	Pure public queries keep the existing nil-context maintained-cache path. */
 	(if (not (nil? inherited)) inherited
 		(if (tx_requires_query_local_cache tx)
-			(lowering_catalog_with_input_profile
-				(lowering_catalog_with_planning_session
-					(make_lowering_catalog (physical_node_stage_catalog (ir_root ir))) planning_session)
-				'caller)
+			/* A flat join has no stages. Attach its input profile first so the
+			empty stage list already has a catalog to carry the compile session. */
+			(lowering_catalog_with_planning_session
+				(lowering_catalog_with_input_profile
+					(make_lowering_catalog (physical_node_stage_catalog (ir_root ir))) 'caller)
+				planning_session)
 			nil))))
 
 (define neumann_compile_pipeline (lambda (ast planning_session tx result_consumer finalizer)
@@ -17257,27 +17201,3 @@ this also avoids preparing a whole computed column for a small subset. */
 				(list 369436175368192 (scan_boundary "equal" "canonical_name" 0 0 true true "" false)) (list name)
 				'() (lambda () true) '("accumulated_ns")
 				(lambda (_acc elapsed) (>= elapsed threshold_ns)) false (lambda (a b) (or a b)) false)))))
-
-(define parameter_plan_reuse_work (lambda (profile tx)
-	(if (nil? profile) nil
-		(begin
-			(define statistics (map (car profile) (lambda (src)
-				(table_planner_statistics (table (source_schema src) false (source_relation src) false tx)))))
-			(if (reduce statistics (lambda (known stats)
-				(and known (not (nil? stats)))) true)
-				(begin
-					(define rows (map statistics (lambda (stats) (stats "row_count"))))
-					(if (or (not (reduce statistics (lambda (known stats)
-						(and known (expression_equal? (stats "has_read_program") false))) true))
-						(not (reduce rows (lambda (known value) (and known (number? value))) true))) nil
-						(begin
-							(define domain (reduce rows (lambda (total value) (* total (max 1 (+ 0.0 value)))) 1.0))
-							(+ (* (count rows) 4000)
-								(* (reduce rows + 0) 54.0)
-								(* domain (count rows) 1240.0)
-								(* domain (cadr profile) planner_membership_expression_operation_row_ns)
-								(if (equal? (nth profile 2) 0) 0
-									(+ planner_membership_ordered_scan_invocation_ns
-										(* (nth profile 2) (membership_ordered_recset_sort_work domain)
-											planner_membership_ordered_recset_sort_unit_ns)))))))
-				nil)))))
