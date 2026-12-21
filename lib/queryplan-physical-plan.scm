@@ -9920,6 +9920,14 @@ accumulators from the optimizer behind a closed publication frame. */
 		(list (quote quote) join_scan_reduce_skip)
 		nil)))
 
+/* A binary lambda already owns exactly the two inputs of the fold.
+Keep its parameters and body in the same frame and guard that body directly.
+Opaque callables and compiled frames keep the ordinary application. */
+(define join_scan_guarded_reduce (lambda (acc value body)
+	(list 'lambda (list acc value)
+		(list 'if (list 'and (list 'symbol? value)
+			(list 'equal? value (list 'quote join_scan_reduce_skip))) acc body))))
+
 (define join_scan_reduce_expr (lambda (result_mode combines_state)
 	(if (join_scan_reduce? result_mode)
 		(begin
@@ -9929,13 +9937,14 @@ accumulators from the optimizer behind a closed publication frame. */
 			(if (identical? raw_reduce group_fill_reduce) join_group_fill_reduce
 				(expression_equal? raw_reduce join_scalar_cardinality_recipe)
 				join_scalar_cardinality_reduce
-				(list (quote lambda) (list (quote acc) (quote value))
-					(list (quote if)
-						(list (quote and)
-							(list (quote symbol?) (quote value))
-							(list (quote equal?) (quote value) (list (quote quote) join_scan_reduce_skip)))
-						(quote acc)
-						(list raw_reduce (quote acc) (quote value))))))
+				(match raw_reduce
+					((symbol lambda) (list acc value) body)
+					(if (and (symbol? acc) (symbol? value) (not (equal? acc value))
+						(not (has? '(symbol? equal? if and quote) acc))
+						(not (has? '(symbol? equal? if and quote) value)))
+						(join_scan_guarded_reduce acc value body)
+						(join_scan_guarded_reduce 'acc 'value (list raw_reduce 'acc 'value)))
+					_ (join_scan_guarded_reduce 'acc 'value (list raw_reduce 'acc 'value)))))
 		nil)))
 
 (define join_scan_neutral_expr (lambda (result_mode)
