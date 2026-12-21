@@ -910,6 +910,26 @@ test_cases:
     expect:
       result: [true, true, true, true]
 
+  - name: A derived relation and its ON clause lower against bound declarations
+    scm: |
+      (begin
+        (define declarations (sql_relation_declarations "memcp-tests" "stf_doc" nil))
+        (define doc (list "d" "memcp-tests" "stf_doc" false nil declarations))
+        (define subquery (make_query_block "memcp-tests" (list)
+          (list "k" (list 'sql_type_expr 2 "INT" nil)) true (list) nil (list) nil nil (list) (list) (list)))
+        (define join (list 'equal? (list 'get_column "d" false "id" false) (list 'get_column "s" false "k" false)))
+        (define derived (list "s" "memcp-tests" subquery true (list 'sql_type_expr join "BOOLEAN" nil) nil))
+        (define query (make_query_block "memcp-tests" (list doc derived)
+          (list "value" (list 'get_column "d" false "title" false)) true (list) nil (list) nil nil (list) (list) (list)))
+        (define typed (sql_type_query_block query (list)))
+        (define inputs (qb_sources typed))
+        (list (expression_equal? (source_declarations (car inputs)) declarations)
+          (qb_fields (source_relation (cadr inputs)))
+          (expression_equal? (source_join_expr (cadr inputs)) join)
+          (sql_info_type (cadr (qassoc_get (qb_facts typed) 'result-types nil)))))
+    expect:
+      result: [true, ["k", 2], true, "VARCHAR"]
+
 cleanup:
   - sql: DROP TABLE IF EXISTS stf_bin_compare
   - sql: DROP TABLE IF EXISTS stf_doc
