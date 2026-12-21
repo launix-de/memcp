@@ -1253,3 +1253,32 @@ test_cases:
       result: true
     critical: true
     max_time: 5
+  - name: Compiled statements reject an unlowered operation inside an operand
+    scm: |
+      (sql_queryplan_compile_formula nil
+        (list 'list 1 (list 'sql-typed-operation 2)) (list 'session 'tx))
+    expect:
+      error: true
+      contains: "typed scalar operation survived its binding owner"
+    critical: true
+    max_time: 5
+  - name: Compiled statements reject an unlowered operation in callee position
+    scm: |
+      (sql_queryplan_compile_formula nil
+        (list (list 'sql-typed-operation 2) 1) (list 'session 'tx))
+    expect:
+      error: true
+      contains: "typed scalar operation survived its binding owner"
+    critical: true
+    max_time: 5
+  - name: Compiled statements preserve quoted operation data
+    scm: |
+      (begin
+        (define datum (list 'sql-typed-operation 2))
+        (define compiled (sql_queryplan_compile_formula nil
+          (list 'quote datum) (list 'session 'tx)))
+        (expression_equal? datum (compiled (newsession) nil)))
+    expect:
+      result: true
+    critical: true
+    max_time: 5
