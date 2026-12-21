@@ -148,5 +148,13 @@ test_cases:
       rows: 2
       data: [{ID: 1}, {ID: 3}]
 
+  - name: "Bare operands keep their exact result names before separators and FROM"
+    sql: |
+      SELECT 1  , value + 1
+      FROM numbers WHERE ID = 2
+    expect:
+      rows: 1
+      data: [{'1': 1, 'value + 1': 21}]
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS numbers"

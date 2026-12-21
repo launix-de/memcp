@@ -973,8 +973,10 @@ assignments. The conflict callback always uses the same physical names. */
 		(parser '((atom "NOT" true) (define expr sql_expression2)) '('sql_not expr))
 
 		/* Parse the left operand once. Alternatives start at the operator,
-		so a bare arithmetic expression needs no repeated prefix attempts. */
-		(parser '((define a sql_expression3) (define suffix (or
+		so a bare arithmetic expression needs no repeated prefix attempts.
+		Keep the optional outside the choice so an absent suffix restores the
+		position before whitespace consumed by operator lookahead. */
+		(parser '((define a sql_expression3) (define suffix (? (or
 			(parser '((define op (or
 				(parser "==" "eq") (parser "=" "eq") (parser "<>" "ne") (parser "!=" "ne")
 				(parser "<=" "le") (parser ">=" "ge") (parser "<" "lt") (parser ">" "gt")))
@@ -992,8 +994,7 @@ assignments. The conflict callback always uses the same physical names. */
 				(define b sql_expression2)) (list "regexp" neg b))
 			(parser '((define neg (? (atom "NOT" true))) (atom "IN" true) (define b sql_in_values)) (list "in" neg b))
 			(parser '((define neg (? (atom "NOT" true))) (atom "BETWEEN" true) (define low sql_expression3)
-				(atom "AND" true) (define high sql_expression3)) (list "between" neg low high))
-			(empty nil))))
+				(atom "AND" true) (define high sql_expression3)) (list "between" neg low high))))))
 			(match suffix
 				'("compare" op b) (sql_comparison_expr op a b)
 				'("member" array) (list 'json_member_of a array)
