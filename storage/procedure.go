@@ -369,6 +369,23 @@ func procedureDeclaration(definition *ProcedureDescription) scm.Scmer {
 	})
 }
 
+// A reusable call needs definition admission. An already published name
+// lets a fresh statement go straight to that admission without first taking
+// a descriptive lease and turning its first read into a checked upgrade.
+// The directory only selects the read path. It never supplies the callable
+// or proves absence, and existing transaction leases keep their own rules.
+func (tx *TxContext) directProcedureRead(db *database, name string) bool {
+	if !tx.autoCommit || tx.schemas.leases.Load() != nil || tx.shards.Load() != nil || tx.readViews.Load() != nil {
+		return false
+	}
+	directory := db.catalogView().descriptions.Load()
+	if directory == nil {
+		return false
+	}
+	_, present := directory.procedures[name]
+	return present
+}
+
 // A single EXEC consumes the chosen callable and its parameters together.
 // Reusable expressions instead require the full definition lease, because
 // they guard subsequent executions with a separately sampled schema version.
@@ -377,7 +394,8 @@ func procedureDefinition(schema, name string, tx *TxContext, invocation bool) *P
 	if db == nil {
 		panic("database does not exist: " + schema)
 	}
-	if tx != nil && tx.State == TxActive && !tx.decisionStarted && tx.canDescribeLocally(db) {
+	if tx != nil && tx.State == TxActive && !tx.decisionStarted && tx.canDescribeLocally(db) &&
+		(invocation || !tx.directProcedureRead(db, name)) {
 		// An actual descriptive namespace admission may establish absence in
 		// this original catalog cut. It never grants a callable/source input.
 		// Serializable, remote and cold readers retain the full native path.
