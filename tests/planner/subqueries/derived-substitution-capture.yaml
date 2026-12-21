@@ -102,3 +102,39 @@ test_cases:
       SELECT c.id,c.token FROM capture_inputs c WHERE c.token>20)d
     WHERE d.id IN(SELECT c.id FROM capture_lookup c WHERE c.value IS NOT NULL) ORDER BY d.token
   expect: {data: [{token: 10},{token: 20},{token: 40}]}
+
+- name: UNION branches preserve caller references in both projection and filter through mysql
+  syntax: mysql
+  sql: |-
+    SELECT c.token,
+      (SELECT q.value+c.token FROM
+        (SELECT c.id,c.value FROM capture_lookup c WHERE c.id=1 UNION ALL
+         SELECT c.id,c.value FROM capture_lookup c WHERE c.id>1) q
+       WHERE q.id=c.id) AS found
+    FROM capture_inputs c ORDER BY c.token
+  expect:
+    data: [{token: 10,found: 110},{token: 20,found: 220},{token: 30,found: null},{token: 40,found: 140},{token: 50,found: null}]
+
+- name: UNION branches preserve caller references in both projection and filter through psql
+  syntax: psql
+  sql: |-
+    SELECT c.token,
+      (SELECT q.value+c.token FROM
+        (SELECT c.id,c.value FROM capture_lookup c WHERE c.id=1 UNION ALL
+         SELECT c.id,c.value FROM capture_lookup c WHERE c.id>1) q
+       WHERE q.id=c.id) AS found
+    FROM capture_inputs c ORDER BY c.token
+  expect:
+    data: [{token: 10,found: 110},{token: 20,found: 220},{token: 30,found: null},{token: 40,found: 140},{token: 50,found: null}]
+
+- name: UNION branches preserve caller references in both projection and filter through tsql
+  syntax: tsql
+  sql: |-
+    SELECT c.token,
+      (SELECT q.value+c.token FROM
+        (SELECT c.id,c.value FROM capture_lookup c WHERE c.id=1 UNION ALL
+         SELECT c.id,c.value FROM capture_lookup c WHERE c.id>1) q
+       WHERE q.id=c.id) AS found
+    FROM capture_inputs c ORDER BY c.token
+  expect:
+    data: [{token: 10,found: 110},{token: 20,found: 220},{token: 30,found: null},{token: 40,found: 140},{token: 50,found: null}]
