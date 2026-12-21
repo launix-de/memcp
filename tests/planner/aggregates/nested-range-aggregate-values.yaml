@@ -105,6 +105,63 @@ test_cases:
     - {x: 10, total: 3}
     - {x: 20, total: 3}
     - {x: 40, total: 3}
+- name: Add a zero amount, a NULL amount and an offer without items
+  sql: INSERT INTO nra_offer VALUES (4,30),(5,30),(6,40)
+  expect: {affected_rows: 3}
+- name: Only a non-NULL item total contributes to the denominator
+  sql: INSERT INTO nra_item VALUES (4,0,10),(5,NULL,10)
+  expect: {affected_rows: 2}
+- name: Populate the driver outside the selected periods
+  scm: |
+    (begin
+      (insert (table "memcp-tests" false "nra_offer" false nil) '("id" "created")
+        (map (produceN 2000) (lambda (i) (list (+ i 100) 1000))))
+      true)
+  expect: {result: true}
+- name: Nested counts distinguish zero from NULL, missing items and empty periods
+  sql: &nested_period_counts |
+    SELECT p.period,
+      (SELECT COUNT((SELECT SUM(i.quantity*i.unit_price) FROM nra_item i WHERE i.offer_id=o.id))
+        FROM nra_offer o WHERE o.created BETWEEN p.lo AND p.hi) AS amounts,
+      (SELECT AVG((SELECT SUM(i.quantity*i.unit_price) FROM nra_item i WHERE i.offer_id=o.id))
+        FROM nra_offer o WHERE o.created BETWEEN p.lo AND p.hi) AS mean_amount
+    FROM (SELECT 1 AS period,20 AS lo,30 AS hi UNION SELECT 2,30,40
+      UNION SELECT 3,40,49 UNION SELECT 4,50,59) p
+    ORDER BY p.period
+  expect: &initial_period_counts
+    rows: 4
+    data:
+    - {period: 1, amounts: 2, mean_amount: 20}
+    - {period: 2, amounts: 1, mean_amount: 0}
+    - {period: 3, amounts: 0, mean_amount: null}
+    - {period: 4, amounts: 0, mean_amount: null}
+- name: Warm nested counts retain each exact range
+  sql: *nested_period_counts
+  expect: *initial_period_counts
+- name: Change a NULL inner result to a number
+  sql: UPDATE nra_item SET quantity=2 WHERE offer_id=5
+  expect: {affected_rows: 1}
+- name: Both overlapping periods observe the additional non-NULL result
+  sql: *nested_period_counts
+  expect:
+    rows: 4
+    data:
+    - {period: 1, amounts: 3, mean_amount: 20}
+    - {period: 2, amounts: 2, mean_amount: 10}
+    - {period: 3, amounts: 0, mean_amount: null}
+    - {period: 4, amounts: 0, mean_amount: null}
+- name: Move the zero amount to another period
+  sql: UPDATE nra_offer SET created=55 WHERE id=4
+  expect: {affected_rows: 1}
+- name: Changing the driver updates old and new denominators
+  sql: *nested_period_counts
+  expect:
+    rows: 4
+    data:
+    - {period: 1, amounts: 2, mean_amount: 30}
+    - {period: 2, amounts: 1, mean_amount: 20}
+    - {period: 3, amounts: 0, mean_amount: null}
+    - {period: 4, amounts: 1, mean_amount: 0}
 cleanup:
 - sql: DROP TABLE IF EXISTS nra_history
 - sql: DROP TABLE IF EXISTS nra_item
