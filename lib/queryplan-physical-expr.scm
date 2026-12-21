@@ -1229,7 +1229,7 @@ already reduced scalar passes through, and an absent group counts as zero. */
 					(define simplified_input (group_input_without_dead_scalar_sources
 						stage keyed_input planning_session))
 					(define range_candidates (if (or (equal? contribution_mode (quote direct_and_full)) (equal? contribution_mode (quote delta)) (equal? contribution_mode (quote direct)))
-						(map (group_range_recmap_candidate all_stages stage simplified_input)
+						(map (contribution_range_recmaps all_stages stage simplified_input)
 							(lambda (candidate) (if (equal? contribution_mode (quote delta))
 								(contribution_bounded_recmap candidate (cadr (qassoc_get (gs_facts stage) (quote contribution-domain) nil)) (quote __contribution_keys))
 								(merge (list candidate (list (quote full)

@@ -9,6 +9,8 @@ setup:
 - sql: CREATE TABLE nra_item (offer_id INT, quantity INT, unit_price INT)
 - sql: INSERT INTO nra_offer VALUES (1,5),(2,15),(3,25)
 - sql: INSERT INTO nra_item VALUES (1,1,10),(1,2,5),(2,3,10),(3,1,40)
+- sql: CREATE TABLE nra_history (offer_id INT, stamp INT, qty INT, cutoff INT, UNIQUE KEY offer_time (offer_id, stamp))
+- sql: INSERT INTO nra_history VALUES (1,0,3,10),(1,20,7,10),(1,40,9,40),(2,0,100,NULL),(3,20,8,10)
 test_cases:
 - name: Nested range SUM and AVG retain item payloads and empty periods
   sql: |
@@ -43,6 +45,67 @@ test_cases:
     SELECT SUM((SELECT SUM(i.quantity*i.unit_price) FROM nra_item i
       WHERE i.offer_id=o.id LIMIT 1)) AS amount FROM nra_offer o
   expect: {rows: 1, data: [{amount: 90}]}
+- name: The latest cutoff selects a possibly earlier quantity and preserves missing rows
+  sql: |
+    SELECT d.x, COALESCE((SELECT SUM((SELECT h.qty FROM nra_history h
+      WHERE h.offer_id=o.id AND h.stamp<=LEAST(d.x,COALESCE(
+        (SELECT b.cutoff FROM nra_history b WHERE b.offer_id=o.id AND b.stamp<=d.x
+          ORDER BY b.stamp DESC LIMIT 1),0))
+      ORDER BY h.stamp DESC LIMIT 1))
+      FROM nra_offer o WHERE (SELECT f.cutoff FROM nra_history f
+        WHERE f.offer_id=o.id AND f.stamp<=d.x ORDER BY f.stamp DESC LIMIT 1)
+        BETWEEN 10 AND d.x),0) AS total
+    FROM (SELECT 40 AS x UNION ALL SELECT 20 UNION ALL SELECT 10 UNION ALL SELECT 5) d
+    ORDER BY d.x
+  expect:
+    rows: 4
+    data:
+    - {x: 5, total: 0}
+    - {x: 10, total: 3}
+    - {x: 20, total: 3}
+    - {x: 40, total: 9}
+- name: Change one cutoff while retaining the other history rows
+  sql: UPDATE nra_history SET cutoff=20 WHERE offer_id=1 AND stamp=20
+  expect: {affected_rows: 1}
+- name: The same dependent lookup sees a changed cutoff at the matching coordinate
+  sql: |
+    SELECT d.x, COALESCE((SELECT SUM((SELECT h.qty FROM nra_history h
+      WHERE h.offer_id=o.id AND h.stamp<=LEAST(d.x,COALESCE(
+        (SELECT b.cutoff FROM nra_history b WHERE b.offer_id=o.id AND b.stamp<=d.x
+          ORDER BY b.stamp DESC LIMIT 1),0))
+      ORDER BY h.stamp DESC LIMIT 1))
+      FROM nra_offer o WHERE (SELECT f.cutoff FROM nra_history f
+        WHERE f.offer_id=o.id AND f.stamp<=d.x ORDER BY f.stamp DESC LIMIT 1)
+        BETWEEN 10 AND d.x),0) AS total
+    FROM (SELECT 40 AS x UNION ALL SELECT 20 UNION ALL SELECT 10 UNION ALL SELECT 5) d
+    ORDER BY d.x
+  expect:
+    rows: 4
+    data:
+    - {x: 5, total: 0}
+    - {x: 10, total: 3}
+    - {x: 20, total: 7}
+    - {x: 40, total: 9}
+- name: A filtered cutoff remains distinct from the latest unfiltered selection
+  sql: |
+    SELECT d.x, COALESCE((SELECT SUM((SELECT h.qty FROM nra_history h
+      WHERE h.offer_id=o.id AND h.stamp<=LEAST(d.x,COALESCE(
+        (SELECT b.cutoff FROM nra_history b WHERE b.offer_id=o.id AND b.stamp<=d.x AND b.qty<5
+          ORDER BY b.stamp DESC LIMIT 1),0))
+      ORDER BY h.stamp DESC LIMIT 1))
+      FROM nra_offer o WHERE (SELECT f.cutoff FROM nra_history f
+        WHERE f.offer_id=o.id AND f.stamp<=d.x ORDER BY f.stamp DESC LIMIT 1)
+        BETWEEN 10 AND d.x),0) AS total
+    FROM (SELECT 40 AS x UNION ALL SELECT 20 UNION ALL SELECT 10 UNION ALL SELECT 5) d
+    ORDER BY d.x
+  expect:
+    rows: 4
+    data:
+    - {x: 5, total: 0}
+    - {x: 10, total: 3}
+    - {x: 20, total: 3}
+    - {x: 40, total: 3}
 cleanup:
+- sql: DROP TABLE IF EXISTS nra_history
 - sql: DROP TABLE IF EXISTS nra_item
 - sql: DROP TABLE IF EXISTS nra_offer

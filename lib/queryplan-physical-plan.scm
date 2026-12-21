@@ -4801,10 +4801,57 @@ still produce NULL without evaluating the projection. */
 (define group_range_recmap_stage_value (lambda (stage requested target domain)
 	(direct_column_name_for_alias target (group_range_recmap_stage_projection stage requested target domain))))
 
-(define group_range_recmap_candidate_for_column (lambda (stages stage block driver output requested)
+(define group_range_recmap_shared_value (lambda (shared driver)
+	(begin
+		(define candidate (car shared))
+		(define record_ref (list (quote get_column)
+			(source_alias driver) false "$record_ref" false))
+		(define outer_bound (group_range_recmap_outer_bound candidate))
+		(list (quote nth)
+			(if (nil? outer_bound)
+				(list (group_range_recmap_var candidate) record_ref)
+				(list (group_range_recmap_var candidate) outer_bound record_ref))
+			(cadr shared)))))
+
+/* A selected value can bound a second ordered lookup. Use only a map
+already selected for this contribution, with its final projection slots.
+The nullable helper must have precisely its generated correlation predicate.
+Any other source or residual condition still needs the ordinary scalar path. */
+(define group_range_recmap_bound_from_prior (lambda (stages prior_specs driver stage target bound axis)
+	(begin
+		(define sources (qb_sources (gs_input stage)))
+		(define helper (if (equal? 2 (count sources)) (cadr sources) nil))
+		(if (or (nil? helper) (empty_list? prior_specs)) nil
+			(if (not (and (source_is_base_table? (car sources)) (not (source_outer? target))
+				(source_outer? helper) (stage_output_relation? (source_relation helper))
+				(nil? (source_join_expr target)))) nil
+				(begin
+					(define producer (stage_for_output_relation stages (source_relation helper)))
+					(define cols (group_range_recmap_columns (source_alias helper) bound))
+					(define local_bound (contribution_without_axis axis bound))
+					(if (not (and (single_source? cols) (group_stage? producer)
+						(contribution_pure_expr? local_bound)
+						(empty_list? (contribution_outer_inputs local_bound (list (source_alias helper)))))) nil
+						(begin
+							(define keys (gs_keys producer))
+							(define domain (gs_domain producer))
+							(define shared (if (and (equal? (count keys) (count domain))
+								(scalar_value_stage? producer) (equal? (stage_partition_limit producer) 1)
+								(equal? (range_stage_invariant_condition producer) true)
+								(expression_equal? domain (qassoc_get (gs_facts producer) 'lookup-keys nil))
+								(expression_equal? (source_join_expr helper)
+									(make_stage_binding_join_condition (source_alias helper) (group_key_cols keys) keys domain)))
+								(group_range_recmap_shared_bound_candidate prior_specs producer (car cols) driver) nil))
+							(if (nil? shared) nil
+								(group_range_recmap_replace_column (source_alias helper) (car cols)
+									(group_range_recmap_shared_value shared driver) bound))))))))))
+
+(define group_range_recmap_candidate_for_column (lambda (stages prior_specs driver output requested axis)
 	(begin
 		(define range_stage (stage_for_output_relation stages (source_relation output)))
-		(define target (if (nil? range_stage) nil (range_stage_base_source range_stage)))
+		(define simple (if (nil? range_stage) nil (range_stage_base_source range_stage)))
+		(define target (if (or (nil? axis) (nil? range_stage)) simple
+			(range_recmap_base_source range_stage)))
 		(define domains (if (nil? range_stage) '() (range_stage_domains range_stage)))
 		(define domain (if (single_source? domains) (car domains) nil))
 		(if (or (nil? requested) (or (nil? target) (nil? domain))) nil
@@ -4841,8 +4888,11 @@ still produce NULL without evaluating the projection. */
 						(list (symbol relation) (range_domain_inner domain) bound))))
 				(if (not valid) nil
 					(begin
-						(define recipe (relational_recmap_range_dependency driver
-							(list (list (quote scalar_first_probe) range_stage requested)) nil nil))
+						(define adjusted (if (nil? simple)
+							(group_range_recmap_bound_from_prior stages prior_specs driver range_stage target bound axis) nil))
+						(define recipe (if (and (nil? simple) (nil? adjusted)) nil
+							(relational_recmap_range_dependency driver
+								(list (list (quote scalar_first_probe) range_stage requested)) target adjusted)))
 						(if (nil? recipe) nil
 							(list driver output range_stage target requested recipe)))))))))
 
@@ -5023,15 +5073,7 @@ the subsequent dimension probe. SQL predicates and logical stages stay intact. *
 									(source_alias target) bound))
 								(define shared_bound (if (nil? shared) rewritten_bound
 									(begin
-										(define candidate (car shared))
-										(define record_ref (list (quote get_column)
-											(source_alias driver) false "$record_ref" false))
-										(define outer_bound (group_range_recmap_outer_bound candidate))
-										(define value (list (quote nth)
-											(if (nil? outer_bound)
-												(list (group_range_recmap_var candidate) record_ref)
-												(list (group_range_recmap_var candidate) outer_bound record_ref))
-											(cadr shared)))
+										(define value (group_range_recmap_shared_value shared driver))
 										(relational_recmap_replace_scalar_stage rewritten_bound bound_stage value))))
 								(define recipe (relational_recmap_range_dependency driver
 									(list (list (quote scalar_first_probe) range_stage previous_col))
@@ -5078,7 +5120,7 @@ the subsequent dimension probe. SQL predicates and logical stages stay intact. *
 				(scan_callback_symbol_for_alias (source_alias dimension) value_col))
 			nil false))))
 
-(define group_range_recmap_candidates_for_output (lambda (stages stage block driver output prior_specs)
+(define group_range_recmap_candidates_for_output (lambda (stages stage block driver output prior_specs axis)
 	(begin
 		(define cols (group_range_recmap_columns (source_alias output)
 			(list (qb_fields block) (qb_where block) (qb_hidden block)
@@ -5088,9 +5130,9 @@ the subsequent dimension probe. SQL predicates and logical stages stay intact. *
 					(not (equal? (source_alias src) (source_alias output)))))
 					source_join_expr))))
 		(define candidates (map cols (lambda (requested)
-			(group_range_recmap_candidate_for_column stages stage block driver output requested))))
+			(group_range_recmap_candidate_for_column stages prior_specs driver output requested axis))))
 		(if (reduce candidates (lambda (invalid item) (or invalid (nil? item))) false)
-			(if (single_source? cols)
+			(if (and (nil? axis) (single_source? cols))
 				(begin
 					(define chain (group_range_recmap_chain_candidate
 						stages stage block driver output (car cols) prior_specs))
@@ -5106,20 +5148,41 @@ the subsequent dimension probe. SQL predicates and logical stages stay intact. *
 		(if (or (not (single_source? drivers)) (empty_list? outputs)) '()
 			(begin
 				(define candidates (reduce outputs (lambda (found output)
-						(merge (list found (group_range_recmap_candidates_for_output
-							stages stage block (car drivers) output found)))) '()))
+					(merge (list found (group_range_recmap_candidates_for_output
+						stages stage block (car drivers) output found nil)))) '()))
 				(define eligible (if (and (not (empty_list? candidates)) (stage_result_reusable? stage))
 					candidates '()))
-				(define map_exprs (reduce eligible (lambda (found item)
-					(begin
-						(define expr (cadr (nth (nth item 5) 2)))
-						(if (nil? (find found (lambda (prior) (equal? prior expr)) nil))
-							(merge (list found (list expr))) found))) '()))
-				(map map_exprs (lambda (map_expr)
-					(begin
-						(define compatible (filter eligible (lambda (item)
-							(equal? map_expr (cadr (nth (nth item 5) 2))))))
-						(list (car drivers) (nth (car compatible) 3) compatible map_expr)))))))))
+				(group_range_recmap_grouped (car drivers) eligible))))))
+
+(define group_range_recmap_grouped (lambda (driver eligible)
+	(begin
+		(define map_exprs (reduce eligible (lambda (found item)
+			(begin
+				(define expr (cadr (nth (nth item 5) 2)))
+				(if (nil? (find found (lambda (prior) (equal? prior expr)) nil))
+					(merge (list found (list expr))) found))) '()))
+		(map map_exprs (lambda (map_expr)
+			(begin
+				(define compatible (filter eligible (lambda (item)
+					(equal? map_expr (cadr (nth (nth item 5) 2))))))
+				(list driver (nth (car compatible) 3) compatible map_expr)))))))
+
+/* Only contribution lowering binds the complete set of maps. Costed
+alternatives elsewhere can be declined independently of their consumers. */
+(define contribution_range_recmaps (lambda (stages stage block)
+	(begin
+		(define maps (group_range_recmap_candidate stages stage block))
+		(if (empty_list? maps) maps
+			(begin
+				(define driver (car (car maps)))
+				(define specs (merge (map maps (lambda (candidate) (nth candidate 2)))))
+				(define aliases (map specs (lambda (item) (source_alias (cadr item)))))
+				(define axis (nth (qassoc_get (gs_facts stage) 'contribution-domain nil) 2))
+				(define dependent (merge (map (filter (qb_sources block) (lambda (src)
+					(and (stage_output_relation? (source_relation src)) (not (contains? aliases (source_alias src))))))
+					(lambda (output)
+						(group_range_recmap_candidates_for_output stages stage block driver output specs axis)))))
+				(merge (list maps (group_range_recmap_grouped driver dependent))))))))
 
 (define group_range_recmap_var (lambda (candidate)
 	(symbol (concat "__group_range_recmap_"
