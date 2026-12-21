@@ -1010,7 +1010,7 @@ its costed choices and memoization remain available. Preserve inherited flags. *
 /* Aggregate probes have the same explicit invocation-domain boundary as
 scalar-first probes. Bind caller values before lowering residual predicates or
 preparing nested stages; no free caller SQL column may enter an inner program. */
-(define lower_scalar_aggregate_query_probe_expr (lambda (all_stages stage value_expr keys lookup_keys reduce_expr neutral_expr contribution_mode)
+(define lower_scalar_aggregate_query_probe_expr (lambda (all_stages stage value_expr keys lookup_keys reduce_expr neutral_expr)
 	(begin
 		/* Resolve the full scope before narrowing. A supplied physical catalog
 		owns its current collector; a flattened discovery list must recover the
@@ -1068,14 +1068,8 @@ preparing nested stages; no free caller SQL column may enter an inner program. *
 			(lowering_catalog_rebind all_stages
 				(map (lowering_catalog_stages all_stages) bind_domain))
 			(bind_domain stage) (bind_domain value_expr) (map keys bind_domain) parameters
-			reduce_expr neutral_expr contribution_mode))
-		(define bind_result (lambda (result)
-			(if (empty_list? parameters) result (cons (list (quote lambda) parameters result) lookup_keys))))
-		(if (expression_equal? contribution_mode 'direct_and_full)
-			(map body bind_result)
-			(expression_equal? contribution_mode 'point-cached-pair)
-			(list (bind_result (car body)) (cadr body))
-			(bind_result body)))))
+			reduce_expr neutral_expr nil))
+		(if (empty_list? parameters) body (cons (list (quote lambda) parameters body) lookup_keys)))))
 
 (define caller_bound_count_distinct_stage? (lambda (stage)
 	(and (group_stage? stage)
@@ -4169,7 +4163,7 @@ filter and the remaining state calculation is closed over the base row. */
 						(map lookup_keys (lambda (key)
 							(lower_column_expr_for_join sources default_alias key)))
 						reduce_expr
-						neutral_expr nil)
+						neutral_expr)
 					(begin
 						(define condition_cols (extract_columns_for_alias src condition))
 						(define key_cols (merge_unique (map keys (lambda (expr) (extract_columns_for_alias src expr)))))
