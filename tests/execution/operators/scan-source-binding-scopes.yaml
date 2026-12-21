@@ -283,3 +283,28 @@ test_cases:
         (expression_equal? (run transformed true) expected)))
   expect:
     result: true
+- name: Nested calls keep the caller argument and the shadowed table name separate
+  setup:
+  - sql: CREATE TABLE scan_scope_existing (id INT)
+  cleanup:
+  - sql: DROP TABLE scan_scope_existing
+  scm: |
+    (begin
+      (define source (list 'table "memcp-tests" false 'relation false 'tx))
+      (define missing (list 'nil? source))
+      (define inner (list 'lambda (list 'relation 'from_caller)
+        (list 'list 'from_caller missing missing)))
+      (define outer (list 'lambda (list 'relation)
+        (list 'list missing (list inner "scan_scope_absent" missing) missing)))
+      (define program (list outer "scan_scope_existing"))
+      (define expected (list false (list false true true) false))
+      (define run (lambda (code optimized) (begin
+        (define frame (list 'lambda (list 'tx) code))
+        (define function (eval (if optimized (optimize frame) frame)))
+        (function nil))))
+      (define transformed (bind_invocation_scan_sources program))
+      (and (expression_equal? (run program false) expected)
+        (expression_equal? (run transformed false) expected)
+        (expression_equal? (run transformed true) expected)))
+  expect:
+    result: true

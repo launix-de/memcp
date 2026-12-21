@@ -6309,64 +6309,75 @@ A positive match still needs the full lexical and lifetime proof. */
 (define contains_scan_constructor? (lambda (expr)
 	(and (list? expr) (> (expression_call_depth expr invocation_scan_source_heads 1) 0))))
 
-(define collect_invocation_scan_sources (lambda (expr nested entries environment)
-	(if (not (contains_scan_constructor? expr)) entries (begin
+/* Discover source uses and their lexical operands together. Keep the
+rewriter local to this compilation so publication never has to resolve a
+callback frame a second time. An absent edit retains the original subtree. */
+(define apply_scan_source_edit (lambda (edit expr bindings)
+	(if (nil? edit) expr ((cadr edit) bindings))))
+
+(define scan_source_children_edit (lambda (expr edits)
+	(begin
+		(define uses (merge (map edits (lambda (edit) (if (nil? edit) '() (car edit))))))
+		(if (empty_list? uses) nil
+			(list uses (lambda (bindings)
+				(mapIndex expr (lambda (index item)
+					(apply_scan_source_edit (nth edits index) item bindings)))))))))
+
+(define scan_source_lambda_edit (lambda (expr arguments environment)
+	(if (or (< (count expr) 3) (not (contains_scan_constructor? (nth expr 2)))
+		(scan_source_child_blocked? expr 2)) nil
+		(begin
+			(define body (nth expr 2))
+			(define edit (plan_invocation_scan_sources body true
+				(scan_source_lambda_environment (cadr expr) body arguments environment)))
+			(if (nil? edit) nil (list (car edit) (lambda (bindings)
+				(cons (car expr) (cons (cadr expr) (cons
+					((cadr edit) bindings) (cdr (cdr (cdr expr)))))))))))))
+
+(define plan_invocation_scan_sources (lambda (expr nested environment)
+	(if (not (contains_scan_constructor? expr)) nil (begin
 		(define recipe (invocation_scan_source_recipe expr environment))
-		(if recipe (begin
-			(define key (car recipe))
-			(define prior (get_assoc entries key nil))
-			(set_assoc entries key (list (cadr recipe) (nth recipe 2)
-				(+ 1 (if (nil? prior) 0 (nth prior 2)))
-				(or nested (if (nil? prior) false (nth prior 3))))))
+		(if recipe
+			(list (list (list recipe nested))
+				(lambda (bindings) (begin
+					(define binding (get_assoc bindings (car recipe) nil))
+					(if (nil? binding) expr (cons binding (nth recipe 2))))))
 			(match expr
-				(cons head tail) (if (scan_source_quote_head? head) entries
-					(scan_source_direct_lambda? expr) (begin
-						(define callable (car expr))
-						(define found (reduce tail (lambda (state item)
-							(collect_invocation_scan_sources item nested state environment)) entries))
-						(if (or (not (contains_scan_constructor? (nth callable 2))) (scan_source_child_blocked? callable 2)) found
-							(collect_invocation_scan_sources (nth callable 2) true found
-								(scan_source_lambda_environment (cadr callable) (nth callable 2) tail environment))))
-					(scan_source_lambda_head? head)
-					(if (or (< (count expr) 3) (scan_source_child_blocked? expr 2)) entries
-						(collect_invocation_scan_sources (nth expr 2) true entries
-							(scan_source_lambda_environment (cadr expr) (nth expr 2) nil environment)))
-					(scan_source_match_head? head) (reduce (produceN (count expr)) (lambda (found index)
-						(if (scan_source_child_blocked? expr index) found
-							(collect_invocation_scan_sources (nth expr index) nested found '()))) entries)
-					(reduce expr (lambda (found item)
-						(collect_invocation_scan_sources item nested found environment)) entries))
-				_ entries))))))
-(define rewrite_invocation_scan_sources (lambda (expr bindings environment)
-	(if (not (contains_scan_constructor? expr)) expr (begin
-		(define recipe (invocation_scan_source_recipe expr environment))
-		(if recipe (begin
-			(define binding (get_assoc bindings (car recipe) nil))
-			(if (nil? binding) expr (cons binding (nth recipe 2))))
-			(match expr
-				(cons head tail) (if (scan_source_quote_head? head) expr
-					(scan_source_direct_lambda? expr) (begin
-						(define callable (car expr))
-						(cons (if (or (not (contains_scan_constructor? (nth callable 2))) (scan_source_child_blocked? callable 2)) callable
-							(list (car callable) (cadr callable)
-								(rewrite_invocation_scan_sources (nth callable 2) bindings
-									(scan_source_lambda_environment (cadr callable) (nth callable 2) tail environment))))
-							(map tail (lambda (item) (rewrite_invocation_scan_sources item bindings environment)))))
-					(scan_source_lambda_head? head)
-					(if (or (< (count expr) 3) (scan_source_child_blocked? expr 2)) expr
-						(cons head (cons (cadr expr) (cons
-							(rewrite_invocation_scan_sources (nth expr 2) bindings
-								(scan_source_lambda_environment (cadr expr) (nth expr 2) nil environment))
-							(cdr (cdr (cdr expr)))))))
-					(scan_source_match_head? head) (mapIndex expr (lambda (index item)
-						(if (scan_source_child_blocked? expr index) item
-							(rewrite_invocation_scan_sources item bindings '()))))
-					(map expr (lambda (item) (rewrite_invocation_scan_sources item bindings environment))))
-				_ expr))))))
+				(cons head tail) (if (scan_source_quote_head? head) nil
+					(scan_source_direct_lambda? expr)
+					(begin
+						(define arguments (map tail (lambda (item)
+							(plan_invocation_scan_sources item nested environment))))
+						(define body (scan_source_lambda_edit head tail environment))
+						/* Direct arguments precede their consumer in binding order. */
+						(define parts (scan_source_children_edit tail arguments))
+						(if (and (nil? body) (nil? parts)) nil
+							(list (merge (list (if (nil? parts) '() (car parts)) (if (nil? body) '() (car body))))
+								(lambda (bindings)
+									(cons (apply_scan_source_edit body head bindings)
+										(apply_scan_source_edit parts tail bindings))))))
+					(scan_source_lambda_head? head) (scan_source_lambda_edit expr nil environment)
+					(scan_source_match_head? head)
+					(scan_source_children_edit expr (mapIndex expr (lambda (index item)
+						(if (scan_source_child_blocked? expr index) nil
+							(plan_invocation_scan_sources item nested '())))))
+					(scan_source_children_edit expr (map expr (lambda (item)
+						(plan_invocation_scan_sources item nested environment)))))
+				_ nil))))))
+
+(define scan_source_record_use (lambda (entries occurrence) (begin
+	(define recipe (car occurrence))
+	(define key (car recipe))
+	(define prior (get_assoc entries key nil))
+	(set_assoc entries key (list (cadr recipe) (nth recipe 2)
+		(+ 1 (if (nil? prior) 0 (nth prior 2)))
+		(or (cadr occurrence) (if (nil? prior) false (nth prior 3))))))))
+
 (define bind_invocation_scan_sources (lambda (plan)
 	(if (or (not (contains_scan_constructor? plan)) (scan_source_binding_barrier? plan)) plan (begin
+		(define edit (plan_invocation_scan_sources plan false '()))
 		(define entries (filter (extract_assoc
-			(collect_invocation_scan_sources plan false '() '())
+			(reduce (if (nil? edit) '() (car edit)) scan_source_record_use '())
 			(lambda (key entry) (if (or (> (nth entry 2) 1) (nth entry 3))
 				(list key (car entry) (cadr entry)) nil))) (lambda (entry) (not (nil? entry)))))
 		(if (empty_list? entries) plan (begin
@@ -6379,7 +6390,7 @@ A positive match still needs the full lexical and lifetime proof. */
 				(list '() (queryplan_code_symbols plan) '())))
 			/* Every helper remains lazy and belongs to this query invocation. */
 			(cons '!begin (append (nth allocation 2)
-				(rewrite_invocation_scan_sources plan (car allocation) '())))))))))
+				((cadr edit) (car allocation))))))))))
 /* Metadata row construction consumes the scan's necessary source predicate.
 Keep relation identity/cache dependency expressions separate: selectors are
 invocation arguments and never replace the residual filter or join keys. */
