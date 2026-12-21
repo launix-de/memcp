@@ -94,5 +94,27 @@ test_cases:
     result: true
   critical: true
   max_time: 5
+- name: A catalog read observes its own membership change without publishing a database capability
+  scm: |
+    (begin
+      (define username "authority_static_member")
+      (define actor (list username (sql_account_incarnation username)))
+      (define visible (lambda (tx) (sql_authority_native_access? actor "system_statistic" tx)))
+      (define before (visible nil))
+      (define owner (newsession))
+      (owner "username" "root")
+      (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (insert (table "system" false "access" false tx) (list "username" "database")
+        (list (list username "system_statistic")) (list) nil false nil tx)
+      (define own (visible tx))
+      (define public (visible nil))
+      (define admitted (sql_authority? actor "system_statistic" nil "DATABASE ACCESS" tx))
+      (tx_rollback owner)
+      (list before own public admitted (visible nil)))
+  expect:
+    result: [false, true, false, false, false]
+  critical: true
+  max_time: 5
 cleanup:
 - scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS authority_static_member" nil))
