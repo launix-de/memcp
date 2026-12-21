@@ -2899,13 +2899,15 @@ func catalogRuntimeDropFixture(t *testing.T, suffix string) (*table, *table, *co
 		calls.Add(1)
 		return scm.NewNil()
 	})})
+	// Accepted DROP retires the source topology before fixture cleanup.
+	sourceShards := source.ActiveShards()
 	t.Cleanup(func() {
 		if source.schema.tables.Get(cache.Name) == cache {
 			DropTable(nil, source.schema.Name, cache.Name, true)
 		}
 		GlobalCache.Stat()
 		GlobalCache.Remove(source)
-		for _, shard := range source.ActiveShards() {
+		for _, shard := range sourceShards {
 			GlobalCache.Remove(shard)
 		}
 	})
