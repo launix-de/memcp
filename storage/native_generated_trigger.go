@@ -23,6 +23,7 @@ const (
 // Only native producers and the finite persisted ORC self decoder attach this
 // private recipe. It contains no invocation, target handle or saved transaction.
 type nativeGeneratedTriggerRecipe struct {
+	rowIndependent bool // producer emits only invalidatecolumn(target, column, tx)
 	kind           nativeGeneratedTriggerKind
 	source         *table
 	column         *column

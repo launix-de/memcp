@@ -1202,6 +1202,12 @@ func (t *table) needsAfterTriggerSavepoint(tx *TxContext) bool {
 	return tx != nil && !tx.hasStatementUndo() && !(tx.decisionExecutor != nil && nativeCatalogRelation(t))
 }
 
+// A bound unconditional column invalidation still fires once per event,
+// including its own rollback boundary and dependent invalidation wave.
+func (tr *TriggerDescription) needsTriggerRow() bool {
+	return tr.nativeGeneratedBinding == nil || !tr.nativeGeneratedBinding.recipe.rowIndependent
+}
+
 // ExecuteTriggers executes all triggers for a specific timing (AFTER triggers).
 // oldRow is nil for INSERT, newRow is nil for DELETE.
 // Unless the statement or commit preparation owns rollback, create a savepoint;
@@ -1217,16 +1223,18 @@ func (t *table) ExecuteTriggers(timing TriggerTiming, oldRow, newRow dataset, tx
 		}
 		// Build arguments: pass OLD and NEW as dicts with column names
 		var oldDict, newDict scm.Scmer = scm.NewNil(), scm.NewNil()
-		switch timing {
-		case BeforeInsert, AfterInsert:
-			newDict = t.rowToDict(newRow, input)
-		case BeforeDelete, AfterDelete:
-			oldDict = t.rowToDict(oldRow, input)
-		case BeforeUpdate, AfterUpdate:
-			oldDict = t.rowToDict(oldRow, input)
-			newDict = t.rowToDict(newRow, input)
-		case AfterInvalidate:
-			// no row data — column-level invalidation propagation
+		if tr.needsTriggerRow() {
+			switch timing {
+			case BeforeInsert, AfterInsert:
+				newDict = t.rowToDict(newRow, input)
+			case BeforeDelete, AfterDelete:
+				oldDict = t.rowToDict(oldRow, input)
+			case BeforeUpdate, AfterUpdate:
+				oldDict = t.rowToDict(oldRow, input)
+				newDict = t.rowToDict(newRow, input)
+			case AfterInvalidate:
+				// no row data — column-level invalidation propagation
+			}
 		}
 		if tr.Async && tx.hasStatementUndo() {
 			panic("asynchronous triggers cannot participate in checked statement undo")
@@ -1361,10 +1369,12 @@ func (t *table) ExecuteTriggersBatch(timing TriggerTiming, rows []dataset, isOld
 			// Fallback: per-row execution
 			for _, row := range rows {
 				var oldDict, newDict scm.Scmer = scm.NewNil(), scm.NewNil()
-				if isOld {
-					oldDict = t.rowToDict(row, input)
-				} else {
-					newDict = t.rowToDict(row, input)
+				if tr.needsTriggerRow() {
+					if isOld {
+						oldDict = t.rowToDict(row, input)
+					} else {
+						newDict = t.rowToDict(row, input)
+					}
 				}
 				func() {
 					var sp Savepoint
