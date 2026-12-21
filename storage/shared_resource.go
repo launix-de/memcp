@@ -34,10 +34,11 @@ const (
 // multiple transaction-pinned shards up to the node-wide shard budget. Query
 // reads keep the per-table reserve for secondary and tertiary scan inputs.
 type shardReadOptions struct {
-	sampling    *filterSampleInput // positive-budget loaded-only costing; ordinary readers nil
-	snapshot    bool
-	mayDelegate bool
-	mutation    bool
+	scanTopology *tableShardTopology // borrowed from the admitted operator input
+	sampling     *filterSampleInput  // positive-budget loaded-only costing; ordinary readers nil
+	snapshot     bool
+	mayDelegate  bool
+	mutation     bool
 }
 
 // ReadAccess delimits an acquired read capability without allocating a closure

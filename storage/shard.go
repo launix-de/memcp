@@ -1211,7 +1211,11 @@ func (s *storageShard) getRead(currentTx *TxContext, options shardReadOptions) R
 		options.mayDelegate = false
 	}
 	if s.t != nil && s.t.retired.Load() {
-		panic("table handle belongs to a rolled-back or dropped definition")
+		// A later worker of one admitted scan is still covered by the same
+		// drain. Neither a stale handle nor a rollback has such a predecessor.
+		if !s.t.topology.Load().retainsScan(options.scanTopology) {
+			panic("table handle belongs to a rolled-back or dropped definition")
+		}
 	}
 	var relation *relationScope
 	if source := s.t; source != nil && source.transitionRelation != nil {

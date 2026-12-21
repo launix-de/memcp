@@ -1580,7 +1580,7 @@ func runDirectSingleShardExists(currentTx *TxContext, topology *tableShardTopolo
 			scanErr = scanError{recovered, string(debug.Stack())}
 		}
 	}()
-	release := shard.acquireReadForScan(currentTx, nil)
+	release := shard.acquireReadForScan(currentTx, topology, nil)
 	acquiring = false
 	defer release.Release()
 	if release.shard != nil {
@@ -1621,7 +1621,7 @@ func runDirectSingleShardScan(currentTx *TxContext, topology *tableShardTopology
 			}
 		}
 	}()
-	release := shard.acquireReadForScan(currentTx, access.runtime)
+	release := shard.acquireReadForScan(currentTx, topology, access.runtime)
 	acquiring = false
 	defer release.Release()
 	if release.shard != nil {

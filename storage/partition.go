@@ -271,12 +271,12 @@ func traceShardScanCallback(callback func(*storageShard, bool, any), shard *stor
 // Acquisition failures belong to the query's result/error collector, just like
 // scan failures. In particular, a cancelled load wait must never escape a
 // fanout worker before the callback has installed its recovery handler.
-func runAcquiredShardScan(currentTx *TxContext, shard *storageShard, solo bool, policy *scanAccessRuntime, callback func(*storageShard, bool, any)) {
+func runAcquiredShardScan(currentTx *TxContext, topology *tableShardTopology, shard *storageShard, solo bool, policy *scanAccessRuntime, callback func(*storageShard, bool, any)) {
 	var release ReadAccess
 	var acquisitionFailure any
 	func() {
 		defer func() { acquisitionFailure = recover() }()
-		release = shard.acquireReadForScan(currentTx, policy)
+		release = shard.acquireReadForScan(currentTx, topology, policy)
 		if release.shard != nil {
 			shard = release.shard
 		}
@@ -295,7 +295,7 @@ func runAcquiredShardScan(currentTx *TxContext, shard *storageShard, solo bool, 
 func runSingleShardScan(currentTx *TxContext, topology *tableShardTopology, shard *storageShard, policy *scanAccessRuntime, callback func(*storageShard, bool, any)) {
 	defer topology.releaseOperation()
 	defer shard.activeScanners.Add(-1)
-	runAcquiredShardScan(currentTx, shard, true, policy, callback)
+	runAcquiredShardScan(currentTx, topology, shard, true, policy, callback)
 }
 
 // pinSingleShardForScan returns a registered authoritative shard only when the
@@ -382,7 +382,7 @@ func runParallelShardScans(currentTx *TxContext, shards []*storageShard, topolog
 		shard := shards[i]
 		defer topology.releaseOperation()
 		defer shard.activeScanners.Add(-1)
-		runAcquiredShardScan(currentTx, shard, false, policy, callback)
+		runAcquiredShardScan(currentTx, topology, shard, false, policy, callback)
 	}
 	// The sources are also possible destinations. Two workers of this
 	// statement must not contend for each other's destination TryLock.
@@ -463,7 +463,7 @@ func (t *table) iterateShardsParallel(currentTx *TxContext, access scanAccess, p
 // acquireReadForScan obtains shard access unless this worker already owns the
 // stronger write lock. Re-entering GetRead while holding shard.mu for a
 // mutation would make its lazy-load checks deadlock on their own RLock.
-func (s *storageShard) acquireReadForScan(currentTx *TxContext, policy *scanAccessRuntime) ReadAccess {
+func (s *storageShard) acquireReadForScan(currentTx *TxContext, topology *tableShardTopology, policy *scanAccessRuntime) ReadAccess {
 	if s.hasWriteOwnerForTx(currentTx) {
 		return ReadAccess{}
 	}
@@ -479,7 +479,7 @@ func (s *storageShard) acquireReadForScan(currentTx *TxContext, policy *scanAcce
 		return ReadAccess{shard: write.shard, mutation: &write}
 	}
 
-	return s.GetRead(currentTx, true)
+	return s.getRead(currentTx, shardReadOptions{mayDelegate: true, scanTopology: topology})
 }
 
 func (s *storageShard) acquireSnapshotRead(currentTx *TxContext) ReadAccess {

@@ -503,6 +503,20 @@ func (topology *tableShardTopology) closeDrains() {
 	}
 }
 
+// A terminal table retains only operations admitted through a published
+// predecessor. A closed operation drain can never be reopened by a stale input.
+func (terminal *tableShardTopology) retainsScan(pin *tableShardTopology) bool {
+	if terminal == nil || !terminal.dropped || pin == nil || pin.drained == nil {
+		return false
+	}
+	select {
+	case <-pin.operationsDrained:
+		return false
+	default:
+		return terminal.previousDrained == pin.drained || slices.Contains(terminal.retirementDependencies, (<-chan struct{})(pin.drained))
+	}
+}
+
 func (topology *tableShardTopology) retire() <-chan struct{} {
 	topology.retired.Store(true)
 	topology.closeDrains()
@@ -4187,11 +4201,12 @@ func (col *column) evict(_ evictionMode, currentSize int64, freedByType *[numEvi
 	return evictionResult{freedBytes: currentSize, fullyEvicted: true, success: true}
 }
 
-func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []int, extrainfo []scm.Scmer, queryTx *TxContext) bool {
+func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []int, extrainfo []scm.Scmer, isTemp bool, queryTx *TxContext) bool {
 	t.requireCatalogDataVisibility(queryTx)
 	// Ordinary DDL retains its existing fast path. Statement preparation must
 	// find and pin the current definition atomically with cache eviction.
-	if queryTx == nil {
+	checkGeneration := isTemp && !t.RuntimeOnly && !t.Ephemeral && !t.ScopedSchema && t.dataOwner == nil
+	if queryTx == nil && (!checkGeneration || t.schema.tables.Get(t.Name) == t) {
 		for _, c := range t.columnDeclarations() {
 			if c.displayName() == name {
 				return false
@@ -4202,13 +4217,11 @@ func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []i
 	// storage unless its equal-NULL unique key must validate existing rows.
 	// Retired names and untracked restored schemas retain recovery extents so
 	// old files/WAL cannot resurrect an incarnation.
-	allowNull, fillExisting, isTemp := true, true, false
+	allowNull, fillExisting := true, true
 	valueDefault, expressionDefault := false, false
 	unique, nullsNotDistinct := false, false
 	for i := 0; i+1 < len(extrainfo); i += 2 {
 		switch scm.String(extrainfo[i]) {
-		case "temp":
-			isTemp = scm.ToBool(extrainfo[i+1])
 		case "null":
 			allowNull = scm.ToBool(extrainfo[i+1])
 		case "fill_existing":
@@ -4255,6 +4268,13 @@ func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []i
 			t.schema.schemalock.Unlock()
 		}
 	}()
+	// Temporary preparation does not take a definition writer. A transactional
+	// DROP detaches the public generation under this same lock before commit
+	// marks it retired. Do not bind a new or existing column to that old handle.
+	// Pinned runtime caches retain their independent eviction lifetime.
+	if checkGeneration && t.schema.tables.Get(t.Name) != t {
+		panic("table is outside its native catalog lifetime: " + t.Name)
+	}
 	for _, c := range t.Columns {
 		if c.displayName() == name {
 			if c.IsTemp {
@@ -4300,8 +4320,8 @@ func (t *table) createColumnDDLLocked(name string, typ string, typdimensions []i
 func (t *table) CreateColumn(tx *TxContext, name string, typ string, typdimensions []int, extrainfo []scm.Scmer) bool {
 	temporary := false
 	for i := 0; i+1 < len(extrainfo); i += 2 {
-		if scm.String(extrainfo[i]) == "temp" && scm.ToBool(extrainfo[i+1]) {
-			temporary = true
+		if scm.String(extrainfo[i]) == "temp" {
+			temporary = scm.ToBool(extrainfo[i+1])
 		}
 	}
 	effect := schemaMutationDefinitions
@@ -4318,7 +4338,7 @@ func (t *table) CreateColumn(tx *TxContext, name string, typ string, typdimensio
 		}
 		t.ddlMu.Lock()
 		defer t.ddlMu.Unlock()
-		return t.createColumnDDLLocked(name, typ, typdimensions, extrainfo, tx)
+		return t.createColumnDDLLocked(name, typ, typdimensions, extrainfo, temporary, tx)
 	}
 	if temporary || t.RuntimeOnly {
 		return body(tx)
@@ -5974,7 +5994,7 @@ func (t *table) processUniqueCollision(columns []string, values [][]scm.Scmer, m
 		resolvedShards := make(map[*storageShard]*storageShard)
 		for i, shard := range shardlist {
 			if needed[i] && !sharedClusterSource(t) {
-				readAccesses[i] = shard.acquireReadForScan(currentTx, nil)
+				readAccesses[i] = shard.acquireReadForScan(currentTx, nil, nil)
 				if current := readAccesses[i].shard; current != nil && current != shard {
 					// Acquisition may install a native successor while this check
 					// retains the preceding topology. Probe the generation actually

@@ -71,10 +71,18 @@ func (tx *TxContext) finishResourceCommit(dropped []*table) (err error) {
 		}()
 		close()
 	}
-	attempt(tx.finishResourceDecision)
+	// The decision and schema locks are released, but the transaction still
+	// owns its database lifecycle pin. Drain admitted inputs before disposal.
+	// Keep only completed generations for callbacks after resource release.
+	completed := dropped[:0]
 	for _, target := range dropped {
-		// These are the actual accepted/physically retired generations selected
-		// by commitLocked, never callbacks retained on a new owner/transaction.
+		attempt(func() {
+			finishDroppedTable(target)
+			completed = append(completed, target)
+		})
+	}
+	attempt(tx.finishResourceDecision)
+	for _, target := range completed {
 		attempt(func() { target.ExecuteTableLifecycleTriggers(AfterDropTable, nil, nil) })
 	}
 	if tx.State == TxCommitted && !tx.decisionPending() {

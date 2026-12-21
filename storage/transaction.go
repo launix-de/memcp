@@ -1343,7 +1343,7 @@ func (tx *TxContext) commitLocked(finalization *nativeFinalization, dropped *[]*
 			if err == nil {
 				err = tx.exportCommittedSchemas()
 				if err == nil {
-					tx.finishSchemaDrops(dropped)
+					*dropped = tx.exportedSchemaDrops()
 					tx.finishSchemaEngineChanges()
 				}
 			}

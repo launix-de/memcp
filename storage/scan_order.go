@@ -1818,7 +1818,7 @@ func runDirectSingleShardOrder(currentTx *TxContext, topology *tableShardTopolog
 	}
 	var queue *shardqueue
 	func() {
-		release := shard.acquireReadForScan(currentTx, bounds.runtime)
+		release := shard.acquireReadForScan(currentTx, topology, bounds.runtime)
 		acquiring = false
 		defer release.Release()
 		if scm.Trace == nil {
