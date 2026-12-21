@@ -11842,11 +11842,10 @@ Row and shard merges retain the caller's existing reducer algebra. */
 												(if (and (empty_list? current_order_items)
 													(and (not (query_limit_active? offset_value limit_value))
 														(not recmap_domain_driver)
-														/* Point cache admission and publication require the caller's
-														source rights. Keep that projection in the serial consumer of
-														the projected run, leaving filters and bounds on the shard. */
-														(or (not (nil? reduce_expr))
-															(equal? (expression_call_depth map_body (list 'group_cache_point) 1) 0))))
+														/* Point publication and range preparation both require the
+														caller's source rights, including inside an aggregate. Let the
+														serial consumer fold the projected values on the coordinator. */
+														(equal? (expression_call_depth map_body (list 'group_cache_point 'range_group_cache) 1) 0)))
 													(compile_scan_plan (quote scan)
 														(physical_query_tx_symbol)
 														table_expr
