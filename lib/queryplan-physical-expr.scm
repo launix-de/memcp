@@ -1144,7 +1144,7 @@ already reduced scalar passes through, and an absent group counts as zero. */
 		domain and source-revision proof as SUM before costing point reuse. */
 		(if (and (nil? contribution_mode)
 			(or (equal? reduce_expr (quote sql_sum_reduce))
-				(and (equal? reduce_expr (quote +)) (expression_equal? neutral_expr 0)
+				(and (or (equal? reduce_expr (quote +)) (identical? reduce_expr +)) (expression_equal? neutral_expr 0)
 					(qassoc_get (gs_facts stage) (quote aggregate-payload-dependency) false)
 					(match value_expr
 						'((quote if) '((quote nil?) _) 0 1) true
