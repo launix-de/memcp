@@ -65,6 +65,24 @@ test_cases:
         rows: 1
         data: [{object_name: intrinsic_binding_probe,principal_name: dbo}]
         column_types: [{name: object_name,type: NVARCHAR,length: 128},{name: principal_name,type: NVARCHAR,length: 128}]
+- name: Direct catalog identities use the visible name and retain null extension and sysname width
+  tds:
+    statements:
+    - sql: |
+        SELECT p.id,OBJECT_NAME(o.object_id) AS object_name,OBJECTPROPERTY(o.object_id,N'IsUserTable') AS is_table
+        FROM (SELECT 1 AS id UNION ALL SELECT 2 AS id) p
+        LEFT JOIN sys.objects o ON p.id=1 AND o.name=N'intrinsic_binding_probe'
+        ORDER BY p.id
+      expect:
+        rows: 2
+        data: [{id: 1,object_name: intrinsic_binding_probe,is_table: 1},{id: 2,object_name: null,is_table: null}]
+        column_types: [{name: id,type: INT},{name: object_name,type: NVARCHAR,length: 128},{name: is_table,type: INT}]
+- name: A computed identity can name a different catalog row
+  sql: |
+    SELECT OBJECT_NAME(o.object_id) AS direct_name,
+      OBJECT_NAME(CASE WHEN o.object_id IS NOT NULL THEN OBJECT_ID(N'intrinsic_binding_saved') ELSE o.object_id END) AS other_name
+    FROM sys.objects o WHERE o.name=N'intrinsic_binding_probe'
+  expect: {rows: 1,data: [{direct_name: intrinsic_binding_probe,other_name: intrinsic_binding_saved}]}
 - name: A saved retired object identity remains absent after same named replacement
   setup:
   - sql: DROP TABLE intrinsic_binding_probe

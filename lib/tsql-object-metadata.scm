@@ -1508,6 +1508,30 @@ without executing a conversion. Principals include zero. */
 	(match value
 		((symbol sql_type_expr) n "INT" nil) (and (number? n) (<= n 0))
 		_ false)))
+/* The producer's stable object identity functionally determines these
+name and classification fields. Its current-invocation producer already enforces database
+membership and login incarnation; rechecking worker-local accounts would violate
+that authority. Reuse only a direct bound object_id from that exact current-database
+catalog, retaining the NULL-extension guard. Computed and ordinary inputs use lookup. */
+(define tsql_catalog_object_row (lambda (database object sources)
+	(match (tsql_catalog_unwrap object)
+		((symbol get_column) owner _owner_ic field _column_ic) (begin
+			(define source (find sources (lambda (src) (equal? (source_alias src) owner)) nil))
+			(define relation (if (nil? source) nil (source_relation source)))
+			(define facts (if (union_block? relation) (union_facts relation)
+				(query_block? relation) (qb_facts relation) '()))
+			(define current (and (equal? field "object_id")
+				(equal? (qassoc_get facts 'tsql_object_catalog nil) database)))
+
+			(if current (list owner false)
+				(and (equal? field "id") (query_block? relation)
+					(equal? (qassoc_get facts 'tsql_legacy_catalog "") "sysobjects")
+					(equal? (qb_schema relation) database)) (list owner true)
+				nil))
+		((quote get_column) owner owner_ic field column_ic)
+		(tsql_catalog_object_row database (list (symbol "get_column") owner owner_ic field column_ic) sources)
+		_ nil)))
+
 (define tsql_catalog_name_call (lambda (database kind value)
 	(list (quote sql_type_expr)
 		/* A supplied literal NULL has no object name. Keep its protected
@@ -1516,10 +1540,13 @@ without executing a conversion. Principals include zero. */
 			(or (nil? value) (logical_sql_null_literal? value))) value
 			(and (equal? kind "object") (tsql_outside_object_domain? value)) nil
 			(list (quote tsql_relational_scalar_call)
-				(close_procedure ((lambda (database kind family lookup)
-					(lambda (arguments _outer_sources _policy planning tx)
-						(lookup database kind family (car arguments) planning tx)))
-					database kind (tsql_catalog_name_family value) tsql_catalog_name_query))
+				(close_procedure ((lambda (database kind family lookup object_row)
+					(lambda (arguments sources _policy planning tx) (begin
+						(define id (car arguments))
+						(match (if (equal? kind "object") (object_row database id sources) nil)
+							'(owner false) (list 'if (list 'nil? id) nil (list 'get_column owner false "name" false))
+							_ (lookup database kind family id planning tx)))))
+					database kind (tsql_catalog_name_family value) tsql_catalog_name_query tsql_catalog_object_row))
 				(list value)))
 		(list "NVARCHAR" '(128)) '("utf8mb4_general_ci" 4))))
 
@@ -1575,38 +1602,22 @@ SQL Server 2022 reference: https://dbfiddle.uk/inz585N_ */
 		(list 'sql_compile_expr (list 'tsql_comparison_compiler "eq")
 			(column "object_id") (tsql_implicit_cast_expr object "INT" '()))
 		nil nil nil nil nil '() '() '())))))
-/* The producer's stable object identity functionally determines these
-classification fields. Its current-invocation producer already enforces database
-membership and login incarnation; rechecking worker-local accounts would violate
-that authority. Reuse only a direct bound object_id from that exact current-database
-catalog, retaining the NULL-extension guard. Computed and ordinary inputs use lookup. */
 (define tsql_catalog_property_from_row (lambda (database object property sources)
-	(match (tsql_catalog_unwrap object)
-		((symbol get_column) owner _owner_ic field _column_ic) (begin
-			(define source (find sources (lambda (src) (equal? (source_alias src) owner)) nil))
-			(define relation (if (nil? source) nil (source_relation source)))
-			(define facts (if (union_block? relation) (union_facts relation)
-				(query_block? relation) (qb_facts relation) '()))
-			(define current (and (equal? field "object_id")
-				(equal? (qassoc_get facts 'tsql_object_catalog nil) database)))
-			/* Legacy xtype preserves PK and UQ where type reports K. Only
-			classifications depend exclusively on xtype. Dynamic properties
-			and IsMSShipped still need the complete object lookup. */
-			(define legacy (and (equal? field "id") (query_block? relation)
-				(equal? (qassoc_get facts 'tsql_legacy_catalog "") "sysobjects")
-				(equal? (qb_schema relation) database)
-				(string? (tsql_catalog_unwrap property))
+	(match (tsql_catalog_object_row database object sources)
+		'(owner legacy)
+		/* Legacy xtype preserves PK and UQ where type reports K. Only
+		classifications depend exclusively on xtype. Dynamic properties
+		and IsMSShipped still need the complete object lookup. */
+		(if (or (not legacy)
+			(and (string? (tsql_catalog_unwrap property))
 				(not (nil? (tsql_object_property_classifications
 					(toLower (regexp_replace (tsql_catalog_unwrap property) " +$" "")))))))
-			(if (or current legacy)
-				(list 'sql_type_expr (list 'if
-					(list 'not (list 'nil? object))
-					(list tsql_object_property_value
-						(list 'get_column owner false (if legacy "xtype" "type") false)
-						(if legacy nil (list 'get_column owner false "is_ms_shipped" false))
-						(tsql_implicit_cast_expr property "NVARCHAR" '(128))) nil) "INT" nil) nil))
-		((quote get_column) owner owner_ic field column_ic)
-		(tsql_catalog_property_from_row database (list (symbol "get_column") owner owner_ic field column_ic) property sources)
+			(list 'sql_type_expr (list 'if
+				(list 'not (list 'nil? object))
+				(list tsql_object_property_value
+					(list 'get_column owner false (if legacy "xtype" "type") false)
+					(if legacy nil (list 'get_column owner false "is_ms_shipped" false))
+					(tsql_implicit_cast_expr property "NVARCHAR" '(128))) nil) "INT" nil) nil)
 		_ nil)))
 (define tsql_catalog_property_call (lambda (database object property)
 	(list 'sql_type_expr
