@@ -190,7 +190,7 @@ an unbound symbol in the callback when costing selects the probe alternative. */
 			(list (symbol "coalesceNil") inner default) probe_work_rows)
 		((symbol get_column) tblvar tbl_ignorecase col col_ignorecase) (scan_callback_symbol_for_alias (resolve_column_alias tblvar (source_alias src)) (resolve_physical_column_name src col col_ignorecase))
 		((quote get_column) tblvar tbl_ignorecase col col_ignorecase) (scan_callback_symbol_for_alias (resolve_column_alias tblvar (source_alias src)) (resolve_physical_column_name src col col_ignorecase))
-		(cons head tail) (cons head (map tail (lambda (item)
+		(cons head tail) (sql_bound_scalar_call head (map tail (lambda (item)
 			(lower_column_expr_for_alias_in_context src item probe_work_rows))))
 		_ expr)))
 

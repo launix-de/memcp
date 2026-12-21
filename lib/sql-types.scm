@@ -645,6 +645,14 @@ operand; only SQL NULL propagation is added to the existing native formulas. */
 	(lambda (value scale) (if (nil? value) nil (decimal_value (simplify value) scale))))
 	sql_decimal_value)))
 
+/* Only a bound scan slot can be read twice without evaluating its source
+again. Inline the integer conversion there, after column resolution. Keep
+one invocation for computed operands, including volatile expressions. */
+(define sql_bound_scalar_call (lambda (head args)
+	(if (and (identical? head sql_cast_integer_value) (symbol? (car args)))
+		(list 'if (list 'nil? (car args)) nil (list 'intdiv (list 'simplify (car args)) 1))
+		(cons head args))))
+
 (define sql_cast_compiler (lambda (type dimensions) (lambda (infos)
 	(begin
 		(define input (car infos))

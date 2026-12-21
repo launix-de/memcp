@@ -202,6 +202,24 @@ test_cases:
       absent_text after_absent_text text (observed "calls") (eval (sql_info_formula boolean_info))))
   expect:
     result: [0, null, 1, 7, 2, 0, 3, null, 4, '12', 5, 0]
+- name: Bound integer filters preserve negative values and exclude NULL from a range containing zero
+  syntax: mysql
+  sql: SELECT id, CAST(amount AS SIGNED) AS v FROM null_identity_rows WHERE CAST(amount AS SIGNED) BETWEEN -2 AND 3 ORDER BY id
+  expect:
+    rows: 2
+    data: [{id: 1, v: 3}, {id: 6, v: -2}]
+- name: Lowered integer casts evaluate computed text and NULL once per call
+  scm: |
+    (begin
+      (define state (newsession)) (state "calls" 0)
+      (define read_value (lambda () (begin
+        (state "calls" (+ (state "calls") 1))
+        (if (equal? (state "calls") 1) "-17" nil))))
+      (define info ((sql_cast_compiler "BIGINT" (list)) (list (sql_info (list read_value) "VARCHAR" nil))))
+      (define formula (lower_column_expr_for_alias nil (sql_info_formula info)))
+      (list (state "calls") (eval formula) (state "calls") (eval formula) (state "calls")))
+  expect:
+    result: [0, -17, 1, null, 2]
 - name: Declared NULL sources retain their effects and target declaration
   scm: |-
     (begin
