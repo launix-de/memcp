@@ -4446,7 +4446,7 @@ func (t *table) AlterColumn(tx *TxContext, name, operation string, value scm.Scm
 						t.schema.schemalock.Lock()
 						metadataLocked = true
 					}()
-					t.reserveAutoIncrement(tableIDExplicit{High: uint64(scm.ToInt(value)), Advance: true}, 0, nil)
+					t.reserveAutoIncrement(tableIDExplicit{High: uint64(scm.ToInt(value)), Advance: true}, 0, tx)
 				}()
 			} else {
 				replacement := current
@@ -4987,6 +4987,16 @@ func (t *table) reserveAutoIncrement(input tableIDExplicit, generated uint64, tx
 		return branch.reserve(input, generated)
 	}
 	if sharedClusterSource(t) {
+		// ALTER already holds the database's exclusive MOSI grant and
+		// checkpoints the table in that same schema decision. Sending a
+		// counter-only advance back through the INSERT service would take
+		// definitionMu.RLock under our own writer. No range is handed out.
+		if input.Advance && !input.Observed && generated == 0 && tx.readySchemaLease(t.schema) != nil {
+			if t.schema.tables.Get(t.Name) != t {
+				panic("ID reservation table generation disappeared")
+			}
+			return t.reserveLocalAutoIncrement(input, 0)
+		}
 		return activeNodeCluster().reserveInsertIDs(t, input, generated)
 	}
 	return t.reserveLocalAutoIncrement(input, generated)
