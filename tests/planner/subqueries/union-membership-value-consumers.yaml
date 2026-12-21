@@ -533,6 +533,38 @@ test_cases:
     - {id: 61}
     - {id: 61}
     - {id: 71}
+- name: Duplicate UNION ALL hits preserve each matching lookup row once
+  sql: |
+    SELECT i.id, j.id AS peer FROM umv_items i
+    LEFT JOIN umv_items j ON j.reference_id=i.reference_id
+    WHERE i.reference_id IN (
+      SELECT reference_id FROM umv_assignments WHERE actor_id=7
+      UNION ALL SELECT reference_id FROM umv_assignments WHERE actor_id=7 AND allowed=TRUE
+    ) AND j.id<70 AND i.id<=61
+    ORDER BY i.id,j.id
+  expect:
+    rows: 6
+    data:
+    - {id: 11, peer: 11}
+    - {id: 11, peer: 61}
+    - {id: 12, peer: 12}
+    - {id: 31, peer: 31}
+    - {id: 61, peer: 11}
+    - {id: 61, peer: 61}
+- name: A disjunction can still accept a NULL probe and a missing outer row
+  sql: |
+    SELECT i.id, r.label FROM umv_items i
+    LEFT JOIN umv_references r ON i.reference_id=r.id
+    WHERE (i.reference_id IN (
+      SELECT reference_id FROM umv_assignments WHERE actor_id=8
+      UNION ALL SELECT reference_id FROM umv_assignments WHERE actor_id=8 AND allowed=TRUE
+    ) OR r.id IS NULL) AND i.id<=61
+    ORDER BY i.id
+  expect:
+    rows: 2
+    data:
+    - {id: 21, label: gamma}
+    - {id: 41, label: null}
 cleanup:
 - sql: DROP TABLE umv_assignments
 - sql: DROP TABLE umv_references

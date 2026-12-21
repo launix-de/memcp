@@ -5197,6 +5197,41 @@ needs its value. This proof belongs before join search, not in scan emission. */
 					(list (cons (car expr) (nth chosen 0)) (nth chosen 1)))
 				(list expr '()))))))
 
+/* A positive conjunct requires a match. If it is the only use of a
+UNION lookup, its existing join can carry that truth directly. Retain
+all session bindings on that join, including parameterized predicates.
+A scalar consumer, an OR alternative or another membership requirement
+still needs the ordinary nullable source and probe normalization. */
+(define mandatory_membership_join (lambda (block)
+	(begin
+		(define terms (split_and_terms (qb_where block)))
+		(define uses (filter terms expr_contains_membership_truth?))
+		(define parts (if (single_source? uses) (membership_truth_parts (car uses)) nil))
+		(if (nil? parts) nil (begin
+			(define alias (cadr parts))
+			(define sources (qb_sources block))
+			(define source (source_for_alias sources nil alias false))
+			(define stages (qb_stages block))
+			(define stage (membership_truth_stage stages sources alias))
+			(if (and (single_source? stages) (group_stage? stage) (source_outer? source)
+				(equal? (qassoc_get (gs_facts stage) 'purpose nil) 'in_candidate)
+				(union_block? (gs_input stage))
+				(not (membership_source_result_required? block alias))
+				(membership_truth_projection_preferred? block stage (car parts) false))
+				(make_query_block (qb_schema block)
+					(map sources (lambda (src)
+						(if (equal? (source_alias src) alias)
+							(list alias (source_schema src) (source_relation src) false
+								(combine_where_terms (list (source_join_expr src)
+									(expand_in_membership_truth_expr (car parts) alias (nth parts 2))) true)
+								(source_declarations src))
+							src)))
+					(qb_fields block)
+					(combine_where_terms (filter terms (lambda (term) (nil? (membership_truth_parts term)))) true)
+					(qb_group block) (qb_having block) (qb_order block)
+					(qb_limit block) (qb_offset block) (qb_hidden block) stages (qb_facts block))
+				nil))))))
+
 /* CONTRACT: logical membership normalization owns source elimination.
 Input: a decorrelated query-block, before join search and predicate placement.
 Output: positive WHERE membership is either an explicit stage-output join or
@@ -5211,18 +5246,19 @@ normalization or repair already placed predicates after removing its sources.
 This is a producer guarantee, not a runtime validation pass. */
 (define normalize_logical_membership (lambda (block planning_session tx)
 	(if (not (expr_contains_membership_truth? (qb_where block))) block
-		(begin
-			(define chosen (choose_membership_truth_expr_using block (qb_where block) false planning_session tx))
-			(make_query_block
-				(qb_schema block)
-				(filter (qb_sources block) (lambda (src)
-					(not (contains? (nth chosen 1) (source_alias src)))))
-				(qb_fields block) (nth chosen 0) (qb_group block) (qb_having block)
-				(qb_order block) (qb_limit block) (qb_offset block) (qb_hidden block)
-				(qb_stages block)
-				(if (empty_list? (nth chosen 1)) (qb_facts block)
-					(qassoc_set (qb_facts block) (quote membership_requirement)
-						(list (list (quote access) (quote membership))))))))))
+		(coalesceNil (mandatory_membership_join block)
+			(begin
+				(define chosen (choose_membership_truth_expr_using block (qb_where block) false planning_session tx))
+				(make_query_block
+					(qb_schema block)
+					(filter (qb_sources block) (lambda (src)
+						(not (contains? (nth chosen 1) (source_alias src)))))
+					(qb_fields block) (nth chosen 0) (qb_group block) (qb_having block)
+					(qb_order block) (qb_limit block) (qb_offset block) (qb_hidden block)
+					(qb_stages block)
+					(if (empty_list? (nth chosen 1)) (qb_facts block)
+						(qassoc_set (qb_facts block) (quote membership_requirement)
+							(list (list (quote access) (quote membership)))))))))))
 
 (define dml_preserve_driver_membership_probe (lambda (fallback_schema expr)
 	(match expr
