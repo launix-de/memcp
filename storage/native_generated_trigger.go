@@ -23,6 +23,8 @@ const (
 // Only native producers and the finite persisted ORC self decoder attach this
 // private recipe. It contains no invocation, target handle or saved transaction.
 type nativeGeneratedTriggerRecipe struct {
+	updateGuard    []string
+	rowIndependent bool // producer emits only invalidatecolumn(target, column, tx)
 	kind           nativeGeneratedTriggerKind
 	source         *table
 	column         *column
@@ -118,6 +120,52 @@ func nativeGeneratedColumn(t *table, name string) *column {
 
 func nativeGeneratedCacheRecipe(source, target *table, name string, timing TriggerTiming, columnName string, build func(scm.Scmer) scm.Scmer) *nativeGeneratedTriggerRecipe {
 	return newNativeGeneratedTriggerRecipe(nativeGeneratedCache, source, nativeGeneratedColumn(target, columnName), name, timing, build)
+}
+
+// The same read set feeds wrapUpdateBodyWithRelevantChangeGuard. Keep names,
+// not ordinals: execution may use a different physical declaration snapshot.
+func (recipe *nativeGeneratedTriggerRecipe) setCacheRowInputs(wholeColumn bool, relevant []string) {
+	if recipe.timing == AfterUpdate && len(relevant) > 0 {
+		recipe.updateGuard = relevant
+		recipe.bytes += uint(cap(relevant)) * uint(unsafe.Sizeof(""))
+		return
+	}
+	recipe.rowIndependent = wholeColumn
+}
+
+// Prove only the no-op branch of the generated update guard. Any missing,
+// ambiguous or changed input takes the complete compiled OLD/NEW path.
+func (tr *TriggerDescription) unchangedCacheInputs(t *table, input *nativeMutationInput, oldRow, newRow dataset) bool {
+	binding := tr.nativeGeneratedBinding
+	if binding == nil || len(binding.recipe.updateGuard) == 0 {
+		return false
+	}
+	var columns []*column
+	if input != nil {
+		columns = input.columns
+	} else {
+		columns = t.Columns
+	}
+	for _, name := range binding.recipe.updateGuard {
+		pos := -1
+		for i, col := range columns {
+			if col.Name == name {
+				if pos >= 0 {
+					return false
+				}
+				pos = i
+			}
+		}
+		if pos < 0 || pos >= len(oldRow) || pos >= len(newRow) {
+			return false
+		}
+		a, b := oldRow[pos], newRow[pos]
+		// Avoid coercion or inspecting arbitrary values outside the callback.
+		if a != b || !(a.IsNil() || a.IsInt() || a.IsBool() || a.IsString()) {
+			return false
+		}
+	}
+	return true
 }
 
 // This binding exists only on an actual operator/event copy, never a header.

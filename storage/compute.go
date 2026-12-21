@@ -2636,34 +2636,23 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 			}
 		}
 
+		wholeColumn := !selective || (incremental && isConstantOneAggregate(scanNode[8]))
 		for _, timing := range []TriggerTiming{AfterInsert, AfterUpdate, AfterDelete} {
 			triggerName := dependencyTriggerName(".cache:", t, name, refIdx, srcTable, timing)
 			if !srcTable.reuseComputeDependencyTrigger(triggerName, t, acquireTarget, releaseTarget) {
 				buildBody := func(target scm.Scmer) scm.Scmer {
 					var body scm.Scmer
-					if incremental && timing != AfterInvalidate {
-						// scan layout: [fn, tx, table, accessSchema, accessValues,
-						// filterCols, filter, mapCols, mapreduce, ...]
-						mapColsIdx, mapReduceIdx := 7, 8
-						tblExpr := target
-						if isConstantOneAggregate(scanNode[mapReduceIdx]) {
-							body = scm.NewSlice([]scm.Scmer{
-								scm.NewSymbol("invalidatecolumn"),
-								tblExpr,
-								scm.NewString(name),
-								scm.NewSymbol("tx"),
-							})
-						} else {
-							body = buildIncrementalBody(target, t.Name, name, ref, scanNode[mapColsIdx], scanNode[mapReduceIdx], timing)
-						}
-					} else if selective {
+					if incremental && !wholeColumn {
+						// scan positions 7 and 8 hold mapCols and mapreduce.
+						body = buildIncrementalBody(target, t.Name, name, ref, scanNode[7], scanNode[8], timing)
+					} else if !wholeColumn {
 						// A scalar/lookup computor with analyzable equality keys defines an
 						// exact reverse mapping from the changed source key to cache rows.
 						// Preserve that subset; $invalidate batches record IDs and applies
 						// the invalidations only after the maintenance scan releases locks.
 						body = buildSelectiveInvalidationBody(target, t.Name, name, ref.srcCols, ref.inputCols, ref.joinBoundaries, timing)
 					} else {
-						// Opaque scans have no proven reverse mapping. They must retain the
+						// Opaque scans and constant-one aggregates retain the
 						// complete invalidation fallback for correctness.
 						tblExpr := target
 						body = scm.NewSlice([]scm.Scmer{
@@ -2679,6 +2668,7 @@ func (t *table) registerComputeTriggersWithRefs(name string, computor scm.Scmer,
 					return body
 				}
 				recipe := nativeGeneratedCacheRecipe(srcTable, t, triggerName, timing, name, buildBody)
+				recipe.setCacheRowInputs(wholeColumn, relevantCols)
 				body := buildBody(scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), t.nativeAddressExpression(), scm.NewBool(false), scm.NewSymbol("tx")}))
 				srcTable.installComputeDependencyTrigger(TriggerDescription{
 					Name:         triggerName,
@@ -2823,6 +2813,7 @@ func (t *table) registerORCDependencyTriggers(name string, col *column, refs []s
 				return body
 			}
 			recipe := nativeGeneratedCacheRecipe(srcTable, t, triggerName, timing, name, buildBody)
+			recipe.setCacheRowInputs(!selective, relevantCols)
 			body := buildBody(scm.NewSlice([]scm.Scmer{scm.NewSymbol("table"), scm.NewString(targetSchema), scm.NewBool(false), t.nativeAddressExpression(), scm.NewBool(false), scm.NewSymbol("tx")}))
 			srcTable.installComputeDependencyTrigger(TriggerDescription{
 				Name:         triggerName,
