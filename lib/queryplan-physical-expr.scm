@@ -1247,7 +1247,22 @@ already reduced scalar passes through, and an absent group counts as zero. */
 					(define recmap_input (reduce range_candidates
 						(lambda (block candidate) (query_block_with_group_range_recmap block candidate))
 						simplified_input))
+					/* A single native driver bound by the aggregate's own unique key
+					can probe its first-row children directly. Keep ordinary admission
+					for every child and leave multi-row drivers to range costing. */
+					(define point_children (if (empty_list? where_key_terms) '()
+						(filter (qb_sources recmap_input) (lambda (src)
+							(scalar_first_stage_output_source? probe_catalog src)))))
+					(define point_probes (if (and (not (empty_list? point_children))
+						(probe_context_unique_point?
+							(sources_without_probe_outputs (qb_sources recmap_input) point_children)
+							default_alias (combine_where_terms where_key_terms true)))
+						(probe_output_sources_for_block probe_catalog (qb_sources recmap_input)
+							default_alias (qb_limit recmap_input) (qb_where recmap_input)
+							(query_block_probe_consumers recmap_input) planning_session recmap_input)
+						'()))
 					(define remaining_sources (merge_unique (list
+						point_probes
 						(caller_bound_probe_sources_for_block probe_catalog recmap_input planning_session)
 						(if (or (not (nil? property_cover)) (equal? contribution_mode (quote delta)) (equal? contribution_mode (quote fresh)))
 							(filter (qb_sources recmap_input) source_is_stage_output?) '()))))
