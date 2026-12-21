@@ -9834,6 +9834,18 @@ partition order columns as one fused physical operator. */
 			(list 'if (list 'nth '__row_number_result 2) (list 'nth '__row_number_result 3)
 				(if (or outer_scan (source_outer? src)) missing neutral))) scan))))
 
+(define join_scan_native_reducer? (lambda (filtercols mapcols future_sources map_body)
+	/* Only the native scan callback binds a shard-local record reference.
+	An ordered page cannot project the row address used by a RecMap. */
+	(or (contains? filtercols "$record_ref") (contains? mapcols "$record_ref")
+		/* Lazy group handles and point/range preparation require the caller.
+		Delegate projected pages and fold their values on the coordinator. */
+		(and (nil? (find future_sources (lambda (source)
+			(or (scoped_stage_table_relation? (source_relation source))
+				(not (nil? (get_assoc (coalesceNil (source_declarations source) '())
+					"group_stage_id" nil))))) nil))
+			(equal? (expression_call_depth map_body (list 'group_cache_point 'range_group_cache) 1) 0)))))
+
 (define join_scan_reduce? (lambda (result_mode)
 	(and (list? result_mode)
 		(and (not (empty_list? result_mode))
@@ -11850,17 +11862,7 @@ Row and shard merges retain the caller's existing reducer algebra. */
 												(if (and (empty_list? current_order_items)
 													(and (not (query_limit_active? offset_value limit_value))
 														(not recmap_domain_driver)
-														/* Both invocation packets and shared group tables resolve their
-														lazy input handles in the calling session. Keep the enclosing
-														reduction there without changing the group's lifetime. */
-														(nil? (find future_sources (lambda (source)
-															(or (scoped_stage_table_relation? (source_relation source))
-																(not (nil? (get_assoc (coalesceNil (source_declarations source) '())
-																	"group_stage_id" nil))))) nil))
-														/* Point publication and range preparation both require the
-														caller's source rights, including inside an aggregate. Let the
-														serial consumer fold the projected values on the coordinator. */
-														(equal? (expression_call_depth map_body (list 'group_cache_point 'range_group_cache) 1) 0)))
+														(join_scan_native_reducer? filtercols mapcols future_sources map_body)))
 													(compile_scan_plan (quote scan)
 														(physical_query_tx_symbol)
 														table_expr
