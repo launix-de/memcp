@@ -14820,15 +14820,15 @@ build_queryplan contract. */
 		_ nil)))
 
 (define emitted_prepare_binding_keys (lambda (expr keys)
-	(begin
-		(define key (prepare_binding_key expr))
-		(if (not (nil? key))
-			(set_assoc keys key true)
-			(match expr
-				(cons head tail) (reduce tail (lambda (found item)
+	(match expr
+		(cons head tail) (begin
+			(define key (prepare_binding_key expr))
+			(if (not (nil? key))
+				(set_assoc keys key true)
+				(reduce tail (lambda (found item)
 					(emitted_prepare_binding_keys item found))
-					(emitted_prepare_binding_keys head keys))
-				_ keys)))))
+					(emitted_prepare_binding_keys head keys))))
+		_ keys)))
 
 (define prepare_call_key (lambda (expr)
 	(if (and (list? expr) (equal? (count expr) 3))
@@ -14854,16 +14854,16 @@ build_queryplan contract. */
 		nil)))
 
 (define emitted_prepare_call_keys (lambda (expr keys)
-	(begin
-		(define key (prepare_call_key expr))
-		(define found (if (nil? key) keys (set_assoc keys key true)))
-		(match expr
-			((symbol quote) _value) found
-			((quote quote) _value) found
-			(cons head tail) (reduce tail (lambda (acc item)
+	(match expr
+		((symbol quote) _value) keys
+		((quote quote) _value) keys
+		(cons head tail) (begin
+			(define key (prepare_call_key expr))
+			(define found (if (nil? key) keys (set_assoc keys key true)))
+			(reduce tail (lambda (acc item)
 				(emitted_prepare_call_keys item acc))
-				(emitted_prepare_call_keys head found))
-			_ found))))
+				(emitted_prepare_call_keys head found)))
+		_ keys)))
 
 /* Carrier consolidation can retain calls through nested consumer paths after
 their physical recipe has been merged into another owner. Keep those logical
@@ -14888,15 +14888,14 @@ handles callable without rebuilding the already consolidated carrier. */
 					(list plan)))))))))
 
 (define without_prepare_bindings (lambda (expr keys)
-	(begin
-		(define key (prepare_binding_key expr))
-		(if (and (not (nil? key)) (has_assoc? keys key))
-			true
-			(match expr
-				(cons head tail) (cons
-					(without_prepare_bindings head keys)
-					(map tail (lambda (item) (without_prepare_bindings item keys))))
-				_ expr)))))
+	(match expr
+		(cons head tail) (begin
+			(define key (prepare_binding_key expr))
+			(if (and (not (nil? key)) (has_assoc? keys key))
+				true
+				(cons (without_prepare_bindings head keys)
+					(map tail (lambda (item) (without_prepare_bindings item keys))))))
+		_ expr)))
 
 (define prepare_recipe_helper_symbol (lambda (key)
 	(symbol (concat "__prepare_recipe_" (fnv_hash key)))))
@@ -14952,31 +14951,31 @@ Patterns and quoted values remain data; their apparent prepares are inert. */
 		_ expr))))
 
 (define collect_prepare_binding_occurrences (lambda (expr entries root_scope)
-	(if (and (not root_scope) (prepare_recipe_scope_boundary? expr)) entries (begin
-		(define key (prepare_binding_key expr))
-		(define accumulated (if (nil? key) entries
-			(begin
-				(define previous (get_assoc entries key nil))
-				(set_assoc entries key (list expr
-					(if (nil? previous) 1 (+ (cadr previous) 1)))))))
-		(match expr
-			(cons head tail) (reduce tail (lambda (found item)
+	(match expr
+		(cons head tail) (if (and (not root_scope) (prepare_recipe_scope_boundary? expr)) entries (begin
+			(define key (prepare_binding_key expr))
+			(define accumulated (if (nil? key) entries
+				(begin
+					(define previous (get_assoc entries key nil))
+					(set_assoc entries key (list expr
+						(if (nil? previous) 1 (+ (cadr previous) 1)))))))
+			(reduce tail (lambda (found item)
 				(collect_prepare_binding_occurrences item found false))
-				(collect_prepare_binding_occurrences head accumulated false))
-			_ accumulated)))))
+				(collect_prepare_binding_occurrences head accumulated false))))
+		_ entries)))
 
 (define rewrite_repeated_prepare_bindings (lambda (expr repeated_keys retained_key root_scope)
-	(if (and (not root_scope) (prepare_recipe_scope_boundary? expr)) expr (begin
-		(define key (prepare_binding_key expr))
-		(if (and (not (nil? key))
-			(and (has_assoc? repeated_keys key) (not (equal? key retained_key))))
-			(list (get_assoc repeated_keys key))
-			(match expr
-				(cons head tail) (cons
+	(match expr
+		(cons head tail) (if (and (not root_scope) (prepare_recipe_scope_boundary? expr)) expr (begin
+			(define key (prepare_binding_key expr))
+			(if (and (not (nil? key))
+				(and (has_assoc? repeated_keys key) (not (equal? key retained_key))))
+				(list (get_assoc repeated_keys key))
+				(cons
 					(rewrite_repeated_prepare_bindings head repeated_keys retained_key false)
 					(map tail (lambda (item)
-						(rewrite_repeated_prepare_bindings item repeated_keys retained_key false))))
-				_ expr))))))
+						(rewrite_repeated_prepare_bindings item repeated_keys retained_key false)))))))
+		_ expr)))
 
 /* `once` makes repeated lazy prepares runtime-idempotent, but copying their
 initializer into every projected field still makes recipe emission and
