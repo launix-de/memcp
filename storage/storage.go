@@ -4276,6 +4276,18 @@ func Init(en scm.Env) {
 	})
 
 	scm.Declare(&en, &scm.Declaration{
+		Name: "describe_table_ids",
+		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) != 4 || !a[1].IsString() || !a[2].IsString() || !a[3].IsBool() {
+				panic("describe_table_ids requires original transaction, database, table name and name case")
+			}
+			return describeTableIDs(scmerToTxContext(a[0]), a[1].String(), a[2].String(), a[3].Bool())
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true,
+			Description: "Observe signed allocator state and generation in the original transaction's visible namespace without reserving IDs or granting a table handle.",
+			Params:      []*scm.TypeDescriptor{{Kind: "any", Label: "transaction"}, {Kind: "string", Label: "database"}, {Kind: "string", Label: "table name"}, {Kind: "bool", Label: "ignore table case"}}, Return: &scm.TypeDescriptor{Kind: "any"}},
+	})
+	scm.Declare(&en, &scm.Declaration{
 		Name: "table_id_state",
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			if len(a) != 2 {
@@ -4286,10 +4298,7 @@ func Init(en scm.Env) {
 			if !a[1].IsNil() && tx == nil {
 				panic("table_id_state requires a native transaction capability or nil")
 			}
-			if t.schema == nil || GetDatabase(t.schema.Name) != t.schema || t.schema.tables.Get(t.Name) != t || !t.visibleIn(tx, t.schema.catalogView().version) {
-				panic("table allocator handle is outside its visible native generation")
-			}
-			return tableAllocatorObservation(t.currentTableAllocator(tx))
+			return t.observeTableIDs(tx)
 		},
 		Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true,
 			Description: "Reads authoritative table UUID allocation provenance without reserving IDs. Unknown historical start/issued facts are returned as nil; the raw highwater and its actual allocation proof are separate fields; no row, metadata estimate or session identity is substituted. Reservations are nontransactional.",

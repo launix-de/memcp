@@ -1,0 +1,77 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Public allocator observations follow accepted schema generations and private reset decisions
+setup:
+- sql: DROP TABLE IF EXISTS id_observe
+- sql: CREATE TABLE id_observe(id INT AUTO_INCREMENT PRIMARY KEY, payload INT)
+- sql: INSERT INTO id_observe(payload) VALUES(7)
+cleanup:
+- sql: DROP TABLE IF EXISTS id_observe
+test_cases:
+- name: Owner and observer select independent reset epochs through rollback and commit
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root")
+      (define reader (newsession)) (reader "username" "root") (tx_begin_acid reader)
+      (define other (reader "__memcp_tx"))
+      (define observe (lambda (tx) (describe_table_ids tx "{database}" "ID_OBSERVE" true)))
+      (define attempt (lambda (accept) (begin
+        (tx_begin_acid owner)
+        (define tx (owner "__memcp_tx"))
+        (define target (table "{database}" false "id_observe" false tx))
+        (define before (table_id_state target tx))
+        (reset_table_ids target "id" (before "token") "50" "51" tx)
+        (define selected (observe tx))
+        (define prior (observe other))
+        (define comparison (list (expression_equal? selected (table_id_state target tx))
+          (selected "current") (selected "next") (prior "high")
+          (expression_equal? prior before)
+          (equal? (prior "table_uuid") (describe_identity (describe_table other "{database}" "id_observe" false)))))
+        (if accept (tx_commit owner) (tx_rollback owner))
+        (list comparison (expression_equal? (observe other) (if accept selected before))))))
+      (try (lambda () (begin
+        (define undo (attempt false))
+        (define publish (attempt true))
+        (tx_rollback reader)
+        (list undo publish)))
+        (lambda (cause) (begin (tx_rollback owner) (tx_rollback reader) (error cause)))))
+  expect:
+    result:
+    - [[true, '50', '51', '1', true, true], true]
+    - [[true, '50', '51', '1', true, true], true]
+- name: Reading the new epoch does not consume any numbers
+  sql: INSERT INTO id_observe(payload) VALUES(8)
+  expect: {affected_rows: 1}
+- name: Only the accepted cursor participates in the next insert
+  sql: SELECT id,payload FROM id_observe ORDER BY id
+  expect: {rows: 2, data: [{id: 1,payload: 7},{id: 51,payload: 8}]}
+- name: A replacement never inherits the previous observation or its generation
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define reader (newsession)) (reader "username" "root") (tx_begin_acid reader)
+      (define tx (owner "__memcp_tx")) (define other (reader "__memcp_tx"))
+      (define observe (lambda (t) (describe_table_ids t "{database}" "id_observe" false)))
+      (try (lambda () (begin
+        (define old (observe other))
+        (droptable "{database}" "id_observe" false tx)
+        (define missing (nil? (observe tx)))
+        (createtable "{database}" "id_observe"
+          (list (list "column" "id" "INT" (list) (list "auto_increment" true))
+                (list "unique" "PRIMARY" (list "id"))) (list) false tx)
+        (define fresh (observe tx))
+        (define during (list missing (expression_equal? old (observe other))
+          (not (equal? (old "table_uuid") (fresh "table_uuid")))
+          (equal? (fresh "table_uuid") (describe_identity (describe_table tx "{database}" "id_observe" false)))))
+        (tx_commit owner)
+        (define after (observe other))
+        (define exact (describe_table_ids other "{database}" "ID_OBSERVE" false))
+        (tx_rollback reader)
+        (list during (expression_equal? after fresh) (nil? exact))))
+        (lambda (cause) (begin (tx_rollback owner) (tx_rollback reader) (error cause)))))
+  expect: {result: [[true,true,true,true], true, true]}
+- name: An allocator observation requires a live transaction
+  scm: (describe_table_ids nil "{database}" "id_observe" false)
+  expect: {error: true, contains: schema description requires its active original transaction}

@@ -734,8 +734,16 @@ func (u *storageShard) load() {
 			if !ok {
 				break
 			}
+			// A proven allocator records ordinary reservations independently of
+			// row commit. A hidden WAL row can instead belong to a discarded
+			// reset epoch. Its ID is not a reservation on the surviving cursor.
+			// Historical tables without this proof still need all WAL highwaters.
+			state := t.allocatorSnapshot()
 			var maxVal uint64
-			for _, entry := range u.deltaRows() {
+			for i, entry := range u.deltaRows() {
+				if state != nil && state.IssuedKnown && u.deletions.Get(uint(u.main_count)+uint(i)) {
+					continue
+				}
 				row := entry.Slice()
 				if colIdx < len(row) && !row[colIdx].IsNil() {
 					// Match live INSERT: only positive explicit IDs advance the counter.
