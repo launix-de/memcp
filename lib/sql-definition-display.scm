@@ -34,9 +34,11 @@ No original-T SAFE row lookup/rekey or stored numeric hint is introduced. */
 	(lambda (database key) (allocate (table "system" false "tsql_object_ids" false nil) database key)))
 	sql_allocate_registry_number)))
 
-(define sql_display_registry (lambda () (begin
-	(define ids (table "system" false "tsql_object_ids" false nil))
-	(list ids (sql_display_allocator_id (show ids "identity" nil))))))
+(define sql_display_registry (close_procedure ((lambda (sql_display_allocator_id)
+	(lambda () (begin
+		(define ids (table "system" false "tsql_object_ids" false nil))
+		(list ids (sql_display_allocator_id (show ids "identity" nil))))))
+	sql_display_allocator_id)))
 
 (define sql_capture_definition_display (lambda (database kind identity legacy_name) (begin
 	(define owner (sql_display_registry))
@@ -44,7 +46,9 @@ No original-T SAFE row lookup/rekey or stored numeric hint is introduced. */
 	(sql_allocate_registry_number (car owner) database key)
 	(sql_checked_display_reference kind identity (list (cadr owner) database key)))))
 
-(define sql_definition_display_id (lambda (database kind identity name reference) (begin
-	(define owner (sql_display_registry))
-	(define coordinate (sql_display_coordinate (cadr owner) database kind identity name reference))
-	(sql_allocate_registry_number (car owner) (car coordinate) (cadr coordinate)))))
+(define sql_definition_display_id (close_procedure ((lambda (sql_display_registry sql_display_coordinate sql_allocate_registry_number)
+	(lambda (database kind identity name reference) (begin
+		(define owner (sql_display_registry))
+		(define coordinate (sql_display_coordinate (cadr owner) database kind identity name reference))
+		(sql_allocate_registry_number (car owner) (car coordinate) (cadr coordinate)))))
+	sql_display_registry sql_display_coordinate sql_allocate_registry_number)))

@@ -52,10 +52,12 @@ catalog reflection. Import this classifier before closing metadata helpers. */
 					(existing "source") (tsql_module_parameters (existing "parameters")) true true binding)
 				(tsql_module_definition_identity (tsql_catalog_module_definition database name tx)))))))))
 
-(define tsql_catalog_module_id_factory (close_procedure (lambda (display_id)
-	(lambda (database name kind parameters)
-		(display_id database kind (tsql_module_parameter_identity parameters) name
-			(tsql_module_parameter_display_reference parameters))))))
+(define tsql_catalog_module_id_factory (close_procedure ((lambda (tsql_module_parameter_identity tsql_module_parameter_display_reference)
+	(lambda (display_id)
+		(lambda (database name kind parameters)
+			(display_id database kind (tsql_module_parameter_identity parameters) name
+				(tsql_module_parameter_display_reference parameters)))))
+	tsql_module_parameter_identity tsql_module_parameter_display_reference)))
 (define tsql_catalog_module_id (close_procedure (tsql_catalog_module_id_factory tsql_catalog_declaration_id)))
 (define tsql_module_definition_identity (lambda (definition)
 	(if (nil? definition) nil (begin

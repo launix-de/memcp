@@ -43,10 +43,12 @@ modules, never persisted view values or row-time SQL interpreters. */
 				(equal? (actual "DefaultExpression") "")) true (error "unsupported view display reference declaration")))))
 	true)))
 
-(define sql_view_display_reference (lambda (allocator database key)
-	(if (and (nil? allocator) (nil? database) (nil? key)) nil
-		(if (and (string? database) (string? key)) (list (sql_display_allocator_id allocator) database key)
-			(error "incomplete SQL view display reference")))))
+(define sql_view_display_reference (close_procedure ((lambda (sql_display_allocator_id)
+	(lambda (allocator database key)
+		(if (and (nil? allocator) (nil? database) (nil? key)) nil
+			(if (and (string? database) (string? key)) (list (sql_display_allocator_id allocator) database key)
+				(error "incomplete SQL view display reference")))))
+	sql_display_allocator_id)))
 
 (define sql_view_definition_identity (lambda (tx database name)
 	(scan tx (table "system" false "views" false tx)

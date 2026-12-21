@@ -6,20 +6,22 @@ language profiles; the normalized expression records preserve their own mode. */
 https://learn.microsoft.com/sql/t-sql/statements/set-ansi-warnings-transact-sql */
 (import "sql-definition-identity.scm")
 
-(define tsql_module_declaration? (lambda (parameters)
-	(if (list? parameters)
-		(if (empty_list? parameters) false (equal? (car parameters) "__tsql_object_declaration")
-			(begin
-				(if (and (equal? (count parameters) 8) (expression_equal? (cadr parameters) "2")
-					(expression_equal? (nth parameters 2) "definition_id") (expression_equal? (nth parameters 4) "display_reference")
-					(expression_equal? (nth parameters 6) "parameters")) true
-					(error "unsupported or malformed SQL object declaration envelope"))
-				(if (nil? (sql_definition_id (nth parameters 3))) (error "SQL object declaration requires its identity") true)
-				(define reference (nth parameters 5))
-				(if (list? reference) true (error "incomplete SQL source display reference"))
-				(if (and (equal? (count reference) 3) (string? (nth reference 1)) (string? (nth reference 2))) true
-					(error "incomplete SQL source display reference"))
-				(sql_display_allocator_id (car reference)) true) false) false)))
+(define tsql_module_declaration? (close_procedure ((lambda (sql_definition_id sql_display_allocator_id)
+	(lambda (parameters)
+		(if (list? parameters)
+			(if (empty_list? parameters) false (equal? (car parameters) "__tsql_object_declaration")
+				(begin
+					(if (and (equal? (count parameters) 8) (expression_equal? (cadr parameters) "2")
+						(expression_equal? (nth parameters 2) "definition_id") (expression_equal? (nth parameters 4) "display_reference")
+						(expression_equal? (nth parameters 6) "parameters")) true
+						(error "unsupported or malformed SQL object declaration envelope"))
+					(if (nil? (sql_definition_id (nth parameters 3))) (error "SQL object declaration requires its identity") true)
+					(define reference (nth parameters 5))
+					(if (list? reference) true (error "incomplete SQL source display reference"))
+					(if (and (equal? (count reference) 3) (string? (nth reference 1)) (string? (nth reference 2))) true
+						(error "incomplete SQL source display reference"))
+					(sql_display_allocator_id (car reference)) true) false) false)))
+	sql_definition_id sql_display_allocator_id)))
 
 (define tsql_module_parameters (close_procedure ((lambda (envelope?)
 	(lambda (parameters) (if (envelope? parameters) (nth parameters 7) parameters))) tsql_module_declaration?)))

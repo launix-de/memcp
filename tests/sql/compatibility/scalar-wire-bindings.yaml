@@ -10,6 +10,12 @@ setup:
 - sql: INSERT INTO scalar_wire_rows VALUES (1,17),(2,NULL)
 - sql: CREATE TABLE scalar_wire_child(id INT PRIMARY KEY, parent_id INT, CONSTRAINT scalar_wire_fk FOREIGN KEY(parent_id) REFERENCES scalar_wire_rows(id) ON DELETE CASCADE)
 - sql: CREATE TRIGGER scalar_wire_bi BEFORE INSERT ON scalar_wire_child FOR EACH ROW SET NEW.parent_id = COALESCE(NEW.parent_id, 1)
+- sql: CREATE PROCEDURE scalar_wire_proc AS SELECT 7 AS value
+  syntax: tsql
+- sql: CREATE FUNCTION scalar_wire_fn(@i INT) RETURNS INT AS BEGIN RETURN @i+1; END
+  syntax: tsql
+- sql: CREATE VIEW scalar_wire_view AS SELECT id FROM scalar_wire_rows
+  syntax: tsql
 - scm: |
     (begin
       (define restore_scalar_query (lambda (codec parser text columns)
@@ -19,6 +25,9 @@ setup:
           (with_autocommit s nil nil text (lambda (tx) (begin
             (define compiled (sql_queryplan_compile_formula tx (parser "memcp-tests" text nil s tx) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs)))
             (define names (list 'sql_catalog_constraint_name 'sql_catalog_fk_action 'sql_catalog_trigger_part
+              'sql_display_registry 'sql_display_allocator_id 'sql_definition_id
+              'sql_definition_slot_key 'sql_checked_display_reference 'sql_display_coordinate
+              'sql_allocate_registry_number 'tsql_module_declaration?
               'sql_cast_integer_value 'sql_cast_text_value
               'sql_cast_numeric_value 'sql_cast_decimal_value 'sql_decimal_value))
             (define source_lists (lambda (node)
@@ -36,6 +45,12 @@ setup:
           (output "rows"))))
       (globalvars "__restore_scalar_query" (close_procedure restore_scalar_query)) true)
 cleanup:
+- sql: DROP VIEW IF EXISTS scalar_wire_view
+  syntax: tsql
+- sql: DROP FUNCTION IF EXISTS scalar_wire_fn
+  syntax: tsql
+- sql: DROP PROCEDURE IF EXISTS scalar_wire_proc
+  syntax: tsql
 - scm: (globalvars "__restore_scalar_query" nil)
 - sql: DROP TRIGGER scalar_wire_bi
 - sql: DROP TABLE IF EXISTS scalar_wire_child
@@ -113,3 +128,33 @@ test_cases:
       "SELECT name,type FROM sys.objects WHERE name=N'scalar_wire_pk'" (list "name" "type"))
   expect:
     result: [["scalar_wire_pk","PK"]]
+- name: Dynamic catalog lookups agree across declaration kinds in name order
+  syntax: tsql
+  sql: >-
+    SELECT name,type,CASE WHEN object_id=OBJECT_ID(N'dbo.'+name,type) THEN 1 ELSE 0 END AS same_id FROM sys.objects WHERE name IN (N'scalar_wire_proc',N'scalar_wire_fn',N'scalar_wire_view') ORDER BY name
+  expect:
+    rows: 3
+    data:
+    - {name: scalar_wire_fn, type: FN, same_id: 1}
+    - {name: scalar_wire_proc, type: 'P ', same_id: 1}
+    - {name: scalar_wire_view, type: 'V ', same_id: 1}
+- name: Restored declaration numbers retain the registry and definition namespace
+  scm: |
+    (begin
+      (define names (list 'sql_display_registry 'sql_display_allocator_id 'sql_definition_id
+        'sql_definition_slot_key 'sql_checked_display_reference 'sql_display_coordinate
+        'sql_allocate_registry_number))
+      (define restored (apply (json_decode_scmer (json_encode
+        (list 'lambda names (close_procedure tsql_catalog_declaration_id))))
+        (map names (lambda (name) (lambda args (error (concat "unbound definition helper " name)))))))
+      (define db "memcp-tests")
+      (define view (sql_view_definition_identity nil db "scalar_wire_view"))
+      (map (list view
+        (tsql_module_definition_identity (tsql_catalog_module_definition db "scalar_wire_proc" nil))
+        (tsql_module_definition_identity (tsql_catalog_module_definition db "scalar_wire_fn" nil)))
+        (lambda (declaration) (begin
+          (define args (cons db declaration))
+          (define number (apply tsql_catalog_declaration_id args))
+          (and (> number 0) (equal? number (apply restored args)))))))
+  expect:
+    result: [true,true,true]
