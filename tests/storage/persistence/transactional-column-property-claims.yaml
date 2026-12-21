@@ -338,7 +338,6 @@ test_cases:
       sql: SELECT name,CAST(is_rowguidcol AS INT) AS marked,CAST(is_nullable AS INT) AS nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'property_claim_mix_type') ORDER BY column_id
       expect: {data: [{name: id, marked: 0, nullable: 0}, {name: guid, marked: 1, nullable: 0}]}
 - name: A marker claim and fresh nullable append share one ordered endpoint history
-  noncritical: true
   tds:
     statements:
     - connection: mixed_append
@@ -348,7 +347,7 @@ test_cases:
       expect: {data: [{name: id, marked: 0}, {name: guid, marked: 1}, {name: label, marked: 0}]}
     - connection: mixed_append
       sql: SELECT id,guid,label FROM property_claim_mix_append
-      expect: {data: [{id: 1, guid: '00000000-0000-0000-0000-000000000001', label: null}]}
+      expect: {data: [{id: 1, guid: {binary_hex: '00000000000000000000000000000001'}, label: null}]}
 - name: A claim followed by same-table retirement remains private and full rollback restores rows and metadata
   tds:
     statements:
