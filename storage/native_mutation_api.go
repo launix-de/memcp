@@ -167,9 +167,14 @@ func withNativeTableMutation(targets []*table, descriptor nativeMutationDescript
 		// retain checked admission. The existing header/writer lease above
 		// excludes user declaration publication while this snapshot is used.
 		scope := target.callerRelationScope()
+		// Ordered branches fill independent, factory-created inputs on the
+		// originating executor. Sharing their schema with readers does not
+		// turn these inserts into exclusive public statement mutations.
+		shared := sharedClusterDatabase(target.schema.Name)
+		sharedInput := shared && target.relationInput && descriptor.event == nativeMutationInsert
 		callerProducer = callerProducer && scope != nil && !target.ScopedSchema &&
 			callerInputs[scope] && target.callerExecutionRelation() && len(target.Foreign) == 0 &&
-			activeReplication(target.schema) == nil && !sharedClusterDatabase(target.schema.Name) &&
+			(sharedInput || !shared && activeReplication(target.schema) == nil) &&
 			!target.hasCheckConstraints.Load() && !target.hasNonStatementTriggers.Load() &&
 			target.statementTriggerEvents.Load() == 0 && target.cascadingForeignMutationEvents.Load() == 0
 		if db == nil {

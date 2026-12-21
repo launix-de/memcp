@@ -79,6 +79,35 @@ test_cases:
       (close_relation_scope scope) result)
   expect: {result: 36,cluster: {min_remote_shards: 1}}
 
+- name: sibling-union-inputs-retain-independent-producer-frames
+  # The two ordered branches have the same parent transaction. Enter the
+  # second with the original parent while the first producer is still live.
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root")
+      (tx_begin_acid owner) (define tx (owner "__memcp_tx"))
+      (define first_scope (new_relation_scope owner))
+      (define second_scope (new_relation_scope owner))
+      (define columns (list (list "column" "value" "INT" (list) (list))))
+      (define first (new_relation_input tx "{database}" first_scope columns))
+      (define second (new_relation_input tx "{database}" second_scope columns))
+      (define put (lambda (target value sink)
+        (insert target '("value") (list (list value)) '() (lambda () nil) true nil sink)))
+      (define read_value (lambda (target)
+        (scan tx target '() '() '() (lambda () true) '("value") (lambda (total v) (+ total v)) 0 +)))
+      (with_table_mutation (list first) (list "insert" '()) tx owner
+        (lambda (left_sink) (begin
+          (put first 11 left_sink)
+          (with_table_mutation (list second) (list "insert" '()) tx owner
+            (lambda (right_sink) (put second 23 right_sink)))
+          (put first 7 left_sink))))
+      (define result (list (read_value first) (read_value second) (tx_state tx)))
+      (tx_rollback owner)
+      (close_relation_scope second_scope) (close_relation_scope first_scope)
+      result)
+  expect:
+    result: [18, 23, "active"]
+
 - name: canonical-ordered-prejoin-builds-from-delegated-sources
   sql: >-
     SELECT k.id,SUM(b.id) AS total FROM big_items b JOIN operator_keys k ON b.id=k.id
