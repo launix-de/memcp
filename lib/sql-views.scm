@@ -53,7 +53,7 @@ modules, never persisted view values or row-time SQL interpreters. */
 (define sql_view_definition_identity (close_procedure
 	((lambda (sql_definition_id sql_checked_display_reference sql_view_display_reference)
 		(lambda (tx database name)
-		(scan tx (table "system" false "views" false tx)
+			(scan tx (table "system" false "views" false tx)
 				(list 369436443803648 (scan_boundary "equal" "database" 0 0 true true "" false)
 					(scan_boundary "equal" "name" 1 1 true true "" false)) (list database name)
 				'() (lambda () true) '("name" "definition_id" "display_allocator" "display_database" "display_key")

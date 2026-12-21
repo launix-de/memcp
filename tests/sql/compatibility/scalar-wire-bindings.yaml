@@ -28,6 +28,7 @@ setup:
               'sql_display_registry 'sql_display_allocator_id 'sql_definition_id
               'sql_definition_slot_key 'sql_checked_display_reference 'sql_display_coordinate
               'sql_allocate_registry_number 'tsql_module_declaration?
+              'tsql_catalog_declaration_id 'sql_view_display_reference
               'sql_cast_integer_value 'sql_cast_text_value
               'sql_cast_numeric_value 'sql_cast_decimal_value 'sql_decimal_value))
             (define source_lists (lambda (node)
@@ -169,3 +170,15 @@ test_cases:
         ((tsql_catalog_module_definition "memcp-tests" "scalar_wire_fn" nil) "parameters")) restored))
   expect:
     result: [false,false,true,true]
+- name: json restores dynamic object IDs for procedures functions and views without frontend globals
+  scm: |
+    ((globalvars "__restore_scalar_query") "json" parse_tsql
+      "SELECT name,type,CASE WHEN object_id=OBJECT_ID(N'dbo.'+name,type) THEN 1 ELSE 0 END AS same_id FROM sys.objects WHERE name IN (N'scalar_wire_proc',N'scalar_wire_fn',N'scalar_wire_view') ORDER BY name" (list "name" "type" "same_id"))
+  expect:
+    result: [["scalar_wire_fn","FN",1],["scalar_wire_proc","P ",1],["scalar_wire_view","V ",1]]
+- name: source restores dynamic object IDs for procedures functions and views without frontend globals
+  scm: |
+    ((globalvars "__restore_scalar_query") "source" parse_tsql
+      "SELECT name,type,CASE WHEN object_id=OBJECT_ID(N'dbo.'+name,type) THEN 1 ELSE 0 END AS same_id FROM sys.objects WHERE name IN (N'scalar_wire_proc',N'scalar_wire_fn',N'scalar_wire_view') ORDER BY name" (list "name" "type" "same_id"))
+  expect:
+    result: [["scalar_wire_fn","FN",1],["scalar_wire_proc","P ",1],["scalar_wire_view","V ",1]]
