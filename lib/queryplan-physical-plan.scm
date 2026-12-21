@@ -5619,6 +5619,14 @@ batch. This is intentionally separate from the direct-column fast path above. */
 
 /* Edge: target source-columns source-key-mapper target-key-columns value-column
 stage requested-column. The recursive result is ordered driver -> final. */
+(define relational_recmap_scalar_stage? (lambda (stage)
+	(and (scalar_value_stage? stage)
+		(equal? (qassoc_get (gs_facts stage) 'condition true) true)
+		(nil? (gs_having stage))
+		(empty_list? (coalesceNil (gs_order stage) '()))
+		(equal? (stage_partition_limit stage) 1)
+		(equal? (qassoc_get (gs_facts stage) 'partition_offset 0) 0))))
+
 (define relational_recmap_stage_edges (lambda (stages stage requested_col driver)
 	(begin
 		(define input (gs_input stage))
@@ -5630,13 +5638,7 @@ stage requested-column. The recursive result is ordered driver -> final. */
 		(define target (if (single_source? targets) (car targets) nil))
 		(define value_col (if (nil? target) nil
 			(relational_recmap_stage_value stage requested_col target)))
-		(if (or (nil? value_col)
-			(or (not (scalar_value_stage? stage))
-				(or (not (equal? (qassoc_get (gs_facts stage) (quote condition) true) true))
-					(or (not (nil? (gs_having stage)))
-						(or (not (empty_list? (coalesceNil (gs_order stage) '())))
-							(or (not (equal? (stage_partition_limit stage) 1))
-								(not (equal? (qassoc_get (gs_facts stage) (quote partition_offset) 0) 0))))))))
+		(if (or (nil? value_col) (not (relational_recmap_scalar_stage? stage)))
 			nil
 			(if (source_is_base_table? input)
 				(begin
@@ -5696,7 +5698,12 @@ stage requested-column. The recursive result is ordered driver -> final. */
 		(define sources (qb_sources block))
 		(define driver (if (empty_list? sources) nil (car sources)))
 		(define outputs (filter sources (lambda (src)
-			(stage_output_relation? (source_relation src)))))
+			/* Eliminate ineligible stages before walking every sibling JOIN
+			and projection for each output. Recursive edges use the same test. */
+			(and (stage_output_relation? (source_relation src))
+				(begin
+					(define stage (stage_for_output_relation stages (source_relation src)))
+					(and (not (nil? stage)) (relational_recmap_scalar_stage? stage)))))))
 		(if (or (nil? driver)
 			(or (not (source_is_base_table? driver))
 				(or (not (equal? (qb_where block) true))
