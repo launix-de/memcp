@@ -4898,6 +4898,7 @@ func (t *storageShard) GetRecordidForUnique(access scanAccess, currentTx *TxCont
 }
 
 type filteredRowEstimate struct {
+	deferred   bool
 	rows       int64
 	capped     bool
 	examined   int64
@@ -4912,6 +4913,7 @@ func (t *storageShard) EstimateFilteredRows(conditionCols []string, condition sc
 	conditionGetters := make([]mapArgGetter, len(conditionCols))
 	var bounds scanAccess
 	var preparedIndex *StorageIndex
+	var blob *OverlayBlob
 	if sampling != nil {
 		if !sampling.locked || sampling.shard != t || sampling.input.table != columnInput.table || sampling.input.names != columnInput.names || condition != sampling.condition || len(conditionCols) != len(sampling.conditionCols) {
 			panic("filter sample requires its actual prepared input")
@@ -4922,6 +4924,10 @@ func (t *storageShard) EstimateFilteredRows(conditionCols []string, condition sc
 			}
 		}
 		ccols, bounds, preparedIndex = sampling.columns, sampling.access, sampling.index
+		if sampling.blob != nil {
+			blob = sampling.blob
+			bounds = scanAccess{}
+		}
 	} else {
 		if limit <= 0 {
 			limit = 1024
@@ -4969,6 +4975,13 @@ func (t *storageShard) EstimateFilteredRows(conditionCols []string, condition sc
 	hookUniverse := int64(0)
 	cdataset := make([]scm.Scmer, len(conditionCols))
 
+	var matches map[[32]byte]bool
+	var test func(scm.Scmer) bool
+	deferred := false
+	if blob != nil {
+		matches = make(map[[32]byte]bool)
+		test = func(v scm.Scmer) bool { cdataset[0] = v; return scm.ToBool(conditionProgram.Call(cdataset)) }
+	}
 	var buf [256]uint32
 	access := bounds
 	indexBounds := newScanIndexBounds(access)
@@ -4987,6 +5000,7 @@ func (t *storageShard) EstimateFilteredRows(conditionCols []string, condition sc
 		if hookCandidates >= 0 {
 			return false
 		}
+		clear(matches)
 		for _, idx := range batch {
 			if acidMode {
 				if !currentTx.IsVisible(t, idx) {
@@ -4996,26 +5010,37 @@ func (t *storageShard) EstimateFilteredRows(conditionCols []string, condition sc
 				continue
 			}
 			sampled++
-			if idx < mainCount {
-				for i, c := range ccols {
-					if getter := conditionGetters[i]; getter != nil {
-						cdataset[i] = getter(idx, 0)
-					} else {
-						cdataset[i] = c.GetValue(idx)
-					}
+			var matched bool
+			if blob != nil && idx < mainCount {
+				var available bool
+				matched, available = blob.sampleMatch(idx, matches, test)
+				if !available {
+					deferred = true
+					return false
 				}
 			} else {
-				for i, col := range conditionCols {
-					if getter := conditionGetters[i]; getter != nil {
-						cdataset[i] = getter(idx, 0)
-					} else if _, isProxy := ccols[i].(*StorageComputeProxy); isProxy {
-						cdataset[i] = ccols[i].GetValue(idx)
-					} else {
-						cdataset[i] = t.getDeltaInput(int(idx-mainCount), col, initializedColumns)
+				if idx < mainCount {
+					for i, c := range ccols {
+						if getter := conditionGetters[i]; getter != nil {
+							cdataset[i] = getter(idx, 0)
+						} else {
+							cdataset[i] = c.GetValue(idx)
+						}
+					}
+				} else {
+					for i, col := range conditionCols {
+						if getter := conditionGetters[i]; getter != nil {
+							cdataset[i] = getter(idx, 0)
+						} else if _, isProxy := ccols[i].(*StorageComputeProxy); isProxy {
+							cdataset[i] = ccols[i].GetValue(idx)
+						} else {
+							cdataset[i] = t.getDeltaInput(int(idx-mainCount), col, initializedColumns)
+						}
 					}
 				}
+				matched = scm.ToBool(conditionProgram.Call(cdataset))
 			}
-			if scm.ToBool(conditionProgram.Call(cdataset)) {
+			if matched {
 				count++
 				if count >= int64(limit) {
 					capped = true
@@ -5025,6 +5050,9 @@ func (t *storageShard) EstimateFilteredRows(conditionCols []string, condition sc
 		}
 		return true
 	})
+	if deferred {
+		return filteredRowEstimate{deferred: true}
+	}
 	if hookCandidates >= 0 {
 		return filteredRowEstimate{
 			rows:       hookCandidates,

@@ -41,6 +41,7 @@ type filterSampleInput struct {
 	columns       []ColumnStorage
 	index         *StorageIndex
 	indexState    *storageIndexState
+	blob          *OverlayBlob
 	locked        bool
 }
 
@@ -359,6 +360,49 @@ func filterSamplePureSchema(schema scm.Scmer) bool {
 	return true
 }
 
+// A single-input predicate is pure after prepareFilterSampleCondition.
+// Within a batch evaluate it once per external value, retaining only truth
+// bits. A cold or busy entry defers the whole estimate before any I/O,
+// admission or cache accounting. Inline values follow the same v1 encoding.
+func (s *OverlayBlob) sampleMatch(row uint32, matches map[[32]byte]bool, test func(scm.Scmer) bool) (bool, bool) {
+	v := s.Base.GetValue(row)
+	if v.IsBufferString() {
+		value, inline := s.resolveInlineBuffer(v)
+		if inline {
+			return test(value), true
+		}
+		v = value
+	}
+	if !v.IsString() {
+		return test(v), true
+	}
+	raw := v.String()
+	if raw == "" || raw[0] != '!' {
+		return test(v), true
+	}
+	if len(raw) > 1 && raw[1] == '!' {
+		return test(scm.NewString(raw[1:])), true
+	}
+	hash, ref, ambiguous := s.blobReference(raw)
+	if !ref || ambiguous {
+		return false, false
+	}
+	if hit, ok := matches[hash]; ok {
+		return hit, true
+	}
+	if s.ram == nil || !s.ram.mu.TryLock() {
+		return false, false
+	}
+	value := s.ram.entries[hash].value
+	s.ram.mu.Unlock()
+	if value == "" {
+		return false, false
+	}
+	hit := test(scm.NewString(value))
+	matches[hash] = hit
+	return hit, true
+}
+
 func (sample *filterSampleInput) bindLoaded(shard *storageShard) bool {
 	if sample == nil || sample.locked || shard == nil || !sample.hasLocalSource(shard.t) || shard.t != sample.input.table {
 		return false
@@ -382,12 +426,21 @@ func (sample *filterSampleInput) bindLoaded(shard *storageShard) bool {
 	// The same read lock covers both this proof and the native matchers.
 	// Missing or short rows may dispatch to a computed reader. Only direct
 	// physical scalar slots are valid for every possible delta read.
+	var resident *OverlayBlob
 	verified := make(map[string]bool)
 	check := func(name string) bool {
 		if verified[name] {
 			return true
 		}
-		if !filterSamplePureStorage(shard.columns[name], make(map[ColumnStorage]bool)) {
+		input := shard.columns[name]
+		if blob, ok := input.(*OverlayBlob); ok {
+			if blob.legacy || len(sample.conditionCols) != 1 || sample.conditionCols[0] != name {
+				return false
+			}
+			input = blob.Base
+			resident = blob
+		}
+		if !filterSamplePureStorage(input, make(map[ColumnStorage]bool)) {
 			return false
 		}
 		if rows := shard.deltaRows(); len(rows) != 0 {
@@ -418,16 +471,39 @@ func (sample *filterSampleInput) bindLoaded(shard *storageShard) bool {
 			return false
 		}
 	}
+	// Comparators could resolve a blob through an ordinary execution reader.
+	// Use the full prepared condition and the existing index-free sampler.
 	var selected *StorageIndex
-	if sample.access.len() != 0 {
+	if resident == nil && sample.access.len() != 0 {
 		_, prefix := shard.indexAccess(sample.access)
 		var missing int
 		// coversAccessPrefix itself asks analyzer methods. Exclude opaque
 		// directory entries BEFORE calling that existing selector, not afterward.
 		var nativeIndexes []*StorageIndex
+	candidates:
 		for _, candidate := range shard.indexDirectorySnapshot() {
 			if candidate == nil {
 				continue
+			}
+			// An execution index can include a computed ORDER BY suffix.
+			// Skip it before ranking prefixes so an unusable mapper cannot
+			// hide a raw index or suppress the loaded predicate walk.
+			for _, cols := range candidate.ColMapCols {
+				if len(cols) != 0 {
+					continue candidates
+				}
+			}
+			for _, mapper := range candidate.ColMapFn {
+				if !mapper.IsNil() {
+					continue candidates
+				}
+			}
+			// A custom ordering also belongs to execution. Even a suffix
+			// outside the requested prefix must not suppress a raw scan.
+			for _, order := range candidate.ColOrder {
+				if order != nil {
+					continue candidates
+				}
 			}
 			known := true
 			for _, analyzer := range candidate.ColMatchers {
@@ -450,21 +526,6 @@ func (sample *filterSampleInput) bindLoaded(shard *storageShard) bool {
 		}
 		if selected.columnInput != nil {
 			return false
-		}
-		for _, cols := range selected.ColMapCols {
-			if len(cols) != 0 {
-				return false
-			}
-		}
-		for _, mapper := range selected.ColMapFn {
-			if !mapper.IsNil() {
-				return false
-			}
-		}
-		for _, order := range selected.ColOrder {
-			if order != nil {
-				return false
-			}
 		}
 		for _, analyzer := range selected.ColMatchers {
 			if analyzer != nil && analyzer != LikeMatcher && analyzer != InMatcher {
@@ -499,6 +560,7 @@ func (sample *filterSampleInput) bindLoaded(shard *storageShard) bool {
 			selected = nil
 		}
 	}
+	sample.blob = resident
 	sample.shard, sample.columns, sample.index, sample.locked = shard, columns, selected, true
 	keep = true
 	return true
@@ -512,5 +574,6 @@ func (sample *filterSampleInput) release() {
 		sample.columns = nil
 		sample.index = nil
 		sample.indexState = nil
+		sample.blob = nil
 	}
 }
