@@ -7795,16 +7795,25 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		tsql_cte_mutation
 		(parser (define query tsql_read_select)
 			(list "tsql-query-command" query))
-		(parser '(tsql_keyword_explain tsql_keyword_ir (define query tsql_root_select)) (lambda () (if compile_only (tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx) (explain_queryplan_ir (tsql_bind_select_profile (tsql_prepare_query_relations (tsql_finalize_sources query "query" '() '()) policy planning_session tx)) tx))))
-		(parser '(tsql_keyword_explain tsql_keyword_reorder (define query tsql_root_select)) (lambda () (if compile_only (tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx) (explain_queryplan_reorder (tsql_bind_select_profile (tsql_prepare_query_relations (tsql_finalize_sources query "query" '() '()) policy planning_session tx)) planning_session tx))))
-		(parser '(tsql_keyword_explain tsql_keyword_compile (define query tsql_root_select)) (lambda () (if compile_only (tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx) (explain_queryplan_compile (tsql_bind_select_profile (tsql_prepare_query_relations (tsql_finalize_sources query "query" '() '()) policy planning_session tx)) parse_started_ns (strlen s) planning_session tx))))
-		(parser '(tsql_keyword_explain tsql_keyword_physical (define query tsql_root_select)) (lambda () (if compile_only (tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx) (explain_queryplan_physical (tsql_bind_select_profile (tsql_prepare_query_relations (tsql_finalize_sources query "query" '() '()) policy planning_session tx)) planning_session tx))))
-		(parser '(tsql_keyword_explain (define query tsql_root_select))
-			(lambda () (if compile_only
-				(tsql_compile_query_binding (tsql_finalize_sources query "query" '() '()) policy planning_session tx)
-				(list 'resultrow (list 'list "code" (pretty_print (optimize
-					(build_queryplan_term (tsql_bind_select_profile (tsql_prepare_query_relations (tsql_finalize_sources query "query" '() '()) policy planning_session tx))
-						planning_session tx)) (settings "ExplainWidth")))))))
+		/* EXPLAIN describes a top-level read. Its logical tree is independent
+		of the execution cap, but the displayed executable must include it. */
+		(parser '(tsql_keyword_explain
+			(? (define mode (or (parser tsql_keyword_ir "ir") (parser tsql_keyword_reorder "reorder")
+				(parser tsql_keyword_compile "compile") (parser tsql_keyword_physical "physical"))))
+			(define read_spec tsql_read_select))
+			(lambda () (begin
+				(define query (tsql_finalize_sources (car read_spec) "query" '() '()))
+				(if compile_only (tsql_compile_query_binding query policy planning_session tx)
+					(begin
+						(define bound (tsql_bind_select_profile (tsql_prepare_query_relations query policy planning_session tx)))
+						(match mode
+							"ir" (explain_queryplan_ir bound tx)
+							"reorder" (explain_queryplan_reorder bound planning_session tx)
+							"compile" (explain_queryplan_compile bound parse_started_ns (strlen s) planning_session tx)
+							"physical" (explain_queryplan_physical bound planning_session tx)
+							_ (list 'resultrow (list 'list "code" (pretty_print (optimize
+								(tsql_read_formula (cadr read_spec) (build_queryplan_term bound planning_session tx)))
+								(settings "ExplainWidth"))))))))))
 		tsql_insert_bulk tsql_insert_into tsql_insert_default tsql_insert_select tsql_update tsql_delete tsql_truncate
 		tsql_create_view tsql_create_table tsql_rebuild_table tsql_alter_table tsql_create_index tsql_alter_index tsql_drop_index
 		(parser '((define enabled (or (parser tsql_keyword_enable true) (parser tsql_keyword_disable false)))
