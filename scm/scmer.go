@@ -1428,6 +1428,15 @@ func (s Scmer) jsonValue(purpose scmerJSONPurpose) (any, error) {
 					return toJSONable(closed, code)
 				}
 			}
+			// Optimizing a constant ORDER BY direction puts the comparator
+			// itself into the quoted scan arguments. It has no declaration
+			// name. Preserve the factory arguments in procedure JSON only.
+			if purpose == jsonProcedure {
+				if name, reverse, ok := LookupCollate(v.Func()); ok {
+					return map[string]any{"scmer_custom": jsonRuntimeNativeKind,
+						"value": []any{2, "collate", name, reverse}}
+				}
+			}
 			// Unknown native functions retain their historical symbolic fallback.
 			decl := DeclarationForValue(v)
 			if decl != nil {
@@ -1748,6 +1757,17 @@ func (s *Scmer) unmarshalJSON(data []byte, purpose scmerJSONPurpose) error {
 				}
 				if (persistent || callableValues) && (tag == jsonRuntimeNativeKind || tag == jsonRuntimeProcedureKind) {
 					parts, ok := t["value"].([]any)
+					// Version 2 describes only the built-in order relation.
+					// Never evaluate a factory name supplied by the payload.
+					if purpose == jsonProcedure && tag == jsonRuntimeNativeKind && len(parts) == 4 &&
+						parts[0] == json.Number("2") && parts[1] == "collate" {
+						name, named := parts[2].(string)
+						reverse, directed := parts[3].(bool)
+						if !named || !directed {
+							panic("invalid JSON order relation")
+						}
+						return Collate(NewString(name), NewBool(reverse))
+					}
 					if !ok || len(parts) != 2 {
 						panic("invalid JSON runtime callable payload")
 					}
