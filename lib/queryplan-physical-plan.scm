@@ -3597,8 +3597,8 @@ must not pay for an unused group cache. */
 			(and
 				(not (contains? physical_membership_stage_ids (gs_id stage)))
 				(and
-					(stage_direct_prepare_source_visible? block sources default_alias stage)
-					(stage_direct_prepare_semantic_candidate? consumed_probe_ids consumed_source_probe_ids stage_output_ids stage))))))
+					(stage_direct_prepare_semantic_candidate? consumed_probe_ids consumed_source_probe_ids stage_output_ids stage)
+					(stage_direct_prepare_source_visible? block sources default_alias stage))))))
 		direct)))
 
 (define selected_group_cache_keys (lambda (stages)

@@ -496,10 +496,15 @@ stage's declaration/provenance payload. */
 		(map tail (lambda (child) (invocation_membership_stages child dml catalog))))))
 	_ '())))
 (define query_block_invocation_membership_stages (lambda (block dml)
-	(invocation_membership_stages
-		(list (qb_fields block) (qb_where block) (qb_having block) (qb_order block)
-			(qb_hidden block) (map (qb_sources block) source_join_expr))
-		dml (query_block_stage_lookup block))))
+	(begin
+		(define operands (list (qb_fields block) (qb_where block) (qb_having block) (qb_order block)
+			(qb_hidden block) (map (qb_sources block) source_join_expr)))
+		/* No membership marker means no invocation producer. Positive matches
+		still need the lexical, lifetime and DML checks above. */
+		(if (equal? (expression_call_depth operands
+			(list 'driver_membership_probe 'driver_membership_subscan_probe 'dml_driver_membership_probe) 1) 0)
+			'()
+			(invocation_membership_stages operands dml (query_block_stage_lookup block))))))
 (define physical_plan_uses_invocation_groups? (lambda (node) (match node
 	((symbol quote) _datum) false
 	(cons head tail) (not (nil? (find node physical_plan_uses_invocation_groups? nil)))
