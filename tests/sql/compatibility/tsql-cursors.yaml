@@ -645,3 +645,18 @@ test_cases:
 - name: ISO scrolling FETCH produces exact transition results
   sql: SELECT first_id,next_id,prior_id FROM cursor_iso_audit
   expect: {rows: 1,data: [{first_id: 8,next_id: 9,prior_id: 8}]}
+- name: Cursor status uses only the exact internal prefix and forwards other keys unchanged
+  scm: |-
+    (begin
+      (define parent (newsession))
+      (define read_input (tsql_cursor_input_session parent))
+      (define suffix (json_encode (list "local" "missing")))
+      (define wildcard (concat "abtsqlXcursorYstatus:" suffix))
+      (define upper (concat "__TSQL_CURSOR_STATUS:" suffix))
+      (parent wildcard 41)
+      (parent upper 42)
+      (parent "x" 43)
+      (list (read_input wildcard) (read_input upper) (read_input "x")
+        (read_input (concat "__tsql_cursor_status:" suffix))))
+  expect:
+    result: [41, 42, 43, -3]

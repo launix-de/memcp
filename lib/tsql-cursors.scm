@@ -479,8 +479,14 @@ callback must not introduce a new cursor binding after that boundary. */
 /* This adapter can be captured by delegated parameter readers even when SQL
 does not use a cursor. Publish its helper chain as lexical values and retain
 the caller's actual connection and scope owners across every adapter. */
+/* Session keys are exact byte strings. SQL LIKE would match underscores
+as wildcards and also accept a different case under its default collation. */
 (define tsql_cursor_scalar_input_key? (close_procedure (lambda (key)
-	(if (string? key) (or (equal? key "__tsql_cursor_rows") (strlike key "__tsql_cursor_status:%")) false))))
+	(if (string? key)
+		(or (equal? key "__tsql_cursor_rows")
+			(and (>= (strlen key) (strlen "__tsql_cursor_status:"))
+				(equal? (substr key 0 (strlen "__tsql_cursor_status:")) "__tsql_cursor_status:")))
+		false))))
 (define tsql_cursor_input_session (close_procedure ((lambda (tsql_cursor_status tsql_connection_session tsql_identity_scope cursor_rows scalar_input?)
 	(lambda (parent)
 		(lambda args (match args
