@@ -440,6 +440,30 @@ test_cases:
 - name: Unhinted reads see all original values after serial cursor rollback
   sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
   expect: {rows: 3, data: *id001}
+- name: A serial read can be explained with a CTE and a final option
+  sql: EXPLAIN WITH items AS (SELECT id,amount FROM truthful_checkpoint_rows) SELECT id,amount FROM items ORDER BY id OPTION(MAXDOP 1)
+  expect: {rows: 1}
+- name: Reordering a serial read accepts a top-level cap
+  sql: EXPLAIN REORDER SELECT amount FROM truthful_checkpoint_rows OPTION(MAXDOP 1)
+  expect: {rows: 1}
+- name: Compile diagnostics accept a serial UNION at the outer boundary
+  sql: EXPLAIN COMPILE SELECT id FROM truthful_checkpoint_rows UNION ALL SELECT id FROM truthful_checkpoint_rows OPTION(MAXDOP 1)
+  expect: {rows: 1}
+- name: Physical diagnostics admit a serial outer read
+  sql: EXPLAIN PHYSICAL SELECT id FROM truthful_checkpoint_rows ORDER BY id OPTION(MAXDOP 1)
+  expect: {rows: 1}
+- name: Explaining a read still rejects unsupported parallelism
+  sql: EXPLAIN IR SELECT id FROM truthful_checkpoint_rows OPTION(MAXDOP 2)
+  expect: {error: true, contains: positive MAXDOP requires an implemented query parallelism cap}
+- name: Explaining a read still rejects a nested serial hint
+  sql: EXPLAIN IR SELECT a.id FROM (SELECT id FROM truthful_checkpoint_rows OPTION(MAXDOP 1)) a
+  expect: {error: true, contains: positive MAXDOP requires an implemented query parallelism cap}
+- name: Explaining a read still rejects duplicate caps
+  sql: EXPLAIN SELECT id FROM truthful_checkpoint_rows OPTION(MAXDOP 1,MAXDOP 0)
+  expect: {error: true, contains: duplicate MAXDOP hint}
+- name: Explaining serial reads leaves every row unchanged
+  sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
+  expect: {rows: 3, data: *id001}
 cleanup:
 - sql: IF @@TRANCOUNT>0 ROLLBACK
 - sql: DROP TABLE IF EXISTS truthful_checkpoint_rows
