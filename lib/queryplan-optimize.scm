@@ -1426,12 +1426,15 @@ whole-pipeline cost with the unrestricted logical winner. */
 					(count (join_order_plan_aliases plan))
 					(join_order_plan_cardinality plan) width))))))
 
+/* Only costed prefixes belong in the fused reducer search. A nullable
+edge has no pipeline cost, even when it is the first candidate for a set.
+The unrestricted join search still owns that alternative. */
 (define join_order_pipeline_plan_better? (lambda (nodes width candidate current)
-	(if (nil? current)
-		true
-		(planner_cost_better?
-			(join_order_pipeline_cost nodes candidate width)
-			(join_order_pipeline_cost nodes current width)))))
+	(begin
+		(define cost (join_order_pipeline_cost nodes candidate width))
+		(if (nil? cost) false
+			(nil? current) true
+			(planner_cost_better? cost (join_order_pipeline_cost nodes current width))))))
 
 (define join_order_pipeline_set_plan (lambda (nodes universe predicates plans aliases width)
 	(reduce aliases (lambda (best right_alias)

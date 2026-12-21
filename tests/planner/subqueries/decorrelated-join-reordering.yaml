@@ -457,3 +457,23 @@ test_cases:
     expect:
       data:
       - true
+
+  - name: "A reduction with nullable inputs retains the cost of scanning and probing rows"
+    scm: |
+      (begin
+        (define nodes (list
+          (list "a" 2 2 'inner '())
+          (list "b" 2 2 'inner '())
+          (list "c" 220000 220000 'inner '())
+          (list "e" 2 2 'left-outer (list "c"))))
+        (define predicates (list
+          (list (list "a" "b") 0.5 'where nil true nil 0.5)
+          (list (list "b" "c") 0.000003125 'where nil true nil 0.000003125)
+          (list (list "c" "e") 0.000003125 'outer-on "e" true nil 0.000003125)))
+        (define costs (lambda (properties) (begin
+          (define result (join_order_adaptive '() nodes predicates properties nil nil))
+          (list (> (qassoc_get result 'cost 0) 0)
+            (> (qassoc_get (qassoc_get result 'cost_components nil) 'execution_ns 0) 0)))))
+        (list (costs '()) (costs (list (list 'pipeline_reduce_width 6)))))
+    expect:
+      result: [[true,true],[true,true]]
