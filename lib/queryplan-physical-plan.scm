@@ -9202,9 +9202,6 @@ until the caller has selected this physical alternative. */
 		(define condition_parts (physical_partition_condition
 			default_alias src remaining_sources carrier_condition))
 		(define local_condition (nth condition_parts 0))
-		(define remaining_condition (combine_where
-			(nth condition_parts 2)
-			(join_optimizer_node_condition (join_optimizer_tree_predicates plan))))
 		(define condition (combine_where (source_join_expr src) local_condition))
 		(define membership_table_expr (if (and
 			(not (nil? membership_plan))
@@ -9222,6 +9219,14 @@ until the caller has selected this physical alternative. */
 		(define use_membership_keyset (not (empty_list? membership_keysets)))
 		(define effective_membership (if (or use_batch_accept
 			(not (nil? membership_table_expr))) membership nil))
+		/* The join tree can also carry the driver's membership term. Once its
+		projected keys select the driver, a second copy would probe the same
+		producer inside every downstream join. Keep all other tree predicates. */
+		(define remaining_condition (combine_where
+			(nth condition_parts 2)
+			(strip_driver_membership_for_source src
+				(join_optimizer_node_condition (join_optimizer_tree_predicates plan))
+				(if (nil? membership_table_expr) nil membership))))
 		(define effective_condition (if use_membership_keyset
 			(replace_driver_membership_keyset_markers condition membership_keysets)
 			(strip_driver_membership_for_source src condition effective_membership)))

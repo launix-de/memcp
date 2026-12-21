@@ -514,6 +514,25 @@ test_cases:
     - id: 1001
     - id: 2000
     - id: 3000
+- name: Ordered membership keeps nullable keys and duplicate lookup rows separate before the page
+  critical: true
+  sql: |
+    SELECT i.id FROM umv_items i
+    LEFT JOIN umv_items j ON j.reference_id=i.reference_id
+    WHERE i.reference_id IN (
+      SELECT reference_id FROM umv_assignments WHERE actor_id=7
+      UNION SELECT reference_id FROM umv_assignments WHERE allowed=TRUE AND actor_id=7
+    ) AND j.id<70
+    ORDER BY i.id LIMIT 6 OFFSET 1
+  expect:
+    rows: 6
+    data:
+    - {id: 11}
+    - {id: 12}
+    - {id: 31}
+    - {id: 61}
+    - {id: 61}
+    - {id: 71}
 cleanup:
 - sql: DROP TABLE umv_assignments
 - sql: DROP TABLE umv_references
