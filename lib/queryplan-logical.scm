@@ -2203,7 +2203,11 @@ by the outer block's direct consumers (fields/where/group/having/order/hidden). 
 				(if (nil? (source_for_unqualified_column inner_sources nil col col_ignorecase))
 					(source_for_unqualified_column outer_sources nil col col_ignorecase)
 					nil)
-				(source_for_alias outer_sources nil tblvar tbl_ignorecase)))
+				/* A local qualifier shadows the caller even when both scopes
+				reuse the same generated stage alias. */
+				(if (nil? (source_for_alias inner_sources nil tblvar tbl_ignorecase))
+					(source_for_alias outer_sources nil tblvar tbl_ignorecase)
+					nil)))
 			(if (nil? src)
 				'()
 				(list (list
