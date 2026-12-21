@@ -31,11 +31,11 @@ published name. Workers still select and project the input columns. */
 	(queryplan_callable_registry "origin_projections"
 		(merge (list (coalesceNil (queryplan_callable_registry "origin_projections") '()) values)))))
 
-/* Literal atoms cannot be immutable callable values. Most emitted leaves are
-symbols or constants, so reject them before searching the callable registry. */
+/* Only resolved procedures can be registered callbacks. Check the value's
+kind without searching the registry for literal data or expression lists. */
 (define queryplan_registered_callable (lambda (value registered)
-	(if (or (symbol? value) (or (string? value) (number? value))) nil
-		(find registered (lambda (candidate) (identical? value candidate)) nil))))
+	(if (procedure? value)
+		(find registered (lambda (candidate) (identical? value candidate)) nil) nil)))
 
 /* Programs without registered values need no publication frame or symbol
 catalog. Inspect the same executable positions as the publisher; quoted data
