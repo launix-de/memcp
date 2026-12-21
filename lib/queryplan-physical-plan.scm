@@ -7998,6 +7998,7 @@ scalar comparison work rather than an uncalibrated multiplier. */
 				ordered RecSet still needs the ordered storage consumer to expose the
 				query-local ranks. */
 				(define scan_plan (if (and (empty_list? order_items)
+					(not (qassoc_get (qb_facts block) 'mutation_sink false))
 					(and (not bounded) (nil? source_domain)))
 					(compile_result_scan_plan result_consumer (list (quote scan)
 						(physical_query_tx_symbol)
@@ -16179,6 +16180,13 @@ compilation break-even estimate smaller and hide a later specialization. */
 			(sql_queryplan_compile_session (coalesceNil planning_session (newsession)) tx)))
 		(define query (sql_bind_catalog_declarations query tx declaration_session))
 		(planner_guard_star_columns query declaration_session)
+		/* The target and its affected-row reducer belong to this statement.
+		For an unordered single-source scan, delegate projected pages while
+		retaining the row consumer here. A remote map would call back into
+		the mutation once per source row. */
+		(define source (normalize_query_ast query))
+		(define query (if (query_block? source)
+			(query_block_with_reorder_facts source (qassoc_set (qb_facts source) 'mutation_sink true)) source))
 		(define formula (neumann_compile_pipeline query planning_session tx nil nil))
 		(if collected formula
 			(begin

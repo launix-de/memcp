@@ -124,3 +124,25 @@ test_cases:
     - {id: 1001, amount: 10}
     - {id: 1002, amount: 20}
     - {id: 1032, amount: 320}
+- name: A late duplicate restores every earlier row from a long ordered source
+  steps:
+  - scm: |
+      (begin
+        (insert (table "memcp-tests" false "count_source" false nil) (list "id" "category" "amount")
+          (map (produceN 225) (lambda (i) (list (+ i 33) 0 (* (+ i 33) 10)))))
+        true)
+    expect: {result: true}
+  - sql: INSERT INTO count_sink VALUES (2257,-1)
+  - sql: INSERT INTO count_sink SELECT id+2000,amount FROM count_source ORDER BY id
+    expect: {error: true, contains: Duplicate}
+  - sql: SELECT id,amount FROM count_sink WHERE id>2000 ORDER BY id
+    expect: {rows: 1, data: [{id: 2257, amount: -1}]}
+- name: An unordered projection counts the whole source including the final row
+  sql: INSERT INTO count_sink SELECT id+3000,amount FROM count_source
+  expect: {rows: 1, data: [{affected_rows: 257}]}
+- name: Each source key appears exactly once with its own projected value
+  sql: |
+    SELECT COUNT(*) AS n,MIN(id) AS first_id,MAX(id) AS last_id,
+           SUM(CASE WHEN amount=(id-3000)*10 THEN 1 ELSE 0 END) AS correct
+    FROM count_sink WHERE id>3000
+  expect: {rows: 1, data: [{n: 257, first_id: 3001, last_id: 3257, correct: 257}]}
