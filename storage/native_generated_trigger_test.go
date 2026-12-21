@@ -576,3 +576,68 @@ func TestNativeGeneratedRetainedCacheUsesAcquireAndNewInputRefusesReplacement(t 
 	held = false
 	GlobalCache.Stat()
 }
+
+func TestGeneratedInvalidationRetainsEveryBatchWaveAndUpdateGuard(t *testing.T) {
+	source, target := cacheMutationFixture(t, false)
+	shard := target.ActiveShards()[0]
+	proxy, _ := newAdaptiveLookupProxyForTest(2)
+	proxy.shard, proxy.colName = shard, "value"
+	shard.columns["value"] = proxy
+	waves := 0
+	target.AddTrigger(TriggerDescription{Name: "observe_wave", Timing: AfterInvalidate, IsSystem: true,
+		Func: scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+			waves++
+			return scm.NewBool(true)
+		})})
+	func() {
+		source.schema.schemalock.Lock()
+		defer source.schema.schemalock.Unlock()
+		target.registerComputeTriggersWithRefs("value", scm.NewNil(), []scanJoinInfo{{
+			schema: source.schema.Name, table: source.Name, mapCols: []string{"value"},
+		}}, computeSources{})
+	}()
+	rows := []dataset{{scm.NewInt(1), scm.NewInt(0)}, {scm.NewInt(2), scm.NewInt(0)}}
+	source.ExecuteTriggersBatch(AfterInsert, rows, false, nil, nil)
+	if waves != 2 {
+		t.Fatalf("two inserts generated %d invalidations", waves)
+	}
+	source.ExecuteTriggersBatch(AfterDelete, rows, true, nil, nil)
+	if waves != 4 {
+		t.Fatalf("two deletes left %d cumulative invalidations", waves)
+	}
+	source.ExecuteTriggers(AfterUpdate, rows[0], rows[1], nil, nil)
+	if waves != 4 {
+		t.Fatal("an unrelated column invalidated the cache")
+	}
+	source.ExecuteTriggers(AfterUpdate, rows[1], dataset{scm.NewInt(2), scm.NewNil()}, nil, nil)
+	if waves != 5 {
+		t.Fatalf("changing zero to NULL left %d cumulative invalidations", waves)
+	}
+}
+
+func TestNestedSavepointsKeepIndependentShardJournals(t *testing.T) {
+	source, target := cacheMutationFixture(t, false)
+	a, b := source.ActiveShards()[0], target.ActiveShards()[0]
+	tx := NewTxContext(TxACID)
+	defer tx.Rollback()
+	tx.AddToDeleteMask(a, 0)
+	first := tx.CreateSavepoint()
+	tx.AddToDeleteMask(b, 0)
+	second := tx.CreateSavepoint()
+	tx.AddToDeleteMask(a, 1)
+	tx.AddToDeleteMask(b, 1)
+	tx.RollbackToSavepoint(second)
+	for _, shard := range []*storageShard{a, b} {
+		st := tx.getShardTx(shard)
+		if st == nil || !st.DeleteMask.Get(0) || st.DeleteMask.Get(1) {
+			t.Fatal("inner rollback lost prior work or retained later work")
+		}
+	}
+	tx.RollbackToSavepoint(first)
+	if st := tx.getShardTx(b); st != nil && (st.DeleteMask.Get(0) || st.DeleteMask.Get(1)) {
+		t.Fatal("outer rollback retained changes on a later participant")
+	}
+	if st := tx.getShardTx(a); st == nil || !st.DeleteMask.Get(0) || st.DeleteMask.Get(1) {
+		t.Fatal("outer rollback changed the original shard boundary")
+	}
+}
