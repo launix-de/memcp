@@ -16451,25 +16451,42 @@ source-key and per-shard target cardinalities are available there, while the
 logical plan often has only a weak selectivity sample for text predicates.
 Expose that bounded cost decision rather than presenting the carrier as an
 opaque implementation detail in EXPLAIN PHYSICAL. */
+(define physical_projection_access_decision (lambda ()
+	(list
+		(list "decision" "recset_project_join_access")
+		(list "chosen" "runtime_cost_minimum")
+		(list "reason" "actual_key_and_target_shard_cardinality")
+		(list "alternatives" (list
+			"indexed_key_probes"
+			"dense_numeric_membership_scan"
+			"dense_generic_membership_scan")))))
+
 (define physical_recset_project_join_decisions (lambda (expr)
 	(match expr
+		((symbol quote) _datum) '()
 		(cons head tail) (begin
 			(define own (if (equal? (string head) "scan_order_keys")
-				(list (list
-					(list "decision" "ordered_keyset_access")
-					(list "chosen" "runtime_cost_minimum")
-					(list "reason" "actual_key_count_target_distinct_estimate_and_page_window")
-					(list "alternatives" (list "prefix_cursor_merge" "ordered_membership_scan" "projected_recset_scan"))))
-				(if (equal? (string head) "recset_project_join")
+				/* Without sort columns scan_order_keys always enters fallback.
+				Local targets use projectJoinKeysToRecSet. Shared targets cannot
+				export row addresses and retain key membership in the filter. */
+				(if (and (> (count tail) 6)
+					(match (nth tail 6)
+						((symbol list)) true
+						((symbol quote) '()) true
+						_ false))
 					(list (list
-						(list "decision" "recset_project_join_access")
+						(list "decision" "unordered_keyset_access")
+						(list "chosen" "runtime_target_placement")
+						(list "reason" "no_sort_columns")
+						(list "local" (physical_projection_access_decision))
+						(list "shared" "ordered_membership_scan")))
+					(list (list
+						(list "decision" "ordered_keyset_access")
 						(list "chosen" "runtime_cost_minimum")
-						(list "reason" "actual_key_and_target_shard_cardinality")
-						(list "alternatives" (list
-							"indexed_key_probes"
-							"dense_numeric_membership_scan"
-							"dense_generic_membership_scan"))))
-					'())))
+						(list "reason" "actual_key_count_target_distinct_estimate_and_page_window")
+						(list "alternatives" (list "prefix_cursor_merge" "ordered_membership_scan" "projected_recset_scan")))))
+				(if (equal? (string head) "recset_project_join")
+					(list (physical_projection_access_decision)) '())))
 			(reduce tail (lambda (decisions item)
 				(merge (list decisions (physical_recset_project_join_decisions item)))) own))
 		_ '())))
@@ -16542,7 +16559,10 @@ only: the returned executable plan still consumes the prepared value once. */
 		(define decisions (merge (list
 			(planner_physical_explain_decisions accumulator)
 			(physical_ordered_recset_decisions diagnostic_plan)
-			(physical_recset_project_join_decisions diagnostic_plan))))
+			/* Inspect keyset recipes before Scheme specialization replaces
+			their sort lists with opaque native constructors. This is the same
+			physical expression with observation producers resolved above. */
+			(physical_recset_project_join_decisions (car observation_view)))))
 		(planning_session "__memcp_explain_physical" nil)
 		(planning_session "__memcp_physical_overrides" nil)
 		(list optimized_plan decisions operator_family diagnostic_plan execution_plan))))
