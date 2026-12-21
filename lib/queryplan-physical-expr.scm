@@ -1139,7 +1139,16 @@ already reduced scalar passes through, and an absent group counts as zero. */
 		(count_distinct_descriptor? (list value_expr reduce_expr neutral_expr))
 		(expression_equal? (list value_expr reduce_expr neutral_expr) (count_distinct_descriptor value_expr)))
 		(lower_bound_count_distinct_value all_stages stage (list value_expr reduce_expr neutral_expr))
-		(if (and (nil? contribution_mode) (equal? reduce_expr (quote sql_sum_reduce))
+		/* COUNT of a nested aggregate (also the denominator of AVG) has its own
+		exact payload, including zero on empty input. Require the same complete
+		domain and source-revision proof as SUM before costing point reuse. */
+		(if (and (nil? contribution_mode)
+			(or (equal? reduce_expr (quote sql_sum_reduce))
+				(and (equal? reduce_expr (quote +)) (expression_equal? neutral_expr 0)
+					(qassoc_get (gs_facts stage) (quote aggregate-payload-dependency) false)
+					(match value_expr
+						'((quote if) '((quote nil?) _) 0 1) true
+						_ false)))
 			(nil? (qassoc_get (gs_facts stage) (quote contribution-domain) nil)) (group_value_cache_selected? stage))
 			(lower_group_value_cache_probe all_stages stage value_expr keys lookup_keys reduce_expr neutral_expr)
 			(if (and (nil? contribution_mode) (equal? reduce_expr (quote sql_sum_reduce))
