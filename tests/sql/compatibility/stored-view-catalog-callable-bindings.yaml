@@ -23,7 +23,7 @@ setup:
           (request "username" "root")
           (request "schema" "memcp-tests")
           (define column (lambda (name) (list 'get_column "v" false name false)))
-          (define catalog (sql_table_catalog_query "memcp-tests"))
+          (define catalog (sql_table_catalog_query "memcp-tests" nil))
           (define query (make_query_block "memcp-tests"
             (list (list "v" "memcp-tests" catalog false nil nil))
             (merge (map (queryplan_result_titles catalog) (lambda (name) (list name (column name)))))

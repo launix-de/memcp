@@ -216,6 +216,19 @@ test_cases:
   sql: EXEC sp_columns @table_name=N'native_db_rights_rows'
   expect:
     rows: 2
+- name: Joined table and column catalogs expose the member's database and its declared columns
+  username: native_db_member
+  password: pw
+  sql: |
+    SELECT t.table_catalog,c.column_name,c.ordinal_position,c.is_nullable
+    FROM information_schema.tables t JOIN information_schema.columns c
+      ON t.table_catalog=c.table_catalog AND t.table_schema=c.table_schema AND t.table_name=c.table_name
+    WHERE t.table_name=N'native_db_rights_rows' ORDER BY c.ordinal_position
+  expect:
+    rows: 2
+    data:
+    - {table_catalog: memcp-tests,column_name: id,ordinal_position: 1,is_nullable: 'NO'}
+    - {table_catalog: memcp-tests,column_name: value,ordinal_position: 2,is_nullable: 'YES'}
 - name: Metadata does not expose a database without native access
   username: native_db_member
   password: pw

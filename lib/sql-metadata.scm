@@ -585,11 +585,19 @@ planner; no row-time SQL interpreter or native name rewrite is introduced. */
 			(list 'not (list 'nil? (col "owned_index" "key"))))
 		nil nil nil nil nil '() '() '())))))
 
+/* When the frontend restricts the catalog to the query database, the
+membership subquery has a constant database operand. Retain the matching
+row restriction here and authorize the executing actor on every invocation.
+Unscoped catalogs still check membership against each row's own schema. */
+(define sql_catalog_scope_visibility (lambda (schema owner)
+	(if (nil? owner) (sql_catalog_database_visibility_expr schema)
+		(list 'and (list 'equal? schema owner) (sql_catalog_database_visibility_expr owner)))))
+
 /* Both catalog producers expose the owning database as table_schema.
 Apply the current account predicate once to their UNION ALL. Resolve table
 statistics only in the public projection, after visibility and only for
 native tables. This also keeps unused statistics out of the union rows. */
-(define sql_table_catalog_query (lambda (database) (begin
+(define sql_table_catalog_query (lambda (database scope) (begin
 	(define col (lambda (alias name) (list 'get_column alias false name false)))
 	(define native (make_query_block "system_schema"
 		(list (sql_catalog_backing_source (list "t" "system_schema" "tables" false nil nil) nil))
@@ -613,9 +621,10 @@ native tables. This also keeps unused statistics out of the union rows. */
 			"engine" (col "r" "engine") "table_rows" (stat 'sql_catalog_table_rows)
 			"data_length" (stat 'sql_catalog_table_size) "table_collation" (col "r" "table_collation")
 			"table_comment" (col "r" "table_comment"))
-		(sql_catalog_database_visibility_expr schema) nil nil nil nil nil '() '() '()))))
+		(sql_catalog_scope_visibility schema scope) nil nil nil nil nil '() '() '()))))
 
-(define sql_catalog_view (lambda (schema relation database) (if (equal?? schema "information_schema") (begin
+(define sql_catalog_view (lambda (schema relation database facts) (if (equal?? schema "information_schema") (begin
+	(define scope (if (qassoc_get facts 'database_scoped_catalog false) database nil))
 	(define catalog_col (lambda (alias name) (list (quote get_column) alias false name false)))
 	(define catalog_source (lambda (alias name) (sql_catalog_backing_source (list alias "system_schema" name false nil nil) nil)))
 	(define catalog_equal_col (lambda (a b name) (list (quote equal?) (catalog_col a name) (catalog_col b name))))
@@ -627,7 +636,7 @@ native tables. This also keeps unused statistics out of the union rows. */
 			(list "catalog_name" "def" "schema_name" (catalog_col "d" "schema_name")
 				"default_character_set_name" "utf8mb4" "default_collation_name" "utf8mb3_general_ci"
 				"sql_path" nil "schema_comment" "") (catalog_visible_expr "d"))
-		"tables" (sql_table_catalog_query database)
+		"tables" (sql_table_catalog_query database scope)
 		"columns" (begin
 			(define key_rank (list (quote inner_select)
 				(catalog_view_query (list (catalog_source "k" "keys") (catalog_source "kc" "key_columns"))
@@ -660,7 +669,7 @@ native tables. This also keeps unused statistics out of the union rows. */
 					"is_generated" "NEVER" "generation_expression" "")
 				(list (quote and) (catalog_equal_col "c" "owner" "schema_name")
 					(list (quote equal?) (catalog_col "c" "table_name") (catalog_col "owner" "storage_name"))
-					(catalog_visible_expr "owner")
+					(sql_catalog_scope_visibility (catalog_col "owner" "schema_name") scope)
 					(list (quote sql_catalog_visible_table) (catalog_col "owner" "visible_name"))
 					(list (quote not) (catalog_col "c" "is_temp")))))
 

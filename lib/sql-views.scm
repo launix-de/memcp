@@ -220,7 +220,7 @@ from the consuming transaction when the restored view is expanded. */
  (match source
   (list alias source_schema relation outer join_condition declarations)
   (begin
-   (define catalog_view (if (string? relation) (sql_catalog_view source_schema relation query_schema) nil))
+   (define catalog_view (if (string? relation) (sql_catalog_view source_schema relation query_schema facts) nil))
    (define expanded
     (if (not (nil? catalog_view)) (list (sql_restore_source_layout catalog_view) declarations)
      (string? relation)

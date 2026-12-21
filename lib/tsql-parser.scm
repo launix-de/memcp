@@ -5744,7 +5744,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 					(list 'not (list internal_column_name? (column "table_name")))))
 				(list alias owner (make_query_block owner
 					(list (list metadata_alias "information_schema" kind false nil nil)) fields
-					condition nil nil nil nil nil '() '() '()) false nil nil))))))
+					condition nil nil nil nil nil '() '() (list (list 'database_scoped_catalog true))) false nil nil))))))
 
 	(define tsql_read_source (lambda (alias database name) (begin
 		(define declared (if compile_only (tsql_compile_declared_source alias database name frontend_options)
