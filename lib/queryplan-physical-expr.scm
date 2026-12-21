@@ -11672,13 +11672,16 @@ old snapshot cells intact; only the new disjoint children need new state. */
 					(lambda (name) (symbol (concat "__group_cell_" name))))))))))
 		(define sources (list (quote lambda) '() (cons (quote list)
 			(map (nth proof 5) (lambda (source) (source_table_expr source))))))
+		/* The caller already bound the domain and froze the cache identities.
+		Cell ranges add local predicates to that same input. Lower all three
+		alternatives with the existing catalog and caller parameters. */
 		/* The cell fallback and the admission fallback compile the same
 		expression unless a range introduces additional cell boundaries.
 		Share only the syntax. Both callbacks execute in their own scope. */
 		(define direct (lambda (target)
-			(lower_scalar_aggregate_query_probe_expr
+			(lower_scalar_aggregate_query_probe_expr_using
 				all_stages target value_expr keys lookup_keys reduce_expr neutral_expr (quote direct))))
-		(define cell_forms (lower_scalar_aggregate_query_probe_expr
+		(define cell_forms (lower_scalar_aggregate_query_probe_expr_using
 			all_stages cell_stage value_expr keys lookup_keys reduce_expr neutral_expr (quote direct_and_full)))
 		/* With no extra range bindings the two fallback sites have the
 		same lexical owner. Share the procedure, never a computed value. */
@@ -11691,7 +11694,7 @@ old snapshot cells intact; only the new disjoint children need new state. */
 			sources
 			(list (quote lambda) '() (cadr cell_forms))
 			changes
-			(list (quote lambda) (list (quote __contribution_keys)) (lower_scalar_aggregate_query_probe_expr
+			(list (quote lambda) (list (quote __contribution_keys)) (lower_scalar_aggregate_query_probe_expr_using
 				all_stages cell_stage value_expr keys lookup_keys reduce_expr neutral_expr (quote delta)))
 			cell_direct))
 		(define execute (list (quote group_cache_execute) (list (quote quote) cache)
