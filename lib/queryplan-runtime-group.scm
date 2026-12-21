@@ -164,7 +164,6 @@ duplicates and contributions crossing shard boundaries. */
 (define runtime_group_count_runs (lambda (input key_params value_params)
 	(begin
 		(define params (merge (list key_params value_params)))
-		(define mapper (list 'lambda params (cons 'list params)))
 		(define pending (lambda (i) (list 'nth '__pending i)))
 		(define incoming (lambda (i) (list 'nth '__next i)))
 		/* Exact runtime identity is sufficient, never necessary. Different
@@ -180,7 +179,7 @@ duplicates and contributions crossing shard boundaries. */
 				(list 'begin (list 'apply '__emit_group_tuple '__pending) '__next))))
 		(list (list 'lambda (list '__tail)
 			(list 'if (list 'nil? '__tail) nil (list 'apply '__emit_group_tuple '__tail)))
-			(lower_query_block_as_dataset_reduce input (qb_fields input) mapper combine nil combine)))))
+			(lower_query_block_as_dataset_reduce input (qb_fields input) 'list combine nil combine)))))
 
 (define lower_runtime_group_relation (lambda (catalog database stage computed_order_exprs consume retain)
 	(if (runtime_group_materializer_supported? stage)
