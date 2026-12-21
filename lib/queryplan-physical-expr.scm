@@ -7687,13 +7687,8 @@ constructor. Equal but separately constructed expressions retain their owner. */
 					(contains? (list 'scalar_first_probe 'scalar_aggregate_probe 'scalar_cardinality_probe) head))
 					(canonical_aggregate_recipe node) node) node)
 			_ node))
-		(define sources (nth context 0))
-		(define signatures (nth context 1))
-		(define bindings (nth context 2))
-		(define source_recipes (nth context 3))
-		(define aliases (nth context 4))
 		(begin
-			(define binding (if (list? node) (bindings node) nil))
+			(define binding (if (list? node) ((nth context 2) node) nil))
 			(if (not (nil? binding)) binding
 				(match node
 					/* An exact whole-node domain binding above still owns precedence. */
@@ -7703,15 +7698,17 @@ constructor. Equal but separately constructed expressions retain their owner. */
 					(group_cache_rewrite_identity context (list (quote get_column) alias false col false))
 					((symbol get_column) alias insensitive col col_insensitive)
 					(begin
-						(define target (stage_merge_lookup aliases alias alias))
+						(define target (stage_merge_lookup (nth context 4) alias alias))
 						(list (quote get_column)
 							(if (list? target)
 								(list (car target) (nth target 1) (nth target 2) (group_cache_source_relation_recipe context target)) target)
-							false (group_cache_column_identity sources signatures alias insensitive col col_insensitive) false))
+							false (group_cache_column_identity (nth context 0) (nth context 1) alias insensitive col col_insensitive) false))
 					((quote get_column) alias insensitive col col_insensitive)
 					(group_cache_rewrite_identity context (list (symbol "get_column") alias insensitive col col_insensitive))
 					((symbol stage-output) id)
 					(begin
+						(define signatures (nth context 1))
+						(define source_recipes (nth context 3))
 						(define cached (source_recipes id))
 						(if (not (nil? cached)) cached
 							(source_recipes id (list (quote cache-application)
@@ -7826,8 +7823,11 @@ input relation of another carrier, never in that carrier's own row domain. */
 						(set_assoc columns (group_stage_aggregate_column stage ag)
 							(list (quote cache-aggregate) (stable_structural_hash
 								(rewrite ag) true)))) '()))
+					/* Both names describe the same input in this rewriter scope.
+					Resolve the native identity and rewrite the input only once. */
+					(define input_identity (canonical_group_input_identity stage rewrite))
 					(define recipe (concat "cache-recipe-v1:" (stable_structural_hash (list
-						(canonical_group_input_identity stage rewrite)
+						input_identity
 						(rewrite (range_stage_point_keys stage))
 						(rewrite (map (range_stage_domains stage) range_domain_inner))
 						(rewrite (qassoc_get (gs_facts stage) (quote condition) true))
@@ -7841,7 +7841,7 @@ input relation of another carrier, never in that carrier's own row domain. */
 						(concat (gs_id stage) ":bindings") (map (group_cache_identity_bindings stage) car))
 						/* Reuse this stage's physical descriptor without repeating source
 						resolution. It still carries this invocation's own bindings. */
-						(concat (gs_id stage) ":cache") (canonical_group_stage_cache stage rewrite))))))))
+						(concat (gs_id stage) ":cache") (group_cache_for_input stage rewrite input_identity))))))))
 
 
 (define group_cache_identity_index (lambda (stages)
@@ -8067,6 +8067,9 @@ cost. Building additional state (snapshot contributions) waits for a later call.
 				(source_relation input))))))
 
 (define canonical_group_stage_cache (lambda (stage rewrite)
+	(group_cache_for_input stage rewrite (canonical_group_input_identity stage rewrite))))
+
+(define group_cache_for_input (lambda (stage rewrite input_identity)
 	(begin
 		(define schema (group_stage_schema stage))
 		(define input (gs_input stage))
@@ -8076,7 +8079,6 @@ cost. Building additional state (snapshot contributions) waits for a later call.
 		(define raw_keys (gs_keys stage))
 		(define keys (if (empty_list? raw_keys) '(1) raw_keys))
 		(define condition (coalesceNil (qassoc_get (gs_facts stage) (quote condition) true) true))
-		(define input_identity (canonical_group_input_identity stage rewrite))
 		/* Only a changed comparison contract needs a distinct key table.
 		Keep ordinary maintained groups on their existing identities. */
 		(define canonical_keys (rewrite (if (empty_list? (qassoc_get (gs_facts stage) 'group-value-collations '())) keys
