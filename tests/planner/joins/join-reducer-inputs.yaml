@@ -1,0 +1,29 @@
+# Copyright (C) 2026 Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Join reducers distinguish skipped inputs from accepted rows with NULL payloads
+  isolated: true
+setup: []
+cleanup: []
+test_cases:
+- name: A skipped row preserves the accumulator while a matching NULL contributes
+  scm: |
+    (begin
+      (define mode (list 'reduce
+        (list 'lambda (list 'total 'item) (list '+ 'total (list 'if (list 'nil? 'item) 10 'item))) 0
+        (list 'lambda (list 'left 'right) (list '+ 'left (list '* 2 'right)))))
+      (define step (eval (join_scan_reduce_expr mode false)))
+      (define combine (eval (join_scan_shard_reduce_expr mode)))
+      (list (step 7 join_scan_reduce_skip) (step 7 nil) (step 7 3)
+        (combine 7 join_scan_reduce_skip) (combine 7 3)))
+  expect:
+    result: [7, 17, 10, 7, 13]
+- name: A parameter named like a guard predicate remains a local value
+  scm: |
+    (begin
+      (define mode (list 'reduce (list 'lambda (list 'symbol? 'term) (list '+ 'symbol? 'term)) 0 nil))
+      (define step (eval (join_scan_reduce_expr mode false)))
+      (list (step 9 join_scan_reduce_skip) (step 9 2)))
+  expect:
+    result: [9, 11]
