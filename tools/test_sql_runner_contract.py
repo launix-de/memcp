@@ -4138,10 +4138,19 @@ class PerformanceProcessOwnershipContractTest(unittest.TestCase):
             return False
 
     def owned_tree(self, signum=None, during_spawn=False, success=False):
-        grandchild = ("import os,signal,sys,time; from pathlib import Path; "
-                      "signal.signal(signal.SIGINT,signal.SIG_IGN); "
-                      "signal.signal(signal.SIGTERM,signal.SIG_IGN); "
-                      "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)")
+        # All three waiters treat existence as readiness and may immediately
+        # terminate the process group. Publish only the complete PID.
+        grandchild = """
+import os,signal,sys,time
+from pathlib import Path
+signal.signal(signal.SIGINT,signal.SIG_IGN)
+signal.signal(signal.SIGTERM,signal.SIG_IGN)
+ready = Path(sys.argv[1])
+pending = ready.with_suffix(".tmp")
+pending.write_text(str(os.getpid()))
+pending.replace(ready)
+time.sleep(60)
+"""
         fixture = """
 import os,signal,subprocess,sys,time
 from pathlib import Path
