@@ -214,8 +214,6 @@ test_cases:
         - id: 4
 
   - name: "Depth three scalar EXISTS references outermost scope"
-    noncritical: true
-    fail_comment: "Neumann D is metadata-only here; the nested scalar cache loses empty outer domains"
     sql: |
       SELECT p.id,
         (SELECT
@@ -311,8 +309,6 @@ test_cases:
           has_large_item: false
 
   - name: "Projected EXISTS keeps false through two scalar levels"
-    noncritical: true
-    fail_comment: "the nullable presence key replaces D and turns FALSE into an absent scalar row"
     sql: |
       SELECT p.id,
         (SELECT
@@ -513,8 +509,6 @@ test_cases:
       rows: 0
 
   - name: "Deep NOT IN skips scopes and preserves NULL semantics"
-    noncritical: true
-    fail_comment: "skip-level anti-membership does not retain the complete outer D relation"
     sql: |
       SELECT p.id,
         (SELECT
