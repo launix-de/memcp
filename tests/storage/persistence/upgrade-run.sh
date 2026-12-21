@@ -255,16 +255,15 @@ curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin -d '
 	(if (equal? (map (produceN 7) (lambda (index) (nth parameters index))) required) true
 		(error "unsupported predecessor trigger required parameters"))
 	(define optional (map (produceN (- maximum 7)) (lambda (index)
-		(begin
-			(define parameter (nth parameters (+ index 7)))
-			(define name (car parameter))
-			(define type (cadr parameter))
-			(if (and (equal? (nth parameter 2) true)
-				(or (and (equal? name "transaction") (equal? type "any"))
-					(and (equal? name "cache_target") (equal? type "table")))) name
-				(error "unsupported predecessor trigger optional parameter"))))))
-	(if (has? (list (list) (list "transaction") (list "cache_target")
-		(list "transaction" "cache_target") (list "cache_target" "transaction")) optional) true
+		(nth parameters (+ index 7)))))
+	(define transaction (list "transaction" "any" true))
+	(define cache_target (list "cache_target" "table" true))
+	/* The native operand classifier accepts either capability order. Its two
+	optional positions form one signature, never two independent wildcards. */
+	(define classified (list (list "cache_target_or_transaction" "any" true)
+		(list "transaction_or_cache_target" "any" true)))
+	(if (has? (list (list) (list transaction) (list cache_target)
+		(list transaction cache_target) (list cache_target transaction) classified) optional) true
 		(error "unsupported predecessor trigger optional parameter order"))
 	/* Both admitted options are absent. In particular no cache target or native
 	transaction capability is manufactured from HELP, an arity, or a name. */
