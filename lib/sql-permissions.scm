@@ -19,9 +19,9 @@ write/DDL authority. All SQL frontends use this same actor/capability owner. */
 material. The final incarnation check also covers replacement during a separate
 native database-membership probe. No result is retained in a shared plan. */
 (define sql_authority_account (close_procedure ((lambda (sql_authority_actor compiled_scan_access_header)
-	(lambda (actor) (begin
+	(lambda (actor tx) (begin
 		(define actor (sql_authority_actor actor))
-		(define row (scan nil (table "system" false "user" false nil)
+		(define row (scan tx (table "system" false "user" false tx)
 			(list (compiled_scan_access_header 1 "" 0 -1) (scan_boundary "equal" "username" 0 0 true true "" false))
 			(list (car actor)) '() (lambda () true) '("sql_principal_id" "admin")
 			(lambda (_row id admin) (list id admin)) nil
@@ -33,19 +33,19 @@ native database-membership probe. No result is retained in a shared plan. */
 (define sql_authority_admin? (close_procedure ((lambda (sql_authority_actor sql_authority_account sql_authority_current?)
 	(lambda (actor) (begin
 		(define actor (sql_authority_actor actor))
-		(define row (sql_authority_account actor))
+		(define row (sql_authority_account actor nil))
 		(if (nil? row) false (and (nth row 1) (sql_authority_current? actor))))))
 	sql_authority_actor sql_authority_account sql_authority_current?)))
 (define sql_authority_native_access? (close_procedure ((lambda (sql_authority_actor sql_authority_account sql_authority_current?)
-	(lambda (actor database) (begin
+	(lambda (actor database tx) (begin
 		(define actor (sql_authority_actor actor))
-		(define row (sql_authority_account actor))
+		(define row (sql_authority_account actor tx))
 		(if (nil? row) false (begin
 			/* The projection-free access probe is an existence consumer: absence
 			is false, not nil. Consume its boolean result without turning false
 			into a positive database capability. */
 			(define member (if (nth row 1) true
-				(scan_lookup nil (table "system" false "access" false nil)
+				(scan_lookup tx (table "system" false "access" false tx)
 					(list 371635467059200
 						(scan_boundary "equal" "username" 0 0 true true "" false)
 						(scan_boundary "equal" "database" 1 1 true true "" false))
@@ -93,7 +93,7 @@ grant admits a login which lacks independent native database access. */
 			No DENY or restricted SQL-only actor is accepted in this profile, so
 			this live positive precedes ALL permission/identity reads. PUBLIC does
 			not create the separate native database-access capability. */
-			(sql_authority_native_access? actor database) true false))))
+			(sql_authority_native_access? actor database nil) true false))))
 	sql_authority_actor sql_authority_admin? sql_authority_native_access?)))
 (define sql_require_authority (close_procedure ((lambda (sql_authority?)
 	(lambda (actor database target action tx) (begin

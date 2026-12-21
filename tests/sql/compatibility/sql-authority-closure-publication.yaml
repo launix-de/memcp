@@ -17,9 +17,9 @@ test_cases:
     \ (restore sql_authority_admin?))\n (define access (restore sql_authority_native_access?))\n (define authority (restore\
     \ sql_authority?))\n (define require (restore sql_require_authority))\n (define tsql_permission (restore tsql_permission?))\n\
     \ (define action (restore tsql_require_action))\n (define mysql_policy (restore (sql_policy actor)))\n (define tsql_policy_value\
-    \ (restore (tsql_policy actor)))\n (define row (account actor))\n (and (expression_equal? (actor_fn \"authority_static_member\"\
+    \ (restore (tsql_policy actor)))\n (define row (account actor nil))\n (and (expression_equal? (actor_fn \"authority_static_member\"\
     ) actor)\n  (current actor) (equal? (car row) (cadr actor)) (not (nth row 1))\n  (not (admin actor)) (admin (list \"root\"\
-    \ (sql_account_incarnation \"root\")))\n  (access actor \"memcp-tests\") (authority actor \"memcp-tests\" nil \"SELECT\"\
+    \ (sql_account_incarnation \"root\")))\n  (access actor \"memcp-tests\" nil) (authority actor \"memcp-tests\" nil \"SELECT\"\
     \ nil)\n  (require actor \"memcp-tests\" nil \"SELECT\" nil)\n  (tsql_permission actor \"memcp-tests\" \"SELECT\")\n \
     \ (action actor \"memcp-tests\" \"authority_static_rows\" \"SELECT\" nil)\n  (mysql_policy \"memcp-tests\" \"authority_static_rows\"\
     \ false)\n  (tsql_policy_value \"memcp-tests\" \"authority_static_rows\" false)))"

@@ -586,12 +586,14 @@ planner; no row-time SQL interpreter or native name rewrite is introduced. */
 		nil nil nil nil nil '() '() '())))))
 
 /* When the frontend restricts the catalog to the query database, the
-membership subquery has a constant database operand. Retain the matching
-row restriction here and authorize the executing actor on every invocation.
+database operand is constant. Use the same native authority probe as the
+frontend, reading user and access in the catalog query transaction. The
+frontend also checks the authenticated incarnation against live authority.
 Unscoped catalogs still check membership against each row's own schema. */
 (define sql_catalog_scope_visibility (lambda (schema owner)
 	(if (nil? owner) (sql_catalog_database_visibility_expr schema)
-		(list 'and (list 'equal? schema owner) (sql_catalog_database_visibility_expr owner)))))
+		(list 'and (list 'equal? schema owner)
+			(list sql_authority_native_access? (list 'coalesce (list 'session "username") "root") owner 'tx)))))
 
 /* Both catalog producers expose the owning database as table_schema.
 Apply the current account predicate once to their UNION ALL. Resolve table
