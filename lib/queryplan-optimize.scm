@@ -2229,11 +2229,24 @@ running DP over a wide projection-only graph. */
 		(define strategy (join_order_choose_strategy
 			(count aliases) predicate_hypergraph (cadr connected_count)))
 		(define exact (equal? strategy (quote dphyp)))
-		/* Cached plans depend on the sampled cardinalities even when DPHyp keeps a
-		fixed physical driver. Guard every cost input once. Pairwise DP inequalities
-		are deterministic consequences of these inputs and retaining all of them
-		would duplicate complete intermediate plan trees. */
-		(join_order_record_cost_dependencies sources nodes predicates planning_session tx)
+		/* An ordered native driver followed by one dependent 0:1 projection
+		has exactly one legal order. No statistic can change that order.
+		Physical alternatives retain their own guards. EXPLAIN still tracks
+		all displayed estimates, including runtime column publications. */
+		(define fixed_order (and (not (nil? functional_relation_plan))
+			(equal? (count sources) 2)
+			(source_is_native_table? (car sources))
+			(source_is_stage_output? (cadr sources))
+			(source_outer? (cadr sources))
+			(expression_equal? required_drivers (list (source_alias (car sources))))
+			(expression_equal? (join_order_node_requirements (cadr nodes)) required_drivers)
+			(equal? (join_order_node_max_rows_per_driver (cadr nodes)) 1)
+			(reduce raw_predicates (lambda (ok predicate)
+				(and ok (expression_equal? (join_order_pred_origin predicate) 'outer-on))) true)))
+		(define guard_session (planner_effective_session planning_session))
+		(if (or (not fixed_order) (if (nil? guard_session) false
+			(guard_session "__memcp_queryplan_diagnostic_statistics")))
+			(join_order_record_cost_dependencies sources nodes predicates planning_session tx) nil)
 		(define result (if (not (nil? functional_relation_plan))
 			(list functional_relation_plan (- (count aliases) 1))
 			(if exact
