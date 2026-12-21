@@ -193,7 +193,7 @@ func (r *replicationManager) requestSequence(flight *mosi.Flight) uint64 {
 
 func replicationUser(tx *TxContext) string {
 	if tx != nil && !tx.Session.IsNil() {
-		return tx.Session.Func()(replicationUsernameArgument...).String()
+		return tx.SessionValue("username").String()
 	}
 	return ""
 }
