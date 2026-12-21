@@ -181,5 +181,30 @@ test_cases:
   sql: SELECT COUNT(*) AS n FROM(SELECT TOP(2) a.id FROM runtime_group_anchor a CROSS JOIN sys.objects o WHERE o.name=N'runtime_group_anchor' ORDER BY a.id) q
   expect: {rows: 1,data: [{n: 2}]}
 
+- name: Joined catalog counts keep all nullable composite groups across repeated input
+  sql: |-
+    SELECT a.id AS lhs,b.id AS rhs,COUNT(*) AS n,COUNT(a.id) AS present_a,COUNT(b.id) AS present_b
+    FROM runtime_group_anchor a CROSS JOIN sys.objects o CROSS JOIN runtime_group_anchor b
+    WHERE o.name=N'runtime_group_anchor'
+    GROUP BY a.id,b.id ORDER BY a.id,b.id
+  expect:
+    rows: 9
+    data:
+    - {lhs: null, rhs: null, n: 1, present_a: 0, present_b: 0}
+    - {lhs: null, rhs: 1, n: 2, present_a: 0, present_b: 2}
+    - {lhs: null, rhs: 2, n: 1, present_a: 0, present_b: 1}
+    - {lhs: 1, rhs: null, n: 2, present_a: 2, present_b: 0}
+    - {lhs: 1, rhs: 1, n: 4, present_a: 4, present_b: 4}
+    - {lhs: 1, rhs: 2, n: 2, present_a: 2, present_b: 2}
+    - {lhs: 2, rhs: null, n: 1, present_a: 1, present_b: 0}
+    - {lhs: 2, rhs: 1, n: 2, present_a: 2, present_b: 2}
+    - {lhs: 2, rhs: 2, n: 1, present_a: 1, present_b: 1}
+- name: Joined catalog counts with no qualifying rows produce no pending group
+  sql: |-
+    SELECT a.id,COUNT(*) AS n,COUNT(a.id) AS present_a
+    FROM runtime_group_anchor a CROSS JOIN sys.objects o
+    WHERE o.name=N'runtime_group_anchor' AND a.id=77 GROUP BY a.id
+  expect: {rows: 0, data: []}
+
 cleanup:
 - sql: DROP TABLE runtime_group_anchor

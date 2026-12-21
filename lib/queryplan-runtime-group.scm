@@ -149,6 +149,39 @@ Only the actual chosen materializer asks for this bounded reducer contract. */
 		(reduce (gs_aggregates stage) (lambda (valid aggregate)
 			(and valid (nil? (scalar_order_aggregate_parts aggregate)))) true))))
 
+/* Only integral COUNT contributions are safe to regroup. A '+' reducer
+alone does not prove that the input is a count. */
+(define runtime_group_count_operand? (lambda (ag)
+	(and (aggregate_count_like? ag)
+		(match (car ag)
+			1 true
+			((symbol if) ((symbol nil?) _value) 0 1) true
+			_ false))))
+
+/* Keep one pending count tuple per reducer. Strictly identical keys may
+combine locally. The native group index still handles collation, nonadjacent
+duplicates and contributions crossing shard boundaries. */
+(define runtime_group_count_runs (lambda (input key_params value_params)
+	(begin
+		(define params (merge (list key_params value_params)))
+		(define mapper (list 'lambda params (cons 'list params)))
+		(define pending (lambda (i) (list 'nth '__pending i)))
+		(define incoming (lambda (i) (list 'nth '__next i)))
+		/* Exact runtime identity is sufficient, never necessary. Different
+		representations always take the regular native comparison path. */
+		(define same_keys (cons 'and (mapIndex key_params (lambda (i _key)
+			(list 'identical? (pending i) (incoming i))))))
+		(define combined (cons 'list (mapIndex params (lambda (i _param)
+			(if (< i (count key_params)) (pending i) (list '+ (pending i) (incoming i)))))))
+		(define combine (list 'lambda (list '__pending '__next)
+			(list 'if (list 'nil? '__pending) '__next
+				(list 'nil? '__next) '__pending
+				same_keys combined
+				(list 'begin (list 'apply '__emit_group_tuple '__pending) '__next))))
+		(list (list 'lambda (list '__tail)
+			(list 'if (list 'nil? '__tail) nil (list 'apply '__emit_group_tuple '__tail)))
+			(lower_query_block_as_dataset_reduce input (qb_fields input) mapper combine nil combine)))))
+
 (define lower_runtime_group_relation (lambda (catalog database stage computed_order_exprs consume retain)
 	(if (runtime_group_materializer_supported? stage)
 		(begin
@@ -243,6 +276,9 @@ Only the actual chosen materializer asks for this bounded reducer contract. */
 								(list 'lambda (list '__count_acc '__count_keys '__count_values)
 									(list 'apply fill_consumer
 										(list 'merge (list 'list (list 'group_state_key_values '__count_keys) '__count_values)))) nil)
+							(and (> (count (qb_sources src)) 1) (not (empty_list? ags))
+								(reduce ags (lambda (ok ag) (and ok (runtime_group_count_operand? ag))) true))
+							(fill_at_owner (runtime_group_count_runs (nth prepared 1) key_params value_params))
 							(fill_at_owner (lower_query_block_as_dataset_reduce (nth prepared 1) (qb_fields (nth prepared 1))
 								emit_tuple
 								group_fill_reduce nil group_fill_reduce))))
@@ -589,7 +625,7 @@ cache for catalogs which have no native maintenance owner. */
 			(not (scoped_relational_program_stage? stage))
 			(runtime_group_volatile_input? (gs_input stage))
 			(or (and (stage_output_relation? output)
-					(equal? (stage_output_relation_id output) (gs_id stage)))
+				(equal? (stage_output_relation_id output) (gs_id stage)))
 				(not (invocation_group_stage? (query_block_stage_lookup block) stage)))))))
 	(if (empty_list? stages) nil (begin
 		(define stage (car stages))
