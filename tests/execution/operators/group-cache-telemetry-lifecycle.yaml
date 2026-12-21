@@ -86,6 +86,33 @@ test_cases:
     data:
     - n: 1
       elapsed: 3
+- name: A retired candidate permits another observation before caller completion
+  setup:
+  - scm: (begin (group_cache_candidate_delete nil "test:group-telemetry-owner") true)
+  scm: |-
+    (begin
+      (define name "test:group-telemetry-owner")
+      (define caller (newsession))
+      (caller "username" "root")
+      (group_cache_candidate_accumulate name 3 nil)
+      (tx_begin caller)
+      (try (lambda () (begin
+        (group_cache_candidate_delete (caller "__memcp_tx") name)
+        (group_cache_candidate_accumulate name 7 nil)
+        (tx_rollback caller)
+        true))
+        (lambda (failure) (begin (tx_rollback caller) (error failure)))))
+  expect:
+    result: true
+- name: Rolling back the caller retains only the subsequent telemetry work
+  sql: SELECT COUNT(*) AS n,SUM(accumulated_ns) AS elapsed FROM system_statistic.group_cache_candidates
+    WHERE canonical_name='test:group-telemetry-owner'
+  expect:
+    rows: 1
+    data:
+    - {n: 1, elapsed: 7}
+  cleanup:
+  - scm: (begin (group_cache_candidate_delete nil "test:group-telemetry-owner") true)
 cleanup:
 - scm: (begin (group_cache_candidate_delete nil "test:group-telemetry-bootstrap") true)
 - sql: DROP TABLE IF EXISTS range_domain_single

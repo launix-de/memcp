@@ -10655,12 +10655,17 @@ beneath a source read callback; missing definitions are not row-local work. */
 			false nil nil)
 		(claim "build"))))
 
+/* Accumulation and retirement both own standalone telemetry writes.
+A caller-owned delete would reserve the unique key until caller completion,
+blocking the next observation of the same candidate within that query.
+The caller still controls cancellation and the actual group-cache work. */
 (define group_cache_candidate_delete (lambda (current_tx canonical_name)
 	(begin
+		(if (nil? current_tx) true (tx_check current_tx))
 		(define candidates (table "system_statistic" false "group_cache_candidates" false nil))
 		(if (nil? candidates)
 			0
-			(scan current_tx candidates
+			(scan nil candidates
 				(list 369436175368192 (scan_boundary "equal" "canonical_name" 0 0 true true "" false)) (list canonical_name)
 				'() (lambda () true)
 				'("$update")
