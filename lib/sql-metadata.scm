@@ -584,7 +584,37 @@ planner; no row-time SQL interpreter or native name rewrite is introduced. */
 			(list 'not (list 'nil? (col "owned_index" "key"))))
 		nil nil nil nil nil '() '() '())))))
 
-(define sql_catalog_view (lambda (schema relation) (if (equal?? schema "information_schema") (begin
+/* Both catalog producers expose the owning database as table_schema.
+Apply the current account predicate once to their UNION ALL. Resolve table
+statistics only in the public projection, after visibility and only for
+native tables. This also keeps unused statistics out of the union rows. */
+(define sql_table_catalog_query (lambda (database) (begin
+	(define col (lambda (alias name) (list 'get_column alias false name false)))
+	(define native (make_query_block "system_schema"
+		(list (sql_catalog_backing_source (list "t" "system_schema" "tables" false nil nil) nil))
+		(list "table_schema" (col "t" "schema_name") "table_name" (col "t" "visible_name")
+			"table_type" "BASE TABLE" "engine" (col "t" "persistency_mode")
+			"table_collation" (col "t" "collation") "table_comment" (col "t" "comment"))
+		(list 'sql_catalog_visible_table (col "t" "visible_name")) nil nil nil nil nil nil nil nil))
+	(define views (make_query_block database
+		(list (sql_catalog_backing_source (list "v" "system" "views" false nil nil) (list "database" "name")))
+		(list "table_schema" (col "v" "database") "table_name" (col "v" "name")
+			"table_type" "VIEW" "engine" nil "table_collation" nil "table_comment" "VIEW")
+		true nil nil nil nil nil nil nil nil))
+	(define rows (make_union_block 'all (list native views) nil nil nil
+		(list (list 'expanded_table_catalog true))))
+	(define schema (col "r" "table_schema"))
+	(define name (col "r" "table_name"))
+	(define kind (col "r" "table_type"))
+	(define stat (lambda (op) (list 'if (list 'equal? kind "VIEW") nil (list op schema name 'tx))))
+	(make_query_block database (list (list "r" database rows false nil nil))
+		(list "table_catalog" "def" "table_schema" schema "table_name" name "table_type" kind
+			"engine" (col "r" "engine") "table_rows" (stat 'sql_catalog_table_rows)
+			"data_length" (stat 'sql_catalog_table_size) "table_collation" (col "r" "table_collation")
+			"table_comment" (col "r" "table_comment"))
+		(sql_catalog_database_visibility_expr schema) nil nil nil nil nil '() '() '()))))
+
+(define sql_catalog_view (lambda (schema relation database) (if (equal?? schema "information_schema") (begin
 	(define catalog_col (lambda (alias name) (list (quote get_column) alias false name false)))
 	(define catalog_source (lambda (alias name) (sql_catalog_backing_source (list alias "system_schema" name false nil nil) nil)))
 	(define catalog_equal_col (lambda (a b name) (list (quote equal?) (catalog_col a name) (catalog_col b name))))
@@ -596,14 +626,7 @@ planner; no row-time SQL interpreter or native name rewrite is introduced. */
 			(list "catalog_name" "def" "schema_name" (catalog_col "d" "schema_name")
 				"default_character_set_name" "utf8mb4" "default_collation_name" "utf8mb3_general_ci"
 				"sql_path" nil "schema_comment" "") (catalog_visible_expr "d"))
-		"tables" (catalog_view_query (list (catalog_source "t" "tables"))
-			(list "table_catalog" "def" "table_schema" (catalog_col "t" "schema_name")
-				"table_name" (catalog_col "t" "visible_name") "table_type" "BASE TABLE"
-				"engine" (catalog_col "t" "persistency_mode")
-				"table_rows" (list (quote sql_catalog_table_rows) (catalog_col "t" "schema_name") (catalog_col "t" "visible_name") (quote tx))
-				"data_length" (list (quote sql_catalog_table_size) (catalog_col "t" "schema_name") (catalog_col "t" "visible_name") (quote tx))
-				"table_collation" (catalog_col "t" "collation") "table_comment" (catalog_col "t" "comment"))
-			(list (quote and) (catalog_visible_expr "t") (list (quote sql_catalog_visible_table) (catalog_col "t" "visible_name"))))
+		"tables" (sql_table_catalog_query database)
 		"columns" (begin
 			(define key_rank (list (quote inner_select)
 				(catalog_view_query (list (catalog_source "k" "keys") (catalog_source "kc" "key_columns"))

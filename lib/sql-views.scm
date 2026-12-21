@@ -173,35 +173,6 @@ from the consuming transaction when the restored view is expanded. */
 	(cons head tail) (cons (sql_restore_source_layout head) (map tail sql_restore_source_layout))
 	_ node)))
 
-
-
-
-/* Virtual table catalogs combine the native catalog producer with a native
-scan of stored view declarations. The generated UNION is already expanded;
-its base branch deliberately denotes only the native metadata producer. */
-(define sql_table_catalog_query (lambda (database) (begin
-	(define native_alias "__native_table_catalog")
-	(define view_alias "__stored_view_catalog")
-	(define columns (map (information_schema_column_catalog "information_schema" "tables")
-		(lambda (column) (column "Field"))))
-	(define native (sql_restore_source_layout (sql_catalog_view "information_schema" "tables")))
-	(define views (make_query_block database
-		(list (sql_catalog_backing_source (list view_alias "system" "views" false nil nil) (list "database" "name")))
-		(list "table_catalog" "def"
-			"table_schema" (list 'get_column view_alias false "database" false)
-			"table_name" (list 'get_column view_alias false "name" false)
-			"table_type" "VIEW" "engine" nil "table_rows" nil "data_length" nil
-			"table_collation" nil "table_comment" "VIEW")
-		(sql_catalog_database_visibility_expr (list 'get_column view_alias false "database" false))
-		nil nil nil nil nil nil nil nil))
-	/* Repeated owner composition must preserve the native metadata branch.
-	Its TABLES source deliberately excludes views; expanding it again would
-	duplicate every stored view and re-check internal catalog scan policy. */
-	(make_union_block 'all (list native views) nil nil nil
-		(list (list 'expanded_table_catalog true))))))
-
-
-
 (define sql_restore_view_sources (lambda (node) (match node
 	((symbol quote) _datum) node
 	((symbol query-block) database sources fields condition grouping having ordering limit offset hidden stages facts)
@@ -244,8 +215,7 @@ its base branch deliberately denotes only the native metadata producer. */
  (match source
   (list alias source_schema relation outer join_condition declarations)
   (begin
-   (define catalog_view (if (and (string? relation) (equal?? source_schema "information_schema") (equal?? relation "tables"))
-    (sql_table_catalog_query query_schema) (if (string? relation) (sql_catalog_view source_schema relation) nil)))
+   (define catalog_view (if (string? relation) (sql_catalog_view source_schema relation query_schema) nil))
    (define expanded
     (if (not (nil? catalog_view)) (list (sql_restore_source_layout catalog_view) declarations)
      (string? relation)
