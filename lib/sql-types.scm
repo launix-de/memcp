@@ -1119,7 +1119,13 @@ operand for native collation selection before their keys are lowered. */
 			(define mutation_contracts (coalesceNil (qassoc_get (qb_facts block) (quote comparison-contracts) nil)
 				(if mutation (merge (map (cons (qb_where block) (source_join_exprs original_sources))
 					(lambda (expr) (sql_mutation_comparison_contracts original_scope expr)))) '())))
-			(define sources (sql_type_lower_annotations original_scope original_sources))
+			/* Declarations describe the bound input, including columns not read by
+			this block. Only the relation and ON clause can contain executable
+			annotations. Resolve both against the complete original scope. */
+			(define sources (map original_sources (lambda (src)
+				(match src '(alias schema relation outer join declarations)
+					(list alias schema (sql_type_lower_annotations original_scope relation)
+						outer (sql_type_lower_annotations original_scope join) declarations)))))
 			(define outer (coalesceNil outer_sources '()))
 			(define all_sources (if (empty_list? outer) sources (merge (list sources outer))))
 			(define stage_replacement (sql_type_annotation_replacement all_sources (qb_stages block)))
