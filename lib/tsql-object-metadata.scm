@@ -182,8 +182,8 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 			(if (or (and (equal? (car names) "") (not omitted_leading)) (equal? (nth names 2) "")) (error "invalid object address")
 				(list (if omitted_leading nil (car names)) (if (equal? (cadr names) "") "dbo" (cadr names)) (nth names 2)))))))
 	sql_private_relation?)))
-(define tsql_object_id_value (close_procedure ((lambda (captured_parse_name captured_qualifier captured_visible captured_native_id captured_view_name captured_registry captured_catalogs captured_module_definition captured_module_kind captured_module_id captured_legacy_name? captured_system_procedure captured_description captured_profile captured_view_identity captured_display_id)
-	(lambda (context name kind actor tx options)
+(define tsql_object_id_value (close_procedure ((lambda (captured_parse_name captured_qualifier captured_native_id captured_view_name captured_registry captured_catalogs captured_module_definition captured_module_kind captured_module_id captured_legacy_name? captured_system_procedure captured_description captured_profile captured_view_identity)
+	(lambda (context name kind actor tx options captured_display_id captured_visible)
 		(begin
 			(define parse_name captured_parse_name)
 			(define qualifier captured_qualifier)
@@ -236,11 +236,11 @@ and delimiter boundaries using plain strings, including doubled quote escapes. *
 									(if builtin (or (nil? kind) (equal?? kind (cadr builtin))) false)
 									(registry database (json_encode (list "system-procedure" (car builtin))))
 									nil))))))))))))
-	tsql_object_name_parts tsql_qualifier_database tsql_metadata_visible? tsql_native_object_id_factory
+	tsql_object_name_parts tsql_qualifier_database tsql_native_object_id_factory
 	tsql_view_name tsql_object_registry_id tsql_virtual_catalog_names
 	tsql_module_description
 	tsql_source_module_kind_factory tsql_catalog_module_id_factory tsql_legacy_catalog_name? tsql_system_procedure_declaration
-	tsql_native_description_input tsql_source_language_profile sql_view_definition_identity tsql_catalog_declaration_id)))
+	tsql_native_description_input tsql_source_language_profile sql_view_definition_identity)))
 
 /* SQL conversions and result contracts are selected once by the expression
 compiler. Runtime lookup receives only plain names, authority and native tx. */
@@ -250,9 +250,12 @@ compiler. Runtime lookup receives only plain names, authority and native tx. */
 	(define kind (sql_info_formula (tsql_convert_value_info (cadr infos) "NVARCHAR" '(2))))
 	/* sys.objects.type is CHAR(2). Strip only its SQL space padding after
 	the declared conversion, without changing the displayed catalog value. */
+	/* Publish the same display and visibility functions used by catalog
+	projections as explicit operands so the plan shares their bindings. */
 	(sql_info (list tsql_object_id_value context name (list tsql_rtrim kind) (tsql_actor_formula) 'tx
 		(list 'list "tsql_import_target" (list 'session "tsql_import_target")
-			"tsql_import_source" (list 'session "tsql_import_source"))) "INT" nil)))))
+			"tsql_import_source" (list 'session "tsql_import_source"))
+		tsql_catalog_declaration_id tsql_metadata_visible?) "INT" nil)))))
 
 /* Catalog columns are ordinary logical projections over the native metadata
 source. Finite virtual-view declarations describe the schema we actually expose. */
@@ -863,27 +866,24 @@ before the public scalar/ID projection and never produces a Scheme row bag. */
 	(tsql_catalog_query database "objects"
 		tsql_catalog_object_columns
 		(list (list 'tsql_object_catalog database)) nil)))
-(define tsql_catalog_address_field (close_procedure ((lambda (parse_name qualifier)
+(define tsql_catalog_address_database (close_procedure ((lambda (qualifier)
+	(lambda (context prefix options) (database_name (qualifier prefix context options) true)))
+	tsql_qualifier_database)))
+(define tsql_catalog_address_field (close_procedure ((lambda (parse_name resolve_database)
 	(lambda (context name options field)
 		(if (nil? name) nil (begin
 			(define parts (try (lambda () (parse_name name)) (lambda (_invalid_address) nil)))
 			(if (nil? parts) nil
-				(equal? field "database") (database_name (qualifier (car parts) context options) true)
+				(equal? field "database") (resolve_database context (car parts) options)
 				(equal? field "owner") (cadr parts)
 				(equal? field "name") (nth parts 2)
 				(error "unknown object address field"))))))
-	tsql_object_name_parts tsql_qualifier_database)))
-/* A literal OBJECT_ID address permits a source restriction before identity
-construction. Resolve its database at invocation time, including import
-mapping. Keep the ordinary SQL predicate as the semantic authority. */
-(define tsql_catalog_address_selection (close_procedure ((lambda (address_field)
-	(lambda (context name options) (begin
-		(define owner (address_field context name options "owner"))
-		(define object_name (address_field context name options "name"))
-		(if (and (not (nil? owner)) (equal?? owner "dbo"))
-			(list "schema" (list "exact" (address_field context name options "database"))
-				"object" (list "predicate" (lambda (candidate) (equal?? candidate object_name))))
-			false)))) tsql_catalog_address_field)))
+	tsql_object_name_parts tsql_catalog_address_database)))
+/* Literal names are parsed by the factory. Only the database mapping
+depends on the invocation. Keep the SQL predicate as the authority. */
+(define tsql_catalog_address_selection (lambda (database object_name)
+	(list "schema" (list "exact" database)
+		"object" (list "predicate" (lambda (candidate) (equal?? candidate object_name))))))
 /* Bind the authoritative native lookup once, then enter the relational
 constraint probe only for SQL NULL. MATCH/IF are existing scalar syntax (as in
 CHOOSE), so argument typing and ordinary scalar-probe lowering remain visible.
@@ -956,9 +956,11 @@ runtime lookup. Database resolution and authority remain invocation inputs. */
 				(if (nil? parts) (list tsql_catalog_address_field database name options field)
 					(equal? field "name") (nth parts 2)
 					(equal? field "owner") (cadr parts)
-					(list tsql_catalog_address_field database literal options field))))
+					(list tsql_catalog_address_database database (car parts) options))))
 			(define selection (if (nil? literal) nil
-				(list tsql_catalog_address_selection database literal options)))
+				(nil? parts) false
+				(equal?? (cadr parts) "dbo") (list tsql_catalog_address_selection (address "database") (address "name"))
+				false))
 			(define untyped (nil? (tsql_catalog_unwrap (cadr arguments))))
 			(define alias (binding_fresh_alias (binding_collect_string_catalog arguments '()) "__tsql_object_id"))
 			(define column (lambda (name) (list 'get_column alias false name false)))
@@ -1685,6 +1687,6 @@ compiler; logical metadata expressions continue to carry real callables. */
 	tsql_catalog_relation_id tsql_catalog_constraint_id tsql_catalog_module_id tsql_catalog_declaration_id
 	tsql_module_catalog_parameter_identity tsql_module_catalog_parameter_display_reference sql_definition_id sql_view_display_reference
 	tsql_source_module_kind tsql_source_language_profile tsql_catalog_default_definition
-	tsql_catalog_default_field tsql_catalog_default_comment tsql_catalog_address_field tsql_catalog_address_selection
+	tsql_catalog_default_field tsql_catalog_default_comment tsql_catalog_address_database tsql_catalog_address_field tsql_catalog_address_selection
 	tsql_catalog_actor_field tsql_object_property_value tsql_permissions_statements
 	tsql_permissions_object tsql_permissions_column))

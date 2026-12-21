@@ -33,7 +33,7 @@ test_cases:
      (define input (make_query_block "memcp-tests" (list local) (list) true nil nil nil nil nil (list) (list) (list)))
      (define relation (list 'table-function (lambda args (list))
       (list "memcp-tests" "objects" nil (quote tx)
-       (list tsql_catalog_address_selection "memcp-tests" caller_ref (list 'quote (list)))) (list "id")))
+       (list tsql_catalog_address_selection "memcp-tests" caller_ref)) (list "id")))
      (define source (list "i" "memcp-tests" relation false nil (list "columns" columns)))
      (define input (make_query_block "memcp-tests" (list source) (list) true nil nil nil nil nil (list) (list) (list)))
      (define tested (make_group_stage "closure-owner-test" input (list) (list 1) (list aggregate_count_descriptor) nil (list) (list) nil nil (list (list (quote lookup-keys) (list)) (list (quote btw2025_accessing_after_simple) (list "caller")))))
