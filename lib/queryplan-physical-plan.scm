@@ -11850,10 +11850,13 @@ Row and shard merges retain the caller's existing reducer algebra. */
 												(if (and (empty_list? current_order_items)
 													(and (not (query_limit_active? offset_value limit_value))
 														(not recmap_domain_driver)
-														/* A later invocation group resolves its packet and lazy
-														preparation in this caller's execution scope. */
+														/* Both invocation packets and shared group tables resolve their
+														lazy input handles in the calling session. Keep the enclosing
+														reduction there without changing the group's lifetime. */
 														(nil? (find future_sources (lambda (source)
-															(scoped_stage_table_relation? (source_relation source))) nil))
+															(or (scoped_stage_table_relation? (source_relation source))
+																(not (nil? (get_assoc (coalesceNil (source_declarations source) '())
+																	"group_stage_id" nil))))) nil))
 														/* Point publication and range preparation both require the
 														caller's source rights, including inside an aggregate. Let the
 														serial consumer fold the projected values on the coordinator. */
