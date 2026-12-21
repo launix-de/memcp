@@ -537,6 +537,32 @@ test_cases:
       SELECT i.amount FROM membership_scope_inner i WHERE i.owner=o.id ORDER BY i.id LIMIT 1 OFFSET 2
     ) ORDER BY o.id
   expect: {rows: 0, data: []}
+- name: A local qualifier shadows a caller in the projection and LEFT JOIN while another caller remains visible
+  scm: |-
+    (begin
+      (define local (list "s" "unused" "inner_table" false nil nil))
+      (define sibling (list "s" "unused" "outer_table" false nil nil))
+      (define caller (list "o" "unused" "another_table" false nil nil))
+      (define inner (list local))
+      (define outer (list sibling caller))
+      (define field (lambda (alias insensitive) (list 'get_column alias insensitive "id" false)))
+      (define bound (lambda (alias insensitive)
+        (count (btw2025_expr_outer_column_refs (field alias insensitive) inner outer))))
+      (define joined (list "t" "unused" "tags" true (list 'equal?? (field "s" false) (field "o" false)) nil))
+      (list (bound "s" false) (bound "S" true) (bound "o" false)
+        (equal? (btw2025_sources_outer_column_refs (list joined) (list local joined) outer)
+          (list (field "o" false)))))
+  expect:
+    result: [0, 0, 1, true]
+- name: IN resolves a repeated alias inside its own projected expression and outer join
+  sql: |
+    SELECT s.id FROM membership_scope_outer s WHERE s.id IN (
+      SELECT s.owner FROM membership_scope_inner s
+      LEFT JOIN membership_scope_tags t ON t.id=s.id
+    ) ORDER BY s.id
+  expect:
+    rows: 3
+    data: [{id: 1}, {id: 1}, {id: 2}]
 cleanup:
 - sql: DROP TABLE membership_scope_tags
 - sql: DROP TABLE membership_scope_inner
