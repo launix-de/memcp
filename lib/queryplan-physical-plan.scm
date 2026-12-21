@@ -7699,6 +7699,11 @@ scalar comparison work rather than an uncalibrated multiplier. */
 						(list (list "plan" "scan_order_multi") (list "cost" (planner_cost_explain multi_cost)))))) planning_session)
 				(if (equal? chosen "scan_order_multi") (ordered_or_multi_plan block branches result_consumer)
 					(lower_single_source_scan_plan block result_consumer)))))))
+/* Only the native scan callback binds a shard-local record reference.
+An ordered page cannot project the row address used by a RecMap. */
+(define scan_requires_record_reference? (lambda (filtercols mapcols)
+	(or (contains? filtercols "$record_ref") (contains? mapcols "$record_ref"))))
+
 (define lower_single_source_scan_plan_core (lambda (block source_domain result_consumer)
 	(begin
 		(define src (car (qb_sources block)))
@@ -8006,7 +8011,9 @@ scalar comparison work rather than an uncalibrated multiplier. */
 				query-local ranks. */
 				(define scan_plan (if (and (empty_list? order_items)
 					(not (qassoc_get (qb_facts block) 'mutation_sink false))
-					(and (not bounded) (nil? source_domain)))
+					(and (not bounded) (nil? source_domain))
+					(or (scan_requires_record_reference? filtercols mapcols)
+						(not (queryplan_origin_projection? map_row))))
 					(compile_result_scan_plan result_consumer (list (quote scan)
 						(physical_query_tx_symbol)
 						table_expr
@@ -9835,16 +9842,15 @@ partition order columns as one fused physical operator. */
 				(if (or outer_scan (source_outer? src)) missing neutral))) scan))))
 
 (define join_scan_native_reducer? (lambda (filtercols mapcols future_sources map_body)
-	/* Only the native scan callback binds a shard-local record reference.
-	An ordered page cannot project the row address used by a RecMap. */
-	(or (contains? filtercols "$record_ref") (contains? mapcols "$record_ref")
-		/* Lazy group handles and point/range preparation require the caller.
-		Delegate projected pages and fold their values on the coordinator. */
-		(and (nil? (find future_sources (lambda (source)
-			(or (scoped_stage_table_relation? (source_relation source))
-				(not (nil? (get_assoc (coalesceNil (source_declarations source) '())
-					"group_stage_id" nil))))) nil))
-			(equal? (expression_call_depth map_body (list 'group_cache_point 'range_group_cache) 1) 0)))))
+	/* Lazy group handles and point/range preparation require the caller.
+	Delegate projected pages and fold their values on the coordinator. */
+	(or (scan_requires_record_reference? filtercols mapcols)
+		(and (not (queryplan_origin_projection? map_body))
+			(and (nil? (find future_sources (lambda (source)
+				(or (scoped_stage_table_relation? (source_relation source))
+					(not (nil? (get_assoc (coalesceNil (source_declarations source) '())
+						"group_stage_id" nil))))) nil))
+				(equal? (expression_call_depth map_body (list 'group_cache_point 'range_group_cache) 1) 0))))))
 
 (define join_scan_reduce? (lambda (result_mode)
 	(and (list? result_mode)

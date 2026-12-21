@@ -24,6 +24,13 @@ are not portable lexical bindings in compiled or distributed row callbacks. */
 	(queryplan_callable_registry "values"
 		(merge (list (queryplan_callable_registry "values") values)))))
 
+/* A frontend can bind a projection to the executing node when it reads
+that node's catalog or authority. Keep callable identity separate from its
+published name. Workers still select and project the input columns. */
+(define register_queryplan_origin_projections (lambda (values)
+	(queryplan_callable_registry "origin_projections"
+		(merge (list (coalesceNil (queryplan_callable_registry "origin_projections") '()) values)))))
+
 /* Literal atoms cannot be immutable callable values. Most emitted leaves are
 symbols or constants, so reject them before searching the callable registry. */
 (define queryplan_registered_callable (lambda (value registered)
@@ -40,6 +47,10 @@ and opaque procedures keep their existing ownership. */
 			(reduce tail (lambda (found item)
 				(or found (queryplan_uses_registered_callable? item registered))) false))
 		_ (not (nil? (queryplan_registered_callable expr registered))))))
+
+(define queryplan_origin_projection? (lambda (expr) (begin
+	(define registered (queryplan_callable_registry "origin_projections"))
+	(and (not (nil? registered)) (queryplan_uses_registered_callable? expr registered)))))
 
 (define queryplan_code_symbols (lambda (expr)
 	(if (symbol? expr) (list expr)

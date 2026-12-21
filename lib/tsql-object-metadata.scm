@@ -1682,6 +1682,9 @@ SQL Server 2022 reference: https://dbfiddle.uk/ZelE9QQJ */
 /* Register actual values after their lexical captures have been closed. The
 common final-code publisher owns sharing across every SQL frontend and scalar
 compiler; logical metadata expressions continue to carry real callables. */
+/* OBJECT_ID checks the current login incarnation and maps the declaration
+through the executing database's display registry. Both are node-local. */
+(register_queryplan_origin_projections (list tsql_object_id_value))
 (register_queryplan_callables (list tsql_catalog_alias_key tsql_catalog_native_column tsql_catalog_native_length tsql_catalog_type_dimension tsql_catalog_native_rowguid tsql_catalog_native_selected? tsql_actor_value tsql_object_id_value
 	tsql_native_object_id tsql_metadata_visible? tsql_object_registry_id
 	tsql_catalog_relation_id tsql_catalog_constraint_id tsql_catalog_module_id tsql_catalog_declaration_id
