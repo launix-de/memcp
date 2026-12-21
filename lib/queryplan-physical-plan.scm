@@ -6348,13 +6348,17 @@ volatile even when all its operands are constant. */
 			head cannot prove invocation invariance. */
 			(cons _head _arguments) nil
 			_ (list expression)))))
+/* Declarations only mask known invocation values. With no inherited or
+supplied values there is nothing to shadow. The lexical barrier check still
+rejects bindings of the constructor or its implicit inputs. */
 (define scan_source_lambda_environment (lambda (parameters body arguments environment)
-	(begin
-		(define masked (scan_source_mask_bindings environment parameters))
-		(define bound (if (nil? arguments) masked
-			(reduce (zip parameters arguments) (lambda (scope item)
-				(qassoc_set scope (car item) (scan_source_domain_binding (cadr item) environment))) masked)))
-		(scan_source_mask_bindings bound (scan_source_frame_declarations body)))))
+	(if (and (empty_list? environment) (empty_list? arguments)) '()
+		(begin
+			(define masked (scan_source_mask_bindings environment parameters))
+			(define bound (if (nil? arguments) masked
+				(reduce (zip parameters arguments) (lambda (scope item)
+					(qassoc_set scope (car item) (scan_source_domain_binding (cadr item) environment))) masked)))
+			(scan_source_mask_bindings bound (scan_source_frame_declarations body))))))
 (define scan_source_direct_lambda? (lambda (expr)
 	(and (list? expr) (not (empty_list? expr)) (list? (car expr))
 		(equal? (count (car expr)) 3) (scan_source_lambda_head? (car (car expr)))
