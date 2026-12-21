@@ -15546,7 +15546,10 @@ prepare bindings; no key enumeration or storage artifact enters logical IR. */
 				(define children (map tail lower_ordered_keyset_scans))
 				(define source (if (and (expression_equal? head (quote scan_order)) (>= (count children) 12))
 					(ordered_keyset_scan_source (nth children 1)) nil))
-				(if (nil? source) (cons head children)
+				/* An immediately invoked lambda owns executable scans in the
+				operator position too. Quoted values remain opaque above. */
+				(if (nil? source)
+					(cons (if (list? head) (lower_ordered_keyset_scans head) head) children)
 					(cons (quote scan_order_keys)
 						(map (produceN (count children)) (lambda (index)
 							(if (equal? index 1) source (nth children index))))))))
