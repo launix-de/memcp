@@ -7747,18 +7747,11 @@ An ordered page cannot project the row address used by a RecMap. */
 				(define order_items (coalesceNil (qb_order block) '()))
 				(define scan_order_supported (order_items_belong_to_source? src order_items))
 				(define bounded (query_limit_active? (qb_offset block) (qb_limit block)))
-				/* The scalar carrier and the eventual scan must cost the same consumer.
-				A native ordered LIMIT asks only for its bounded result window; an
-				unorderable LIMIT cannot brake the source and retains full-table work. */
-				(define probe_work_rows (if (and scan_order_supported bounded)
-					(coalesceNil (probe_limit_work_rows (qb_limit block)
-						(planner_context_session (qb_facts block)))
-						(probe_context_row_count (list src)))
-					(probe_context_row_count (list src))))
 				(define source_table (coalesceNil source_domain
 					(source_table_expr_using (query_block_stage_catalog block) src nil)))
 				(define memberships (driver_memberships_for_source src raw_condition))
-				(define implied_membership (driver_membership_for_source src raw_condition))
+				(define implied_membership (if (empty_list? memberships) nil
+					(driver_membership_for_source src raw_condition)))
 				/* Select the outer membership topology before attaching an independent
 				scalar carrier. A winning ordered batch consumes that carrier as a mandatory
 				batch boundary; it must not silently turn the carrier into the scan table and
@@ -7818,12 +7811,20 @@ An ordered page cannot project the row address used by a RecMap. */
 				/* A batch choice must compile scalar truth inside the candidate batch.
 				Building its full-table carrier first is semantically valid, but defeats
 				the selected topology by evaluating every ACL row before LIMIT can brake. */
-				(define scalar_plan (if batch_membership_selected nil
-					(physical_scalar_truth_plan
-						(list src) src alias raw_condition
-						probe_work_rows (probe_context_row_count (list src))
-						(query_block_stage_catalog block)
-						(planner_context_session (qb_facts block)))))
+				/* Only an actual scalar probe needs a source estimate. The carrier
+				consumes the full source, while its competing probe can stop at an
+				ordered LIMIT. Both costs use the same source observation. */
+				(define scalar_plan (if (or batch_membership_selected
+					(nil? (physical_scalar_truth_probe raw_condition))) nil
+					(begin
+						(define carrier_rows (probe_context_row_count (list src)))
+						(define probe_rows (if (and scan_order_supported bounded)
+							(coalesceNil (probe_limit_work_rows (qb_limit block)
+								(planner_context_session (qb_facts block))) carrier_rows)
+							carrier_rows))
+						(physical_scalar_truth_plan (list src) src alias raw_condition
+							probe_rows carrier_rows (query_block_stage_catalog block)
+							(planner_context_session (qb_facts block))))))
 				(define scalar_carrier (physical_scalar_truth_plan_carrier scalar_plan))
 				/* An exact scalar truth carrier is always attached as a scan boundary.
 				Storage chooses the ordered base-membership or inverse-RecSet kernel from
@@ -7866,13 +7867,15 @@ An ordered page cannot project the row address used by a RecMap. */
 					(lambda (binding) (not (nil? binding)))))
 				(define bound_memberships (map membership_bindings (lambda (binding) (nth binding 0))))
 				(define membership_formula
-					(driver_membership_recset_formula src condition membership_bindings))
+					(if (empty_list? membership_bindings) nil
+						(driver_membership_recset_formula src condition membership_bindings)))
 				/* A membership predicate which is implied by the whole WHERE clause is
 				eligible to become the scan driver. A branch-local predicate below OR is
 				not: its RecSet must remain a probe or rows accepted by sibling branches
 				would disappear. This distinction also preserves the established fast
 				single-IN path while allowing several guarded RecSets in one scan. */
-				(define direct_membership (driver_membership_for_source src condition))
+				(define direct_membership (if (empty_list? bound_memberships) nil
+					(driver_membership_for_source src condition)))
 				(define membership_formula_driver (not (nil? membership_formula)))
 				(define membership_formula_residual (if membership_formula_driver
 					(strip_driver_membership_formula_terms condition (car membership_formula))
@@ -7911,6 +7914,7 @@ An ordered page cannot project the row address used by a RecMap. */
 					(if membership_formula_difference_driver true membership_formula_residual)
 					(if membership_driver
 						(strip_driver_membership_for_source src condition direct_membership)
+						(empty_list? bound_memberships) condition
 						(replace_driver_membership_markers src condition bound_memberships))))
 				(define filter_condition (physical_numeric_in_intervals src
 					(physical_order_filter_terms src
@@ -7983,9 +7987,10 @@ An ordered page cannot project the row address used by a RecMap. */
 				(define batch_residual_condition (if batch_driver_selected
 					(strip_driver_membership_for_source src filter_condition batch_membership)
 					filter_condition))
-				(define remaining_batch_memberships (filter
-					(ordered_batch_membership_terms src batch_residual_condition)
-					(lambda (membership) (ordered_batch_stage_supported? (nth membership 0)))))
+				(define remaining_batch_memberships (if batch_membership_selected
+					(filter (ordered_batch_membership_terms src batch_residual_condition)
+						(lambda (membership) (ordered_batch_stage_supported? (nth membership 0))))
+					'()))
 				/* Membership markers which cannot project a batch RecSet remain in the
 				residual expression and lower through the ordinary probe machinery. This
 				makes adaptive ordered batching a property of the consuming scan, not of
