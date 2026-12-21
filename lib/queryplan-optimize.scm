@@ -5761,10 +5761,14 @@ the logical lookup still carries an alias which no longer exists. */
 		(if (nil? exists_src)
 			nil
 			(begin
-				(define stage (group_stage_with_stage_catalog
-					(stage_by_id stage_catalog
-						(stage_output_relation_id (source_relation exists_src)))
-					(lowering_catalog_stages stage_catalog)))
+				(define producer (stage_by_id stage_catalog
+					(stage_output_relation_id (source_relation exists_src))))
+				/* A physical base input has no nested stage to resolve. Retain the
+				discovery catalog for helper relations and relational inputs. */
+				(define relation (source_relation (gs_input producer)))
+				(define stage (if (and (string? relation) (not (physical_helper_relation? relation)))
+					producer
+					(group_stage_with_stage_catalog producer (lowering_catalog_stages stage_catalog))))
 				(define probe_index (probe_stage_alias_index (qb_stages block) (list exists_src) nil planning_session))
 				(define rewritten_sources (rewrite_scalar_first_probe_sources_using_index
 					(qb_stages block) sources probe_index default_alias))
