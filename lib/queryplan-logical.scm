@@ -902,7 +902,9 @@ prepare stage creates. */
 		_ '())))
 
 (define unique_stages_by_id (lambda (stages)
-	(unique_stages_by_id_acc stages (collect_stage_variants_by_id stages '()) '())))
+	(if (nil? stages) (list)
+		(< (count stages) 2) stages
+		(unique_stages_by_id_acc stages (collect_stage_variants_by_id stages '()) '()))))
 
 (define qb_schema (lambda (node) (nth node 1)))
 (define qb_sources (lambda (node) (nth node 2)))
