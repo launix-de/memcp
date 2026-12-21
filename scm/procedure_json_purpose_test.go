@@ -55,3 +55,41 @@ func TestProcedureJSONPurposeKeepsExplicitRootAndDocumentBoundaries(t *testing.T
 		t.Fatal("explicit historical procedure envelope is unreadable")
 	}
 }
+
+func TestProcedureJSONPreservesQuotedOrderRelations(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		order := Collate(NewString("utf8mb4_general_ci"), NewBool(reverse))
+		body := NewSlice([]Scmer{NewSymbol("quote"), NewSlice([]Scmer{order})})
+		code := NewSlice([]Scmer{NewSymbol("lambda"), NewSlice(nil), body})
+		wire, err := code.marshalJSON(jsonProcedure)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var restored Scmer
+		if err := restored.unmarshalJSON(wire, jsonProcedure); err != nil {
+			t.Fatal(err)
+		}
+		got := Apply(restored).Slice()[0]
+		if !got.IsNativeFunc() {
+			t.Fatal("quoted order relation lost its native implementation")
+		}
+		name, desc, ok := LookupCollate(got.Func())
+		if !ok || name != "utf8mb4_general_ci" || desc != reverse {
+			t.Fatalf("unexpected order relation %q %v", name, desc)
+		}
+		a, b := NewString("a"), NewString("B")
+		if Apply(got, a, b).Bool() != !reverse || Apply(got, b, a).Bool() != reverse {
+			t.Fatal("case-insensitive order or direction changed")
+		}
+	}
+}
+
+func TestDocumentJSONDoesNotCreateOrderRelations(t *testing.T) {
+	var document Scmer
+	if err := json.Unmarshal([]byte(`{"scmer_custom":8,"value":[2,"collate","bin",false]}`), &document); err != nil {
+		t.Fatal(err)
+	}
+	if document.IsNativeFunc() || document.IsProc() {
+		t.Fatal("document gained an executable order relation")
+	}
+}
