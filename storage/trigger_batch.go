@@ -21,13 +21,14 @@ import "sync"
 // triggerBatch collects rows for deferred batch trigger execution.
 // Used by DML operations to avoid firing triggers per-row.
 type triggerBatch struct {
-	mu     sync.Mutex
-	timing TriggerTiming
-	rows   []dataset
-	table  *table
-	isOld  bool // true for DELETE (rows are OLD), false for INSERT (rows are NEW)
-	input  *nativeMutationInput
-	tx     *TxContext
+	mu             sync.Mutex
+	timing         TriggerTiming
+	rows           []dataset
+	table          *table
+	isOld          bool // true for DELETE (rows are OLD), false for INSERT (rows are NEW)
+	input          *nativeMutationInput
+	membershipOnly bool
+	tx             *TxContext
 }
 
 // BeginTriggerBatch starts collecting trigger rows for the given timing.
@@ -59,6 +60,13 @@ func (b *triggerBatch) Flush() {
 	b.mu.Unlock()
 
 	if len(rows) == 0 {
+		return
+	}
+	if b.membershipOnly {
+		// Only runtime key maintenance receives removed values on a clear.
+		// Never dispatch through the ordinary single-row DELETE path.
+		programs := b.table.GetTriggers(AfterDelete, nil, nativeMembershipTriggers, nil)
+		b.table.executeTriggerProgramsBatch(AfterDelete, rows, true, b.tx, b.input, programs)
 		return
 	}
 	b.table.ExecuteTriggersBatch(b.timing, rows, b.isOld, b.tx, b.input)

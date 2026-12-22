@@ -13,7 +13,7 @@ import "github.com/launix-de/memcp/scm"
 // comparison, default, computation or constraint dependency. Only a raw nil-T
 // caller may select it; explicit original transactions retain strong admission.
 func rawCompatibleColumnHeader(t *table, name, operation string, value scm.Scmer) bool {
-	if !nativeScalarAppendTarget(t) || !t.committedAt(t.schema.catalogView().version) {
+	if !nativeLocalStoredTarget(t) || !t.committedAt(t.schema.catalogView().version) {
 		return false
 	}
 	for _, c := range t.columnDeclarations() {
@@ -62,7 +62,7 @@ func (t *table) rawInsertColumnNames() *tableColumnNamesSnapshot {
 	// Only this exact ordinary local published profile can own a compatible
 	// declaration. Runtime/scoped/private/distributed inputs keep their old
 	// current-header and lifetime policy, including independent cache work.
-	if !nativeScalarAppendTarget(t) || !t.committedAt(t.schema.catalogView().version) {
+	if !nativeLocalStoredTarget(t) || !t.committedAt(t.schema.catalogView().version) {
 		return t.columnNamesSnapshot.Load()
 	}
 	owner := &t.writeAdmission

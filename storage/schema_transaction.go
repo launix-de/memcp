@@ -279,7 +279,7 @@ func (tx *TxContext) schemaResetStatement(endpoints []*table) *nativeMutationOpe
 // and existing initialized-column producers retain their actual checked owner.
 // The closure must finish every constructor before runProducer drains/undoes.
 func withSchemaStatement[T any](tx *TxContext, databases []*database, effect schemaMutationEffect, body func(*TxContext) T) T {
-	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions && effect != schemaMutationSystemPrograms && effect != schemaMutationCompatibleHeader {
+	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions && effect != schemaMutationSystemPrograms && effect != schemaMutationCompatibleHeader && effect != schemaMutationClear {
 		panic("unsupported native schema statement effect")
 	}
 	// User headers and native system programs register the SAME producer
@@ -336,10 +336,11 @@ const (
 	schemaMutationTriggerDefinitions
 	schemaMutationSystemPrograms
 	schemaMutationCompatibleHeader
+	schemaMutationClear
 )
 
 func schemaMutation[T any](tx *TxContext, tables []*table, effect schemaMutationEffect, body func(*TxContext) T) T {
-	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions && effect != schemaMutationSystemPrograms && effect != schemaMutationCompatibleHeader {
+	if effect != schemaMutationDefinitions && effect != schemaMutationScalarAppend && effect != schemaMutationTriggerDefinitions && effect != schemaMutationSystemPrograms && effect != schemaMutationCompatibleHeader && effect != schemaMutationClear {
 		panic("unsupported native schema mutation effect")
 	}
 	if tx == nil {
@@ -388,6 +389,11 @@ func schemaMutation[T any](tx *TxContext, tables []*table, effect schemaMutation
 			if t != nil && !t.RuntimeOnly && !seen[t] {
 				seen[t] = true
 				projection := tx.recordSchema(t, false, nil)
+				if effect == schemaMutationClear {
+					tx.schemas.mu.Lock()
+					tx.schemas.undo[projection].rowsCleared = true
+					tx.schemas.mu.Unlock()
+				}
 				if effect == schemaMutationCompatibleHeader {
 					// This effect changes only immutable headers. Already-admitted raw
 					// INSERTs own their packed/delta mappings, even if ALTER rolls back.
@@ -963,10 +969,18 @@ func (tx *TxContext) prepareSchemaCommit(finalization *nativeFinalization) {
 }
 
 func (tx *TxContext) exportCommittedSchemas() error {
+	// A clear skips row programs. Revoke any membership rebuilt against
+	// the old rows before releasing the schema writer. Rewound clears
+	// have already disappeared from this transaction's projection list.
+	for _, before := range tx.schemas.undo {
+		if before.rowsCleared {
+			invalidateDependentCaches(before.table, true)
+		}
+	}
 	if selected := tx.schemas.allocators.Load(); selected != nil {
 		for t, branch := range *selected {
 			if !t.retired.Load() {
-				t.allocator.Store(branch.state.Load())
+				branch.publishSchemaAllocator()
 			}
 		}
 	}
@@ -1130,6 +1144,7 @@ type schemaProjection struct {
 	dropped                bool
 	engine                 bool
 	columnRetirement       bool
+	rowsCleared            bool
 	triggerUndoConsumed    bool
 	name                   string
 	columns                []*column
@@ -1855,7 +1870,7 @@ func (tx *TxContext) claimSchemaHeaderInput(t *table, kind tableAdmissionKind) {
 	if kind != tableScalarAppendAdmission && kind != tableCompatibleHeaderAdmission {
 		panic("unsupported native header declaration profile")
 	}
-	if tx == nil || !tx.autoCommit || tx.State != TxActive || !nativeScalarAppendTarget(t) || tx.readySchemaLease(t.schema) == nil {
+	if tx == nil || !tx.autoCommit || tx.State != TxActive || !nativeLocalStoredTarget(t) || tx.readySchemaLease(t.schema) == nil {
 		panic("scalar append requires its original implicit schema owner")
 	}
 	key := fmt.Sprintf("schema-append-input/%p", t)
