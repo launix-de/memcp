@@ -1,0 +1,119 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: psql
+  description: PostgreSQL index names share the relation namespace in their schema
+  isolated: true
+setup:
+- sql: DROP VIEW IF EXISTS pg_index_visible
+- sql: DROP TABLE IF EXISTS pg_index_one
+- sql: DROP TABLE IF EXISTS pg_index_two
+- sql: CREATE TABLE pg_index_one(id INT PRIMARY KEY, label INT)
+- sql: CREATE TABLE pg_index_two(id INT PRIMARY KEY, label INT)
+- sql: INSERT INTO pg_index_one VALUES (1,9),(2,9)
+- sql: CREATE VIEW pg_index_visible AS SELECT id FROM pg_index_one
+test_cases:
+- name: Conditional removal of a missing index checks schema access
+  scm: |
+    (try (lambda () (begin
+      (parse_psql "memcp-tests" "DROP INDEX IF EXISTS pg_absent" (lambda (database relation write)
+        (error "denied schema access")) nil nil)
+      false))
+      (lambda (message) (strlike (concat message) "%denied schema access%")))
+  expect: {result: true}
+- name: Table checks resolve the destination before applying policy
+  scm: |
+    (try (lambda () (begin
+      (psql_import_plan "memcp-tests" "pg_source"
+        "CREATE TABLE pg_source.pg_denied(id INT)"
+        (lambda (database relation write)
+          (if (and (equal? database "memcp-tests") (equal? relation "pg_denied") write)
+            (error "denied at destination") true)) nil)
+      false))
+      (lambda (message) (strlike (concat message) "%denied at destination%")))
+  expect: {result: true}
+- name: Nonunique btree supports duplicate values
+  sql: CREATE INDEX Shared_Key ON PUBLIC.PG_INDEX_ONE USING btree(LABEL)
+  expect: {rows: 1, data: [{command_tag: CREATE INDEX}]}
+- name: Removing a declared index also checks write permission on its owning table
+  scm: |
+    (try (lambda () (begin
+      (parse_psql "memcp-tests" "DROP INDEX shared_key"
+        (lambda (database relation write)
+          (if (and (equal? database "memcp-tests") (equal? relation "pg_index_one") write)
+            (error "denied by owner") true)) nil nil)
+      false))
+      (lambda (message) (strlike (concat message) "%denied by owner%")))
+  expect: {result: true}
+- name: A declared index prevents table creation
+  sql: CREATE TABLE shared_key(id INT)
+  expect: {error: true, contains: shared_key}
+- name: Conditional table creation leaves the existing index in place
+  sql: CREATE TABLE IF NOT EXISTS shared_key(id INT)
+- name: A declared index prevents view creation
+  sql: CREATE VIEW shared_key AS SELECT id FROM pg_index_one
+  expect: {error: true, contains: shared_key}
+- name: Conditional index removal rejects a table of the same name
+  sql: DROP INDEX IF EXISTS pg_index_one
+  expect: {error: true, contains: "not an index"}
+- name: Conditional index removal rejects a view of the same name
+  sql: DROP INDEX IF EXISTS pg_index_visible
+  expect: {error: true, contains: "not an index"}
+- name: Unquoted names fold to lower case across tables
+  sql: CREATE INDEX shared_key ON pg_index_two(label)
+  expect: {error: true, contains: shared_key}
+- name: IF NOT EXISTS leaves the first declaration in place
+  sql: CREATE INDEX IF NOT EXISTS shared_key ON pg_index_two(label)
+- name: A table also occupies a relation name
+  sql: CREATE INDEX pg_index_two ON pg_index_one(label)
+  expect: {error: true, contains: pg_index_two}
+- name: A view also occupies a relation name
+  sql: CREATE INDEX pg_index_visible ON pg_index_one(label)
+  expect: {error: true, contains: pg_index_visible}
+- name: Dropping an index inside a transaction
+  sql: BEGIN
+  session_id: owner
+- name: Remove the declared index through its schema
+  sql: DROP INDEX public.shared_key
+  expect: {rows: 1, data: [{command_tag: DROP INDEX}]}
+  session_id: owner
+- name: Reuse the name for a unique key on a different table
+  sql: CREATE UNIQUE INDEX shared_key ON pg_index_two(label)
+  session_id: owner
+- name: Restore both tables
+  sql: ROLLBACK
+  session_id: owner
+- name: The original name still prevents creation on the other table
+  sql: CREATE INDEX shared_key ON pg_index_two(label)
+  expect: {error: true, contains: shared_key}
+- name: The rolled back unique key no longer enforces uniqueness
+  sql: INSERT INTO pg_index_two VALUES (3,8),(4,8)
+- name: Remove the restored declaration
+  sql: DROP INDEX shared_key
+- name: Repeating DROP cannot silently succeed
+  sql: DROP INDEX shared_key
+  expect: {error: true, contains: shared_key}
+- name: An optional removal tolerates absence
+  sql: DROP INDEX IF EXISTS shared_key
+- name: A cached create binds after successful removal
+  sql: CREATE INDEX shared_key ON pg_index_two(label)
+- name: The index lifecycle preserved both sets of rows
+  sql: SELECT id,label FROM pg_index_one UNION ALL SELECT id,label FROM pg_index_two ORDER BY id
+  expect:
+    rows: 4
+    data: [{id: 1, label: 9}, {id: 2, label: 9}, {id: 3, label: 8}, {id: 4, label: 8}]
+- name: A constraint cannot be removed as an optional standalone index
+  sql: ALTER TABLE pg_index_two ADD CONSTRAINT pg_protected_unique UNIQUE(id)
+- name: Even IF EXISTS respects constraint ownership
+  sql: DROP INDEX IF EXISTS pg_protected_unique
+  expect: {error: true}
+- name: The protected key still enforces uniqueness
+  sql: INSERT INTO pg_index_two VALUES (3,99)
+  expect: {error: true}
+- name: Failure preserved the existing table
+  sql: SELECT id,label FROM pg_index_two ORDER BY id
+  expect: {rows: 2, data: [{id: 3, label: 8}, {id: 4, label: 8}]}
+cleanup:
+- sql: DROP VIEW IF EXISTS pg_index_visible
+- sql: DROP TABLE IF EXISTS pg_index_one
+- sql: DROP TABLE IF EXISTS pg_index_two
