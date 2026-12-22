@@ -71,3 +71,30 @@ test_cases:
         (and private (nil? (table "{database}" false "cluster_default_aborted" false nil)))))
         (lambda (failure) (begin (tx_rollback s) (error failure))))) result)
   expect: {result: true,cluster: {min_remote_shards: 1}}
+- name: Every partition reads the actual private column and its inserted default before rollback
+  timeout: 30
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define tx (s "__memcp_tx"))
+      (try (lambda () (begin
+        (createtable "{database}" "cluster_default_aborted"
+          (list (list "column" "value" "INT" '() '())) '("engine" "safe") false tx)
+        (define target (table "{database}" false "cluster_default_aborted" false tx))
+        (altercolumn target "value" "add_default" '(17 "" "DF_private_value") tx)
+        (insert target '() (list '()) '() nil false nil tx)
+        /* The fixture places exactly one multiple of 5000 on each shard.
+        A delegated shard cannot finish by filtering away all of its rows. */
+        (define checked (scan nil (table "{database}" false "big_items" false nil) '() '()
+          '("id") (lambda (id) (equal? (mod id 5000) 0)) '("id")
+          (lambda (acc id) (begin
+            (define input (table "{database}" false "cluster_default_aborted" false tx))
+            (define declared ((show input "column" "value" false) "Default"))
+            (define actual (scan tx input '() '() '() (lambda () true)
+              '("value") (lambda (sum value) (+ sum value)) 0 +))
+            (if (and (equal? declared 17) (equal? actual 17))
+              (+ acc 1) (error "wrong private input on partition " id)))) 0 +))
+        (tx_rollback s)
+        (list checked (nil? (table "{database}" false "cluster_default_aborted" false nil)))))
+        (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect: {result: [64, true],cluster: {min_remote_shards: 1}}

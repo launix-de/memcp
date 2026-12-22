@@ -3539,6 +3539,16 @@ func Init(en scm.Env) {
 			}
 			operation := scm.String(a[2])
 			if !t.RuntimeOnly && !t.ScopedSchema && (columnDeclarationOperation(operation) || columnDefaultOperation(operation) || operation == "drop_property" || operation == "claim_property") {
+				// Local partitions can run the same captured amendment as a peer.
+				// Serialize its checked savepoint with scan admissions too. RPC
+				// handlers already hold this lease when entering the native owner.
+				if columnDefaultOperation(operation) && currentTx != nil && t.creator.Load() == currentTx.transactionState &&
+					!currentTx.hasStatementUndo() && sharedClusterDatabase(t.schema.Name) {
+					if lease := currentTx.readySchemaLease(t.schema); lease != nil {
+						lease.delegated.Lock()
+						defer lease.delegated.Unlock()
+					}
+				}
 				return currentTx.alterPublicStoredColumn(t, scm.String(a[1]), operation, a[3])
 			}
 			return t.AlterColumn(currentTx, scm.String(a[1]), scm.String(a[2]), a[3])
