@@ -352,7 +352,7 @@ class ClusterSQLTestRunner(SQLTestRunner):
         for node in self.nodes:
             if not isinstance(node, Node) or node.executor or node.process is None:
                 continue
-            if not any(arg.startswith("--heap-profile=") for arg in node.node_args):
+            if "-heap-profile" not in node.node_args[:-1]:
                 continue
             try:
                 if node.process.poll() is None:
@@ -2603,7 +2603,7 @@ def run_cluster_placement(args, artifacts, journal):
             if node is nodes[0]:
                 node.node_args.append("--cluster-bootstrap")
             if args.cluster_operators_only and node is not wrong and not node.executor:
-                node.node_args.append(f"--heap-profile={node.artifact_dir / 'operator-failure.pprof'}")
+                node.node_args.extend(["-heap-profile", str(node.artifact_dir / "operator-failure.pprof")])
             configure_cluster_io(node, config, shared)
         def status(node):
             value = node.client.scm("(cluster_status)").strip()
