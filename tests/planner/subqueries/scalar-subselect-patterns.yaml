@@ -46,6 +46,13 @@ setup:
         (3, '80331', 'Muenchen'), (4, '80333', 'Muenchen'),
         (5, '50667', 'Koeln'), (6, '10115', 'Berlin Mitte')
 
+  - {sql: DROP TABLE IF EXISTS sq_lazycaller}
+  - {sql: 'CREATE TABLE sq_lazycaller (seq INT PRIMARY KEY, lookup_id INT)'}
+  - {sql: 'INSERT INTO sq_lazycaller (seq,lookup_id) VALUES (1,1),(2,2),(3,3),(4,NULL),(5,1),(6,999),(7,2)'}
+  - {sql: DROP TABLE IF EXISTS sq_lazyscale}
+  - {sql: 'CREATE TABLE sq_lazyscale (seq INT PRIMARY KEY, lookup_id INT)'}
+  - {sql: 'INSERT INTO sq_lazyscale (seq,lookup_id) VALUES (1,1),(2,2),(3,3),(4,NULL),(5,1),(6,999),(7,2),(8,0),(9,1),(10,2),(11,3),(12,NULL),(13,1),(14,999),(15,2),(16,0),(17,1),(18,2),(19,3),(20,NULL),(21,1),(22,999),(23,2),(24,0),(25,1),(26,2),(27,3),(28,NULL),(29,1),(30,999),(31,2),(32,0),(33,1),(34,2),(35,3),(36,NULL),(37,1),(38,999),(39,2),(40,0),(41,1),(42,2),(43,3),(44,NULL),(45,1),(46,999),(47,2),(48,0),(49,1),(50,2),(51,3),(52,NULL),(53,1),(54,999),(55,2),(56,0),(57,1),(58,2),(59,3),(60,NULL),(61,1),(62,999),(63,2),(64,0),(65,1),(66,2),(67,3),(68,NULL),(69,1),(70,999),(71,2),(72,0),(73,1),(74,2),(75,3),(76,NULL),(77,1),(78,999),(79,2),(80,0),(81,1),(82,2),(83,3),(84,NULL),(85,1),(86,999),(87,2),(88,0),(89,1),(90,2),(91,3),(92,NULL),(93,1),(94,999),(95,2),(96,0),(97,1),(98,2),(99,3),(100,NULL),(101,1),(102,999),(103,2),(104,0),(105,1),(106,2),(107,3),(108,NULL),(109,1),(110,999),(111,2),(112,0),(113,1),(114,2),(115,3),(116,NULL),(117,1),(118,999),(119,2),(120,0),(121,1),(122,2),(123,3),(124,NULL),(125,1),(126,999),(127,2),(128,0),(129,1),(130,2),(131,3),(132,NULL),(133,1),(134,999),(135,2),(136,0),(137,1),(138,2),(139,3),(140,NULL),(141,1),(142,999),(143,2),(144,0),(145,1),(146,2),(147,3),(148,NULL),(149,1),(150,999),(151,2),(152,0),(153,1),(154,2),(155,3),(156,NULL),(157,1),(158,999),(159,2),(160,0),(161,1),(162,2),(163,3),(164,NULL),(165,1),(166,999),(167,2),(168,0),(169,1),(170,2),(171,3),(172,NULL),(173,1),(174,999),(175,2),(176,0),(177,1),(178,2),(179,3),(180,NULL),(181,1),(182,999),(183,2),(184,0),(185,1),(186,2),(187,3),(188,NULL),(189,1),(190,999),(191,2),(192,0),(193,1),(194,2),(195,3),(196,NULL),(197,1),(198,999),(199,2),(200,0),(201,1),(202,2),(203,3),(204,NULL),(205,1),(206,999),(207,2),(208,0),(209,1),(210,2),(211,3),(212,NULL),(213,1),(214,999),(215,2),(216,0),(217,1),(218,2),(219,3),(220,NULL),(221,1),(222,999),(223,2),(224,0),(225,1),(226,2),(227,3),(228,NULL),(229,1),(230,999),(231,2),(232,0),(233,1),(234,2),(235,3),(236,NULL),(237,1),(238,999),(239,2),(240,0),(241,1),(242,2),(243,3),(244,NULL),(245,1),(246,999),(247,2),(248,0),(249,1),(250,2),(251,3),(252,NULL),(253,1),(254,999),(255,2),(256,0),(257,1),(258,2),(259,3),(260,NULL),(261,1),(262,999),(263,2),(264,0),(265,1),(266,2),(267,3),(268,NULL),(269,1),(270,999),(271,2),(272,0),(273,1),(274,2),(275,3),(276,NULL),(277,1),(278,999),(279,2),(280,0),(281,1),(282,2),(283,3),(284,NULL),(285,1),(286,999),(287,2),(288,0),(289,1),(290,2),(291,3),(292,NULL),(293,1),(294,999),(295,2),(296,0),(297,1),(298,2),(299,3),(300,NULL),(301,1),(302,999),(303,2),(304,0),(305,1),(306,2),(307,3),(308,NULL),(309,1),(310,999),(311,2),(312,0),(313,1),(314,2),(315,3),(316,NULL),(317,1),(318,999),(319,2),(320,0),(321,1),(322,2),(323,3),(324,NULL),(325,1),(326,999),(327,2),(328,0),(329,1),(330,2),(331,3),(332,NULL),(333,1),(334,999),(335,2),(336,0),(337,1),(338,2),(339,3),(340,NULL),(341,1),(342,999),(343,2),(344,0),(345,1),(346,2),(347,3),(348,NULL),(349,1),(350,999),(351,2),(352,0),(353,1),(354,2),(355,3),(356,NULL),(357,1),(358,999),(359,2),(360,0),(361,1),(362,2),(363,3),(364,NULL),(365,1),(366,999),(367,2),(368,0),(369,1),(370,2),(371,3),(372,NULL),(373,1),(374,999),(375,2),(376,0),(377,1),(378,2),(379,3),(380,NULL),(381,1),(382,999),(383,2),(384,0),(385,1),(386,2),(387,3),(388,NULL),(389,1),(390,999),(391,2),(392,0),(393,1),(394,2),(395,3),(396,NULL),(397,1),(398,999),(399,2),(400,0),(401,1),(402,2),(403,3),(404,NULL),(405,1),(406,999),(407,2),(408,0),(409,1),(410,2),(411,3),(412,NULL),(413,1),(414,999),(415,2),(416,0),(417,1),(418,2),(419,3),(420,NULL),(421,1),(422,999),(423,2),(424,0),(425,1),(426,2),(427,3),(428,NULL),(429,1),(430,999),(431,2),(432,0),(433,1),(434,2),(435,3),(436,NULL),(437,1),(438,999),(439,2),(440,0),(441,1),(442,2),(443,3),(444,NULL),(445,1),(446,999),(447,2),(448,0),(449,1),(450,2),(451,3),(452,NULL),(453,1),(454,999),(455,2),(456,0),(457,1),(458,2),(459,3),(460,NULL),(461,1),(462,999),(463,2),(464,0),(465,1),(466,2),(467,3),(468,NULL),(469,1),(470,999),(471,2),(472,0),(473,1),(474,2),(475,3),(476,NULL),(477,1),(478,999),(479,2),(480,0),(481,1),(482,2),(483,3),(484,NULL),(485,1),(486,999),(487,2),(488,0),(489,1),(490,2),(491,3),(492,NULL),(493,1),(494,999),(495,2),(496,0),(497,1),(498,2),(499,3),(500,NULL),(501,1),(502,999),(503,2),(504,0),(505,1),(506,2),(507,3),(508,NULL),(509,1),(510,999),(511,2),(512,0),(513,1),(514,2),(515,3),(516,NULL),(517,1),(518,999),(519,2),(520,0),(521,1),(522,2),(523,3),(524,NULL),(525,1),(526,999),(527,2),(528,0),(529,1),(530,2),(531,3),(532,NULL),(533,1),(534,999),(535,2),(536,0),(537,1),(538,2),(539,3),(540,NULL),(541,1),(542,999),(543,2),(544,0),(545,1),(546,2),(547,3),(548,NULL),(549,1),(550,999),(551,2),(552,0),(553,1),(554,2),(555,3),(556,NULL),(557,1),(558,999),(559,2),(560,0),(561,1),(562,2),(563,3),(564,NULL),(565,1),(566,999),(567,2),(568,0),(569,1),(570,2),(571,3),(572,NULL),(573,1),(574,999),(575,2),(576,0),(577,1),(578,2),(579,3),(580,NULL),(581,1),(582,999),(583,2),(584,0),(585,1),(586,2),(587,3),(588,NULL),(589,1),(590,999),(591,2),(592,0),(593,1),(594,2),(595,3),(596,NULL),(597,1),(598,999),(599,2),(600,0),(601,1),(602,2),(603,3),(604,NULL),(605,1),(606,999),(607,2),(608,0),(609,1),(610,2),(611,3),(612,NULL),(613,1),(614,999),(615,2),(616,0),(617,1),(618,2),(619,3),(620,NULL),(621,1),(622,999),(623,2),(624,0),(625,1),(626,2),(627,3),(628,NULL),(629,1),(630,999),(631,2),(632,0),(633,1),(634,2),(635,3),(636,NULL),(637,1),(638,999),(639,2),(640,0),(641,1),(642,2),(643,3),(644,NULL),(645,1),(646,999),(647,2),(648,0),(649,1),(650,2),(651,3),(652,NULL),(653,1),(654,999),(655,2),(656,0),(657,1),(658,2),(659,3),(660,NULL),(661,1),(662,999),(663,2),(664,0),(665,1),(666,2),(667,3),(668,NULL),(669,1),(670,999),(671,2),(672,0),(673,1),(674,2),(675,3),(676,NULL),(677,1),(678,999),(679,2),(680,0),(681,1),(682,2),(683,3),(684,NULL),(685,1),(686,999),(687,2),(688,0),(689,1),(690,2),(691,3),(692,NULL),(693,1),(694,999),(695,2),(696,0),(697,1),(698,2),(699,3),(700,NULL),(701,1),(702,999),(703,2),(704,0),(705,1),(706,2),(707,3),(708,NULL),(709,1),(710,999),(711,2),(712,0),(713,1),(714,2),(715,3),(716,NULL),(717,1),(718,999),(719,2),(720,0),(721,1),(722,2),(723,3),(724,NULL),(725,1),(726,999),(727,2),(728,0),(729,1),(730,2),(731,3),(732,NULL),(733,1),(734,999),(735,2),(736,0),(737,1),(738,2),(739,3),(740,NULL),(741,1),(742,999),(743,2),(744,0),(745,1),(746,2),(747,3),(748,NULL),(749,1),(750,999),(751,2),(752,0),(753,1),(754,2),(755,3),(756,NULL),(757,1),(758,999),(759,2),(760,0),(761,1),(762,2),(763,3),(764,NULL),(765,1),(766,999),(767,2),(768,0),(769,1),(770,2),(771,3),(772,NULL),(773,1),(774,999),(775,2),(776,0),(777,1),(778,2),(779,3),(780,NULL),(781,1),(782,999),(783,2),(784,0),(785,1),(786,2),(787,3),(788,NULL),(789,1),(790,999),(791,2),(792,0),(793,1),(794,2),(795,3),(796,NULL),(797,1),(798,999),(799,2),(800,0),(801,1),(802,2),(803,3),(804,NULL),(805,1),(806,999),(807,2),(808,0),(809,1),(810,2),(811,3),(812,NULL),(813,1),(814,999),(815,2),(816,0),(817,1),(818,2),(819,3),(820,NULL),(821,1),(822,999),(823,2),(824,0),(825,1),(826,2),(827,3),(828,NULL),(829,1),(830,999),(831,2),(832,0),(833,1),(834,2),(835,3),(836,NULL),(837,1),(838,999),(839,2),(840,0),(841,1),(842,2),(843,3),(844,NULL),(845,1),(846,999),(847,2),(848,0),(849,1),(850,2),(851,3),(852,NULL),(853,1),(854,999),(855,2),(856,0),(857,1),(858,2),(859,3),(860,NULL),(861,1),(862,999),(863,2),(864,0),(865,1),(866,2),(867,3),(868,NULL),(869,1),(870,999),(871,2),(872,0),(873,1),(874,2),(875,3),(876,NULL),(877,1),(878,999),(879,2),(880,0),(881,1),(882,2),(883,3),(884,NULL),(885,1),(886,999),(887,2),(888,0),(889,1),(890,2),(891,3),(892,NULL),(893,1),(894,999),(895,2),(896,0),(897,1),(898,2),(899,3),(900,NULL),(901,1),(902,999),(903,2),(904,0),(905,1),(906,2),(907,3),(908,NULL),(909,1),(910,999),(911,2),(912,0),(913,1),(914,2),(915,3),(916,NULL),(917,1),(918,999),(919,2),(920,0),(921,1),(922,2),(923,3),(924,NULL),(925,1),(926,999),(927,2),(928,0),(929,1),(930,2),(931,3),(932,NULL),(933,1),(934,999),(935,2),(936,0),(937,1),(938,2),(939,3),(940,NULL),(941,1),(942,999),(943,2),(944,0),(945,1),(946,2),(947,3),(948,NULL),(949,1),(950,999),(951,2),(952,0),(953,1),(954,2),(955,3),(956,NULL),(957,1),(958,999),(959,2),(960,0),(961,1),(962,2),(963,3),(964,NULL),(965,1),(966,999),(967,2),(968,0),(969,1),(970,2),(971,3),(972,NULL),(973,1),(974,999),(975,2),(976,0),(977,1),(978,2),(979,3),(980,NULL),(981,1),(982,999),(983,2),(984,0),(985,1),(986,2),(987,3),(988,NULL),(989,1),(990,999),(991,2),(992,0),(993,1),(994,2),(995,3),(996,NULL),(997,1),(998,999),(999,2),(1000,0),(1001,1),(1002,2),(1003,3),(1004,NULL),(1005,1),(1006,999),(1007,2),(1008,0),(1009,1),(1010,2),(1011,3),(1012,NULL),(1013,1),(1014,999),(1015,2),(1016,0),(1017,1),(1018,2),(1019,3),(1020,NULL),(1021,1),(1022,999),(1023,2),(1024,0),(1025,1),(1026,2),(1027,3),(1028,NULL),(1029,1),(1030,999),(1031,2),(1032,0),(1033,1),(1034,2),(1035,3),(1036,NULL),(1037,1),(1038,999),(1039,2),(1040,0),(1041,1),(1042,2),(1043,3),(1044,NULL),(1045,1),(1046,999),(1047,2),(1048,0),(1049,1),(1050,2),(1051,3),(1052,NULL),(1053,1),(1054,999),(1055,2),(1056,0),(1057,1),(1058,2),(1059,3),(1060,NULL),(1061,1),(1062,999),(1063,2),(1064,0),(1065,1),(1066,2),(1067,3),(1068,NULL),(1069,1),(1070,999),(1071,2),(1072,0),(1073,1),(1074,2),(1075,3),(1076,NULL),(1077,1),(1078,999),(1079,2),(1080,0),(1081,1),(1082,2),(1083,3),(1084,NULL),(1085,1),(1086,999),(1087,2),(1088,0),(1089,1),(1090,2),(1091,3),(1092,NULL),(1093,1),(1094,999),(1095,2),(1096,0),(1097,1),(1098,2),(1099,3),(1100,NULL),(1101,1),(1102,999),(1103,2),(1104,0)'}
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS sq_uconf"
   - sql: "DROP TABLE IF EXISTS sq_ptype"
@@ -54,6 +61,9 @@ cleanup:
   - sql: "DROP TABLE IF EXISTS sq_cat"
   - sql: "DROP TABLE IF EXISTS sq_rev"
   - sql: "DROP TABLE IF EXISTS sq_plz"
+
+  - {sql: DROP TABLE IF EXISTS sq_lazycaller}
+  - {sql: DROP TABLE IF EXISTS sq_lazyscale}
 
 test_cases:
   - name: "Correlated scalar lookup with inner literal and outer primary-key filter"
@@ -529,3 +539,2524 @@ test_cases:
         - {ID: 1, distinct_types: 2}
         - {ID: 2, distinct_types: 2}
         - {ID: 3, distinct_types: 0}
+
+  - name: SQL positive aggregate cap retains every caller including empty COUNT
+    sql: SELECT sq_doc.ID, (SELECT COUNT(*) FROM sq_prop WHERE sq_prop.doc = sq_doc.ID LIMIT 21) AS n FROM sq_doc ORDER BY sq_doc.ID
+    critical: true
+    max_time: 5
+    expect:
+      rows: 3
+      data: &id001
+      - {ID: 1, n: 2}
+      - {ID: 2, n: 2}
+      - {ID: 3, n: 0}
+  - name: SQL positive aggregate cap retains nested scalar SUM and NULL groups
+    sql: SELECT sq_doc.ID, (SELECT SUM((SELECT p2.numVal FROM sq_prop p2 WHERE p2.ID = sq_prop.ID LIMIT 1)) FROM sq_prop WHERE sq_prop.doc = sq_doc.ID
+      LIMIT 21) AS s FROM sq_doc ORDER BY sq_doc.ID
+    critical: true
+    max_time: 5
+    expect:
+      rows: 3
+      data: &id002
+      - {ID: 1, s: 99.5}
+      - {ID: 2, s: null}
+      - {ID: 3, s: null}
+  - name: PSQL positive aggregate cap retains every caller including empty COUNT
+    critical: true
+    max_time: 5
+    expect:
+      rows: 3
+      data: *id001
+    sql: SELECT sq_doc.ID, (SELECT COUNT(*) FROM sq_prop WHERE sq_prop.doc = sq_doc.ID LIMIT 21) AS n FROM sq_doc ORDER BY sq_doc.ID
+    syntax: psql
+  - name: PSQL positive aggregate cap retains nested scalar SUM and NULL groups
+    critical: true
+    max_time: 5
+    expect:
+      rows: 3
+      data: *id002
+    sql: SELECT sq_doc.ID, (SELECT SUM((SELECT p2.numVal FROM sq_prop p2 WHERE p2.ID = sq_prop.ID LIMIT 1)) FROM sq_prop WHERE sq_prop.doc = sq_doc.ID
+      LIMIT 21) AS s FROM sq_doc ORDER BY sq_doc.ID
+    syntax: psql
+  - name: TSQL positive aggregate cap retains every caller including empty COUNT
+    critical: true
+    max_time: 5
+    expect:
+      rows: 3
+      data: *id001
+    sql: SELECT sq_doc.ID, (SELECT TOP (21) COUNT(*) FROM sq_prop WHERE sq_prop.doc = sq_doc.ID) AS n FROM sq_doc ORDER BY sq_doc.ID
+    syntax: tsql
+  - name: TSQL positive aggregate cap retains nested scalar SUM and NULL groups
+    critical: true
+    max_time: 5
+    expect:
+      rows: 3
+      data: *id002
+    sql: SELECT sq_doc.ID, (SELECT TOP (21) SUM((SELECT p2.numVal FROM sq_prop p2 WHERE p2.ID = sq_prop.ID )) FROM sq_prop WHERE sq_prop.doc = sq_doc.ID)
+      AS s FROM sq_doc ORDER BY sq_doc.ID
+    syntax: tsql
+  - name: Neutral scalar aggregate cap keeps exact canonical window and scope boundaries
+    scm: |
+      (begin
+       (define source (list "p" "memcp-tests" "sq_prop" false nil nil))
+       (define sources (list source))
+       (define column (list 'get_column "p" false "ID" false))
+       (define aggregate_expr (list 'aggregate 1 '+ 0))
+       (define fields (list "n" aggregate_expr))
+       (define build (lambda (selected_fields group having order limit offset hidden stages)
+        (make_query_block "memcp-tests" sources selected_fields true group having order limit offset hidden stages (list))))
+       (define block (build fields (list) nil (list) 21 nil (list) (list)))
+       (define rewritten (scalar_aggregate_without_neutral_cap block))
+       (define unchanged (lambda (candidate) (identical? candidate (scalar_aggregate_without_neutral_cap candidate))))
+       (define child (make_query_block "memcp-tests" sources fields true (list) nil (list) nil nil (list) (list) (list)))
+       (define nested_only (build (list "n" (list 'inner_select child)) (list) nil (list) 21 nil (list) (list)))
+       (define window_expr (list 'window_func "row_number" (list) (list)))
+       (define window_stage (make_window_stage "neutral-cap-window" child "rn" (list) (list) 0 (list) (lambda (row) 1) (lambda (acc mapped part ordered) acc) 0 (list)))
+       (define calls (newsession))
+       (calls "count" 0)
+       (define dynamic (list (lambda () (begin (calls "count" (+ 1 (calls "count"))) 21))))
+       (define date_cap (date_from_parts 123 0 0))
+       (define null_where (make_query_block "memcp-tests" sources fields (sql_null_literal) (list) nil (list) 21 nil (list) (list) (list)))
+       (list
+        (expression_equal? rewritten (make_query_block "memcp-tests" sources fields true (list) nil (list) nil nil (list) (list) (list)))
+        (nil? (qb_limit (scalar_aggregate_without_neutral_cap (build fields (list) nil (list) 1 nil (list) (list)))))
+        (unchanged (build fields (list) nil (list) nil nil (list) (list)))
+        (unchanged (build fields (list) nil (list) 0 nil (list) (list)))
+        (unchanged (build fields (list) nil (list) -1 nil (list) (list)))
+        (unchanged (build fields (list) nil (list) 1.5 nil (list) (list)))
+        (unchanged (build fields (list) nil (list) true nil (list) (list)))
+        (unchanged (build fields (list) nil (list) date_cap nil (list) (list)))
+        (unchanged (build fields (list) nil (list) dynamic nil (list) (list)))
+        (unchanged (build fields (list) nil (list) 21 0 (list) (list)))
+        (unchanged (build fields (list) nil (list) 21 1 (list) (list)))
+        (unchanged (build fields (list column) nil (list) 21 nil (list) (list)))
+        (unchanged (build fields (list) true (list) 21 nil (list) (list)))
+        (unchanged (build fields (list) (sql_null_literal) (list) 21 nil (list) (list)))
+        (unchanged (build fields (list) nil (list (list column true)) 21 nil (list) (list)))
+        (unchanged nested_only)
+        (unchanged (build (list "x" column) (list) nil (list) 21 nil (list) (list)))
+        (unchanged (make_query_block "memcp-tests" (list) fields true (list) nil (list) 21 nil (list) (list) (list)))
+        (unchanged (build (list "n" aggregate_expr "rn" window_expr) (list) nil (list) 21 nil (list) (list)))
+        (unchanged (build fields (list) nil (list) 21 nil (list "rn" window_expr) (list)))
+        (unchanged (build fields (list) nil (list) 21 nil (list) (list window_stage)))
+        (expression_equal? (qb_where (scalar_aggregate_without_neutral_cap null_where)) (sql_null_literal))
+        (nil? (qb_limit (scalar_aggregate_without_neutral_cap null_where)))
+        (expression_equal? (qb_fields rewritten) fields)
+        (expression_equal? (qb_sources rewritten) sources)
+        (unchanged (build (list "data" (list 'quote aggregate_expr)) (list) nil (list) 21 nil (list) (list)))
+        (unchanged (build (list "data" column) (list) nil (list) 21 nil (list "hidden" aggregate_expr) (list)))
+        (unchanged (make_union_block 'all (list child child) (list) 21 nil (list)))
+        (expression_equal? (calls "count") 0)))
+    critical: true
+    max_time: 5
+    expect:
+      result: [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+        true, true, true, true, true, true, true]
+  - name: Neutral aggregate cap remains lazy in an unchosen cardinality-failing CASE branch
+    sql: SELECT sq_doc.ID, CASE WHEN sq_doc.ID < 0 THEN (SELECT SUM((SELECT sq_ptype.ID FROM sq_ptype)) FROM sq_prop WHERE sq_prop.doc=sq_doc.ID
+      LIMIT 21) ELSE sq_doc.ID END AS n FROM sq_doc ORDER BY sq_doc.ID
+    critical: true
+    max_time: 5
+    expect:
+      rows: 3
+      data:
+      - {ID: 1, n: 1}
+      - {ID: 2, n: 2}
+      - {ID: 3, n: 3}
+  - name: Projected global aggregate keeps unchosen overflow lazy for duplicate NULL and absent callers
+    sql: SELECT c.seq,c.lookup_id,CASE WHEN c.seq<0 THEN (SELECT SUM((SELECT sq_ptype.ID FROM sq_ptype)) FROM sq_prop WHERE sq_prop.doc=c.lookup_id
+      LIMIT 21) ELSE c.seq END AS n FROM sq_lazycaller c ORDER BY c.seq
+    critical: true
+    max_time: 5
+    expect:
+      rows: 7
+      data:
+      - {seq: 1, lookup_id: 1, n: 1}
+      - {seq: 2, lookup_id: 2, n: 2}
+      - {seq: 3, lookup_id: 3, n: 3}
+      - {seq: 4, lookup_id: null, n: 4}
+      - {seq: 5, lookup_id: 1, n: 5}
+      - {seq: 6, lookup_id: 999, n: 6}
+      - {seq: 7, lookup_id: 2, n: 7}
+  - name: Chosen empty global aggregate does not evaluate a nested overflowing payload
+    sql: SELECT c.seq,c.lookup_id,CASE WHEN c.seq IN (3,4,6) THEN (SELECT SUM((SELECT sq_ptype.ID FROM sq_ptype)) FROM sq_prop WHERE sq_prop.doc=c.lookup_id
+      LIMIT 21) ELSE c.seq END AS n FROM sq_lazycaller c ORDER BY c.seq
+    critical: true
+    max_time: 5
+    expect:
+      rows: 7
+      data:
+      - {seq: 1, lookup_id: 1, n: 1}
+      - {seq: 2, lookup_id: 2, n: 2}
+      - {seq: 3, lookup_id: 3, n: null}
+      - {seq: 4, lookup_id: null, n: null}
+      - {seq: 5, lookup_id: 1, n: 5}
+      - {seq: 6, lookup_id: 999, n: null}
+      - {seq: 7, lookup_id: 2, n: 7}
+  - name: Chosen nonempty global aggregate still reports nested scalar overflow
+    sql: SELECT c.seq,CASE WHEN c.seq=1 THEN (SELECT SUM((SELECT sq_ptype.ID FROM sq_ptype)) FROM sq_prop WHERE sq_prop.doc=c.lookup_id LIMIT 21)
+      ELSE c.seq END AS n FROM sq_lazycaller c ORDER BY c.seq
+    critical: true
+    max_time: 5
+    expect: {error: true}
+  - name: SQL global COUNT and SUM preserve strict NULL joins duplicate callers and empty defaults
+    sql: SELECT c.seq,c.lookup_id,(SELECT COUNT(*) FROM sq_prop WHERE sq_prop.doc=c.lookup_id LIMIT 21) AS n,(SELECT SUM(sq_prop.numVal) FROM sq_prop
+      WHERE sq_prop.doc=c.lookup_id LIMIT 21) AS s FROM sq_lazycaller c ORDER BY c.seq
+    critical: true
+    max_time: 5
+    expect:
+      rows: 7
+      data: &id003
+      - {seq: 1, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 2, lookup_id: 2, n: 2, s: null}
+      - {seq: 3, lookup_id: 3, n: 0, s: null}
+      - {seq: 4, lookup_id: null, n: 0, s: null}
+      - {seq: 5, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 6, lookup_id: 999, n: 0, s: null}
+      - {seq: 7, lookup_id: 2, n: 2, s: null}
+  - name: PSQL global COUNT and SUM preserve strict NULL joins duplicate callers and empty defaults
+    sql: SELECT c.seq,c.lookup_id,(SELECT COUNT(*) FROM sq_prop WHERE sq_prop.doc=c.lookup_id LIMIT 21) AS n,(SELECT SUM(sq_prop.numVal) FROM sq_prop
+      WHERE sq_prop.doc=c.lookup_id LIMIT 21) AS s FROM sq_lazycaller c ORDER BY c.seq
+    critical: true
+    max_time: 5
+    expect:
+      rows: 7
+      data: *id003
+    syntax: psql
+  - name: TSQL global COUNT and SUM preserve strict NULL joins duplicate callers and empty defaults
+    sql: SELECT c.seq,c.lookup_id,(SELECT TOP (21) COUNT(*) FROM sq_prop WHERE sq_prop.doc=c.lookup_id) AS n,(SELECT TOP (21) SUM(sq_prop.numVal)
+      FROM sq_prop WHERE sq_prop.doc=c.lookup_id) AS s FROM sq_lazycaller c ORDER BY c.seq
+    critical: true
+    max_time: 5
+    expect:
+      rows: 7
+      data: *id003
+    syntax: tsql
+  - name: Repeated scalar aggregate stage remains independently demanded by projected CASE arms
+    sql: SELECT c.seq,CASE WHEN c.seq=1 THEN (SELECT SUM(sq_prop.numVal) FROM sq_prop WHERE sq_prop.doc=c.lookup_id LIMIT 21) ELSE c.seq END AS
+      a,CASE WHEN c.seq=5 THEN (SELECT SUM(sq_prop.numVal) FROM sq_prop WHERE sq_prop.doc=c.lookup_id LIMIT 21) ELSE c.seq END AS b FROM sq_lazycaller
+      c ORDER BY c.seq
+    critical: true
+    max_time: 5
+    expect:
+      rows: 7
+      data:
+      - {seq: 1, a: 99.5, b: 1}
+      - {seq: 2, a: 2, b: 2}
+      - {seq: 3, a: 3, b: 3}
+      - {seq: 4, a: 4, b: 4}
+      - {seq: 5, a: 5, b: 99.5}
+      - {seq: 6, a: 6, b: 6}
+      - {seq: 7, a: 7, b: 7}
+  - name: Scalar aggregate WHERE retains its filtering authority and empty COUNT value
+    sql: SELECT c.seq FROM sq_lazycaller c WHERE (SELECT COUNT(*) FROM sq_prop WHERE sq_prop.doc=c.lookup_id LIMIT 21)=0 ORDER BY c.seq
+    critical: true
+    max_time: 5
+    expect:
+      rows: 3
+      data:
+      - {seq: 3}
+      - {seq: 4}
+      - {seq: 6}
+  - name: Actual scalar projection proof keeps raw counts keys and nonprojection owners relational
+    scm: "(begin\n\t(define input (list \"p\" \"memcp-tests\" \"sq_prop\" false nil nil))\n\t(define caller (list \"c\" \"memcp-tests\" \"sq_lazycaller\"\
+      \ false nil nil))\n\t(define outer_key (list 'get_column \"c\" false \"lookup_id\" false))\n\t(define inner_key (list 'get_column \"p\" false\
+      \ \"doc\" false))\n\t(define sum_ag (list (list 'get_column \"p\" false \"numVal\" false) 'sql_sum_reduce nil))\n\t(define count_ag aggregate_count_descriptor)\n\
+      \t(define facts (list (list 'null_semantics 'aggregate) (list 'preserve_empty_domain true)\n\t\t(list 'result_max_rows_per_partition 1) (list\
+      \ 'lookup-keys (list outer_key))))\n\t(define stage (make_group_stage \"projection-default-proof\" input (list outer_key) (list inner_key)\n\
+      \t\t(list sum_ag count_ag) nil (list) (list) nil nil facts))\n\t(define make_source (lambda (stage outer join)\n\t\t(list \"picked\" \"memcp-tests\"\
+      \ (make_stage_output_relation (gs_id stage)) outer join nil)))\n\t(define join (make_exists_stage_join_condition \"picked\" (list \"k0\")\
+      \ (list outer_key) false))\n\t(define source (make_source stage true join))\n\t(define sum_ref (list 'get_column \"picked\" false (group_stage_aggregate_column\
+      \ stage sum_ag) false))\n\t(define count_ref (list 'get_column \"picked\" false (group_stage_aggregate_column stage count_ag) false))\n\t\
+      (define count_read (group_aggregate_read_expr stage \"picked\" count_ag))\n\t(define key_ref (list 'get_column \"picked\" false \"k0\" false))\n\
+      \t(define build (lambda (sources fields where group having order hidden blockfacts)\n\t\t(make_query_block \"memcp-tests\" sources fields\
+      \ where group having order nil nil hidden (list stage) blockfacts)))\n\t(define block (build (list caller source) (list \"sum\" sum_ref \"\
+      count\" count_read) true (list) nil (list) (list) (list)))\n\t(define prove (lambda (stage source block)\n\t\t(scalar_aggregate_projection_source_preserves_rows?\
+      \ (list stage) block source)))\n\t(define changed_stage (lambda (key value)\n\t\t(group_stage_with_facts stage (qassoc_set facts key value))))\n\
+      \t(define with_source (lambda (source fields where group having order hidden blockfacts)\n\t\t(build (list caller source) fields where group\
+      \ having order hidden blockfacts)))\n\t(list\n\t\t(prove stage source block)\n\t\t(not (probe_source_consumption_preserves_rows? (list stage)\
+      \ source))\n\t\t(prove stage source (with_source source (list \"sum1\" sum_ref \"sum2\" sum_ref) true (list) nil (list) (list) (list)))\n\t\
+      \t(not (prove stage source (with_source source (list \"count\" count_ref) true (list) nil (list) (list) (list))))\n\t\t(not (prove stage source\
+      \ (with_source source (list \"key\" key_ref) true (list) nil (list) (list) (list))))\n\t\t(not (prove stage source (with_source source (list\
+      \ \"sum\" sum_ref) (list '> sum_ref 0) (list) nil (list) (list) (list))))\n\t\t(not (prove stage source (with_source source (list \"sum\"\
+      \ sum_ref) true (list outer_key) nil (list) (list) (list))))\n\t\t(not (prove stage source (with_source source (list \"sum\" sum_ref) true\
+      \ (list) true (list) (list) (list))))\n\t\t(not (prove stage source (with_source source (list \"sum\" sum_ref) true (list) nil (list (list\
+      \ sum_ref true)) (list) (list))))\n\t\t(not (prove stage source (with_source source (list \"sum\" sum_ref) true (list) nil (list) (list \"\
+      hidden\" count_read) (list))))\n\t\t(not (prove stage source (build (list caller source (list \"other\" \"memcp-tests\" \"sq_cat\" true (list\
+      \ 'equal?? key_ref 1) nil))\n\t\t\t(list \"sum\" sum_ref) true (list) nil (list) (list) (list))))\n\t\t(not (prove stage (make_source stage\
+      \ false join)\n\t\t\t(with_source (make_source stage false join) (list \"sum\" sum_ref) true (list) nil (list) (list) (list))))\n\t\t(not\
+      \ (prove stage (make_source stage true (list 'and join (list '> sum_ref 0)))\n\t\t\t(with_source (make_source stage true (list 'and join (list\
+      \ '> sum_ref 0))) (list \"sum\" sum_ref) true (list) nil (list) (list) (list))))\n\t\t(not (prove (changed_stage 'preserve_empty_domain false)\
+      \ source block))\n\t\t(not (prove (changed_stage 'null_semantics 'grouped-result) source block))\n\t\t(not (prove (changed_stage 'result_max_rows_per_partition\
+      \ 2) source block))\n\t\t(not (prove stage source (with_source source (list \"sum\" sum_ref) true (list) nil (list) (list) (list (list 'dml\
+      \ true)))))\n\t\t(not (prove stage source (build (list caller) (list \"sum\" sum_ref) true (list) nil (list) (list) (list))))\n\t\t(not (scalar_aggregate_projection_expr_preserves_empty?\
+      \ stage source \"c\" (list 'coalesceNil count_ref 99)))\n\t\t(not (scalar_aggregate_projection_expr_preserves_empty? stage source \"c\" (list\
+      \ 'coalesceNil key_ref 0)))\n\t\t(scalar_aggregate_projection_expr_preserves_empty? stage source \"c\" (list 'quote (list key_ref count_ref)))\n\
+      \t\t(not (prove stage source (with_source source (list \"window\" (list 'window_func \"row_number\" (list) (list)) \"sum\" sum_ref)\n\t\t\t\
+      true (list) nil (list) (list) (list))))))\n"
+    critical: true
+    max_time: 5
+    expect:
+      result: [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+  - name: Large caller domain keeps unchosen scalar overflow lazy across the carrier cost boundary
+    sql: SELECT c.seq,c.lookup_id,CASE WHEN c.seq<0 THEN (SELECT SUM((SELECT sq_ptype.ID FROM sq_ptype)) FROM sq_prop WHERE sq_prop.doc=c.lookup_id
+      LIMIT 21) ELSE c.seq END AS n FROM sq_lazyscale c ORDER BY c.seq
+    expect:
+      rows: 1104
+      data:
+      - {seq: 1, lookup_id: 1, n: 1}
+      - {seq: 2, lookup_id: 2, n: 2}
+      - {seq: 3, lookup_id: 3, n: 3}
+      - {seq: 4, lookup_id: null, n: 4}
+      - {seq: 5, lookup_id: 1, n: 5}
+      - {seq: 6, lookup_id: 999, n: 6}
+      - {seq: 7, lookup_id: 2, n: 7}
+      - {seq: 8, lookup_id: 0, n: 8}
+      - {seq: 9, lookup_id: 1, n: 9}
+      - {seq: 10, lookup_id: 2, n: 10}
+      - {seq: 11, lookup_id: 3, n: 11}
+      - {seq: 12, lookup_id: null, n: 12}
+      - {seq: 13, lookup_id: 1, n: 13}
+      - {seq: 14, lookup_id: 999, n: 14}
+      - {seq: 15, lookup_id: 2, n: 15}
+      - {seq: 16, lookup_id: 0, n: 16}
+      - {seq: 17, lookup_id: 1, n: 17}
+      - {seq: 18, lookup_id: 2, n: 18}
+      - {seq: 19, lookup_id: 3, n: 19}
+      - {seq: 20, lookup_id: null, n: 20}
+      - {seq: 21, lookup_id: 1, n: 21}
+      - {seq: 22, lookup_id: 999, n: 22}
+      - {seq: 23, lookup_id: 2, n: 23}
+      - {seq: 24, lookup_id: 0, n: 24}
+      - {seq: 25, lookup_id: 1, n: 25}
+      - {seq: 26, lookup_id: 2, n: 26}
+      - {seq: 27, lookup_id: 3, n: 27}
+      - {seq: 28, lookup_id: null, n: 28}
+      - {seq: 29, lookup_id: 1, n: 29}
+      - {seq: 30, lookup_id: 999, n: 30}
+      - {seq: 31, lookup_id: 2, n: 31}
+      - {seq: 32, lookup_id: 0, n: 32}
+      - {seq: 33, lookup_id: 1, n: 33}
+      - {seq: 34, lookup_id: 2, n: 34}
+      - {seq: 35, lookup_id: 3, n: 35}
+      - {seq: 36, lookup_id: null, n: 36}
+      - {seq: 37, lookup_id: 1, n: 37}
+      - {seq: 38, lookup_id: 999, n: 38}
+      - {seq: 39, lookup_id: 2, n: 39}
+      - {seq: 40, lookup_id: 0, n: 40}
+      - {seq: 41, lookup_id: 1, n: 41}
+      - {seq: 42, lookup_id: 2, n: 42}
+      - {seq: 43, lookup_id: 3, n: 43}
+      - {seq: 44, lookup_id: null, n: 44}
+      - {seq: 45, lookup_id: 1, n: 45}
+      - {seq: 46, lookup_id: 999, n: 46}
+      - {seq: 47, lookup_id: 2, n: 47}
+      - {seq: 48, lookup_id: 0, n: 48}
+      - {seq: 49, lookup_id: 1, n: 49}
+      - {seq: 50, lookup_id: 2, n: 50}
+      - {seq: 51, lookup_id: 3, n: 51}
+      - {seq: 52, lookup_id: null, n: 52}
+      - {seq: 53, lookup_id: 1, n: 53}
+      - {seq: 54, lookup_id: 999, n: 54}
+      - {seq: 55, lookup_id: 2, n: 55}
+      - {seq: 56, lookup_id: 0, n: 56}
+      - {seq: 57, lookup_id: 1, n: 57}
+      - {seq: 58, lookup_id: 2, n: 58}
+      - {seq: 59, lookup_id: 3, n: 59}
+      - {seq: 60, lookup_id: null, n: 60}
+      - {seq: 61, lookup_id: 1, n: 61}
+      - {seq: 62, lookup_id: 999, n: 62}
+      - {seq: 63, lookup_id: 2, n: 63}
+      - {seq: 64, lookup_id: 0, n: 64}
+      - {seq: 65, lookup_id: 1, n: 65}
+      - {seq: 66, lookup_id: 2, n: 66}
+      - {seq: 67, lookup_id: 3, n: 67}
+      - {seq: 68, lookup_id: null, n: 68}
+      - {seq: 69, lookup_id: 1, n: 69}
+      - {seq: 70, lookup_id: 999, n: 70}
+      - {seq: 71, lookup_id: 2, n: 71}
+      - {seq: 72, lookup_id: 0, n: 72}
+      - {seq: 73, lookup_id: 1, n: 73}
+      - {seq: 74, lookup_id: 2, n: 74}
+      - {seq: 75, lookup_id: 3, n: 75}
+      - {seq: 76, lookup_id: null, n: 76}
+      - {seq: 77, lookup_id: 1, n: 77}
+      - {seq: 78, lookup_id: 999, n: 78}
+      - {seq: 79, lookup_id: 2, n: 79}
+      - {seq: 80, lookup_id: 0, n: 80}
+      - {seq: 81, lookup_id: 1, n: 81}
+      - {seq: 82, lookup_id: 2, n: 82}
+      - {seq: 83, lookup_id: 3, n: 83}
+      - {seq: 84, lookup_id: null, n: 84}
+      - {seq: 85, lookup_id: 1, n: 85}
+      - {seq: 86, lookup_id: 999, n: 86}
+      - {seq: 87, lookup_id: 2, n: 87}
+      - {seq: 88, lookup_id: 0, n: 88}
+      - {seq: 89, lookup_id: 1, n: 89}
+      - {seq: 90, lookup_id: 2, n: 90}
+      - {seq: 91, lookup_id: 3, n: 91}
+      - {seq: 92, lookup_id: null, n: 92}
+      - {seq: 93, lookup_id: 1, n: 93}
+      - {seq: 94, lookup_id: 999, n: 94}
+      - {seq: 95, lookup_id: 2, n: 95}
+      - {seq: 96, lookup_id: 0, n: 96}
+      - {seq: 97, lookup_id: 1, n: 97}
+      - {seq: 98, lookup_id: 2, n: 98}
+      - {seq: 99, lookup_id: 3, n: 99}
+      - {seq: 100, lookup_id: null, n: 100}
+      - {seq: 101, lookup_id: 1, n: 101}
+      - {seq: 102, lookup_id: 999, n: 102}
+      - {seq: 103, lookup_id: 2, n: 103}
+      - {seq: 104, lookup_id: 0, n: 104}
+      - {seq: 105, lookup_id: 1, n: 105}
+      - {seq: 106, lookup_id: 2, n: 106}
+      - {seq: 107, lookup_id: 3, n: 107}
+      - {seq: 108, lookup_id: null, n: 108}
+      - {seq: 109, lookup_id: 1, n: 109}
+      - {seq: 110, lookup_id: 999, n: 110}
+      - {seq: 111, lookup_id: 2, n: 111}
+      - {seq: 112, lookup_id: 0, n: 112}
+      - {seq: 113, lookup_id: 1, n: 113}
+      - {seq: 114, lookup_id: 2, n: 114}
+      - {seq: 115, lookup_id: 3, n: 115}
+      - {seq: 116, lookup_id: null, n: 116}
+      - {seq: 117, lookup_id: 1, n: 117}
+      - {seq: 118, lookup_id: 999, n: 118}
+      - {seq: 119, lookup_id: 2, n: 119}
+      - {seq: 120, lookup_id: 0, n: 120}
+      - {seq: 121, lookup_id: 1, n: 121}
+      - {seq: 122, lookup_id: 2, n: 122}
+      - {seq: 123, lookup_id: 3, n: 123}
+      - {seq: 124, lookup_id: null, n: 124}
+      - {seq: 125, lookup_id: 1, n: 125}
+      - {seq: 126, lookup_id: 999, n: 126}
+      - {seq: 127, lookup_id: 2, n: 127}
+      - {seq: 128, lookup_id: 0, n: 128}
+      - {seq: 129, lookup_id: 1, n: 129}
+      - {seq: 130, lookup_id: 2, n: 130}
+      - {seq: 131, lookup_id: 3, n: 131}
+      - {seq: 132, lookup_id: null, n: 132}
+      - {seq: 133, lookup_id: 1, n: 133}
+      - {seq: 134, lookup_id: 999, n: 134}
+      - {seq: 135, lookup_id: 2, n: 135}
+      - {seq: 136, lookup_id: 0, n: 136}
+      - {seq: 137, lookup_id: 1, n: 137}
+      - {seq: 138, lookup_id: 2, n: 138}
+      - {seq: 139, lookup_id: 3, n: 139}
+      - {seq: 140, lookup_id: null, n: 140}
+      - {seq: 141, lookup_id: 1, n: 141}
+      - {seq: 142, lookup_id: 999, n: 142}
+      - {seq: 143, lookup_id: 2, n: 143}
+      - {seq: 144, lookup_id: 0, n: 144}
+      - {seq: 145, lookup_id: 1, n: 145}
+      - {seq: 146, lookup_id: 2, n: 146}
+      - {seq: 147, lookup_id: 3, n: 147}
+      - {seq: 148, lookup_id: null, n: 148}
+      - {seq: 149, lookup_id: 1, n: 149}
+      - {seq: 150, lookup_id: 999, n: 150}
+      - {seq: 151, lookup_id: 2, n: 151}
+      - {seq: 152, lookup_id: 0, n: 152}
+      - {seq: 153, lookup_id: 1, n: 153}
+      - {seq: 154, lookup_id: 2, n: 154}
+      - {seq: 155, lookup_id: 3, n: 155}
+      - {seq: 156, lookup_id: null, n: 156}
+      - {seq: 157, lookup_id: 1, n: 157}
+      - {seq: 158, lookup_id: 999, n: 158}
+      - {seq: 159, lookup_id: 2, n: 159}
+      - {seq: 160, lookup_id: 0, n: 160}
+      - {seq: 161, lookup_id: 1, n: 161}
+      - {seq: 162, lookup_id: 2, n: 162}
+      - {seq: 163, lookup_id: 3, n: 163}
+      - {seq: 164, lookup_id: null, n: 164}
+      - {seq: 165, lookup_id: 1, n: 165}
+      - {seq: 166, lookup_id: 999, n: 166}
+      - {seq: 167, lookup_id: 2, n: 167}
+      - {seq: 168, lookup_id: 0, n: 168}
+      - {seq: 169, lookup_id: 1, n: 169}
+      - {seq: 170, lookup_id: 2, n: 170}
+      - {seq: 171, lookup_id: 3, n: 171}
+      - {seq: 172, lookup_id: null, n: 172}
+      - {seq: 173, lookup_id: 1, n: 173}
+      - {seq: 174, lookup_id: 999, n: 174}
+      - {seq: 175, lookup_id: 2, n: 175}
+      - {seq: 176, lookup_id: 0, n: 176}
+      - {seq: 177, lookup_id: 1, n: 177}
+      - {seq: 178, lookup_id: 2, n: 178}
+      - {seq: 179, lookup_id: 3, n: 179}
+      - {seq: 180, lookup_id: null, n: 180}
+      - {seq: 181, lookup_id: 1, n: 181}
+      - {seq: 182, lookup_id: 999, n: 182}
+      - {seq: 183, lookup_id: 2, n: 183}
+      - {seq: 184, lookup_id: 0, n: 184}
+      - {seq: 185, lookup_id: 1, n: 185}
+      - {seq: 186, lookup_id: 2, n: 186}
+      - {seq: 187, lookup_id: 3, n: 187}
+      - {seq: 188, lookup_id: null, n: 188}
+      - {seq: 189, lookup_id: 1, n: 189}
+      - {seq: 190, lookup_id: 999, n: 190}
+      - {seq: 191, lookup_id: 2, n: 191}
+      - {seq: 192, lookup_id: 0, n: 192}
+      - {seq: 193, lookup_id: 1, n: 193}
+      - {seq: 194, lookup_id: 2, n: 194}
+      - {seq: 195, lookup_id: 3, n: 195}
+      - {seq: 196, lookup_id: null, n: 196}
+      - {seq: 197, lookup_id: 1, n: 197}
+      - {seq: 198, lookup_id: 999, n: 198}
+      - {seq: 199, lookup_id: 2, n: 199}
+      - {seq: 200, lookup_id: 0, n: 200}
+      - {seq: 201, lookup_id: 1, n: 201}
+      - {seq: 202, lookup_id: 2, n: 202}
+      - {seq: 203, lookup_id: 3, n: 203}
+      - {seq: 204, lookup_id: null, n: 204}
+      - {seq: 205, lookup_id: 1, n: 205}
+      - {seq: 206, lookup_id: 999, n: 206}
+      - {seq: 207, lookup_id: 2, n: 207}
+      - {seq: 208, lookup_id: 0, n: 208}
+      - {seq: 209, lookup_id: 1, n: 209}
+      - {seq: 210, lookup_id: 2, n: 210}
+      - {seq: 211, lookup_id: 3, n: 211}
+      - {seq: 212, lookup_id: null, n: 212}
+      - {seq: 213, lookup_id: 1, n: 213}
+      - {seq: 214, lookup_id: 999, n: 214}
+      - {seq: 215, lookup_id: 2, n: 215}
+      - {seq: 216, lookup_id: 0, n: 216}
+      - {seq: 217, lookup_id: 1, n: 217}
+      - {seq: 218, lookup_id: 2, n: 218}
+      - {seq: 219, lookup_id: 3, n: 219}
+      - {seq: 220, lookup_id: null, n: 220}
+      - {seq: 221, lookup_id: 1, n: 221}
+      - {seq: 222, lookup_id: 999, n: 222}
+      - {seq: 223, lookup_id: 2, n: 223}
+      - {seq: 224, lookup_id: 0, n: 224}
+      - {seq: 225, lookup_id: 1, n: 225}
+      - {seq: 226, lookup_id: 2, n: 226}
+      - {seq: 227, lookup_id: 3, n: 227}
+      - {seq: 228, lookup_id: null, n: 228}
+      - {seq: 229, lookup_id: 1, n: 229}
+      - {seq: 230, lookup_id: 999, n: 230}
+      - {seq: 231, lookup_id: 2, n: 231}
+      - {seq: 232, lookup_id: 0, n: 232}
+      - {seq: 233, lookup_id: 1, n: 233}
+      - {seq: 234, lookup_id: 2, n: 234}
+      - {seq: 235, lookup_id: 3, n: 235}
+      - {seq: 236, lookup_id: null, n: 236}
+      - {seq: 237, lookup_id: 1, n: 237}
+      - {seq: 238, lookup_id: 999, n: 238}
+      - {seq: 239, lookup_id: 2, n: 239}
+      - {seq: 240, lookup_id: 0, n: 240}
+      - {seq: 241, lookup_id: 1, n: 241}
+      - {seq: 242, lookup_id: 2, n: 242}
+      - {seq: 243, lookup_id: 3, n: 243}
+      - {seq: 244, lookup_id: null, n: 244}
+      - {seq: 245, lookup_id: 1, n: 245}
+      - {seq: 246, lookup_id: 999, n: 246}
+      - {seq: 247, lookup_id: 2, n: 247}
+      - {seq: 248, lookup_id: 0, n: 248}
+      - {seq: 249, lookup_id: 1, n: 249}
+      - {seq: 250, lookup_id: 2, n: 250}
+      - {seq: 251, lookup_id: 3, n: 251}
+      - {seq: 252, lookup_id: null, n: 252}
+      - {seq: 253, lookup_id: 1, n: 253}
+      - {seq: 254, lookup_id: 999, n: 254}
+      - {seq: 255, lookup_id: 2, n: 255}
+      - {seq: 256, lookup_id: 0, n: 256}
+      - {seq: 257, lookup_id: 1, n: 257}
+      - {seq: 258, lookup_id: 2, n: 258}
+      - {seq: 259, lookup_id: 3, n: 259}
+      - {seq: 260, lookup_id: null, n: 260}
+      - {seq: 261, lookup_id: 1, n: 261}
+      - {seq: 262, lookup_id: 999, n: 262}
+      - {seq: 263, lookup_id: 2, n: 263}
+      - {seq: 264, lookup_id: 0, n: 264}
+      - {seq: 265, lookup_id: 1, n: 265}
+      - {seq: 266, lookup_id: 2, n: 266}
+      - {seq: 267, lookup_id: 3, n: 267}
+      - {seq: 268, lookup_id: null, n: 268}
+      - {seq: 269, lookup_id: 1, n: 269}
+      - {seq: 270, lookup_id: 999, n: 270}
+      - {seq: 271, lookup_id: 2, n: 271}
+      - {seq: 272, lookup_id: 0, n: 272}
+      - {seq: 273, lookup_id: 1, n: 273}
+      - {seq: 274, lookup_id: 2, n: 274}
+      - {seq: 275, lookup_id: 3, n: 275}
+      - {seq: 276, lookup_id: null, n: 276}
+      - {seq: 277, lookup_id: 1, n: 277}
+      - {seq: 278, lookup_id: 999, n: 278}
+      - {seq: 279, lookup_id: 2, n: 279}
+      - {seq: 280, lookup_id: 0, n: 280}
+      - {seq: 281, lookup_id: 1, n: 281}
+      - {seq: 282, lookup_id: 2, n: 282}
+      - {seq: 283, lookup_id: 3, n: 283}
+      - {seq: 284, lookup_id: null, n: 284}
+      - {seq: 285, lookup_id: 1, n: 285}
+      - {seq: 286, lookup_id: 999, n: 286}
+      - {seq: 287, lookup_id: 2, n: 287}
+      - {seq: 288, lookup_id: 0, n: 288}
+      - {seq: 289, lookup_id: 1, n: 289}
+      - {seq: 290, lookup_id: 2, n: 290}
+      - {seq: 291, lookup_id: 3, n: 291}
+      - {seq: 292, lookup_id: null, n: 292}
+      - {seq: 293, lookup_id: 1, n: 293}
+      - {seq: 294, lookup_id: 999, n: 294}
+      - {seq: 295, lookup_id: 2, n: 295}
+      - {seq: 296, lookup_id: 0, n: 296}
+      - {seq: 297, lookup_id: 1, n: 297}
+      - {seq: 298, lookup_id: 2, n: 298}
+      - {seq: 299, lookup_id: 3, n: 299}
+      - {seq: 300, lookup_id: null, n: 300}
+      - {seq: 301, lookup_id: 1, n: 301}
+      - {seq: 302, lookup_id: 999, n: 302}
+      - {seq: 303, lookup_id: 2, n: 303}
+      - {seq: 304, lookup_id: 0, n: 304}
+      - {seq: 305, lookup_id: 1, n: 305}
+      - {seq: 306, lookup_id: 2, n: 306}
+      - {seq: 307, lookup_id: 3, n: 307}
+      - {seq: 308, lookup_id: null, n: 308}
+      - {seq: 309, lookup_id: 1, n: 309}
+      - {seq: 310, lookup_id: 999, n: 310}
+      - {seq: 311, lookup_id: 2, n: 311}
+      - {seq: 312, lookup_id: 0, n: 312}
+      - {seq: 313, lookup_id: 1, n: 313}
+      - {seq: 314, lookup_id: 2, n: 314}
+      - {seq: 315, lookup_id: 3, n: 315}
+      - {seq: 316, lookup_id: null, n: 316}
+      - {seq: 317, lookup_id: 1, n: 317}
+      - {seq: 318, lookup_id: 999, n: 318}
+      - {seq: 319, lookup_id: 2, n: 319}
+      - {seq: 320, lookup_id: 0, n: 320}
+      - {seq: 321, lookup_id: 1, n: 321}
+      - {seq: 322, lookup_id: 2, n: 322}
+      - {seq: 323, lookup_id: 3, n: 323}
+      - {seq: 324, lookup_id: null, n: 324}
+      - {seq: 325, lookup_id: 1, n: 325}
+      - {seq: 326, lookup_id: 999, n: 326}
+      - {seq: 327, lookup_id: 2, n: 327}
+      - {seq: 328, lookup_id: 0, n: 328}
+      - {seq: 329, lookup_id: 1, n: 329}
+      - {seq: 330, lookup_id: 2, n: 330}
+      - {seq: 331, lookup_id: 3, n: 331}
+      - {seq: 332, lookup_id: null, n: 332}
+      - {seq: 333, lookup_id: 1, n: 333}
+      - {seq: 334, lookup_id: 999, n: 334}
+      - {seq: 335, lookup_id: 2, n: 335}
+      - {seq: 336, lookup_id: 0, n: 336}
+      - {seq: 337, lookup_id: 1, n: 337}
+      - {seq: 338, lookup_id: 2, n: 338}
+      - {seq: 339, lookup_id: 3, n: 339}
+      - {seq: 340, lookup_id: null, n: 340}
+      - {seq: 341, lookup_id: 1, n: 341}
+      - {seq: 342, lookup_id: 999, n: 342}
+      - {seq: 343, lookup_id: 2, n: 343}
+      - {seq: 344, lookup_id: 0, n: 344}
+      - {seq: 345, lookup_id: 1, n: 345}
+      - {seq: 346, lookup_id: 2, n: 346}
+      - {seq: 347, lookup_id: 3, n: 347}
+      - {seq: 348, lookup_id: null, n: 348}
+      - {seq: 349, lookup_id: 1, n: 349}
+      - {seq: 350, lookup_id: 999, n: 350}
+      - {seq: 351, lookup_id: 2, n: 351}
+      - {seq: 352, lookup_id: 0, n: 352}
+      - {seq: 353, lookup_id: 1, n: 353}
+      - {seq: 354, lookup_id: 2, n: 354}
+      - {seq: 355, lookup_id: 3, n: 355}
+      - {seq: 356, lookup_id: null, n: 356}
+      - {seq: 357, lookup_id: 1, n: 357}
+      - {seq: 358, lookup_id: 999, n: 358}
+      - {seq: 359, lookup_id: 2, n: 359}
+      - {seq: 360, lookup_id: 0, n: 360}
+      - {seq: 361, lookup_id: 1, n: 361}
+      - {seq: 362, lookup_id: 2, n: 362}
+      - {seq: 363, lookup_id: 3, n: 363}
+      - {seq: 364, lookup_id: null, n: 364}
+      - {seq: 365, lookup_id: 1, n: 365}
+      - {seq: 366, lookup_id: 999, n: 366}
+      - {seq: 367, lookup_id: 2, n: 367}
+      - {seq: 368, lookup_id: 0, n: 368}
+      - {seq: 369, lookup_id: 1, n: 369}
+      - {seq: 370, lookup_id: 2, n: 370}
+      - {seq: 371, lookup_id: 3, n: 371}
+      - {seq: 372, lookup_id: null, n: 372}
+      - {seq: 373, lookup_id: 1, n: 373}
+      - {seq: 374, lookup_id: 999, n: 374}
+      - {seq: 375, lookup_id: 2, n: 375}
+      - {seq: 376, lookup_id: 0, n: 376}
+      - {seq: 377, lookup_id: 1, n: 377}
+      - {seq: 378, lookup_id: 2, n: 378}
+      - {seq: 379, lookup_id: 3, n: 379}
+      - {seq: 380, lookup_id: null, n: 380}
+      - {seq: 381, lookup_id: 1, n: 381}
+      - {seq: 382, lookup_id: 999, n: 382}
+      - {seq: 383, lookup_id: 2, n: 383}
+      - {seq: 384, lookup_id: 0, n: 384}
+      - {seq: 385, lookup_id: 1, n: 385}
+      - {seq: 386, lookup_id: 2, n: 386}
+      - {seq: 387, lookup_id: 3, n: 387}
+      - {seq: 388, lookup_id: null, n: 388}
+      - {seq: 389, lookup_id: 1, n: 389}
+      - {seq: 390, lookup_id: 999, n: 390}
+      - {seq: 391, lookup_id: 2, n: 391}
+      - {seq: 392, lookup_id: 0, n: 392}
+      - {seq: 393, lookup_id: 1, n: 393}
+      - {seq: 394, lookup_id: 2, n: 394}
+      - {seq: 395, lookup_id: 3, n: 395}
+      - {seq: 396, lookup_id: null, n: 396}
+      - {seq: 397, lookup_id: 1, n: 397}
+      - {seq: 398, lookup_id: 999, n: 398}
+      - {seq: 399, lookup_id: 2, n: 399}
+      - {seq: 400, lookup_id: 0, n: 400}
+      - {seq: 401, lookup_id: 1, n: 401}
+      - {seq: 402, lookup_id: 2, n: 402}
+      - {seq: 403, lookup_id: 3, n: 403}
+      - {seq: 404, lookup_id: null, n: 404}
+      - {seq: 405, lookup_id: 1, n: 405}
+      - {seq: 406, lookup_id: 999, n: 406}
+      - {seq: 407, lookup_id: 2, n: 407}
+      - {seq: 408, lookup_id: 0, n: 408}
+      - {seq: 409, lookup_id: 1, n: 409}
+      - {seq: 410, lookup_id: 2, n: 410}
+      - {seq: 411, lookup_id: 3, n: 411}
+      - {seq: 412, lookup_id: null, n: 412}
+      - {seq: 413, lookup_id: 1, n: 413}
+      - {seq: 414, lookup_id: 999, n: 414}
+      - {seq: 415, lookup_id: 2, n: 415}
+      - {seq: 416, lookup_id: 0, n: 416}
+      - {seq: 417, lookup_id: 1, n: 417}
+      - {seq: 418, lookup_id: 2, n: 418}
+      - {seq: 419, lookup_id: 3, n: 419}
+      - {seq: 420, lookup_id: null, n: 420}
+      - {seq: 421, lookup_id: 1, n: 421}
+      - {seq: 422, lookup_id: 999, n: 422}
+      - {seq: 423, lookup_id: 2, n: 423}
+      - {seq: 424, lookup_id: 0, n: 424}
+      - {seq: 425, lookup_id: 1, n: 425}
+      - {seq: 426, lookup_id: 2, n: 426}
+      - {seq: 427, lookup_id: 3, n: 427}
+      - {seq: 428, lookup_id: null, n: 428}
+      - {seq: 429, lookup_id: 1, n: 429}
+      - {seq: 430, lookup_id: 999, n: 430}
+      - {seq: 431, lookup_id: 2, n: 431}
+      - {seq: 432, lookup_id: 0, n: 432}
+      - {seq: 433, lookup_id: 1, n: 433}
+      - {seq: 434, lookup_id: 2, n: 434}
+      - {seq: 435, lookup_id: 3, n: 435}
+      - {seq: 436, lookup_id: null, n: 436}
+      - {seq: 437, lookup_id: 1, n: 437}
+      - {seq: 438, lookup_id: 999, n: 438}
+      - {seq: 439, lookup_id: 2, n: 439}
+      - {seq: 440, lookup_id: 0, n: 440}
+      - {seq: 441, lookup_id: 1, n: 441}
+      - {seq: 442, lookup_id: 2, n: 442}
+      - {seq: 443, lookup_id: 3, n: 443}
+      - {seq: 444, lookup_id: null, n: 444}
+      - {seq: 445, lookup_id: 1, n: 445}
+      - {seq: 446, lookup_id: 999, n: 446}
+      - {seq: 447, lookup_id: 2, n: 447}
+      - {seq: 448, lookup_id: 0, n: 448}
+      - {seq: 449, lookup_id: 1, n: 449}
+      - {seq: 450, lookup_id: 2, n: 450}
+      - {seq: 451, lookup_id: 3, n: 451}
+      - {seq: 452, lookup_id: null, n: 452}
+      - {seq: 453, lookup_id: 1, n: 453}
+      - {seq: 454, lookup_id: 999, n: 454}
+      - {seq: 455, lookup_id: 2, n: 455}
+      - {seq: 456, lookup_id: 0, n: 456}
+      - {seq: 457, lookup_id: 1, n: 457}
+      - {seq: 458, lookup_id: 2, n: 458}
+      - {seq: 459, lookup_id: 3, n: 459}
+      - {seq: 460, lookup_id: null, n: 460}
+      - {seq: 461, lookup_id: 1, n: 461}
+      - {seq: 462, lookup_id: 999, n: 462}
+      - {seq: 463, lookup_id: 2, n: 463}
+      - {seq: 464, lookup_id: 0, n: 464}
+      - {seq: 465, lookup_id: 1, n: 465}
+      - {seq: 466, lookup_id: 2, n: 466}
+      - {seq: 467, lookup_id: 3, n: 467}
+      - {seq: 468, lookup_id: null, n: 468}
+      - {seq: 469, lookup_id: 1, n: 469}
+      - {seq: 470, lookup_id: 999, n: 470}
+      - {seq: 471, lookup_id: 2, n: 471}
+      - {seq: 472, lookup_id: 0, n: 472}
+      - {seq: 473, lookup_id: 1, n: 473}
+      - {seq: 474, lookup_id: 2, n: 474}
+      - {seq: 475, lookup_id: 3, n: 475}
+      - {seq: 476, lookup_id: null, n: 476}
+      - {seq: 477, lookup_id: 1, n: 477}
+      - {seq: 478, lookup_id: 999, n: 478}
+      - {seq: 479, lookup_id: 2, n: 479}
+      - {seq: 480, lookup_id: 0, n: 480}
+      - {seq: 481, lookup_id: 1, n: 481}
+      - {seq: 482, lookup_id: 2, n: 482}
+      - {seq: 483, lookup_id: 3, n: 483}
+      - {seq: 484, lookup_id: null, n: 484}
+      - {seq: 485, lookup_id: 1, n: 485}
+      - {seq: 486, lookup_id: 999, n: 486}
+      - {seq: 487, lookup_id: 2, n: 487}
+      - {seq: 488, lookup_id: 0, n: 488}
+      - {seq: 489, lookup_id: 1, n: 489}
+      - {seq: 490, lookup_id: 2, n: 490}
+      - {seq: 491, lookup_id: 3, n: 491}
+      - {seq: 492, lookup_id: null, n: 492}
+      - {seq: 493, lookup_id: 1, n: 493}
+      - {seq: 494, lookup_id: 999, n: 494}
+      - {seq: 495, lookup_id: 2, n: 495}
+      - {seq: 496, lookup_id: 0, n: 496}
+      - {seq: 497, lookup_id: 1, n: 497}
+      - {seq: 498, lookup_id: 2, n: 498}
+      - {seq: 499, lookup_id: 3, n: 499}
+      - {seq: 500, lookup_id: null, n: 500}
+      - {seq: 501, lookup_id: 1, n: 501}
+      - {seq: 502, lookup_id: 999, n: 502}
+      - {seq: 503, lookup_id: 2, n: 503}
+      - {seq: 504, lookup_id: 0, n: 504}
+      - {seq: 505, lookup_id: 1, n: 505}
+      - {seq: 506, lookup_id: 2, n: 506}
+      - {seq: 507, lookup_id: 3, n: 507}
+      - {seq: 508, lookup_id: null, n: 508}
+      - {seq: 509, lookup_id: 1, n: 509}
+      - {seq: 510, lookup_id: 999, n: 510}
+      - {seq: 511, lookup_id: 2, n: 511}
+      - {seq: 512, lookup_id: 0, n: 512}
+      - {seq: 513, lookup_id: 1, n: 513}
+      - {seq: 514, lookup_id: 2, n: 514}
+      - {seq: 515, lookup_id: 3, n: 515}
+      - {seq: 516, lookup_id: null, n: 516}
+      - {seq: 517, lookup_id: 1, n: 517}
+      - {seq: 518, lookup_id: 999, n: 518}
+      - {seq: 519, lookup_id: 2, n: 519}
+      - {seq: 520, lookup_id: 0, n: 520}
+      - {seq: 521, lookup_id: 1, n: 521}
+      - {seq: 522, lookup_id: 2, n: 522}
+      - {seq: 523, lookup_id: 3, n: 523}
+      - {seq: 524, lookup_id: null, n: 524}
+      - {seq: 525, lookup_id: 1, n: 525}
+      - {seq: 526, lookup_id: 999, n: 526}
+      - {seq: 527, lookup_id: 2, n: 527}
+      - {seq: 528, lookup_id: 0, n: 528}
+      - {seq: 529, lookup_id: 1, n: 529}
+      - {seq: 530, lookup_id: 2, n: 530}
+      - {seq: 531, lookup_id: 3, n: 531}
+      - {seq: 532, lookup_id: null, n: 532}
+      - {seq: 533, lookup_id: 1, n: 533}
+      - {seq: 534, lookup_id: 999, n: 534}
+      - {seq: 535, lookup_id: 2, n: 535}
+      - {seq: 536, lookup_id: 0, n: 536}
+      - {seq: 537, lookup_id: 1, n: 537}
+      - {seq: 538, lookup_id: 2, n: 538}
+      - {seq: 539, lookup_id: 3, n: 539}
+      - {seq: 540, lookup_id: null, n: 540}
+      - {seq: 541, lookup_id: 1, n: 541}
+      - {seq: 542, lookup_id: 999, n: 542}
+      - {seq: 543, lookup_id: 2, n: 543}
+      - {seq: 544, lookup_id: 0, n: 544}
+      - {seq: 545, lookup_id: 1, n: 545}
+      - {seq: 546, lookup_id: 2, n: 546}
+      - {seq: 547, lookup_id: 3, n: 547}
+      - {seq: 548, lookup_id: null, n: 548}
+      - {seq: 549, lookup_id: 1, n: 549}
+      - {seq: 550, lookup_id: 999, n: 550}
+      - {seq: 551, lookup_id: 2, n: 551}
+      - {seq: 552, lookup_id: 0, n: 552}
+      - {seq: 553, lookup_id: 1, n: 553}
+      - {seq: 554, lookup_id: 2, n: 554}
+      - {seq: 555, lookup_id: 3, n: 555}
+      - {seq: 556, lookup_id: null, n: 556}
+      - {seq: 557, lookup_id: 1, n: 557}
+      - {seq: 558, lookup_id: 999, n: 558}
+      - {seq: 559, lookup_id: 2, n: 559}
+      - {seq: 560, lookup_id: 0, n: 560}
+      - {seq: 561, lookup_id: 1, n: 561}
+      - {seq: 562, lookup_id: 2, n: 562}
+      - {seq: 563, lookup_id: 3, n: 563}
+      - {seq: 564, lookup_id: null, n: 564}
+      - {seq: 565, lookup_id: 1, n: 565}
+      - {seq: 566, lookup_id: 999, n: 566}
+      - {seq: 567, lookup_id: 2, n: 567}
+      - {seq: 568, lookup_id: 0, n: 568}
+      - {seq: 569, lookup_id: 1, n: 569}
+      - {seq: 570, lookup_id: 2, n: 570}
+      - {seq: 571, lookup_id: 3, n: 571}
+      - {seq: 572, lookup_id: null, n: 572}
+      - {seq: 573, lookup_id: 1, n: 573}
+      - {seq: 574, lookup_id: 999, n: 574}
+      - {seq: 575, lookup_id: 2, n: 575}
+      - {seq: 576, lookup_id: 0, n: 576}
+      - {seq: 577, lookup_id: 1, n: 577}
+      - {seq: 578, lookup_id: 2, n: 578}
+      - {seq: 579, lookup_id: 3, n: 579}
+      - {seq: 580, lookup_id: null, n: 580}
+      - {seq: 581, lookup_id: 1, n: 581}
+      - {seq: 582, lookup_id: 999, n: 582}
+      - {seq: 583, lookup_id: 2, n: 583}
+      - {seq: 584, lookup_id: 0, n: 584}
+      - {seq: 585, lookup_id: 1, n: 585}
+      - {seq: 586, lookup_id: 2, n: 586}
+      - {seq: 587, lookup_id: 3, n: 587}
+      - {seq: 588, lookup_id: null, n: 588}
+      - {seq: 589, lookup_id: 1, n: 589}
+      - {seq: 590, lookup_id: 999, n: 590}
+      - {seq: 591, lookup_id: 2, n: 591}
+      - {seq: 592, lookup_id: 0, n: 592}
+      - {seq: 593, lookup_id: 1, n: 593}
+      - {seq: 594, lookup_id: 2, n: 594}
+      - {seq: 595, lookup_id: 3, n: 595}
+      - {seq: 596, lookup_id: null, n: 596}
+      - {seq: 597, lookup_id: 1, n: 597}
+      - {seq: 598, lookup_id: 999, n: 598}
+      - {seq: 599, lookup_id: 2, n: 599}
+      - {seq: 600, lookup_id: 0, n: 600}
+      - {seq: 601, lookup_id: 1, n: 601}
+      - {seq: 602, lookup_id: 2, n: 602}
+      - {seq: 603, lookup_id: 3, n: 603}
+      - {seq: 604, lookup_id: null, n: 604}
+      - {seq: 605, lookup_id: 1, n: 605}
+      - {seq: 606, lookup_id: 999, n: 606}
+      - {seq: 607, lookup_id: 2, n: 607}
+      - {seq: 608, lookup_id: 0, n: 608}
+      - {seq: 609, lookup_id: 1, n: 609}
+      - {seq: 610, lookup_id: 2, n: 610}
+      - {seq: 611, lookup_id: 3, n: 611}
+      - {seq: 612, lookup_id: null, n: 612}
+      - {seq: 613, lookup_id: 1, n: 613}
+      - {seq: 614, lookup_id: 999, n: 614}
+      - {seq: 615, lookup_id: 2, n: 615}
+      - {seq: 616, lookup_id: 0, n: 616}
+      - {seq: 617, lookup_id: 1, n: 617}
+      - {seq: 618, lookup_id: 2, n: 618}
+      - {seq: 619, lookup_id: 3, n: 619}
+      - {seq: 620, lookup_id: null, n: 620}
+      - {seq: 621, lookup_id: 1, n: 621}
+      - {seq: 622, lookup_id: 999, n: 622}
+      - {seq: 623, lookup_id: 2, n: 623}
+      - {seq: 624, lookup_id: 0, n: 624}
+      - {seq: 625, lookup_id: 1, n: 625}
+      - {seq: 626, lookup_id: 2, n: 626}
+      - {seq: 627, lookup_id: 3, n: 627}
+      - {seq: 628, lookup_id: null, n: 628}
+      - {seq: 629, lookup_id: 1, n: 629}
+      - {seq: 630, lookup_id: 999, n: 630}
+      - {seq: 631, lookup_id: 2, n: 631}
+      - {seq: 632, lookup_id: 0, n: 632}
+      - {seq: 633, lookup_id: 1, n: 633}
+      - {seq: 634, lookup_id: 2, n: 634}
+      - {seq: 635, lookup_id: 3, n: 635}
+      - {seq: 636, lookup_id: null, n: 636}
+      - {seq: 637, lookup_id: 1, n: 637}
+      - {seq: 638, lookup_id: 999, n: 638}
+      - {seq: 639, lookup_id: 2, n: 639}
+      - {seq: 640, lookup_id: 0, n: 640}
+      - {seq: 641, lookup_id: 1, n: 641}
+      - {seq: 642, lookup_id: 2, n: 642}
+      - {seq: 643, lookup_id: 3, n: 643}
+      - {seq: 644, lookup_id: null, n: 644}
+      - {seq: 645, lookup_id: 1, n: 645}
+      - {seq: 646, lookup_id: 999, n: 646}
+      - {seq: 647, lookup_id: 2, n: 647}
+      - {seq: 648, lookup_id: 0, n: 648}
+      - {seq: 649, lookup_id: 1, n: 649}
+      - {seq: 650, lookup_id: 2, n: 650}
+      - {seq: 651, lookup_id: 3, n: 651}
+      - {seq: 652, lookup_id: null, n: 652}
+      - {seq: 653, lookup_id: 1, n: 653}
+      - {seq: 654, lookup_id: 999, n: 654}
+      - {seq: 655, lookup_id: 2, n: 655}
+      - {seq: 656, lookup_id: 0, n: 656}
+      - {seq: 657, lookup_id: 1, n: 657}
+      - {seq: 658, lookup_id: 2, n: 658}
+      - {seq: 659, lookup_id: 3, n: 659}
+      - {seq: 660, lookup_id: null, n: 660}
+      - {seq: 661, lookup_id: 1, n: 661}
+      - {seq: 662, lookup_id: 999, n: 662}
+      - {seq: 663, lookup_id: 2, n: 663}
+      - {seq: 664, lookup_id: 0, n: 664}
+      - {seq: 665, lookup_id: 1, n: 665}
+      - {seq: 666, lookup_id: 2, n: 666}
+      - {seq: 667, lookup_id: 3, n: 667}
+      - {seq: 668, lookup_id: null, n: 668}
+      - {seq: 669, lookup_id: 1, n: 669}
+      - {seq: 670, lookup_id: 999, n: 670}
+      - {seq: 671, lookup_id: 2, n: 671}
+      - {seq: 672, lookup_id: 0, n: 672}
+      - {seq: 673, lookup_id: 1, n: 673}
+      - {seq: 674, lookup_id: 2, n: 674}
+      - {seq: 675, lookup_id: 3, n: 675}
+      - {seq: 676, lookup_id: null, n: 676}
+      - {seq: 677, lookup_id: 1, n: 677}
+      - {seq: 678, lookup_id: 999, n: 678}
+      - {seq: 679, lookup_id: 2, n: 679}
+      - {seq: 680, lookup_id: 0, n: 680}
+      - {seq: 681, lookup_id: 1, n: 681}
+      - {seq: 682, lookup_id: 2, n: 682}
+      - {seq: 683, lookup_id: 3, n: 683}
+      - {seq: 684, lookup_id: null, n: 684}
+      - {seq: 685, lookup_id: 1, n: 685}
+      - {seq: 686, lookup_id: 999, n: 686}
+      - {seq: 687, lookup_id: 2, n: 687}
+      - {seq: 688, lookup_id: 0, n: 688}
+      - {seq: 689, lookup_id: 1, n: 689}
+      - {seq: 690, lookup_id: 2, n: 690}
+      - {seq: 691, lookup_id: 3, n: 691}
+      - {seq: 692, lookup_id: null, n: 692}
+      - {seq: 693, lookup_id: 1, n: 693}
+      - {seq: 694, lookup_id: 999, n: 694}
+      - {seq: 695, lookup_id: 2, n: 695}
+      - {seq: 696, lookup_id: 0, n: 696}
+      - {seq: 697, lookup_id: 1, n: 697}
+      - {seq: 698, lookup_id: 2, n: 698}
+      - {seq: 699, lookup_id: 3, n: 699}
+      - {seq: 700, lookup_id: null, n: 700}
+      - {seq: 701, lookup_id: 1, n: 701}
+      - {seq: 702, lookup_id: 999, n: 702}
+      - {seq: 703, lookup_id: 2, n: 703}
+      - {seq: 704, lookup_id: 0, n: 704}
+      - {seq: 705, lookup_id: 1, n: 705}
+      - {seq: 706, lookup_id: 2, n: 706}
+      - {seq: 707, lookup_id: 3, n: 707}
+      - {seq: 708, lookup_id: null, n: 708}
+      - {seq: 709, lookup_id: 1, n: 709}
+      - {seq: 710, lookup_id: 999, n: 710}
+      - {seq: 711, lookup_id: 2, n: 711}
+      - {seq: 712, lookup_id: 0, n: 712}
+      - {seq: 713, lookup_id: 1, n: 713}
+      - {seq: 714, lookup_id: 2, n: 714}
+      - {seq: 715, lookup_id: 3, n: 715}
+      - {seq: 716, lookup_id: null, n: 716}
+      - {seq: 717, lookup_id: 1, n: 717}
+      - {seq: 718, lookup_id: 999, n: 718}
+      - {seq: 719, lookup_id: 2, n: 719}
+      - {seq: 720, lookup_id: 0, n: 720}
+      - {seq: 721, lookup_id: 1, n: 721}
+      - {seq: 722, lookup_id: 2, n: 722}
+      - {seq: 723, lookup_id: 3, n: 723}
+      - {seq: 724, lookup_id: null, n: 724}
+      - {seq: 725, lookup_id: 1, n: 725}
+      - {seq: 726, lookup_id: 999, n: 726}
+      - {seq: 727, lookup_id: 2, n: 727}
+      - {seq: 728, lookup_id: 0, n: 728}
+      - {seq: 729, lookup_id: 1, n: 729}
+      - {seq: 730, lookup_id: 2, n: 730}
+      - {seq: 731, lookup_id: 3, n: 731}
+      - {seq: 732, lookup_id: null, n: 732}
+      - {seq: 733, lookup_id: 1, n: 733}
+      - {seq: 734, lookup_id: 999, n: 734}
+      - {seq: 735, lookup_id: 2, n: 735}
+      - {seq: 736, lookup_id: 0, n: 736}
+      - {seq: 737, lookup_id: 1, n: 737}
+      - {seq: 738, lookup_id: 2, n: 738}
+      - {seq: 739, lookup_id: 3, n: 739}
+      - {seq: 740, lookup_id: null, n: 740}
+      - {seq: 741, lookup_id: 1, n: 741}
+      - {seq: 742, lookup_id: 999, n: 742}
+      - {seq: 743, lookup_id: 2, n: 743}
+      - {seq: 744, lookup_id: 0, n: 744}
+      - {seq: 745, lookup_id: 1, n: 745}
+      - {seq: 746, lookup_id: 2, n: 746}
+      - {seq: 747, lookup_id: 3, n: 747}
+      - {seq: 748, lookup_id: null, n: 748}
+      - {seq: 749, lookup_id: 1, n: 749}
+      - {seq: 750, lookup_id: 999, n: 750}
+      - {seq: 751, lookup_id: 2, n: 751}
+      - {seq: 752, lookup_id: 0, n: 752}
+      - {seq: 753, lookup_id: 1, n: 753}
+      - {seq: 754, lookup_id: 2, n: 754}
+      - {seq: 755, lookup_id: 3, n: 755}
+      - {seq: 756, lookup_id: null, n: 756}
+      - {seq: 757, lookup_id: 1, n: 757}
+      - {seq: 758, lookup_id: 999, n: 758}
+      - {seq: 759, lookup_id: 2, n: 759}
+      - {seq: 760, lookup_id: 0, n: 760}
+      - {seq: 761, lookup_id: 1, n: 761}
+      - {seq: 762, lookup_id: 2, n: 762}
+      - {seq: 763, lookup_id: 3, n: 763}
+      - {seq: 764, lookup_id: null, n: 764}
+      - {seq: 765, lookup_id: 1, n: 765}
+      - {seq: 766, lookup_id: 999, n: 766}
+      - {seq: 767, lookup_id: 2, n: 767}
+      - {seq: 768, lookup_id: 0, n: 768}
+      - {seq: 769, lookup_id: 1, n: 769}
+      - {seq: 770, lookup_id: 2, n: 770}
+      - {seq: 771, lookup_id: 3, n: 771}
+      - {seq: 772, lookup_id: null, n: 772}
+      - {seq: 773, lookup_id: 1, n: 773}
+      - {seq: 774, lookup_id: 999, n: 774}
+      - {seq: 775, lookup_id: 2, n: 775}
+      - {seq: 776, lookup_id: 0, n: 776}
+      - {seq: 777, lookup_id: 1, n: 777}
+      - {seq: 778, lookup_id: 2, n: 778}
+      - {seq: 779, lookup_id: 3, n: 779}
+      - {seq: 780, lookup_id: null, n: 780}
+      - {seq: 781, lookup_id: 1, n: 781}
+      - {seq: 782, lookup_id: 999, n: 782}
+      - {seq: 783, lookup_id: 2, n: 783}
+      - {seq: 784, lookup_id: 0, n: 784}
+      - {seq: 785, lookup_id: 1, n: 785}
+      - {seq: 786, lookup_id: 2, n: 786}
+      - {seq: 787, lookup_id: 3, n: 787}
+      - {seq: 788, lookup_id: null, n: 788}
+      - {seq: 789, lookup_id: 1, n: 789}
+      - {seq: 790, lookup_id: 999, n: 790}
+      - {seq: 791, lookup_id: 2, n: 791}
+      - {seq: 792, lookup_id: 0, n: 792}
+      - {seq: 793, lookup_id: 1, n: 793}
+      - {seq: 794, lookup_id: 2, n: 794}
+      - {seq: 795, lookup_id: 3, n: 795}
+      - {seq: 796, lookup_id: null, n: 796}
+      - {seq: 797, lookup_id: 1, n: 797}
+      - {seq: 798, lookup_id: 999, n: 798}
+      - {seq: 799, lookup_id: 2, n: 799}
+      - {seq: 800, lookup_id: 0, n: 800}
+      - {seq: 801, lookup_id: 1, n: 801}
+      - {seq: 802, lookup_id: 2, n: 802}
+      - {seq: 803, lookup_id: 3, n: 803}
+      - {seq: 804, lookup_id: null, n: 804}
+      - {seq: 805, lookup_id: 1, n: 805}
+      - {seq: 806, lookup_id: 999, n: 806}
+      - {seq: 807, lookup_id: 2, n: 807}
+      - {seq: 808, lookup_id: 0, n: 808}
+      - {seq: 809, lookup_id: 1, n: 809}
+      - {seq: 810, lookup_id: 2, n: 810}
+      - {seq: 811, lookup_id: 3, n: 811}
+      - {seq: 812, lookup_id: null, n: 812}
+      - {seq: 813, lookup_id: 1, n: 813}
+      - {seq: 814, lookup_id: 999, n: 814}
+      - {seq: 815, lookup_id: 2, n: 815}
+      - {seq: 816, lookup_id: 0, n: 816}
+      - {seq: 817, lookup_id: 1, n: 817}
+      - {seq: 818, lookup_id: 2, n: 818}
+      - {seq: 819, lookup_id: 3, n: 819}
+      - {seq: 820, lookup_id: null, n: 820}
+      - {seq: 821, lookup_id: 1, n: 821}
+      - {seq: 822, lookup_id: 999, n: 822}
+      - {seq: 823, lookup_id: 2, n: 823}
+      - {seq: 824, lookup_id: 0, n: 824}
+      - {seq: 825, lookup_id: 1, n: 825}
+      - {seq: 826, lookup_id: 2, n: 826}
+      - {seq: 827, lookup_id: 3, n: 827}
+      - {seq: 828, lookup_id: null, n: 828}
+      - {seq: 829, lookup_id: 1, n: 829}
+      - {seq: 830, lookup_id: 999, n: 830}
+      - {seq: 831, lookup_id: 2, n: 831}
+      - {seq: 832, lookup_id: 0, n: 832}
+      - {seq: 833, lookup_id: 1, n: 833}
+      - {seq: 834, lookup_id: 2, n: 834}
+      - {seq: 835, lookup_id: 3, n: 835}
+      - {seq: 836, lookup_id: null, n: 836}
+      - {seq: 837, lookup_id: 1, n: 837}
+      - {seq: 838, lookup_id: 999, n: 838}
+      - {seq: 839, lookup_id: 2, n: 839}
+      - {seq: 840, lookup_id: 0, n: 840}
+      - {seq: 841, lookup_id: 1, n: 841}
+      - {seq: 842, lookup_id: 2, n: 842}
+      - {seq: 843, lookup_id: 3, n: 843}
+      - {seq: 844, lookup_id: null, n: 844}
+      - {seq: 845, lookup_id: 1, n: 845}
+      - {seq: 846, lookup_id: 999, n: 846}
+      - {seq: 847, lookup_id: 2, n: 847}
+      - {seq: 848, lookup_id: 0, n: 848}
+      - {seq: 849, lookup_id: 1, n: 849}
+      - {seq: 850, lookup_id: 2, n: 850}
+      - {seq: 851, lookup_id: 3, n: 851}
+      - {seq: 852, lookup_id: null, n: 852}
+      - {seq: 853, lookup_id: 1, n: 853}
+      - {seq: 854, lookup_id: 999, n: 854}
+      - {seq: 855, lookup_id: 2, n: 855}
+      - {seq: 856, lookup_id: 0, n: 856}
+      - {seq: 857, lookup_id: 1, n: 857}
+      - {seq: 858, lookup_id: 2, n: 858}
+      - {seq: 859, lookup_id: 3, n: 859}
+      - {seq: 860, lookup_id: null, n: 860}
+      - {seq: 861, lookup_id: 1, n: 861}
+      - {seq: 862, lookup_id: 999, n: 862}
+      - {seq: 863, lookup_id: 2, n: 863}
+      - {seq: 864, lookup_id: 0, n: 864}
+      - {seq: 865, lookup_id: 1, n: 865}
+      - {seq: 866, lookup_id: 2, n: 866}
+      - {seq: 867, lookup_id: 3, n: 867}
+      - {seq: 868, lookup_id: null, n: 868}
+      - {seq: 869, lookup_id: 1, n: 869}
+      - {seq: 870, lookup_id: 999, n: 870}
+      - {seq: 871, lookup_id: 2, n: 871}
+      - {seq: 872, lookup_id: 0, n: 872}
+      - {seq: 873, lookup_id: 1, n: 873}
+      - {seq: 874, lookup_id: 2, n: 874}
+      - {seq: 875, lookup_id: 3, n: 875}
+      - {seq: 876, lookup_id: null, n: 876}
+      - {seq: 877, lookup_id: 1, n: 877}
+      - {seq: 878, lookup_id: 999, n: 878}
+      - {seq: 879, lookup_id: 2, n: 879}
+      - {seq: 880, lookup_id: 0, n: 880}
+      - {seq: 881, lookup_id: 1, n: 881}
+      - {seq: 882, lookup_id: 2, n: 882}
+      - {seq: 883, lookup_id: 3, n: 883}
+      - {seq: 884, lookup_id: null, n: 884}
+      - {seq: 885, lookup_id: 1, n: 885}
+      - {seq: 886, lookup_id: 999, n: 886}
+      - {seq: 887, lookup_id: 2, n: 887}
+      - {seq: 888, lookup_id: 0, n: 888}
+      - {seq: 889, lookup_id: 1, n: 889}
+      - {seq: 890, lookup_id: 2, n: 890}
+      - {seq: 891, lookup_id: 3, n: 891}
+      - {seq: 892, lookup_id: null, n: 892}
+      - {seq: 893, lookup_id: 1, n: 893}
+      - {seq: 894, lookup_id: 999, n: 894}
+      - {seq: 895, lookup_id: 2, n: 895}
+      - {seq: 896, lookup_id: 0, n: 896}
+      - {seq: 897, lookup_id: 1, n: 897}
+      - {seq: 898, lookup_id: 2, n: 898}
+      - {seq: 899, lookup_id: 3, n: 899}
+      - {seq: 900, lookup_id: null, n: 900}
+      - {seq: 901, lookup_id: 1, n: 901}
+      - {seq: 902, lookup_id: 999, n: 902}
+      - {seq: 903, lookup_id: 2, n: 903}
+      - {seq: 904, lookup_id: 0, n: 904}
+      - {seq: 905, lookup_id: 1, n: 905}
+      - {seq: 906, lookup_id: 2, n: 906}
+      - {seq: 907, lookup_id: 3, n: 907}
+      - {seq: 908, lookup_id: null, n: 908}
+      - {seq: 909, lookup_id: 1, n: 909}
+      - {seq: 910, lookup_id: 999, n: 910}
+      - {seq: 911, lookup_id: 2, n: 911}
+      - {seq: 912, lookup_id: 0, n: 912}
+      - {seq: 913, lookup_id: 1, n: 913}
+      - {seq: 914, lookup_id: 2, n: 914}
+      - {seq: 915, lookup_id: 3, n: 915}
+      - {seq: 916, lookup_id: null, n: 916}
+      - {seq: 917, lookup_id: 1, n: 917}
+      - {seq: 918, lookup_id: 999, n: 918}
+      - {seq: 919, lookup_id: 2, n: 919}
+      - {seq: 920, lookup_id: 0, n: 920}
+      - {seq: 921, lookup_id: 1, n: 921}
+      - {seq: 922, lookup_id: 2, n: 922}
+      - {seq: 923, lookup_id: 3, n: 923}
+      - {seq: 924, lookup_id: null, n: 924}
+      - {seq: 925, lookup_id: 1, n: 925}
+      - {seq: 926, lookup_id: 999, n: 926}
+      - {seq: 927, lookup_id: 2, n: 927}
+      - {seq: 928, lookup_id: 0, n: 928}
+      - {seq: 929, lookup_id: 1, n: 929}
+      - {seq: 930, lookup_id: 2, n: 930}
+      - {seq: 931, lookup_id: 3, n: 931}
+      - {seq: 932, lookup_id: null, n: 932}
+      - {seq: 933, lookup_id: 1, n: 933}
+      - {seq: 934, lookup_id: 999, n: 934}
+      - {seq: 935, lookup_id: 2, n: 935}
+      - {seq: 936, lookup_id: 0, n: 936}
+      - {seq: 937, lookup_id: 1, n: 937}
+      - {seq: 938, lookup_id: 2, n: 938}
+      - {seq: 939, lookup_id: 3, n: 939}
+      - {seq: 940, lookup_id: null, n: 940}
+      - {seq: 941, lookup_id: 1, n: 941}
+      - {seq: 942, lookup_id: 999, n: 942}
+      - {seq: 943, lookup_id: 2, n: 943}
+      - {seq: 944, lookup_id: 0, n: 944}
+      - {seq: 945, lookup_id: 1, n: 945}
+      - {seq: 946, lookup_id: 2, n: 946}
+      - {seq: 947, lookup_id: 3, n: 947}
+      - {seq: 948, lookup_id: null, n: 948}
+      - {seq: 949, lookup_id: 1, n: 949}
+      - {seq: 950, lookup_id: 999, n: 950}
+      - {seq: 951, lookup_id: 2, n: 951}
+      - {seq: 952, lookup_id: 0, n: 952}
+      - {seq: 953, lookup_id: 1, n: 953}
+      - {seq: 954, lookup_id: 2, n: 954}
+      - {seq: 955, lookup_id: 3, n: 955}
+      - {seq: 956, lookup_id: null, n: 956}
+      - {seq: 957, lookup_id: 1, n: 957}
+      - {seq: 958, lookup_id: 999, n: 958}
+      - {seq: 959, lookup_id: 2, n: 959}
+      - {seq: 960, lookup_id: 0, n: 960}
+      - {seq: 961, lookup_id: 1, n: 961}
+      - {seq: 962, lookup_id: 2, n: 962}
+      - {seq: 963, lookup_id: 3, n: 963}
+      - {seq: 964, lookup_id: null, n: 964}
+      - {seq: 965, lookup_id: 1, n: 965}
+      - {seq: 966, lookup_id: 999, n: 966}
+      - {seq: 967, lookup_id: 2, n: 967}
+      - {seq: 968, lookup_id: 0, n: 968}
+      - {seq: 969, lookup_id: 1, n: 969}
+      - {seq: 970, lookup_id: 2, n: 970}
+      - {seq: 971, lookup_id: 3, n: 971}
+      - {seq: 972, lookup_id: null, n: 972}
+      - {seq: 973, lookup_id: 1, n: 973}
+      - {seq: 974, lookup_id: 999, n: 974}
+      - {seq: 975, lookup_id: 2, n: 975}
+      - {seq: 976, lookup_id: 0, n: 976}
+      - {seq: 977, lookup_id: 1, n: 977}
+      - {seq: 978, lookup_id: 2, n: 978}
+      - {seq: 979, lookup_id: 3, n: 979}
+      - {seq: 980, lookup_id: null, n: 980}
+      - {seq: 981, lookup_id: 1, n: 981}
+      - {seq: 982, lookup_id: 999, n: 982}
+      - {seq: 983, lookup_id: 2, n: 983}
+      - {seq: 984, lookup_id: 0, n: 984}
+      - {seq: 985, lookup_id: 1, n: 985}
+      - {seq: 986, lookup_id: 2, n: 986}
+      - {seq: 987, lookup_id: 3, n: 987}
+      - {seq: 988, lookup_id: null, n: 988}
+      - {seq: 989, lookup_id: 1, n: 989}
+      - {seq: 990, lookup_id: 999, n: 990}
+      - {seq: 991, lookup_id: 2, n: 991}
+      - {seq: 992, lookup_id: 0, n: 992}
+      - {seq: 993, lookup_id: 1, n: 993}
+      - {seq: 994, lookup_id: 2, n: 994}
+      - {seq: 995, lookup_id: 3, n: 995}
+      - {seq: 996, lookup_id: null, n: 996}
+      - {seq: 997, lookup_id: 1, n: 997}
+      - {seq: 998, lookup_id: 999, n: 998}
+      - {seq: 999, lookup_id: 2, n: 999}
+      - {seq: 1000, lookup_id: 0, n: 1000}
+      - {seq: 1001, lookup_id: 1, n: 1001}
+      - {seq: 1002, lookup_id: 2, n: 1002}
+      - {seq: 1003, lookup_id: 3, n: 1003}
+      - {seq: 1004, lookup_id: null, n: 1004}
+      - {seq: 1005, lookup_id: 1, n: 1005}
+      - {seq: 1006, lookup_id: 999, n: 1006}
+      - {seq: 1007, lookup_id: 2, n: 1007}
+      - {seq: 1008, lookup_id: 0, n: 1008}
+      - {seq: 1009, lookup_id: 1, n: 1009}
+      - {seq: 1010, lookup_id: 2, n: 1010}
+      - {seq: 1011, lookup_id: 3, n: 1011}
+      - {seq: 1012, lookup_id: null, n: 1012}
+      - {seq: 1013, lookup_id: 1, n: 1013}
+      - {seq: 1014, lookup_id: 999, n: 1014}
+      - {seq: 1015, lookup_id: 2, n: 1015}
+      - {seq: 1016, lookup_id: 0, n: 1016}
+      - {seq: 1017, lookup_id: 1, n: 1017}
+      - {seq: 1018, lookup_id: 2, n: 1018}
+      - {seq: 1019, lookup_id: 3, n: 1019}
+      - {seq: 1020, lookup_id: null, n: 1020}
+      - {seq: 1021, lookup_id: 1, n: 1021}
+      - {seq: 1022, lookup_id: 999, n: 1022}
+      - {seq: 1023, lookup_id: 2, n: 1023}
+      - {seq: 1024, lookup_id: 0, n: 1024}
+      - {seq: 1025, lookup_id: 1, n: 1025}
+      - {seq: 1026, lookup_id: 2, n: 1026}
+      - {seq: 1027, lookup_id: 3, n: 1027}
+      - {seq: 1028, lookup_id: null, n: 1028}
+      - {seq: 1029, lookup_id: 1, n: 1029}
+      - {seq: 1030, lookup_id: 999, n: 1030}
+      - {seq: 1031, lookup_id: 2, n: 1031}
+      - {seq: 1032, lookup_id: 0, n: 1032}
+      - {seq: 1033, lookup_id: 1, n: 1033}
+      - {seq: 1034, lookup_id: 2, n: 1034}
+      - {seq: 1035, lookup_id: 3, n: 1035}
+      - {seq: 1036, lookup_id: null, n: 1036}
+      - {seq: 1037, lookup_id: 1, n: 1037}
+      - {seq: 1038, lookup_id: 999, n: 1038}
+      - {seq: 1039, lookup_id: 2, n: 1039}
+      - {seq: 1040, lookup_id: 0, n: 1040}
+      - {seq: 1041, lookup_id: 1, n: 1041}
+      - {seq: 1042, lookup_id: 2, n: 1042}
+      - {seq: 1043, lookup_id: 3, n: 1043}
+      - {seq: 1044, lookup_id: null, n: 1044}
+      - {seq: 1045, lookup_id: 1, n: 1045}
+      - {seq: 1046, lookup_id: 999, n: 1046}
+      - {seq: 1047, lookup_id: 2, n: 1047}
+      - {seq: 1048, lookup_id: 0, n: 1048}
+      - {seq: 1049, lookup_id: 1, n: 1049}
+      - {seq: 1050, lookup_id: 2, n: 1050}
+      - {seq: 1051, lookup_id: 3, n: 1051}
+      - {seq: 1052, lookup_id: null, n: 1052}
+      - {seq: 1053, lookup_id: 1, n: 1053}
+      - {seq: 1054, lookup_id: 999, n: 1054}
+      - {seq: 1055, lookup_id: 2, n: 1055}
+      - {seq: 1056, lookup_id: 0, n: 1056}
+      - {seq: 1057, lookup_id: 1, n: 1057}
+      - {seq: 1058, lookup_id: 2, n: 1058}
+      - {seq: 1059, lookup_id: 3, n: 1059}
+      - {seq: 1060, lookup_id: null, n: 1060}
+      - {seq: 1061, lookup_id: 1, n: 1061}
+      - {seq: 1062, lookup_id: 999, n: 1062}
+      - {seq: 1063, lookup_id: 2, n: 1063}
+      - {seq: 1064, lookup_id: 0, n: 1064}
+      - {seq: 1065, lookup_id: 1, n: 1065}
+      - {seq: 1066, lookup_id: 2, n: 1066}
+      - {seq: 1067, lookup_id: 3, n: 1067}
+      - {seq: 1068, lookup_id: null, n: 1068}
+      - {seq: 1069, lookup_id: 1, n: 1069}
+      - {seq: 1070, lookup_id: 999, n: 1070}
+      - {seq: 1071, lookup_id: 2, n: 1071}
+      - {seq: 1072, lookup_id: 0, n: 1072}
+      - {seq: 1073, lookup_id: 1, n: 1073}
+      - {seq: 1074, lookup_id: 2, n: 1074}
+      - {seq: 1075, lookup_id: 3, n: 1075}
+      - {seq: 1076, lookup_id: null, n: 1076}
+      - {seq: 1077, lookup_id: 1, n: 1077}
+      - {seq: 1078, lookup_id: 999, n: 1078}
+      - {seq: 1079, lookup_id: 2, n: 1079}
+      - {seq: 1080, lookup_id: 0, n: 1080}
+      - {seq: 1081, lookup_id: 1, n: 1081}
+      - {seq: 1082, lookup_id: 2, n: 1082}
+      - {seq: 1083, lookup_id: 3, n: 1083}
+      - {seq: 1084, lookup_id: null, n: 1084}
+      - {seq: 1085, lookup_id: 1, n: 1085}
+      - {seq: 1086, lookup_id: 999, n: 1086}
+      - {seq: 1087, lookup_id: 2, n: 1087}
+      - {seq: 1088, lookup_id: 0, n: 1088}
+      - {seq: 1089, lookup_id: 1, n: 1089}
+      - {seq: 1090, lookup_id: 2, n: 1090}
+      - {seq: 1091, lookup_id: 3, n: 1091}
+      - {seq: 1092, lookup_id: null, n: 1092}
+      - {seq: 1093, lookup_id: 1, n: 1093}
+      - {seq: 1094, lookup_id: 999, n: 1094}
+      - {seq: 1095, lookup_id: 2, n: 1095}
+      - {seq: 1096, lookup_id: 0, n: 1096}
+      - {seq: 1097, lookup_id: 1, n: 1097}
+      - {seq: 1098, lookup_id: 2, n: 1098}
+      - {seq: 1099, lookup_id: 3, n: 1099}
+      - {seq: 1100, lookup_id: null, n: 1100}
+      - {seq: 1101, lookup_id: 1, n: 1101}
+      - {seq: 1102, lookup_id: 999, n: 1102}
+      - {seq: 1103, lookup_id: 2, n: 1103}
+      - {seq: 1104, lookup_id: 0, n: 1104}
+    critical: true
+    max_time: 5
+  - name: Large caller domain keeps fresh strict NULL duplicate COUNT and SUM defaults under CASE demand
+    sql: SELECT c.seq,c.lookup_id,CASE WHEN c.seq>0 THEN (SELECT COUNT(*) FROM sq_prop WHERE sq_prop.doc=c.lookup_id LIMIT 21) ELSE NULL END AS
+      n,CASE WHEN c.seq>0 THEN (SELECT SUM(sq_prop.numVal) FROM sq_prop WHERE sq_prop.doc=c.lookup_id LIMIT 21) ELSE NULL END AS s FROM sq_lazyscale
+      c ORDER BY c.seq
+    expect:
+      rows: 1104
+      data:
+      - {seq: 1, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 2, lookup_id: 2, n: 2, s: null}
+      - {seq: 3, lookup_id: 3, n: 0, s: null}
+      - {seq: 4, lookup_id: null, n: 0, s: null}
+      - {seq: 5, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 6, lookup_id: 999, n: 0, s: null}
+      - {seq: 7, lookup_id: 2, n: 2, s: null}
+      - {seq: 8, lookup_id: 0, n: 0, s: null}
+      - {seq: 9, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 10, lookup_id: 2, n: 2, s: null}
+      - {seq: 11, lookup_id: 3, n: 0, s: null}
+      - {seq: 12, lookup_id: null, n: 0, s: null}
+      - {seq: 13, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 14, lookup_id: 999, n: 0, s: null}
+      - {seq: 15, lookup_id: 2, n: 2, s: null}
+      - {seq: 16, lookup_id: 0, n: 0, s: null}
+      - {seq: 17, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 18, lookup_id: 2, n: 2, s: null}
+      - {seq: 19, lookup_id: 3, n: 0, s: null}
+      - {seq: 20, lookup_id: null, n: 0, s: null}
+      - {seq: 21, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 22, lookup_id: 999, n: 0, s: null}
+      - {seq: 23, lookup_id: 2, n: 2, s: null}
+      - {seq: 24, lookup_id: 0, n: 0, s: null}
+      - {seq: 25, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 26, lookup_id: 2, n: 2, s: null}
+      - {seq: 27, lookup_id: 3, n: 0, s: null}
+      - {seq: 28, lookup_id: null, n: 0, s: null}
+      - {seq: 29, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 30, lookup_id: 999, n: 0, s: null}
+      - {seq: 31, lookup_id: 2, n: 2, s: null}
+      - {seq: 32, lookup_id: 0, n: 0, s: null}
+      - {seq: 33, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 34, lookup_id: 2, n: 2, s: null}
+      - {seq: 35, lookup_id: 3, n: 0, s: null}
+      - {seq: 36, lookup_id: null, n: 0, s: null}
+      - {seq: 37, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 38, lookup_id: 999, n: 0, s: null}
+      - {seq: 39, lookup_id: 2, n: 2, s: null}
+      - {seq: 40, lookup_id: 0, n: 0, s: null}
+      - {seq: 41, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 42, lookup_id: 2, n: 2, s: null}
+      - {seq: 43, lookup_id: 3, n: 0, s: null}
+      - {seq: 44, lookup_id: null, n: 0, s: null}
+      - {seq: 45, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 46, lookup_id: 999, n: 0, s: null}
+      - {seq: 47, lookup_id: 2, n: 2, s: null}
+      - {seq: 48, lookup_id: 0, n: 0, s: null}
+      - {seq: 49, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 50, lookup_id: 2, n: 2, s: null}
+      - {seq: 51, lookup_id: 3, n: 0, s: null}
+      - {seq: 52, lookup_id: null, n: 0, s: null}
+      - {seq: 53, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 54, lookup_id: 999, n: 0, s: null}
+      - {seq: 55, lookup_id: 2, n: 2, s: null}
+      - {seq: 56, lookup_id: 0, n: 0, s: null}
+      - {seq: 57, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 58, lookup_id: 2, n: 2, s: null}
+      - {seq: 59, lookup_id: 3, n: 0, s: null}
+      - {seq: 60, lookup_id: null, n: 0, s: null}
+      - {seq: 61, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 62, lookup_id: 999, n: 0, s: null}
+      - {seq: 63, lookup_id: 2, n: 2, s: null}
+      - {seq: 64, lookup_id: 0, n: 0, s: null}
+      - {seq: 65, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 66, lookup_id: 2, n: 2, s: null}
+      - {seq: 67, lookup_id: 3, n: 0, s: null}
+      - {seq: 68, lookup_id: null, n: 0, s: null}
+      - {seq: 69, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 70, lookup_id: 999, n: 0, s: null}
+      - {seq: 71, lookup_id: 2, n: 2, s: null}
+      - {seq: 72, lookup_id: 0, n: 0, s: null}
+      - {seq: 73, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 74, lookup_id: 2, n: 2, s: null}
+      - {seq: 75, lookup_id: 3, n: 0, s: null}
+      - {seq: 76, lookup_id: null, n: 0, s: null}
+      - {seq: 77, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 78, lookup_id: 999, n: 0, s: null}
+      - {seq: 79, lookup_id: 2, n: 2, s: null}
+      - {seq: 80, lookup_id: 0, n: 0, s: null}
+      - {seq: 81, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 82, lookup_id: 2, n: 2, s: null}
+      - {seq: 83, lookup_id: 3, n: 0, s: null}
+      - {seq: 84, lookup_id: null, n: 0, s: null}
+      - {seq: 85, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 86, lookup_id: 999, n: 0, s: null}
+      - {seq: 87, lookup_id: 2, n: 2, s: null}
+      - {seq: 88, lookup_id: 0, n: 0, s: null}
+      - {seq: 89, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 90, lookup_id: 2, n: 2, s: null}
+      - {seq: 91, lookup_id: 3, n: 0, s: null}
+      - {seq: 92, lookup_id: null, n: 0, s: null}
+      - {seq: 93, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 94, lookup_id: 999, n: 0, s: null}
+      - {seq: 95, lookup_id: 2, n: 2, s: null}
+      - {seq: 96, lookup_id: 0, n: 0, s: null}
+      - {seq: 97, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 98, lookup_id: 2, n: 2, s: null}
+      - {seq: 99, lookup_id: 3, n: 0, s: null}
+      - {seq: 100, lookup_id: null, n: 0, s: null}
+      - {seq: 101, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 102, lookup_id: 999, n: 0, s: null}
+      - {seq: 103, lookup_id: 2, n: 2, s: null}
+      - {seq: 104, lookup_id: 0, n: 0, s: null}
+      - {seq: 105, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 106, lookup_id: 2, n: 2, s: null}
+      - {seq: 107, lookup_id: 3, n: 0, s: null}
+      - {seq: 108, lookup_id: null, n: 0, s: null}
+      - {seq: 109, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 110, lookup_id: 999, n: 0, s: null}
+      - {seq: 111, lookup_id: 2, n: 2, s: null}
+      - {seq: 112, lookup_id: 0, n: 0, s: null}
+      - {seq: 113, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 114, lookup_id: 2, n: 2, s: null}
+      - {seq: 115, lookup_id: 3, n: 0, s: null}
+      - {seq: 116, lookup_id: null, n: 0, s: null}
+      - {seq: 117, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 118, lookup_id: 999, n: 0, s: null}
+      - {seq: 119, lookup_id: 2, n: 2, s: null}
+      - {seq: 120, lookup_id: 0, n: 0, s: null}
+      - {seq: 121, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 122, lookup_id: 2, n: 2, s: null}
+      - {seq: 123, lookup_id: 3, n: 0, s: null}
+      - {seq: 124, lookup_id: null, n: 0, s: null}
+      - {seq: 125, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 126, lookup_id: 999, n: 0, s: null}
+      - {seq: 127, lookup_id: 2, n: 2, s: null}
+      - {seq: 128, lookup_id: 0, n: 0, s: null}
+      - {seq: 129, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 130, lookup_id: 2, n: 2, s: null}
+      - {seq: 131, lookup_id: 3, n: 0, s: null}
+      - {seq: 132, lookup_id: null, n: 0, s: null}
+      - {seq: 133, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 134, lookup_id: 999, n: 0, s: null}
+      - {seq: 135, lookup_id: 2, n: 2, s: null}
+      - {seq: 136, lookup_id: 0, n: 0, s: null}
+      - {seq: 137, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 138, lookup_id: 2, n: 2, s: null}
+      - {seq: 139, lookup_id: 3, n: 0, s: null}
+      - {seq: 140, lookup_id: null, n: 0, s: null}
+      - {seq: 141, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 142, lookup_id: 999, n: 0, s: null}
+      - {seq: 143, lookup_id: 2, n: 2, s: null}
+      - {seq: 144, lookup_id: 0, n: 0, s: null}
+      - {seq: 145, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 146, lookup_id: 2, n: 2, s: null}
+      - {seq: 147, lookup_id: 3, n: 0, s: null}
+      - {seq: 148, lookup_id: null, n: 0, s: null}
+      - {seq: 149, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 150, lookup_id: 999, n: 0, s: null}
+      - {seq: 151, lookup_id: 2, n: 2, s: null}
+      - {seq: 152, lookup_id: 0, n: 0, s: null}
+      - {seq: 153, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 154, lookup_id: 2, n: 2, s: null}
+      - {seq: 155, lookup_id: 3, n: 0, s: null}
+      - {seq: 156, lookup_id: null, n: 0, s: null}
+      - {seq: 157, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 158, lookup_id: 999, n: 0, s: null}
+      - {seq: 159, lookup_id: 2, n: 2, s: null}
+      - {seq: 160, lookup_id: 0, n: 0, s: null}
+      - {seq: 161, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 162, lookup_id: 2, n: 2, s: null}
+      - {seq: 163, lookup_id: 3, n: 0, s: null}
+      - {seq: 164, lookup_id: null, n: 0, s: null}
+      - {seq: 165, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 166, lookup_id: 999, n: 0, s: null}
+      - {seq: 167, lookup_id: 2, n: 2, s: null}
+      - {seq: 168, lookup_id: 0, n: 0, s: null}
+      - {seq: 169, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 170, lookup_id: 2, n: 2, s: null}
+      - {seq: 171, lookup_id: 3, n: 0, s: null}
+      - {seq: 172, lookup_id: null, n: 0, s: null}
+      - {seq: 173, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 174, lookup_id: 999, n: 0, s: null}
+      - {seq: 175, lookup_id: 2, n: 2, s: null}
+      - {seq: 176, lookup_id: 0, n: 0, s: null}
+      - {seq: 177, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 178, lookup_id: 2, n: 2, s: null}
+      - {seq: 179, lookup_id: 3, n: 0, s: null}
+      - {seq: 180, lookup_id: null, n: 0, s: null}
+      - {seq: 181, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 182, lookup_id: 999, n: 0, s: null}
+      - {seq: 183, lookup_id: 2, n: 2, s: null}
+      - {seq: 184, lookup_id: 0, n: 0, s: null}
+      - {seq: 185, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 186, lookup_id: 2, n: 2, s: null}
+      - {seq: 187, lookup_id: 3, n: 0, s: null}
+      - {seq: 188, lookup_id: null, n: 0, s: null}
+      - {seq: 189, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 190, lookup_id: 999, n: 0, s: null}
+      - {seq: 191, lookup_id: 2, n: 2, s: null}
+      - {seq: 192, lookup_id: 0, n: 0, s: null}
+      - {seq: 193, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 194, lookup_id: 2, n: 2, s: null}
+      - {seq: 195, lookup_id: 3, n: 0, s: null}
+      - {seq: 196, lookup_id: null, n: 0, s: null}
+      - {seq: 197, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 198, lookup_id: 999, n: 0, s: null}
+      - {seq: 199, lookup_id: 2, n: 2, s: null}
+      - {seq: 200, lookup_id: 0, n: 0, s: null}
+      - {seq: 201, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 202, lookup_id: 2, n: 2, s: null}
+      - {seq: 203, lookup_id: 3, n: 0, s: null}
+      - {seq: 204, lookup_id: null, n: 0, s: null}
+      - {seq: 205, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 206, lookup_id: 999, n: 0, s: null}
+      - {seq: 207, lookup_id: 2, n: 2, s: null}
+      - {seq: 208, lookup_id: 0, n: 0, s: null}
+      - {seq: 209, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 210, lookup_id: 2, n: 2, s: null}
+      - {seq: 211, lookup_id: 3, n: 0, s: null}
+      - {seq: 212, lookup_id: null, n: 0, s: null}
+      - {seq: 213, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 214, lookup_id: 999, n: 0, s: null}
+      - {seq: 215, lookup_id: 2, n: 2, s: null}
+      - {seq: 216, lookup_id: 0, n: 0, s: null}
+      - {seq: 217, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 218, lookup_id: 2, n: 2, s: null}
+      - {seq: 219, lookup_id: 3, n: 0, s: null}
+      - {seq: 220, lookup_id: null, n: 0, s: null}
+      - {seq: 221, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 222, lookup_id: 999, n: 0, s: null}
+      - {seq: 223, lookup_id: 2, n: 2, s: null}
+      - {seq: 224, lookup_id: 0, n: 0, s: null}
+      - {seq: 225, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 226, lookup_id: 2, n: 2, s: null}
+      - {seq: 227, lookup_id: 3, n: 0, s: null}
+      - {seq: 228, lookup_id: null, n: 0, s: null}
+      - {seq: 229, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 230, lookup_id: 999, n: 0, s: null}
+      - {seq: 231, lookup_id: 2, n: 2, s: null}
+      - {seq: 232, lookup_id: 0, n: 0, s: null}
+      - {seq: 233, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 234, lookup_id: 2, n: 2, s: null}
+      - {seq: 235, lookup_id: 3, n: 0, s: null}
+      - {seq: 236, lookup_id: null, n: 0, s: null}
+      - {seq: 237, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 238, lookup_id: 999, n: 0, s: null}
+      - {seq: 239, lookup_id: 2, n: 2, s: null}
+      - {seq: 240, lookup_id: 0, n: 0, s: null}
+      - {seq: 241, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 242, lookup_id: 2, n: 2, s: null}
+      - {seq: 243, lookup_id: 3, n: 0, s: null}
+      - {seq: 244, lookup_id: null, n: 0, s: null}
+      - {seq: 245, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 246, lookup_id: 999, n: 0, s: null}
+      - {seq: 247, lookup_id: 2, n: 2, s: null}
+      - {seq: 248, lookup_id: 0, n: 0, s: null}
+      - {seq: 249, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 250, lookup_id: 2, n: 2, s: null}
+      - {seq: 251, lookup_id: 3, n: 0, s: null}
+      - {seq: 252, lookup_id: null, n: 0, s: null}
+      - {seq: 253, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 254, lookup_id: 999, n: 0, s: null}
+      - {seq: 255, lookup_id: 2, n: 2, s: null}
+      - {seq: 256, lookup_id: 0, n: 0, s: null}
+      - {seq: 257, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 258, lookup_id: 2, n: 2, s: null}
+      - {seq: 259, lookup_id: 3, n: 0, s: null}
+      - {seq: 260, lookup_id: null, n: 0, s: null}
+      - {seq: 261, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 262, lookup_id: 999, n: 0, s: null}
+      - {seq: 263, lookup_id: 2, n: 2, s: null}
+      - {seq: 264, lookup_id: 0, n: 0, s: null}
+      - {seq: 265, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 266, lookup_id: 2, n: 2, s: null}
+      - {seq: 267, lookup_id: 3, n: 0, s: null}
+      - {seq: 268, lookup_id: null, n: 0, s: null}
+      - {seq: 269, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 270, lookup_id: 999, n: 0, s: null}
+      - {seq: 271, lookup_id: 2, n: 2, s: null}
+      - {seq: 272, lookup_id: 0, n: 0, s: null}
+      - {seq: 273, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 274, lookup_id: 2, n: 2, s: null}
+      - {seq: 275, lookup_id: 3, n: 0, s: null}
+      - {seq: 276, lookup_id: null, n: 0, s: null}
+      - {seq: 277, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 278, lookup_id: 999, n: 0, s: null}
+      - {seq: 279, lookup_id: 2, n: 2, s: null}
+      - {seq: 280, lookup_id: 0, n: 0, s: null}
+      - {seq: 281, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 282, lookup_id: 2, n: 2, s: null}
+      - {seq: 283, lookup_id: 3, n: 0, s: null}
+      - {seq: 284, lookup_id: null, n: 0, s: null}
+      - {seq: 285, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 286, lookup_id: 999, n: 0, s: null}
+      - {seq: 287, lookup_id: 2, n: 2, s: null}
+      - {seq: 288, lookup_id: 0, n: 0, s: null}
+      - {seq: 289, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 290, lookup_id: 2, n: 2, s: null}
+      - {seq: 291, lookup_id: 3, n: 0, s: null}
+      - {seq: 292, lookup_id: null, n: 0, s: null}
+      - {seq: 293, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 294, lookup_id: 999, n: 0, s: null}
+      - {seq: 295, lookup_id: 2, n: 2, s: null}
+      - {seq: 296, lookup_id: 0, n: 0, s: null}
+      - {seq: 297, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 298, lookup_id: 2, n: 2, s: null}
+      - {seq: 299, lookup_id: 3, n: 0, s: null}
+      - {seq: 300, lookup_id: null, n: 0, s: null}
+      - {seq: 301, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 302, lookup_id: 999, n: 0, s: null}
+      - {seq: 303, lookup_id: 2, n: 2, s: null}
+      - {seq: 304, lookup_id: 0, n: 0, s: null}
+      - {seq: 305, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 306, lookup_id: 2, n: 2, s: null}
+      - {seq: 307, lookup_id: 3, n: 0, s: null}
+      - {seq: 308, lookup_id: null, n: 0, s: null}
+      - {seq: 309, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 310, lookup_id: 999, n: 0, s: null}
+      - {seq: 311, lookup_id: 2, n: 2, s: null}
+      - {seq: 312, lookup_id: 0, n: 0, s: null}
+      - {seq: 313, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 314, lookup_id: 2, n: 2, s: null}
+      - {seq: 315, lookup_id: 3, n: 0, s: null}
+      - {seq: 316, lookup_id: null, n: 0, s: null}
+      - {seq: 317, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 318, lookup_id: 999, n: 0, s: null}
+      - {seq: 319, lookup_id: 2, n: 2, s: null}
+      - {seq: 320, lookup_id: 0, n: 0, s: null}
+      - {seq: 321, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 322, lookup_id: 2, n: 2, s: null}
+      - {seq: 323, lookup_id: 3, n: 0, s: null}
+      - {seq: 324, lookup_id: null, n: 0, s: null}
+      - {seq: 325, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 326, lookup_id: 999, n: 0, s: null}
+      - {seq: 327, lookup_id: 2, n: 2, s: null}
+      - {seq: 328, lookup_id: 0, n: 0, s: null}
+      - {seq: 329, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 330, lookup_id: 2, n: 2, s: null}
+      - {seq: 331, lookup_id: 3, n: 0, s: null}
+      - {seq: 332, lookup_id: null, n: 0, s: null}
+      - {seq: 333, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 334, lookup_id: 999, n: 0, s: null}
+      - {seq: 335, lookup_id: 2, n: 2, s: null}
+      - {seq: 336, lookup_id: 0, n: 0, s: null}
+      - {seq: 337, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 338, lookup_id: 2, n: 2, s: null}
+      - {seq: 339, lookup_id: 3, n: 0, s: null}
+      - {seq: 340, lookup_id: null, n: 0, s: null}
+      - {seq: 341, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 342, lookup_id: 999, n: 0, s: null}
+      - {seq: 343, lookup_id: 2, n: 2, s: null}
+      - {seq: 344, lookup_id: 0, n: 0, s: null}
+      - {seq: 345, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 346, lookup_id: 2, n: 2, s: null}
+      - {seq: 347, lookup_id: 3, n: 0, s: null}
+      - {seq: 348, lookup_id: null, n: 0, s: null}
+      - {seq: 349, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 350, lookup_id: 999, n: 0, s: null}
+      - {seq: 351, lookup_id: 2, n: 2, s: null}
+      - {seq: 352, lookup_id: 0, n: 0, s: null}
+      - {seq: 353, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 354, lookup_id: 2, n: 2, s: null}
+      - {seq: 355, lookup_id: 3, n: 0, s: null}
+      - {seq: 356, lookup_id: null, n: 0, s: null}
+      - {seq: 357, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 358, lookup_id: 999, n: 0, s: null}
+      - {seq: 359, lookup_id: 2, n: 2, s: null}
+      - {seq: 360, lookup_id: 0, n: 0, s: null}
+      - {seq: 361, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 362, lookup_id: 2, n: 2, s: null}
+      - {seq: 363, lookup_id: 3, n: 0, s: null}
+      - {seq: 364, lookup_id: null, n: 0, s: null}
+      - {seq: 365, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 366, lookup_id: 999, n: 0, s: null}
+      - {seq: 367, lookup_id: 2, n: 2, s: null}
+      - {seq: 368, lookup_id: 0, n: 0, s: null}
+      - {seq: 369, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 370, lookup_id: 2, n: 2, s: null}
+      - {seq: 371, lookup_id: 3, n: 0, s: null}
+      - {seq: 372, lookup_id: null, n: 0, s: null}
+      - {seq: 373, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 374, lookup_id: 999, n: 0, s: null}
+      - {seq: 375, lookup_id: 2, n: 2, s: null}
+      - {seq: 376, lookup_id: 0, n: 0, s: null}
+      - {seq: 377, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 378, lookup_id: 2, n: 2, s: null}
+      - {seq: 379, lookup_id: 3, n: 0, s: null}
+      - {seq: 380, lookup_id: null, n: 0, s: null}
+      - {seq: 381, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 382, lookup_id: 999, n: 0, s: null}
+      - {seq: 383, lookup_id: 2, n: 2, s: null}
+      - {seq: 384, lookup_id: 0, n: 0, s: null}
+      - {seq: 385, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 386, lookup_id: 2, n: 2, s: null}
+      - {seq: 387, lookup_id: 3, n: 0, s: null}
+      - {seq: 388, lookup_id: null, n: 0, s: null}
+      - {seq: 389, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 390, lookup_id: 999, n: 0, s: null}
+      - {seq: 391, lookup_id: 2, n: 2, s: null}
+      - {seq: 392, lookup_id: 0, n: 0, s: null}
+      - {seq: 393, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 394, lookup_id: 2, n: 2, s: null}
+      - {seq: 395, lookup_id: 3, n: 0, s: null}
+      - {seq: 396, lookup_id: null, n: 0, s: null}
+      - {seq: 397, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 398, lookup_id: 999, n: 0, s: null}
+      - {seq: 399, lookup_id: 2, n: 2, s: null}
+      - {seq: 400, lookup_id: 0, n: 0, s: null}
+      - {seq: 401, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 402, lookup_id: 2, n: 2, s: null}
+      - {seq: 403, lookup_id: 3, n: 0, s: null}
+      - {seq: 404, lookup_id: null, n: 0, s: null}
+      - {seq: 405, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 406, lookup_id: 999, n: 0, s: null}
+      - {seq: 407, lookup_id: 2, n: 2, s: null}
+      - {seq: 408, lookup_id: 0, n: 0, s: null}
+      - {seq: 409, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 410, lookup_id: 2, n: 2, s: null}
+      - {seq: 411, lookup_id: 3, n: 0, s: null}
+      - {seq: 412, lookup_id: null, n: 0, s: null}
+      - {seq: 413, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 414, lookup_id: 999, n: 0, s: null}
+      - {seq: 415, lookup_id: 2, n: 2, s: null}
+      - {seq: 416, lookup_id: 0, n: 0, s: null}
+      - {seq: 417, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 418, lookup_id: 2, n: 2, s: null}
+      - {seq: 419, lookup_id: 3, n: 0, s: null}
+      - {seq: 420, lookup_id: null, n: 0, s: null}
+      - {seq: 421, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 422, lookup_id: 999, n: 0, s: null}
+      - {seq: 423, lookup_id: 2, n: 2, s: null}
+      - {seq: 424, lookup_id: 0, n: 0, s: null}
+      - {seq: 425, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 426, lookup_id: 2, n: 2, s: null}
+      - {seq: 427, lookup_id: 3, n: 0, s: null}
+      - {seq: 428, lookup_id: null, n: 0, s: null}
+      - {seq: 429, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 430, lookup_id: 999, n: 0, s: null}
+      - {seq: 431, lookup_id: 2, n: 2, s: null}
+      - {seq: 432, lookup_id: 0, n: 0, s: null}
+      - {seq: 433, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 434, lookup_id: 2, n: 2, s: null}
+      - {seq: 435, lookup_id: 3, n: 0, s: null}
+      - {seq: 436, lookup_id: null, n: 0, s: null}
+      - {seq: 437, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 438, lookup_id: 999, n: 0, s: null}
+      - {seq: 439, lookup_id: 2, n: 2, s: null}
+      - {seq: 440, lookup_id: 0, n: 0, s: null}
+      - {seq: 441, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 442, lookup_id: 2, n: 2, s: null}
+      - {seq: 443, lookup_id: 3, n: 0, s: null}
+      - {seq: 444, lookup_id: null, n: 0, s: null}
+      - {seq: 445, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 446, lookup_id: 999, n: 0, s: null}
+      - {seq: 447, lookup_id: 2, n: 2, s: null}
+      - {seq: 448, lookup_id: 0, n: 0, s: null}
+      - {seq: 449, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 450, lookup_id: 2, n: 2, s: null}
+      - {seq: 451, lookup_id: 3, n: 0, s: null}
+      - {seq: 452, lookup_id: null, n: 0, s: null}
+      - {seq: 453, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 454, lookup_id: 999, n: 0, s: null}
+      - {seq: 455, lookup_id: 2, n: 2, s: null}
+      - {seq: 456, lookup_id: 0, n: 0, s: null}
+      - {seq: 457, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 458, lookup_id: 2, n: 2, s: null}
+      - {seq: 459, lookup_id: 3, n: 0, s: null}
+      - {seq: 460, lookup_id: null, n: 0, s: null}
+      - {seq: 461, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 462, lookup_id: 999, n: 0, s: null}
+      - {seq: 463, lookup_id: 2, n: 2, s: null}
+      - {seq: 464, lookup_id: 0, n: 0, s: null}
+      - {seq: 465, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 466, lookup_id: 2, n: 2, s: null}
+      - {seq: 467, lookup_id: 3, n: 0, s: null}
+      - {seq: 468, lookup_id: null, n: 0, s: null}
+      - {seq: 469, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 470, lookup_id: 999, n: 0, s: null}
+      - {seq: 471, lookup_id: 2, n: 2, s: null}
+      - {seq: 472, lookup_id: 0, n: 0, s: null}
+      - {seq: 473, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 474, lookup_id: 2, n: 2, s: null}
+      - {seq: 475, lookup_id: 3, n: 0, s: null}
+      - {seq: 476, lookup_id: null, n: 0, s: null}
+      - {seq: 477, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 478, lookup_id: 999, n: 0, s: null}
+      - {seq: 479, lookup_id: 2, n: 2, s: null}
+      - {seq: 480, lookup_id: 0, n: 0, s: null}
+      - {seq: 481, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 482, lookup_id: 2, n: 2, s: null}
+      - {seq: 483, lookup_id: 3, n: 0, s: null}
+      - {seq: 484, lookup_id: null, n: 0, s: null}
+      - {seq: 485, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 486, lookup_id: 999, n: 0, s: null}
+      - {seq: 487, lookup_id: 2, n: 2, s: null}
+      - {seq: 488, lookup_id: 0, n: 0, s: null}
+      - {seq: 489, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 490, lookup_id: 2, n: 2, s: null}
+      - {seq: 491, lookup_id: 3, n: 0, s: null}
+      - {seq: 492, lookup_id: null, n: 0, s: null}
+      - {seq: 493, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 494, lookup_id: 999, n: 0, s: null}
+      - {seq: 495, lookup_id: 2, n: 2, s: null}
+      - {seq: 496, lookup_id: 0, n: 0, s: null}
+      - {seq: 497, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 498, lookup_id: 2, n: 2, s: null}
+      - {seq: 499, lookup_id: 3, n: 0, s: null}
+      - {seq: 500, lookup_id: null, n: 0, s: null}
+      - {seq: 501, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 502, lookup_id: 999, n: 0, s: null}
+      - {seq: 503, lookup_id: 2, n: 2, s: null}
+      - {seq: 504, lookup_id: 0, n: 0, s: null}
+      - {seq: 505, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 506, lookup_id: 2, n: 2, s: null}
+      - {seq: 507, lookup_id: 3, n: 0, s: null}
+      - {seq: 508, lookup_id: null, n: 0, s: null}
+      - {seq: 509, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 510, lookup_id: 999, n: 0, s: null}
+      - {seq: 511, lookup_id: 2, n: 2, s: null}
+      - {seq: 512, lookup_id: 0, n: 0, s: null}
+      - {seq: 513, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 514, lookup_id: 2, n: 2, s: null}
+      - {seq: 515, lookup_id: 3, n: 0, s: null}
+      - {seq: 516, lookup_id: null, n: 0, s: null}
+      - {seq: 517, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 518, lookup_id: 999, n: 0, s: null}
+      - {seq: 519, lookup_id: 2, n: 2, s: null}
+      - {seq: 520, lookup_id: 0, n: 0, s: null}
+      - {seq: 521, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 522, lookup_id: 2, n: 2, s: null}
+      - {seq: 523, lookup_id: 3, n: 0, s: null}
+      - {seq: 524, lookup_id: null, n: 0, s: null}
+      - {seq: 525, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 526, lookup_id: 999, n: 0, s: null}
+      - {seq: 527, lookup_id: 2, n: 2, s: null}
+      - {seq: 528, lookup_id: 0, n: 0, s: null}
+      - {seq: 529, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 530, lookup_id: 2, n: 2, s: null}
+      - {seq: 531, lookup_id: 3, n: 0, s: null}
+      - {seq: 532, lookup_id: null, n: 0, s: null}
+      - {seq: 533, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 534, lookup_id: 999, n: 0, s: null}
+      - {seq: 535, lookup_id: 2, n: 2, s: null}
+      - {seq: 536, lookup_id: 0, n: 0, s: null}
+      - {seq: 537, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 538, lookup_id: 2, n: 2, s: null}
+      - {seq: 539, lookup_id: 3, n: 0, s: null}
+      - {seq: 540, lookup_id: null, n: 0, s: null}
+      - {seq: 541, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 542, lookup_id: 999, n: 0, s: null}
+      - {seq: 543, lookup_id: 2, n: 2, s: null}
+      - {seq: 544, lookup_id: 0, n: 0, s: null}
+      - {seq: 545, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 546, lookup_id: 2, n: 2, s: null}
+      - {seq: 547, lookup_id: 3, n: 0, s: null}
+      - {seq: 548, lookup_id: null, n: 0, s: null}
+      - {seq: 549, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 550, lookup_id: 999, n: 0, s: null}
+      - {seq: 551, lookup_id: 2, n: 2, s: null}
+      - {seq: 552, lookup_id: 0, n: 0, s: null}
+      - {seq: 553, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 554, lookup_id: 2, n: 2, s: null}
+      - {seq: 555, lookup_id: 3, n: 0, s: null}
+      - {seq: 556, lookup_id: null, n: 0, s: null}
+      - {seq: 557, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 558, lookup_id: 999, n: 0, s: null}
+      - {seq: 559, lookup_id: 2, n: 2, s: null}
+      - {seq: 560, lookup_id: 0, n: 0, s: null}
+      - {seq: 561, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 562, lookup_id: 2, n: 2, s: null}
+      - {seq: 563, lookup_id: 3, n: 0, s: null}
+      - {seq: 564, lookup_id: null, n: 0, s: null}
+      - {seq: 565, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 566, lookup_id: 999, n: 0, s: null}
+      - {seq: 567, lookup_id: 2, n: 2, s: null}
+      - {seq: 568, lookup_id: 0, n: 0, s: null}
+      - {seq: 569, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 570, lookup_id: 2, n: 2, s: null}
+      - {seq: 571, lookup_id: 3, n: 0, s: null}
+      - {seq: 572, lookup_id: null, n: 0, s: null}
+      - {seq: 573, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 574, lookup_id: 999, n: 0, s: null}
+      - {seq: 575, lookup_id: 2, n: 2, s: null}
+      - {seq: 576, lookup_id: 0, n: 0, s: null}
+      - {seq: 577, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 578, lookup_id: 2, n: 2, s: null}
+      - {seq: 579, lookup_id: 3, n: 0, s: null}
+      - {seq: 580, lookup_id: null, n: 0, s: null}
+      - {seq: 581, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 582, lookup_id: 999, n: 0, s: null}
+      - {seq: 583, lookup_id: 2, n: 2, s: null}
+      - {seq: 584, lookup_id: 0, n: 0, s: null}
+      - {seq: 585, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 586, lookup_id: 2, n: 2, s: null}
+      - {seq: 587, lookup_id: 3, n: 0, s: null}
+      - {seq: 588, lookup_id: null, n: 0, s: null}
+      - {seq: 589, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 590, lookup_id: 999, n: 0, s: null}
+      - {seq: 591, lookup_id: 2, n: 2, s: null}
+      - {seq: 592, lookup_id: 0, n: 0, s: null}
+      - {seq: 593, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 594, lookup_id: 2, n: 2, s: null}
+      - {seq: 595, lookup_id: 3, n: 0, s: null}
+      - {seq: 596, lookup_id: null, n: 0, s: null}
+      - {seq: 597, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 598, lookup_id: 999, n: 0, s: null}
+      - {seq: 599, lookup_id: 2, n: 2, s: null}
+      - {seq: 600, lookup_id: 0, n: 0, s: null}
+      - {seq: 601, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 602, lookup_id: 2, n: 2, s: null}
+      - {seq: 603, lookup_id: 3, n: 0, s: null}
+      - {seq: 604, lookup_id: null, n: 0, s: null}
+      - {seq: 605, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 606, lookup_id: 999, n: 0, s: null}
+      - {seq: 607, lookup_id: 2, n: 2, s: null}
+      - {seq: 608, lookup_id: 0, n: 0, s: null}
+      - {seq: 609, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 610, lookup_id: 2, n: 2, s: null}
+      - {seq: 611, lookup_id: 3, n: 0, s: null}
+      - {seq: 612, lookup_id: null, n: 0, s: null}
+      - {seq: 613, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 614, lookup_id: 999, n: 0, s: null}
+      - {seq: 615, lookup_id: 2, n: 2, s: null}
+      - {seq: 616, lookup_id: 0, n: 0, s: null}
+      - {seq: 617, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 618, lookup_id: 2, n: 2, s: null}
+      - {seq: 619, lookup_id: 3, n: 0, s: null}
+      - {seq: 620, lookup_id: null, n: 0, s: null}
+      - {seq: 621, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 622, lookup_id: 999, n: 0, s: null}
+      - {seq: 623, lookup_id: 2, n: 2, s: null}
+      - {seq: 624, lookup_id: 0, n: 0, s: null}
+      - {seq: 625, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 626, lookup_id: 2, n: 2, s: null}
+      - {seq: 627, lookup_id: 3, n: 0, s: null}
+      - {seq: 628, lookup_id: null, n: 0, s: null}
+      - {seq: 629, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 630, lookup_id: 999, n: 0, s: null}
+      - {seq: 631, lookup_id: 2, n: 2, s: null}
+      - {seq: 632, lookup_id: 0, n: 0, s: null}
+      - {seq: 633, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 634, lookup_id: 2, n: 2, s: null}
+      - {seq: 635, lookup_id: 3, n: 0, s: null}
+      - {seq: 636, lookup_id: null, n: 0, s: null}
+      - {seq: 637, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 638, lookup_id: 999, n: 0, s: null}
+      - {seq: 639, lookup_id: 2, n: 2, s: null}
+      - {seq: 640, lookup_id: 0, n: 0, s: null}
+      - {seq: 641, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 642, lookup_id: 2, n: 2, s: null}
+      - {seq: 643, lookup_id: 3, n: 0, s: null}
+      - {seq: 644, lookup_id: null, n: 0, s: null}
+      - {seq: 645, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 646, lookup_id: 999, n: 0, s: null}
+      - {seq: 647, lookup_id: 2, n: 2, s: null}
+      - {seq: 648, lookup_id: 0, n: 0, s: null}
+      - {seq: 649, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 650, lookup_id: 2, n: 2, s: null}
+      - {seq: 651, lookup_id: 3, n: 0, s: null}
+      - {seq: 652, lookup_id: null, n: 0, s: null}
+      - {seq: 653, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 654, lookup_id: 999, n: 0, s: null}
+      - {seq: 655, lookup_id: 2, n: 2, s: null}
+      - {seq: 656, lookup_id: 0, n: 0, s: null}
+      - {seq: 657, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 658, lookup_id: 2, n: 2, s: null}
+      - {seq: 659, lookup_id: 3, n: 0, s: null}
+      - {seq: 660, lookup_id: null, n: 0, s: null}
+      - {seq: 661, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 662, lookup_id: 999, n: 0, s: null}
+      - {seq: 663, lookup_id: 2, n: 2, s: null}
+      - {seq: 664, lookup_id: 0, n: 0, s: null}
+      - {seq: 665, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 666, lookup_id: 2, n: 2, s: null}
+      - {seq: 667, lookup_id: 3, n: 0, s: null}
+      - {seq: 668, lookup_id: null, n: 0, s: null}
+      - {seq: 669, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 670, lookup_id: 999, n: 0, s: null}
+      - {seq: 671, lookup_id: 2, n: 2, s: null}
+      - {seq: 672, lookup_id: 0, n: 0, s: null}
+      - {seq: 673, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 674, lookup_id: 2, n: 2, s: null}
+      - {seq: 675, lookup_id: 3, n: 0, s: null}
+      - {seq: 676, lookup_id: null, n: 0, s: null}
+      - {seq: 677, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 678, lookup_id: 999, n: 0, s: null}
+      - {seq: 679, lookup_id: 2, n: 2, s: null}
+      - {seq: 680, lookup_id: 0, n: 0, s: null}
+      - {seq: 681, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 682, lookup_id: 2, n: 2, s: null}
+      - {seq: 683, lookup_id: 3, n: 0, s: null}
+      - {seq: 684, lookup_id: null, n: 0, s: null}
+      - {seq: 685, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 686, lookup_id: 999, n: 0, s: null}
+      - {seq: 687, lookup_id: 2, n: 2, s: null}
+      - {seq: 688, lookup_id: 0, n: 0, s: null}
+      - {seq: 689, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 690, lookup_id: 2, n: 2, s: null}
+      - {seq: 691, lookup_id: 3, n: 0, s: null}
+      - {seq: 692, lookup_id: null, n: 0, s: null}
+      - {seq: 693, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 694, lookup_id: 999, n: 0, s: null}
+      - {seq: 695, lookup_id: 2, n: 2, s: null}
+      - {seq: 696, lookup_id: 0, n: 0, s: null}
+      - {seq: 697, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 698, lookup_id: 2, n: 2, s: null}
+      - {seq: 699, lookup_id: 3, n: 0, s: null}
+      - {seq: 700, lookup_id: null, n: 0, s: null}
+      - {seq: 701, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 702, lookup_id: 999, n: 0, s: null}
+      - {seq: 703, lookup_id: 2, n: 2, s: null}
+      - {seq: 704, lookup_id: 0, n: 0, s: null}
+      - {seq: 705, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 706, lookup_id: 2, n: 2, s: null}
+      - {seq: 707, lookup_id: 3, n: 0, s: null}
+      - {seq: 708, lookup_id: null, n: 0, s: null}
+      - {seq: 709, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 710, lookup_id: 999, n: 0, s: null}
+      - {seq: 711, lookup_id: 2, n: 2, s: null}
+      - {seq: 712, lookup_id: 0, n: 0, s: null}
+      - {seq: 713, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 714, lookup_id: 2, n: 2, s: null}
+      - {seq: 715, lookup_id: 3, n: 0, s: null}
+      - {seq: 716, lookup_id: null, n: 0, s: null}
+      - {seq: 717, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 718, lookup_id: 999, n: 0, s: null}
+      - {seq: 719, lookup_id: 2, n: 2, s: null}
+      - {seq: 720, lookup_id: 0, n: 0, s: null}
+      - {seq: 721, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 722, lookup_id: 2, n: 2, s: null}
+      - {seq: 723, lookup_id: 3, n: 0, s: null}
+      - {seq: 724, lookup_id: null, n: 0, s: null}
+      - {seq: 725, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 726, lookup_id: 999, n: 0, s: null}
+      - {seq: 727, lookup_id: 2, n: 2, s: null}
+      - {seq: 728, lookup_id: 0, n: 0, s: null}
+      - {seq: 729, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 730, lookup_id: 2, n: 2, s: null}
+      - {seq: 731, lookup_id: 3, n: 0, s: null}
+      - {seq: 732, lookup_id: null, n: 0, s: null}
+      - {seq: 733, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 734, lookup_id: 999, n: 0, s: null}
+      - {seq: 735, lookup_id: 2, n: 2, s: null}
+      - {seq: 736, lookup_id: 0, n: 0, s: null}
+      - {seq: 737, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 738, lookup_id: 2, n: 2, s: null}
+      - {seq: 739, lookup_id: 3, n: 0, s: null}
+      - {seq: 740, lookup_id: null, n: 0, s: null}
+      - {seq: 741, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 742, lookup_id: 999, n: 0, s: null}
+      - {seq: 743, lookup_id: 2, n: 2, s: null}
+      - {seq: 744, lookup_id: 0, n: 0, s: null}
+      - {seq: 745, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 746, lookup_id: 2, n: 2, s: null}
+      - {seq: 747, lookup_id: 3, n: 0, s: null}
+      - {seq: 748, lookup_id: null, n: 0, s: null}
+      - {seq: 749, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 750, lookup_id: 999, n: 0, s: null}
+      - {seq: 751, lookup_id: 2, n: 2, s: null}
+      - {seq: 752, lookup_id: 0, n: 0, s: null}
+      - {seq: 753, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 754, lookup_id: 2, n: 2, s: null}
+      - {seq: 755, lookup_id: 3, n: 0, s: null}
+      - {seq: 756, lookup_id: null, n: 0, s: null}
+      - {seq: 757, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 758, lookup_id: 999, n: 0, s: null}
+      - {seq: 759, lookup_id: 2, n: 2, s: null}
+      - {seq: 760, lookup_id: 0, n: 0, s: null}
+      - {seq: 761, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 762, lookup_id: 2, n: 2, s: null}
+      - {seq: 763, lookup_id: 3, n: 0, s: null}
+      - {seq: 764, lookup_id: null, n: 0, s: null}
+      - {seq: 765, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 766, lookup_id: 999, n: 0, s: null}
+      - {seq: 767, lookup_id: 2, n: 2, s: null}
+      - {seq: 768, lookup_id: 0, n: 0, s: null}
+      - {seq: 769, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 770, lookup_id: 2, n: 2, s: null}
+      - {seq: 771, lookup_id: 3, n: 0, s: null}
+      - {seq: 772, lookup_id: null, n: 0, s: null}
+      - {seq: 773, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 774, lookup_id: 999, n: 0, s: null}
+      - {seq: 775, lookup_id: 2, n: 2, s: null}
+      - {seq: 776, lookup_id: 0, n: 0, s: null}
+      - {seq: 777, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 778, lookup_id: 2, n: 2, s: null}
+      - {seq: 779, lookup_id: 3, n: 0, s: null}
+      - {seq: 780, lookup_id: null, n: 0, s: null}
+      - {seq: 781, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 782, lookup_id: 999, n: 0, s: null}
+      - {seq: 783, lookup_id: 2, n: 2, s: null}
+      - {seq: 784, lookup_id: 0, n: 0, s: null}
+      - {seq: 785, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 786, lookup_id: 2, n: 2, s: null}
+      - {seq: 787, lookup_id: 3, n: 0, s: null}
+      - {seq: 788, lookup_id: null, n: 0, s: null}
+      - {seq: 789, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 790, lookup_id: 999, n: 0, s: null}
+      - {seq: 791, lookup_id: 2, n: 2, s: null}
+      - {seq: 792, lookup_id: 0, n: 0, s: null}
+      - {seq: 793, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 794, lookup_id: 2, n: 2, s: null}
+      - {seq: 795, lookup_id: 3, n: 0, s: null}
+      - {seq: 796, lookup_id: null, n: 0, s: null}
+      - {seq: 797, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 798, lookup_id: 999, n: 0, s: null}
+      - {seq: 799, lookup_id: 2, n: 2, s: null}
+      - {seq: 800, lookup_id: 0, n: 0, s: null}
+      - {seq: 801, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 802, lookup_id: 2, n: 2, s: null}
+      - {seq: 803, lookup_id: 3, n: 0, s: null}
+      - {seq: 804, lookup_id: null, n: 0, s: null}
+      - {seq: 805, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 806, lookup_id: 999, n: 0, s: null}
+      - {seq: 807, lookup_id: 2, n: 2, s: null}
+      - {seq: 808, lookup_id: 0, n: 0, s: null}
+      - {seq: 809, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 810, lookup_id: 2, n: 2, s: null}
+      - {seq: 811, lookup_id: 3, n: 0, s: null}
+      - {seq: 812, lookup_id: null, n: 0, s: null}
+      - {seq: 813, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 814, lookup_id: 999, n: 0, s: null}
+      - {seq: 815, lookup_id: 2, n: 2, s: null}
+      - {seq: 816, lookup_id: 0, n: 0, s: null}
+      - {seq: 817, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 818, lookup_id: 2, n: 2, s: null}
+      - {seq: 819, lookup_id: 3, n: 0, s: null}
+      - {seq: 820, lookup_id: null, n: 0, s: null}
+      - {seq: 821, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 822, lookup_id: 999, n: 0, s: null}
+      - {seq: 823, lookup_id: 2, n: 2, s: null}
+      - {seq: 824, lookup_id: 0, n: 0, s: null}
+      - {seq: 825, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 826, lookup_id: 2, n: 2, s: null}
+      - {seq: 827, lookup_id: 3, n: 0, s: null}
+      - {seq: 828, lookup_id: null, n: 0, s: null}
+      - {seq: 829, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 830, lookup_id: 999, n: 0, s: null}
+      - {seq: 831, lookup_id: 2, n: 2, s: null}
+      - {seq: 832, lookup_id: 0, n: 0, s: null}
+      - {seq: 833, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 834, lookup_id: 2, n: 2, s: null}
+      - {seq: 835, lookup_id: 3, n: 0, s: null}
+      - {seq: 836, lookup_id: null, n: 0, s: null}
+      - {seq: 837, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 838, lookup_id: 999, n: 0, s: null}
+      - {seq: 839, lookup_id: 2, n: 2, s: null}
+      - {seq: 840, lookup_id: 0, n: 0, s: null}
+      - {seq: 841, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 842, lookup_id: 2, n: 2, s: null}
+      - {seq: 843, lookup_id: 3, n: 0, s: null}
+      - {seq: 844, lookup_id: null, n: 0, s: null}
+      - {seq: 845, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 846, lookup_id: 999, n: 0, s: null}
+      - {seq: 847, lookup_id: 2, n: 2, s: null}
+      - {seq: 848, lookup_id: 0, n: 0, s: null}
+      - {seq: 849, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 850, lookup_id: 2, n: 2, s: null}
+      - {seq: 851, lookup_id: 3, n: 0, s: null}
+      - {seq: 852, lookup_id: null, n: 0, s: null}
+      - {seq: 853, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 854, lookup_id: 999, n: 0, s: null}
+      - {seq: 855, lookup_id: 2, n: 2, s: null}
+      - {seq: 856, lookup_id: 0, n: 0, s: null}
+      - {seq: 857, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 858, lookup_id: 2, n: 2, s: null}
+      - {seq: 859, lookup_id: 3, n: 0, s: null}
+      - {seq: 860, lookup_id: null, n: 0, s: null}
+      - {seq: 861, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 862, lookup_id: 999, n: 0, s: null}
+      - {seq: 863, lookup_id: 2, n: 2, s: null}
+      - {seq: 864, lookup_id: 0, n: 0, s: null}
+      - {seq: 865, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 866, lookup_id: 2, n: 2, s: null}
+      - {seq: 867, lookup_id: 3, n: 0, s: null}
+      - {seq: 868, lookup_id: null, n: 0, s: null}
+      - {seq: 869, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 870, lookup_id: 999, n: 0, s: null}
+      - {seq: 871, lookup_id: 2, n: 2, s: null}
+      - {seq: 872, lookup_id: 0, n: 0, s: null}
+      - {seq: 873, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 874, lookup_id: 2, n: 2, s: null}
+      - {seq: 875, lookup_id: 3, n: 0, s: null}
+      - {seq: 876, lookup_id: null, n: 0, s: null}
+      - {seq: 877, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 878, lookup_id: 999, n: 0, s: null}
+      - {seq: 879, lookup_id: 2, n: 2, s: null}
+      - {seq: 880, lookup_id: 0, n: 0, s: null}
+      - {seq: 881, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 882, lookup_id: 2, n: 2, s: null}
+      - {seq: 883, lookup_id: 3, n: 0, s: null}
+      - {seq: 884, lookup_id: null, n: 0, s: null}
+      - {seq: 885, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 886, lookup_id: 999, n: 0, s: null}
+      - {seq: 887, lookup_id: 2, n: 2, s: null}
+      - {seq: 888, lookup_id: 0, n: 0, s: null}
+      - {seq: 889, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 890, lookup_id: 2, n: 2, s: null}
+      - {seq: 891, lookup_id: 3, n: 0, s: null}
+      - {seq: 892, lookup_id: null, n: 0, s: null}
+      - {seq: 893, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 894, lookup_id: 999, n: 0, s: null}
+      - {seq: 895, lookup_id: 2, n: 2, s: null}
+      - {seq: 896, lookup_id: 0, n: 0, s: null}
+      - {seq: 897, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 898, lookup_id: 2, n: 2, s: null}
+      - {seq: 899, lookup_id: 3, n: 0, s: null}
+      - {seq: 900, lookup_id: null, n: 0, s: null}
+      - {seq: 901, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 902, lookup_id: 999, n: 0, s: null}
+      - {seq: 903, lookup_id: 2, n: 2, s: null}
+      - {seq: 904, lookup_id: 0, n: 0, s: null}
+      - {seq: 905, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 906, lookup_id: 2, n: 2, s: null}
+      - {seq: 907, lookup_id: 3, n: 0, s: null}
+      - {seq: 908, lookup_id: null, n: 0, s: null}
+      - {seq: 909, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 910, lookup_id: 999, n: 0, s: null}
+      - {seq: 911, lookup_id: 2, n: 2, s: null}
+      - {seq: 912, lookup_id: 0, n: 0, s: null}
+      - {seq: 913, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 914, lookup_id: 2, n: 2, s: null}
+      - {seq: 915, lookup_id: 3, n: 0, s: null}
+      - {seq: 916, lookup_id: null, n: 0, s: null}
+      - {seq: 917, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 918, lookup_id: 999, n: 0, s: null}
+      - {seq: 919, lookup_id: 2, n: 2, s: null}
+      - {seq: 920, lookup_id: 0, n: 0, s: null}
+      - {seq: 921, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 922, lookup_id: 2, n: 2, s: null}
+      - {seq: 923, lookup_id: 3, n: 0, s: null}
+      - {seq: 924, lookup_id: null, n: 0, s: null}
+      - {seq: 925, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 926, lookup_id: 999, n: 0, s: null}
+      - {seq: 927, lookup_id: 2, n: 2, s: null}
+      - {seq: 928, lookup_id: 0, n: 0, s: null}
+      - {seq: 929, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 930, lookup_id: 2, n: 2, s: null}
+      - {seq: 931, lookup_id: 3, n: 0, s: null}
+      - {seq: 932, lookup_id: null, n: 0, s: null}
+      - {seq: 933, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 934, lookup_id: 999, n: 0, s: null}
+      - {seq: 935, lookup_id: 2, n: 2, s: null}
+      - {seq: 936, lookup_id: 0, n: 0, s: null}
+      - {seq: 937, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 938, lookup_id: 2, n: 2, s: null}
+      - {seq: 939, lookup_id: 3, n: 0, s: null}
+      - {seq: 940, lookup_id: null, n: 0, s: null}
+      - {seq: 941, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 942, lookup_id: 999, n: 0, s: null}
+      - {seq: 943, lookup_id: 2, n: 2, s: null}
+      - {seq: 944, lookup_id: 0, n: 0, s: null}
+      - {seq: 945, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 946, lookup_id: 2, n: 2, s: null}
+      - {seq: 947, lookup_id: 3, n: 0, s: null}
+      - {seq: 948, lookup_id: null, n: 0, s: null}
+      - {seq: 949, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 950, lookup_id: 999, n: 0, s: null}
+      - {seq: 951, lookup_id: 2, n: 2, s: null}
+      - {seq: 952, lookup_id: 0, n: 0, s: null}
+      - {seq: 953, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 954, lookup_id: 2, n: 2, s: null}
+      - {seq: 955, lookup_id: 3, n: 0, s: null}
+      - {seq: 956, lookup_id: null, n: 0, s: null}
+      - {seq: 957, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 958, lookup_id: 999, n: 0, s: null}
+      - {seq: 959, lookup_id: 2, n: 2, s: null}
+      - {seq: 960, lookup_id: 0, n: 0, s: null}
+      - {seq: 961, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 962, lookup_id: 2, n: 2, s: null}
+      - {seq: 963, lookup_id: 3, n: 0, s: null}
+      - {seq: 964, lookup_id: null, n: 0, s: null}
+      - {seq: 965, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 966, lookup_id: 999, n: 0, s: null}
+      - {seq: 967, lookup_id: 2, n: 2, s: null}
+      - {seq: 968, lookup_id: 0, n: 0, s: null}
+      - {seq: 969, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 970, lookup_id: 2, n: 2, s: null}
+      - {seq: 971, lookup_id: 3, n: 0, s: null}
+      - {seq: 972, lookup_id: null, n: 0, s: null}
+      - {seq: 973, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 974, lookup_id: 999, n: 0, s: null}
+      - {seq: 975, lookup_id: 2, n: 2, s: null}
+      - {seq: 976, lookup_id: 0, n: 0, s: null}
+      - {seq: 977, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 978, lookup_id: 2, n: 2, s: null}
+      - {seq: 979, lookup_id: 3, n: 0, s: null}
+      - {seq: 980, lookup_id: null, n: 0, s: null}
+      - {seq: 981, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 982, lookup_id: 999, n: 0, s: null}
+      - {seq: 983, lookup_id: 2, n: 2, s: null}
+      - {seq: 984, lookup_id: 0, n: 0, s: null}
+      - {seq: 985, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 986, lookup_id: 2, n: 2, s: null}
+      - {seq: 987, lookup_id: 3, n: 0, s: null}
+      - {seq: 988, lookup_id: null, n: 0, s: null}
+      - {seq: 989, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 990, lookup_id: 999, n: 0, s: null}
+      - {seq: 991, lookup_id: 2, n: 2, s: null}
+      - {seq: 992, lookup_id: 0, n: 0, s: null}
+      - {seq: 993, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 994, lookup_id: 2, n: 2, s: null}
+      - {seq: 995, lookup_id: 3, n: 0, s: null}
+      - {seq: 996, lookup_id: null, n: 0, s: null}
+      - {seq: 997, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 998, lookup_id: 999, n: 0, s: null}
+      - {seq: 999, lookup_id: 2, n: 2, s: null}
+      - {seq: 1000, lookup_id: 0, n: 0, s: null}
+      - {seq: 1001, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1002, lookup_id: 2, n: 2, s: null}
+      - {seq: 1003, lookup_id: 3, n: 0, s: null}
+      - {seq: 1004, lookup_id: null, n: 0, s: null}
+      - {seq: 1005, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1006, lookup_id: 999, n: 0, s: null}
+      - {seq: 1007, lookup_id: 2, n: 2, s: null}
+      - {seq: 1008, lookup_id: 0, n: 0, s: null}
+      - {seq: 1009, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1010, lookup_id: 2, n: 2, s: null}
+      - {seq: 1011, lookup_id: 3, n: 0, s: null}
+      - {seq: 1012, lookup_id: null, n: 0, s: null}
+      - {seq: 1013, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1014, lookup_id: 999, n: 0, s: null}
+      - {seq: 1015, lookup_id: 2, n: 2, s: null}
+      - {seq: 1016, lookup_id: 0, n: 0, s: null}
+      - {seq: 1017, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1018, lookup_id: 2, n: 2, s: null}
+      - {seq: 1019, lookup_id: 3, n: 0, s: null}
+      - {seq: 1020, lookup_id: null, n: 0, s: null}
+      - {seq: 1021, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1022, lookup_id: 999, n: 0, s: null}
+      - {seq: 1023, lookup_id: 2, n: 2, s: null}
+      - {seq: 1024, lookup_id: 0, n: 0, s: null}
+      - {seq: 1025, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1026, lookup_id: 2, n: 2, s: null}
+      - {seq: 1027, lookup_id: 3, n: 0, s: null}
+      - {seq: 1028, lookup_id: null, n: 0, s: null}
+      - {seq: 1029, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1030, lookup_id: 999, n: 0, s: null}
+      - {seq: 1031, lookup_id: 2, n: 2, s: null}
+      - {seq: 1032, lookup_id: 0, n: 0, s: null}
+      - {seq: 1033, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1034, lookup_id: 2, n: 2, s: null}
+      - {seq: 1035, lookup_id: 3, n: 0, s: null}
+      - {seq: 1036, lookup_id: null, n: 0, s: null}
+      - {seq: 1037, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1038, lookup_id: 999, n: 0, s: null}
+      - {seq: 1039, lookup_id: 2, n: 2, s: null}
+      - {seq: 1040, lookup_id: 0, n: 0, s: null}
+      - {seq: 1041, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1042, lookup_id: 2, n: 2, s: null}
+      - {seq: 1043, lookup_id: 3, n: 0, s: null}
+      - {seq: 1044, lookup_id: null, n: 0, s: null}
+      - {seq: 1045, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1046, lookup_id: 999, n: 0, s: null}
+      - {seq: 1047, lookup_id: 2, n: 2, s: null}
+      - {seq: 1048, lookup_id: 0, n: 0, s: null}
+      - {seq: 1049, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1050, lookup_id: 2, n: 2, s: null}
+      - {seq: 1051, lookup_id: 3, n: 0, s: null}
+      - {seq: 1052, lookup_id: null, n: 0, s: null}
+      - {seq: 1053, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1054, lookup_id: 999, n: 0, s: null}
+      - {seq: 1055, lookup_id: 2, n: 2, s: null}
+      - {seq: 1056, lookup_id: 0, n: 0, s: null}
+      - {seq: 1057, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1058, lookup_id: 2, n: 2, s: null}
+      - {seq: 1059, lookup_id: 3, n: 0, s: null}
+      - {seq: 1060, lookup_id: null, n: 0, s: null}
+      - {seq: 1061, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1062, lookup_id: 999, n: 0, s: null}
+      - {seq: 1063, lookup_id: 2, n: 2, s: null}
+      - {seq: 1064, lookup_id: 0, n: 0, s: null}
+      - {seq: 1065, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1066, lookup_id: 2, n: 2, s: null}
+      - {seq: 1067, lookup_id: 3, n: 0, s: null}
+      - {seq: 1068, lookup_id: null, n: 0, s: null}
+      - {seq: 1069, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1070, lookup_id: 999, n: 0, s: null}
+      - {seq: 1071, lookup_id: 2, n: 2, s: null}
+      - {seq: 1072, lookup_id: 0, n: 0, s: null}
+      - {seq: 1073, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1074, lookup_id: 2, n: 2, s: null}
+      - {seq: 1075, lookup_id: 3, n: 0, s: null}
+      - {seq: 1076, lookup_id: null, n: 0, s: null}
+      - {seq: 1077, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1078, lookup_id: 999, n: 0, s: null}
+      - {seq: 1079, lookup_id: 2, n: 2, s: null}
+      - {seq: 1080, lookup_id: 0, n: 0, s: null}
+      - {seq: 1081, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1082, lookup_id: 2, n: 2, s: null}
+      - {seq: 1083, lookup_id: 3, n: 0, s: null}
+      - {seq: 1084, lookup_id: null, n: 0, s: null}
+      - {seq: 1085, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1086, lookup_id: 999, n: 0, s: null}
+      - {seq: 1087, lookup_id: 2, n: 2, s: null}
+      - {seq: 1088, lookup_id: 0, n: 0, s: null}
+      - {seq: 1089, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1090, lookup_id: 2, n: 2, s: null}
+      - {seq: 1091, lookup_id: 3, n: 0, s: null}
+      - {seq: 1092, lookup_id: null, n: 0, s: null}
+      - {seq: 1093, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1094, lookup_id: 999, n: 0, s: null}
+      - {seq: 1095, lookup_id: 2, n: 2, s: null}
+      - {seq: 1096, lookup_id: 0, n: 0, s: null}
+      - {seq: 1097, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1098, lookup_id: 2, n: 2, s: null}
+      - {seq: 1099, lookup_id: 3, n: 0, s: null}
+      - {seq: 1100, lookup_id: null, n: 0, s: null}
+      - {seq: 1101, lookup_id: 1, n: 2, s: 99.5}
+      - {seq: 1102, lookup_id: 999, n: 0, s: null}
+      - {seq: 1103, lookup_id: 2, n: 2, s: null}
+      - {seq: 1104, lookup_id: 0, n: 0, s: null}
+    critical: true
+    max_time: 5
+  - name: Large caller domain still reports a chosen nonempty scalar overflow
+    sql: SELECT c.seq,CASE WHEN c.seq=1 THEN (SELECT SUM((SELECT sq_ptype.ID FROM sq_ptype)) FROM sq_prop WHERE sq_prop.doc=c.lookup_id LIMIT 21)
+      ELSE c.seq END AS n FROM sq_lazyscale c ORDER BY c.seq
+    expect: {error: true}
+    critical: true
+    max_time: 5
+  - name: Actual scalar demand owner follows lexical lazy operands and preserves unconditional choices
+    scm: "(begin\n\t(define input (list \"p\" \"memcp-tests\" \"sq_prop\" false nil nil))\n\t(define caller (list \"c\" \"memcp-tests\" \"sq_lazycaller\"\
+      \ false nil nil))\n\t(define outer_key (list 'get_column \"c\" false \"lookup_id\" false))\n\t(define inner_key (list 'get_column \"p\" false\
+      \ \"doc\" false))\n\t(define sum_ag (list (list 'get_column \"p\" false \"numVal\" false) 'sql_sum_reduce nil))\n\t(define count_ag aggregate_count_descriptor)\n\
+      \t(define facts (list (list 'null_semantics 'aggregate) (list 'preserve_empty_domain true)\n\t\t(list 'result_max_rows_per_partition 1) (list\
+      \ 'lookup-keys (list outer_key))))\n\t(define stage (make_group_stage \"projection-default-proof\" input (list outer_key) (list inner_key)\n\
+      \t\t(list sum_ag count_ag) nil (list) (list) nil nil facts))\n\t(define make_source (lambda (stage outer join)\n\t\t(list \"picked\" \"memcp-tests\"\
+      \ (make_stage_output_relation (gs_id stage)) outer join nil)))\n\t(define join (make_exists_stage_join_condition \"picked\" (list \"k0\")\
+      \ (list outer_key) false))\n\t(define source (make_source stage true join))\n\t(define sum_ref (list 'get_column \"picked\" false (group_stage_aggregate_column\
+      \ stage sum_ag) false))\n\t(define count_ref (list 'get_column \"picked\" false (group_stage_aggregate_column stage count_ag) false))\n\t\
+      (define count_read (group_aggregate_read_expr stage \"picked\" count_ag))\n\t(define key_ref (list 'get_column \"picked\" false \"k0\" false))\n\
+      \t(define build (lambda (sources fields where group having order hidden blockfacts)\n\t\t(make_query_block \"memcp-tests\" sources fields\
+      \ where group having order nil nil hidden (list stage) blockfacts)))\n\t(define block (build (list caller source) (list \"sum\" sum_ref \"\
+      count\" count_read) true (list) nil (list) (list) (list)))\n\t(define prove (lambda (stage source block)\n\t\t(scalar_aggregate_projection_source_preserves_rows?\
+      \ (list stage) block source)))\n\t(define changed_stage (lambda (key value)\n\t\t(group_stage_with_facts stage (qassoc_set facts key value))))\n\
+      \t(define with_source (lambda (source fields where group having order hidden blockfacts)\n\t\t(build (list caller source) fields where group\
+      \ having order hidden blockfacts)))\n\t(define mode (lambda (expr) (scalar_aggregate_projection_expr_demand source \"c\" expr)))\n\t(define\
+      \ lazy (list 'if (list '< outer_key 0) sum_ref outer_key))\n\t(define count_lazy (list 'if (list '> outer_key 0) count_read nil))\n\t(define\
+      \ required (lambda (fields) (scalar_aggregate_projection_source_requires_demand? (list stage)\n\t\t(with_source source fields true (list)\
+      \ nil (list) (list) (list)) source)))\n\t(list\n\t\t(mode (list 'quote sum_ref))\n\t\t(mode sum_ref)\n\t\t(mode lazy)\n\t\t(mode (list 'if\
+      \ (list '> count_read 0) sum_ref nil))\n\t\t(mode (list 'if false 1 (list '> count_read 0) sum_ref nil))\n\t\t(mode (list 'and false sum_ref))\n\
+      \t\t(mode (list 'or true sum_ref))\n\t\t(mode (list 'coalesceNil 7 sum_ref))\n\t\t(mode (list 'coalesce 7 sum_ref))\n\t\t(mode (list '+ sum_ref\
+      \ lazy))\n\t\t(mode (list 'sql_type_expr lazy \"INT\" (list 'quote sum_ref)))\n\t\t(mode (list 'lambda (list) lazy))\n\t\t(mode (list 'scalar_aggregate_probe\
+      \ stage lazy))\n\t\t(required (list \"value\" lazy))\n\t\t(required (list \"count\" count_lazy))\n\t\t(required (list \"a\" lazy \"b\" lazy))\n\
+      \t\t(not (required (list \"a\" lazy \"b\" sum_ref)))\n\t\t(not (required (list \"value\" sum_ref)))\n\t\t(not (required (list \"data\" (list\
+      \ 'quote sum_ref))))\n\t\t(not (required (list \"count\" (list 'if true count_ref nil))))\n\t\t(not (required (list \"key\" (list 'if true\
+      \ key_ref nil))))))\n"
+    expect:
+      result: [0, 2, 1, 2, 1, 1, 1, 1, 1, 2, 1, 2, 2, true, true, true, true, true, true, true, true]
+    critical: true
+    max_time: 5

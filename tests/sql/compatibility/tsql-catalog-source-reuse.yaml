@@ -1,0 +1,226 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: 'Candidate-only complete sys metadata contract: one SQL batch with
+    eleven counted executions'
+setup:
+- sql: CREATE TABLE catalog_batch_reuse_probe(id INT PRIMARY KEY,label NVARCHAR(24)
+    NULL DEFAULT(N'row'),amount BIGINT NOT NULL DEFAULT(7))
+test_cases:
+- name: One original transaction produces all thirty-three exact metadata rows
+  session_id: catalog_batch_reuse_owner
+  max_time: 5
+  sql: "BEGIN TRANSACTION\nDECLARE @iteration INT=0\nDECLARE @observed TABLE(iteration\
+    \ INT,name NVARCHAR(128),max_length INT,is_nullable BIT,ordinal INT,depth INT)\n\
+    WHILE @iteration<11\nBEGIN\n  INSERT INTO @observed\n    SELECT @iteration,c.name,c.max_length,c.is_nullable,c.column_id,@@TRANCOUNT\n\
+    \    FROM sys.columns c JOIN sys.objects o ON o.object_id=c.object_id\n    WHERE\
+    \ o.name=N'catalog_batch_reuse_probe'\n  SET @iteration=@iteration+1\nEND\nSELECT\
+    \ iteration,name,max_length,is_nullable,depth,(SELECT COUNT(*) FROM @observed)\
+    \ AS total\nFROM @observed ORDER BY iteration,ordinal\nROLLBACK TRANSACTION"
+  expect:
+    rows: 33
+    data:
+    - iteration: 0
+      name: id
+      max_length: 4
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 0
+      name: label
+      max_length: 48
+      is_nullable: true
+      depth: 1
+      total: 33
+    - iteration: 0
+      name: amount
+      max_length: 8
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 1
+      name: id
+      max_length: 4
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 1
+      name: label
+      max_length: 48
+      is_nullable: true
+      depth: 1
+      total: 33
+    - iteration: 1
+      name: amount
+      max_length: 8
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 2
+      name: id
+      max_length: 4
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 2
+      name: label
+      max_length: 48
+      is_nullable: true
+      depth: 1
+      total: 33
+    - iteration: 2
+      name: amount
+      max_length: 8
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 3
+      name: id
+      max_length: 4
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 3
+      name: label
+      max_length: 48
+      is_nullable: true
+      depth: 1
+      total: 33
+    - iteration: 3
+      name: amount
+      max_length: 8
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 4
+      name: id
+      max_length: 4
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 4
+      name: label
+      max_length: 48
+      is_nullable: true
+      depth: 1
+      total: 33
+    - iteration: 4
+      name: amount
+      max_length: 8
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 5
+      name: id
+      max_length: 4
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 5
+      name: label
+      max_length: 48
+      is_nullable: true
+      depth: 1
+      total: 33
+    - iteration: 5
+      name: amount
+      max_length: 8
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 6
+      name: id
+      max_length: 4
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 6
+      name: label
+      max_length: 48
+      is_nullable: true
+      depth: 1
+      total: 33
+    - iteration: 6
+      name: amount
+      max_length: 8
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 7
+      name: id
+      max_length: 4
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 7
+      name: label
+      max_length: 48
+      is_nullable: true
+      depth: 1
+      total: 33
+    - iteration: 7
+      name: amount
+      max_length: 8
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 8
+      name: id
+      max_length: 4
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 8
+      name: label
+      max_length: 48
+      is_nullable: true
+      depth: 1
+      total: 33
+    - iteration: 8
+      name: amount
+      max_length: 8
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 9
+      name: id
+      max_length: 4
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 9
+      name: label
+      max_length: 48
+      is_nullable: true
+      depth: 1
+      total: 33
+    - iteration: 9
+      name: amount
+      max_length: 8
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 10
+      name: id
+      max_length: 4
+      is_nullable: false
+      depth: 1
+      total: 33
+    - iteration: 10
+      name: label
+      max_length: 48
+      is_nullable: true
+      depth: 1
+      total: 33
+    - iteration: 10
+      name: amount
+      max_length: 8
+      is_nullable: false
+      depth: 1
+      total: 33
+  cleanup:
+  - sql: IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+cleanup:
+- sql: DROP TABLE IF EXISTS catalog_batch_reuse_probe

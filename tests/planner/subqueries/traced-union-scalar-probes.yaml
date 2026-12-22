@@ -138,27 +138,24 @@ test_cases:
 
   - name: Join truth key guards ignore aggregates and reject text keys
     setup:
-      - sql: "DROP TABLE IF EXISTS trace_key_guard"
-      - sql: "CREATE TABLE trace_key_guard (id INT) ENGINE=memory"
-    scm: |
-      (begin
-        (define sess (newsession))
-        (define planning (sql_queryplan_compile_session sess nil))
-        (define src (sql_capture_source_declarations '("key" "memcp-tests" "trace_key_guard" false nil nil) nil nil false nil))
-        (join_truth_record_key_guards '() src '("id") planning)
-        (define guard (sql_queryplan_compile_formula nil
-          (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
-        (define original (guard sess nil nil nil))
-        (createcolumn (table "memcp-tests" false "trace_key_guard" false nil)
-          "unrelated_aggregate" "INT" '() '("temp" true) '("id") (lambda (id) (+ id 1)))
-        (define published (guard sess nil nil nil))
-        (droptable "memcp-tests" "trace_key_guard")
-        (createtable "memcp-tests" "trace_key_guard"
-          (list (list "column" "id" "varchar" (list 20) '())) '("engine" "memory") false nil)
-        (list original published (guard sess nil nil nil)))
-    expect: {data: [[true, true, false]]}
+    - sql: DROP TABLE IF EXISTS trace_key_guard
+    - sql: CREATE TABLE trace_key_guard (id INT) ENGINE=memory
+    scm: "(begin\n  (define sess (newsession))\n  (define planning (sql_queryplan_compile_session sess nil))\n  (define src\
+      \ '(\"key\" \"memcp-tests\" \"trace_key_guard\" false nil (sql_relation_declarations \"memcp-tests\" \"trace_key_guard\"\
+      \ nil)))\n  (join_truth_record_key_guards '() src '(\"id\") planning)\n  (define guard (sql_queryplan_compile_formula\
+      \ nil\n    (sql_queryplan_guard_from_session planning) (list 'session 'tx 'resultrow 'resultfields)))\n  (define original\
+      \ (guard sess nil nil nil))\n  (createcolumn (table \"memcp-tests\" false \"trace_key_guard\" false nil)\n    \"unrelated_aggregate\"\
+      \ \"INT\" '() '(\"temp\" true) '(\"id\") (lambda (id) (+ id 1)))\n  (define published (guard sess nil nil nil))\n  (droptable\
+      \ \"memcp-tests\" \"trace_key_guard\")\n  (createtable \"memcp-tests\" \"trace_key_guard\"\n    (list (list \"column\"\
+      \ \"id\" \"varchar\" (list 20) '())) '(\"engine\" \"memory\") false nil)\n  (list original published (guard sess nil nil\
+      \ nil)))\n"
+    expect:
+      data:
+      - - true
+        - true
+        - false
     cleanup:
-      - sql: "DROP TABLE IF EXISTS trace_key_guard"
+    - sql: DROP TABLE IF EXISTS trace_key_guard
   - name: Composite presence preserves outer duplicates and rejects NULL keys
     setup:
     - sql: DROP TABLE IF EXISTS composite_presence_left
@@ -206,37 +203,28 @@ test_cases:
       result_contains: ['null_rejected_aliases', 'join_plan']
 
   - name: A scan cost charges indexed startup per invocation rather than visited row
-    scm: |
-      (begin
-        (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false nil))
-        (define block (make_query_block "memcp-tests" (list src) '("id" 1)
-          true '() nil '() nil nil '() '() '()))
-        (define cost (join_optimizer_nested_scan_cost '() (list src) "a"
-          (join_optimizer_costed_predicates (extract_join_hypergraph block))
-          (list (list 'tree (make_join_optimizer_leaf "a"))) nil))
-        (and (equal? (qassoc_get cost 'startup_ns 0) planner_membership_scan_invocation_ns)
-          (equal? (qassoc_get cost 'probe_ns 0) 0)
-          (equal? (qassoc_get cost 'row_ns 0)
-            (* 2048 (+ planner_membership_scan_row_ns planner_membership_map_column_row_ns)))))
-    expect: {data: [true]}
-
+    scm: "(begin\n  (define src '(\"a\" \"memcp-tests\" \"trace_asset\" false nil (sql_relation_declarations \"memcp-tests\"\
+      \ \"trace_asset\" nil)))\n  (define block (make_query_block \"memcp-tests\" (list src) '(\"id\" 1)\n    true '() nil '()\
+      \ nil nil '() '() '()))\n  (define cost (join_optimizer_nested_scan_cost '() (list src) \"a\"\n    (join_optimizer_costed_predicates\
+      \ (extract_join_hypergraph block))\n    (list (list 'tree (make_join_optimizer_leaf \"a\"))) nil nil))\n  (and (equal?\
+      \ (qassoc_get cost 'startup_ns 0) planner_membership_scan_invocation_ns)\n    (equal? (qassoc_get cost 'probe_ns 0) 0)\n\
+      \    (equal? (qassoc_get cost 'row_ns 0)\n      (* 2048 (+ planner_membership_scan_row_ns planner_membership_map_column_row_ns)))))\n"
+    expect:
+      data:
+      - true
   - name: Composite lookup domain counts each binding relation once
-    scm: |
-      (begin
-        (define left (sql_capture_source_declarations '("a" "memcp-tests" "trace_host" false nil nil) nil nil false nil))
-        (define right (sql_capture_source_declarations '("b" "memcp-tests" "trace_box" false nil nil) nil nil false nil))
-        (define fact (sql_capture_source_declarations (list "f" "memcp-tests" "trace_message" true
-          (list 'and
-            (list 'equal?? (list 'get_column "f" false "box_id" false) (list 'get_column "a" false "id" false))
-            (list 'equal?? (list 'get_column "f" false "folder_id" false) (list 'get_column "a" false "kind" false))
-            (list 'equal?? (list 'get_column "f" false "id" false) (list 'get_column "b" false "id" false))) nil) nil nil false nil))
-        (define sources (list left right fact))
-        (define block (make_query_block "memcp-tests" sources '("id" 1)
-          true '() nil '() nil nil '() '() '()))
-        (equal? (join_optimizer_composite_lookup_rows '() sources "a"
-          (extract_join_hypergraph block) fact nil) 4))
-    expect: {data: [true]}
-
+    scm: "(begin\n  (define left '(\"a\" \"memcp-tests\" \"trace_host\" false nil (sql_relation_declarations \"memcp-tests\"\
+      \ \"trace_host\" nil)))\n  (define right '(\"b\" \"memcp-tests\" \"trace_box\" false nil (sql_relation_declarations \"\
+      memcp-tests\" \"trace_box\" nil)))\n  (define fact (list \"f\" \"memcp-tests\" \"trace_message\" true\n    (list 'and\n\
+      \      (list 'equal?? (list 'get_column \"f\" false \"box_id\" false) (list 'get_column \"a\" false \"id\" false))\n \
+      \     (list 'equal?? (list 'get_column \"f\" false \"folder_id\" false) (list 'get_column \"a\" false \"kind\" false))\n\
+      \      (list 'equal?? (list 'get_column \"f\" false \"id\" false) (list 'get_column \"b\" false \"id\" false))) (sql_relation_declarations\
+      \ \"memcp-tests\" \"trace_message\" nil)))\n  (define sources (list left right fact))\n  (define block (make_query_block\
+      \ \"memcp-tests\" sources '(\"id\" 1)\n    true '() nil '() nil nil '() '() '()))\n  (equal? (join_optimizer_composite_lookup_rows\
+      \ '() sources \"a\"\n    (extract_join_hypergraph block) fact nil) 4))\n"
+    expect:
+      data:
+      - true
   - name: Selective composite presence keeps the costed bound-domain alternative
     sql: |
       EXPLAIN REORDER SELECT a.id AS left_id,b.id AS right_id
@@ -269,35 +257,30 @@ test_cases:
     - sql: DROP TABLE IF EXISTS presence_preparation_fact
     - sql: CREATE TABLE presence_preparation_fact (id INT) ENGINE=memory
     - sql: INSERT INTO presence_preparation_fact VALUES (1),(2),(3)
-    scm: |
-      (begin
-        (define planning (sql_queryplan_compile_session (newsession) nil))
-        (define source (sql_capture_source_declarations '("f" "memcp-tests" "presence_preparation_fact" false nil nil) nil nil false nil))
-        (define stage (make_group_stage "producer" source '() '() '() nil '() '() nil nil '()))
-        (define first (sql_capture_source_declarations (list "p" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false nil))
-        (define second (sql_capture_source_declarations (list "q" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false nil))
-        (define cost (join_optimizer_composite_presence_preparation_cost
-          (list stage) (list first second) planning))
-        (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
-        (define original (guard (newsession) nil nil nil))
-        (insert (table "memcp-tests" false "presence_preparation_fact" false nil) '("id") (list (list 4)))
-        (define changed (guard (newsession) nil nil nil))
-        (if (and original (not changed)
-          (equal? (qassoc_get cost 'build_ns 0) (* 3 planner_group_relation_build_row_ns))) true
-          (error "shared producer lower bound lost its row-count guard or charged aliases twice")))
-    expect: {data: [true]}
+    scm: "(begin\n  (define planning (sql_queryplan_compile_session (newsession) nil))\n  (define source '(\"f\" \"memcp-tests\"\
+      \ \"presence_preparation_fact\" false nil (sql_relation_declarations \"memcp-tests\" \"presence_preparation_fact\" nil)))\n\
+      \  (define stage (make_group_stage \"producer\" source '() '() '() nil '() '() nil nil '()))\n  (define first (list \"\
+      p\" \"memcp-tests\" (make_stage_output_relation \"producer\") true true nil))\n  (define second (list \"q\" \"memcp-tests\"\
+      \ (make_stage_output_relation \"producer\") true true nil))\n  (define cost (join_optimizer_composite_presence_preparation_cost\n\
+      \    (list stage) (list first second) planning nil))\n  (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session\
+      \ planning) (list 'session 'tx 'resultrow 'resultfields)))\n  (define original (guard (newsession) nil nil nil))\n  (insert\
+      \ (table \"memcp-tests\" false \"presence_preparation_fact\" false nil) '(\"id\") (list (list 4)))\n  (define changed\
+      \ (guard (newsession) nil nil nil))\n  (if (and original (not changed)\n    (equal? (qassoc_get cost 'build_ns 0) (* 3\
+      \ planner_group_relation_build_row_ns))) true\n    (error \"shared producer lower bound lost its row-count guard or charged\
+      \ aliases twice\")))\n"
+    expect:
+      data:
+      - true
     cleanup:
     - sql: DROP TABLE presence_preparation_fact
-
   - name: Unknown producer size cannot justify pruning a joined search
-    scm: |
-      (begin
-        (define source (sql_capture_source_declarations (list "f" "memcp-tests" (make_stage_output_relation "unknown-input") false nil nil) nil nil false nil))
-        (define stage (make_group_stage "producer" source '() '() '() nil '() '() nil nil '()))
-        (define target (sql_capture_source_declarations (list "p" "memcp-tests" (make_stage_output_relation "producer") true true nil) nil nil false nil))
-        (nil? (join_optimizer_composite_presence_preparation_cost (list stage) (list target) nil)))
-    expect: {data: [true]}
-
+    scm: "(begin\n  (define source (list \"f\" \"memcp-tests\" (make_stage_output_relation \"unknown-input\") false nil nil))\n\
+      \  (define stage (make_group_stage \"producer\" source '() '() '() nil '() '() nil nil '()))\n  (define target (list \"\
+      p\" \"memcp-tests\" (make_stage_output_relation \"producer\") true true nil))\n  (nil? (join_optimizer_composite_presence_preparation_cost\
+      \ (list stage) (list target) nil nil)))\n"
+    expect:
+      data:
+      - true
   - name: Broad composite presence counts only populated key tuples
     sql: |
       SELECT COUNT(*) AS amount
@@ -360,36 +343,26 @@ test_cases:
     expect: {data: [[[[null, 7], [null, 7]], [[null, 9], [null, 9]]]]}
 
   - name: Shared truth producer preserves ordered keyset fusion
-    scm: |
-      (begin
-        (define recipe (scheme "(session \"get_or_compute_scoped\" (tx_query tx) (concat \"__projected_scalar_recset_fusion:\" (serialize (list (session \"actor\")))) tx (lambda (tx) (begin (define local_carrier (scan_recset tx (table \"memcp-tests\" false \"trace_ref_dense\" false nil) '() '() '(\"id\") (lambda (id) (equal? id (session \"actor\"))))) (recset_project_join tx local_carrier '(\"asset_id\") (table \"memcp-tests\" false \"trace_asset\" false nil) '(\"id\")))))"))
-        (define scan (cons 'scan_order (merge (list (list 'tx recipe) (produceN 10)))))
-        (define factored (deduplicate_projected_truth_recipes (list 'list scan scan)))
-        (define fused (lower_ordered_keyset_scans factored))
-        (define scans (nth fused (- (count fused) 1)))
-        (define session (newsession))
-        (session "actor" 1)
-        (define run (eval (list 'lambda (list 'tx 'session)
-          (deduplicate_projected_truth_recipes (list 'list recipe recipe)))))
-        (and (equal? (car (nth scans 1)) 'scan_order_keys)
-          (and (equal? (car (nth scans 2)) 'scan_order_keys)
-            (equal? (map (run nil session) recset_count) '(1 1)))))
-    expect: {data: [true]}
-
+    scm: "(begin\n  (define recipe (scheme \"(session \\\"get_or_compute_scoped\\\" (tx_query tx) (concat \\\"__projected_scalar_recset_fusion:\\\
+      \" (serialize (list (session \\\"actor\\\")))) tx (lambda (tx) (begin (define local_carrier (scan_recset tx (table \\\"\
+      memcp-tests\\\" false \\\"trace_ref_dense\\\" false tx) '() '() '(\\\"id\\\") (lambda (id) (equal? id (session \\\"actor\\\
+      \"))))) (recset_project_join tx local_carrier '(\\\"asset_id\\\") (table \\\"memcp-tests\\\" false \\\"trace_asset\\\"\
+      \ false tx) '(\\\"id\\\")))))\"))\n  (define scan (cons 'scan_order (merge (list (list 'tx recipe) (produceN 10)))))\n\
+      \  (define factored (deduplicate_projected_truth_recipes (list 'list scan scan)))\n  (define fused (lower_ordered_keyset_scans\
+      \ factored))\n  (define scans (nth fused (- (count fused) 1)))\n  (define session (newsession))\n  (session \"actor\"\
+      \ 1)\n  (define run (eval (list 'lambda (list 'tx 'session)\n    (deduplicate_projected_truth_recipes (list 'list recipe\
+      \ recipe)))))\n  (and (equal? (car (nth scans 1)) 'scan_order_keys)\n    (and (equal? (car (nth scans 2)) 'scan_order_keys)\n\
+      \      (equal? (map (run nil session) recset_count) '(1 1)))))\n"
+    expect:
+      data:
+      - true
   - name: Generated join truth access preserves nonempty and empty runtime carriers
-    scm: |
-      (begin
-        (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false nil))
-        (define input (source_table_expr src))
-        (define narrow (scheme "(scan_recset nil (table \"memcp-tests\" false \"trace_asset\" false nil) '() '() '(\"id\") (lambda (id) (equal? id 1)))"))
-        (define absent (scheme "(scan_recset nil (table \"memcp-tests\" false \"trace_asset\" false nil) '() '() '(\"id\") (lambda (id) (equal? id -1)))"))
-        (list
-          (recset_count ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list nil narrow))))) nil))
-          (recset_count ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list absent))))) nil))
-          (equal? ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (join_truth_access_source '() src input (list nil))))) nil)
-                  (table "memcp-tests" false "trace_asset" false nil))))
-    expect: {data: [[1, 0, true]]}
-
+    scm: "(begin\n  (define src '(\"a\" \"memcp-tests\" \"trace_asset\" false nil (sql_relation_declarations \"memcp-tests\" \"trace_asset\" nil)))\n  (define input (source_table_expr src))\n  (define narrow (scheme \"(scan_recset nil (table \\\"memcp-tests\\\" false \\\"trace_asset\\\" false nil) '() '() '(\\\"id\\\") (lambda (id) (equal? id 1)))\"))\n  (define absent (scheme \"(scan_recset nil (table \\\"memcp-tests\\\" false \\\"trace_asset\\\" false nil) '() '() '(\\\"id\\\") (lambda (id) (equal? id -1)))\"))\n  (define session (newsession))\n  (define run (lambda (expression)\n    ((sql_queryplan_compile_formula nil expression (list 'session 'tx 'resultrow 'resultfields)) session nil nil nil)))\n  (list\n    (recset_count (run (join_truth_access_source '() src input (list nil narrow))))\n    (recset_count (run (join_truth_access_source '() src input (list absent))))\n    (equal? (run (join_truth_access_source '() src input (list nil)))\n            (table \"memcp-tests\" false \"trace_asset\" false nil))))\n"
+    expect:
+      data:
+      - - 1
+        - 0
+        - true
   - name: Join truth projection uses exact current carrier and keeps physical identities
     scm: |
       (begin
@@ -415,31 +388,29 @@ test_cases:
     expect: {data: [true]}
 
   - name: Join truth projection excludes text equality from physical key comparison
-    scm: |
-      (join_truth_direct_key_column? '() (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false nil) "filename")
-    expect: {data: [false]}
+    scm: '(join_truth_direct_key_column? ''() ''("a" "memcp-tests" "trace_asset" false nil (sql_relation_declarations "memcp-tests"
+      "trace_asset" nil)) "filename")
 
+      '
+    expect:
+      data:
+      - false
   - name: Join truth memo identity distinguishes aligned projection keys
-    scm: |
-      (begin
-        (define src (sql_capture_source_declarations '("a" "memcp-tests" "trace_asset" false nil nil) nil nil false nil))
-        (define lookup (sql_capture_source_declarations '("d" "memcp-tests" "trace_ref_dense" false nil nil) nil nil false nil))
-        (define driver (table "memcp-tests" false "trace_asset" false nil))
-        (define relation (table "memcp-tests" false "trace_ref_dense" false nil))
-        (define predicate (list 'equal?? (list 'get_column "d" false "id" false) 2))
-        (define carrier (scan_recset nil relation '() '() '("id") (lambda (id) (equal? id 2))))
-        (define session (newsession))
-        (define memo (lambda (keys)
-          (session "get_or_compute_scoped" (tx_query nil)
-            (join_truth_projection_key src lookup predicate keys '("id") 2048) nil
-            (lambda (tx) (join_truth_project_if_cheaper tx (lambda () carrier)
-              relation keys driver '("id") 2048)))))
-        (define first (memo '("asset_id")))
-        (define second (memo '("id")))
-        (list (recset_count first) (recset_count second)
-          (recset_count (recset_intersect nil (list first second)))))
-    expect: {data: [[1, 1, 0]]}
-
+    scm: "(begin\n  (define src '(\"a\" \"memcp-tests\" \"trace_asset\" false nil (sql_relation_declarations \"memcp-tests\"\
+      \ \"trace_asset\" nil)))\n  (define lookup '(\"d\" \"memcp-tests\" \"trace_ref_dense\" false nil (sql_relation_declarations\
+      \ \"memcp-tests\" \"trace_ref_dense\" nil)))\n  (define driver (table \"memcp-tests\" false \"trace_asset\" false nil))\n\
+      \  (define relation (table \"memcp-tests\" false \"trace_ref_dense\" false nil))\n  (define predicate (list 'equal?? (list\
+      \ 'get_column \"d\" false \"id\" false) 2))\n  (define carrier (scan_recset nil relation '() '() '(\"id\") (lambda (id)\
+      \ (equal? id 2))))\n  (define session (newsession))\n  (define memo (lambda (keys)\n    (session \"get_or_compute_scoped\"\
+      \ (tx_query nil)\n      (join_truth_projection_key src lookup predicate keys '(\"id\") 2048) nil\n      (lambda (tx) (join_truth_project_if_cheaper\
+      \ tx (lambda () carrier)\n        relation keys driver '(\"id\") 2048)))))\n  (define first (memo '(\"asset_id\")))\n\
+      \  (define second (memo '(\"id\")))\n  (list (recset_count first) (recset_count second)\n    (recset_count (recset_intersect\
+      \ nil (list first second)))))\n"
+    expect:
+      data:
+      - - 1
+        - 1
+        - 0
   - name: Inner join truth prefilter retains duplicate lookup multiplicity
     sql: |
       SELECT COUNT(*) AS amount
@@ -945,31 +916,63 @@ test_cases:
         - id: 2
           allowed: false
 
-  - name: "Repeated nested scalar preparations reuse a guarded SQL variant"
-    scm: |
-      (begin
-        (define cache (newcachemap))
-        (define sess (newsession))
-        (sess "username" "root")
-        (sess "schema" "memcp-tests")
-        (define query "SELECT t.id, t.allowed\nFROM (\n  SELECT\n    a.id,\n    ref.allowed\n  FROM trace_asset a\n  LEFT JOIN (\n    SELECT\n      b.id,\n      COALESCE((\n        SELECT (\n          EXISTS (\n            SELECT TRUE\n            FROM trace_global_access global_access\n            WHERE global_access.actor_id = 7\n              AND global_access.scope_id IS NULL\n            LIMIT 1\n          )\n          AND EXISTS (\n            SELECT TRUE\n            FROM trace_share local_access\n            WHERE local_access.box_id = b.id\n              AND local_access.owner_id = 7\n            LIMIT 1\n          )\n        )\n        FROM trace_host h\n        WHERE h.id = b.host_id\n        LIMIT 1\n      ), FALSE) AS allowed\n    FROM trace_box b\n  ) ref ON ref.id = a.id * 100\n  WHERE a.id IN (1, 2)\n) t\nLEFT JOIN trace_box sorter ON sorter.id = t.id * 100\nORDER BY t.id\nLIMIT 72\n")
-        (define run (lambda () (begin
-          (define rows (newsession))
-          (sql_execute_formula sess nil
-            (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" sess true nil)
-            (lambda (row) (rows "data" (cons row (coalesceNil (rows "data") '()))))
-            (lambda (_fields) nil) '())
-          (reverse (rows "data")))))
-        (define expected (run))
-        (run)
-        (define entry (car (cache (car (cache)))))
-        (define variants (count (entry "variants")))
-        (map (produceN 5) (lambda (_i)
-          (if (equal? (run) expected) true (error "cached scalar results changed"))))
-        (if (equal? (count (entry "variants")) variants) true
-          (error "unchanged scalar query recompiled its guarded plan")))
-    expect: {data: [true]}
-
+  - name: Repeated nested scalar preparations reuse a guarded SQL variant
+    scm: "(begin\n  (define cache (newcachemap))\n  (define sess (newsession))\n  (sess \"username\" \"root\")\n  (sess \"schema\"\
+      \ \"memcp-tests\")\n  (define query \"SELECT t.id, t.allowed\\nFROM (\\n  SELECT\\n    a.id,\\n    ref.allowed\\n  FROM\
+      \ trace_asset a\\n  LEFT JOIN (\\n    SELECT\\n      b.id,\\n      COALESCE((\\n        SELECT (\\n          EXISTS (\\\
+      n            SELECT TRUE\\n            FROM trace_global_access global_access\\n            WHERE global_access.actor_id\
+      \ = 7\\n              AND global_access.scope_id IS NULL\\n            LIMIT 1\\n          )\\n          AND EXISTS (\\\
+      n            SELECT TRUE\\n            FROM trace_share local_access\\n            WHERE local_access.box_id = b.id\\\
+      n              AND local_access.owner_id = 7\\n            LIMIT 1\\n          )\\n        )\\n        FROM trace_host\
+      \ h\\n        WHERE h.id = b.host_id\\n        LIMIT 1\\n      ), FALSE) AS allowed\\n    FROM trace_box b\\n  ) ref ON\
+      \ ref.id = a.id * 100\\n  WHERE a.id IN (1, 2)\\n) t\\nLEFT JOIN trace_box sorter ON sorter.id = t.id * 100\\nORDER BY\
+      \ t.id\\nLIMIT 72\\n\")\n  (define run (lambda () (begin\n    (define rows (newsession))\n    (sql_execute_formula sess\
+      \ nil\n      (cached_parse cache \"sql\" (list parse_sql) \"memcp-tests\" query nil \"root\" sess true nil)\n      (lambda\
+      \ (row) (rows \"data\" (cons row (coalesceNil (rows \"data\") '()))))\n      (lambda (_fields) nil) (list))\n    (reverse\
+      \ (rows \"data\")))))\n  (define expected (run))\n  (run)\n  (define entry (car (cache (car (cache)))))\n  (define variants\
+      \ (count (entry \"variants\")))\n  (map (produceN 5) (lambda (_i)\n    (if (equal? (run) expected) true (error \"cached\
+      \ scalar results changed\"))))\n  (if (equal? (count (entry \"variants\")) variants) true\n    (error \"unchanged scalar\
+      \ query recompiled its guarded plan\")))\n"
+    expect:
+      data:
+      - true
+  - name: Ordered truth fusion accepts only fixed relation coordinates and explicit request context
+    scm: "(and\n  (projected_truth_recipe_fixed_coordinate? '(table \"memcp-tests\" false \"trace_asset\" false\
+      \ nil))\n  (projected_truth_recipe_fixed_coordinate? (list 'table \"memcp-tests\" false \"trace_asset\" false\
+      \ (physical_query_tx_symbol)))\n  (projected_truth_recipe_fixed_coordinate? (scheme \"(table \\\"memcp-tests\\\
+      \" false \\\"trace_asset\\\" false nil)\"))\n  (not (projected_truth_recipe_fixed_coordinate? (list 'table\
+      \ \"memcp-tests\" false \"trace_asset\" false (symbol \"other_context\"))))\n  (not (projected_truth_recipe_fixed_coordinate?\
+      \ '(table \"memcp-tests\" false \"trace_asset\" false true)))\n  (not (projected_truth_recipe_fixed_coordinate?\
+      \ (list 'table (symbol \"runtime_schema\") false \"trace_asset\" false (physical_query_tx_symbol))))\n  (not\
+      \ (projected_truth_recipe_fixed_coordinate? (list 'table \"memcp-tests\" (symbol \"runtime_mode\") \"trace_asset\"\
+      \ false (physical_query_tx_symbol)))))\n"
+    expect:
+      result: true
+  - name: Consumed key guard metadata uses the native and virtual column owners
+    scm: "(begin\n  (define native (get_column_schema \"memcp-tests\" \"trace_asset\" \"ID\" nil))\n  (define virtual (get_column_schema\
+      \ \"information_schema\" \"columns\" \"column_name\" nil))\n  (and (equal?? (native \"Field\") \"id\")\n    (equal?? (virtual\
+      \ \"Field\") \"column_name\")\n    (nil? (get_column_schema \"memcp-tests\" \"trace_asset\" \"missing_column\" nil))\n\
+      \    (nil? (get_column_schema \"memcp-tests\" \"missing_relation\" \"id\" nil))\n    (nil? (get_column_schema \"information_schema\"\
+      \ \"columns\" \"missing_column\" nil))))\n"
+    expect:
+      result: true
+  - name: Shared projected truth retains the private native target transaction
+    scm: "(begin\n  (define session (newsession))\n  (session \"username\" \"root\") (session \"schema\" \"memcp-tests\"\
+      ) (session \"actor\" 1)\n  (tx_begin session)\n  (define valid (with_autocommit session nil nil \"private\
+      \ projected target\" (lambda (tx)\n    (begin\n      (createtable \"memcp-tests\" \"truth_private_target\"\
+      \n        (list (list \"column\" \"id\" \"INT\" '() '())) (list \"engine\" \"safe\") false tx)\n      (insert\
+      \ (table \"memcp-tests\" false \"truth_private_target\" false tx)\n        '(\"id\") (list (list 1)) '() nil\
+      \ false nil tx)\n      (define recipe (scheme \"(session \\\"get_or_compute_scoped\\\" (tx_query tx) (concat\
+      \ \\\"__projected_scalar_recset_private:\\\" (serialize (list (session \\\"actor\\\")))) tx (lambda (tx) (begin\
+      \ (define local_carrier (scan_recset tx (table \\\"memcp-tests\\\" false \\\"trace_ref_dense\\\" false tx)\
+      \ '() '() '(\\\"id\\\") (lambda (id) (equal? id (session \\\"actor\\\"))))) (recset_project_join tx local_carrier\
+      \ '(\\\"asset_id\\\") (table \\\"memcp-tests\\\" false \\\"truth_private_target\\\" false tx) '(\\\"id\\\"\
+      )))))\"))\n      (define run (eval (list 'lambda (list 'tx 'session)\n        (deduplicate_projected_truth_recipes\
+      \ (list 'list recipe recipe)))))\n      (and (equal? (map (run tx session) recset_count) '(1 1))\n       \
+      \ (nil? (table \"memcp-tests\" false \"truth_private_target\" false nil)))))))\n  (tx_rollback session)\n\
+      \  (and valid (nil? (table \"memcp-tests\" false \"truth_private_target\" false nil))))\n"
+    expect:
+      result: true
 
   - name: Projection key types follow exact declared storage spelling
     scm: "(begin\n (define source (list \"keys\" \"memcp-tests\" \"declared_key_types\" false nil\n  (list \"columns\"\
@@ -992,36 +995,6 @@ test_cases:
       result:
       - true
       - false
-  - name: Ordered truth fusion accepts only fixed relation coordinates and explicit request context
-    scm: "(and\n  (projected_truth_recipe_fixed_coordinate? '(table \"memcp-tests\" false \"trace_asset\" false\
-      \ nil))\n  (projected_truth_recipe_fixed_coordinate? (list 'table \"memcp-tests\" false \"trace_asset\" false\
-      \ (physical_query_tx_symbol)))\n  (projected_truth_recipe_fixed_coordinate? (scheme \"(table \\\"memcp-tests\\\
-      \" false \\\"trace_asset\\\" false nil)\"))\n  (not (projected_truth_recipe_fixed_coordinate? (list 'table\
-      \ \"memcp-tests\" false \"trace_asset\" false (symbol \"other_context\"))))\n  (not (projected_truth_recipe_fixed_coordinate?\
-      \ '(table \"memcp-tests\" false \"trace_asset\" false true)))\n  (not (projected_truth_recipe_fixed_coordinate?\
-      \ (list 'table (symbol \"runtime_schema\") false \"trace_asset\" false (physical_query_tx_symbol))))\n  (not\
-      \ (projected_truth_recipe_fixed_coordinate? (list 'table \"memcp-tests\" (symbol \"runtime_mode\") \"trace_asset\"\
-      \ false (physical_query_tx_symbol)))))\n"
-    expect:
-      result: true
-  - name: Shared projected truth retains the private native target transaction
-    scm: "(begin\n  (define session (newsession))\n  (session \"username\" \"root\") (session \"schema\" \"memcp-tests\"\
-      ) (session \"actor\" 1)\n  (tx_begin session)\n  (define valid (with_autocommit session nil nil \"private\
-      \ projected target\" (lambda (tx)\n    (begin\n      (createtable \"memcp-tests\" \"truth_private_target\"\
-      \n        (list (list \"column\" \"id\" \"INT\" '() '())) (list \"engine\" \"safe\") false tx)\n      (insert\
-      \ (table \"memcp-tests\" false \"truth_private_target\" false tx)\n        '(\"id\") (list (list 1)) '() nil\
-      \ false nil tx)\n      (define recipe (scheme \"(session \\\"get_or_compute_scoped\\\" (tx_query tx) (concat\
-      \ \\\"__projected_scalar_recset_private:\\\" (serialize (list (session \\\"actor\\\")))) tx (lambda (tx) (begin\
-      \ (define local_carrier (scan_recset tx (table \\\"memcp-tests\\\" false \\\"trace_ref_dense\\\" false tx)\
-      \ '() '() '(\\\"id\\\") (lambda (id) (equal? id (session \\\"actor\\\"))))) (recset_project_join tx local_carrier\
-      \ '(\\\"asset_id\\\") (table \\\"memcp-tests\\\" false \\\"truth_private_target\\\" false tx) '(\\\"id\\\"\
-      )))))\"))\n      (define run (eval (list 'lambda (list 'tx 'session)\n        (deduplicate_projected_truth_recipes\
-      \ (list 'list recipe recipe)))))\n      (and (equal? (map (run tx session) recset_count) '(1 1))\n       \
-      \ (nil? (table \"memcp-tests\" false \"truth_private_target\" false nil)))))))\n  (tx_rollback session)\n\
-      \  (and valid (nil? (table \"memcp-tests\" false \"truth_private_target\" false nil))))\n"
-    expect:
-      result: true
-
 cleanup:
   - sql: "DROP TABLE IF EXISTS trace_asset"
   - sql: "DROP TABLE IF EXISTS trace_ref_a"

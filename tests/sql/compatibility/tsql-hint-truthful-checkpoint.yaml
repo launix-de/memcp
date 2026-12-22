@@ -1,0 +1,709 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Partial truthful table hint and query-bound checkpoint; existing read aliases remain behaviorally
+    unchanged and semantically unqualified
+setup:
+- sql: DROP TABLE IF EXISTS truthful_checkpoint_rows
+- sql: CREATE TABLE truthful_checkpoint_rows(id INT PRIMARY KEY,amount INT)
+- sql: INSERT INTO truthful_checkpoint_rows VALUES(1,10),(2,20),(3,30)
+test_cases:
+- name: Existing READCOMMITTED read alias retains full rows without a new mode gate
+  sql: SELECT id,amount FROM truthful_checkpoint_rows WITH(READCOMMITTED) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: &id001
+    - id: 1
+      amount: 10
+    - id: 2
+      amount: 20
+    - id: 3
+      amount: 30
+- name: Existing NOLOCK read alias retains full rows without a new mode gate
+  sql: SELECT id,amount FROM truthful_checkpoint_rows WITH(NOLOCK) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: Existing READUNCOMMITTED read alias retains full rows without a new mode gate
+  sql: SELECT id,amount FROM truthful_checkpoint_rows WITH(READUNCOMMITTED) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: Acyclic MAXRECURSION 0 never becomes a result row cap
+  sql: WITH c AS(SELECT id,amount FROM truthful_checkpoint_rows) SELECT id,amount FROM c ORDER BY id OPTION(MAXRECURSION
+    0)
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: Acyclic MAXRECURSION 1 never becomes a result row cap
+  sql: WITH c AS(SELECT id,amount FROM truthful_checkpoint_rows) SELECT id,amount FROM c ORDER BY id OPTION(MAXRECURSION
+    1)
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: Acyclic MAXRECURSION 32767 never becomes a result row cap
+  sql: WITH c AS(SELECT id,amount FROM truthful_checkpoint_rows) SELECT id,amount FROM c ORDER BY id OPTION(MAXRECURSION
+    32767)
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: MAXDOP zero leaves the existing native fanout owner unchanged
+  sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id OPTION(MAXDOP 0)
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: Unsupported READPAST refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(READPAST) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: READPAST'
+- name: Unsupported NOWAIT refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(NOWAIT) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: NOWAIT'
+- name: Unsupported UPDLOCK refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(UPDLOCK) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: UPDLOCK'
+- name: Unsupported XLOCK refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(XLOCK) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: XLOCK'
+- name: Unsupported HOLDLOCK refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(HOLDLOCK) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: HOLDLOCK'
+- name: Unsupported SERIALIZABLE refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(SERIALIZABLE) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: SERIALIZABLE'
+- name: Unsupported REPEATABLEREAD refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(REPEATABLEREAD) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: REPEATABLEREAD'
+- name: Unsupported SNAPSHOT refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(SNAPSHOT) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: SNAPSHOT'
+- name: Unsupported READCOMMITTEDLOCK refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(READCOMMITTEDLOCK) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: READCOMMITTEDLOCK'
+- name: Unsupported ROWLOCK refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(ROWLOCK) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: ROWLOCK'
+- name: Unsupported PAGLOCK refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(PAGLOCK) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: PAGLOCK'
+- name: Unsupported TABLOCK refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(TABLOCK) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: TABLOCK'
+- name: Unsupported TABLOCKX refuses before UPDATE effects
+  sql: UPDATE truthful_checkpoint_rows WITH(TABLOCKX) SET amount=999 WHERE id=1
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: TABLOCKX'
+- name: Unimplemented physical INDEX(checkpoint_missing_index) cannot silently choose another access path
+  sql: SELECT id,amount FROM truthful_checkpoint_rows WITH(INDEX(checkpoint_missing_index)) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: INDEX'
+- name: Unimplemented physical INDEX(0) cannot silently choose another access path
+  sql: SELECT id,amount FROM truthful_checkpoint_rows WITH(INDEX(0)) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: INDEX'
+- name: Unimplemented physical INDEX(1) cannot silently choose another access path
+  sql: SELECT id,amount FROM truthful_checkpoint_rows WITH(INDEX(1)) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: INDEX'
+- name: Unimplemented physical INDEX(99999) cannot silently choose another access path
+  sql: SELECT id,amount FROM truthful_checkpoint_rows WITH(INDEX(99999)) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: INDEX'
+- name: Unimplemented physical FORCESEEK cannot silently choose another access path
+  sql: SELECT id,amount FROM truthful_checkpoint_rows WITH(FORCESEEK) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: FORCESEEK'
+- name: Unimplemented physical FORCESEEK(checkpoint_missing_index(id)) cannot silently choose another access path
+  sql: SELECT id,amount FROM truthful_checkpoint_rows WITH(FORCESEEK(checkpoint_missing_index(id))) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: FORCESEEK'
+- name: Unimplemented physical FORCESCAN cannot silently choose another access path
+  sql: SELECT id,amount FROM truthful_checkpoint_rows WITH(FORCESCAN) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: FORCESCAN'
+- name: Unimplemented physical NOEXPAND cannot silently choose another access path
+  sql: SELECT id,amount FROM truthful_checkpoint_rows WITH(NOEXPAND) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: NOEXPAND'
+- name: Legacy parenthesized UPDLOCK uses the same truthful owner
+  sql: SELECT id,amount FROM truthful_checkpoint_rows (UPDLOCK) ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: UPDLOCK'
+- name: Out of range MAXRECURSION -1 refuses before UPDATE
+  sql: UPDATE truthful_checkpoint_rows SET amount=999 WHERE id=1 OPTION(MAXRECURSION -1)
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: MAXRECURSION must be between 0 and 32767
+- name: Out of range MAXDOP -1 refuses before UPDATE
+  sql: UPDATE truthful_checkpoint_rows SET amount=999 WHERE id=1 OPTION(MAXDOP -1)
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: MAXDOP must be between 0 and 32767
+- name: Out of range MAXRECURSION 32768 refuses before UPDATE
+  sql: UPDATE truthful_checkpoint_rows SET amount=999 WHERE id=1 OPTION(MAXRECURSION 32768)
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: MAXRECURSION must be between 0 and 32767
+- name: Out of range MAXDOP 32768 refuses before UPDATE
+  sql: UPDATE truthful_checkpoint_rows SET amount=999 WHERE id=1 OPTION(MAXDOP 32768)
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: MAXDOP must be between 0 and 32767
+- name: Start an explicit transaction for serial mutations
+  sql: BEGIN TRANSACTION
+  session_id: serial_writer
+  expect: {affected_rows: 0}
+- name: Serial UPDATE changes only one target
+  sql: UPDATE truthful_checkpoint_rows SET amount=999 WHERE id=1 OPTION(MAXDOP 1)
+  session_id: serial_writer
+  critical: true
+  max_time: 5
+  expect: {affected_rows: 1}
+- name: Serial DELETE changes only one target
+  sql: DELETE FROM truthful_checkpoint_rows WHERE id=2 OPTION(MAXDOP 1)
+  session_id: serial_writer
+  expect: {affected_rows: 1}
+- name: Both serial mutations use the caller transaction
+  sql: SELECT id,amount,@@TRANCOUNT AS depth FROM truthful_checkpoint_rows ORDER BY id
+  session_id: serial_writer
+  expect:
+    rows: 2
+    data: [{id: 1, amount: 999, depth: 1}, {id: 3, amount: 30, depth: 1}]
+- name: Restore all rows after serial writes
+  sql: ROLLBACK
+  session_id: serial_writer
+  expect: {affected_rows: 0}
+- name: A failed serial write preserves earlier work and permits the next statement
+  sql: |
+    SET XACT_ABORT OFF;
+    BEGIN TRANSACTION;
+    UPDATE truthful_checkpoint_rows SET amount=13 WHERE id=1;
+    DECLARE @source NVARCHAR(10)=N'bad';
+    BEGIN TRY
+      UPDATE truthful_checkpoint_rows SET amount=CONVERT(INT,@source) WHERE id=2 OPTION(MAXDOP 1);
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth;
+    END CATCH;
+    UPDATE truthful_checkpoint_rows SET amount=31 WHERE id=3;
+    SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id;
+    ROLLBACK;
+  expect:
+    rows: 4
+    data:
+    - {number: 245, state: 1, depth: 1}
+    - {id: 1, amount: 13}
+    - {id: 2, amount: 20}
+    - {id: 3, amount: 31}
+- name: A joined mutation cannot ignore the parallelism cap
+  sql: UPDATE a SET amount=b.amount FROM truthful_checkpoint_rows a JOIN truthful_checkpoint_rows b ON b.id=a.id+1 OPTION(MAXDOP 1)
+  critical: true
+  max_time: 5
+  expect: {error: true, contains: MAXDOP 1 requires a single native mutation source}
+- name: Duplicate caps refuse before serial DELETE
+  sql: DELETE FROM truthful_checkpoint_rows OPTION(MAXDOP 0, MAXDOP 1)
+  expect: {error: true, contains: duplicate MAXDOP hint}
+- name: Positive MAXDOP 32767 cannot be a silent ignored cap
+  sql: UPDATE truthful_checkpoint_rows SET amount=999 WHERE id=1 OPTION(MAXDOP 32767)
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: positive MAXDOP requires an implemented query parallelism cap
+- name: FORCE ORDER preserves the only source order for a base table
+  sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id OPTION(FORCE ORDER)
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: FORCE ORDER keeps all matching values across a self join
+  sql: SELECT a.id,b.amount FROM truthful_checkpoint_rows a JOIN truthful_checkpoint_rows b ON a.id=b.id ORDER BY a.id OPTION(FORCE ORDER)
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: FORCE ORDER preserves predicates and sorts independently of the join driver
+  sql: SELECT a.id,b.amount,c.amount AS other FROM truthful_checkpoint_rows a JOIN truthful_checkpoint_rows b ON a.id+1=b.id JOIN truthful_checkpoint_rows c ON c.id=a.id WHERE b.amount>=20 ORDER BY b.id DESC OPTION(FORCE ORDER)
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data: [{id: 2, amount: 30, other: 20}, {id: 1, amount: 20, other: 10}]
+- name: FORCE ORDER refuses a grouped join without a selected source order contract
+  sql: SELECT a.id,COUNT(*) AS n FROM truthful_checkpoint_rows a JOIN truthful_checkpoint_rows b ON a.id=b.id GROUP BY a.id OPTION(FORCE ORDER)
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL query hint: FORCE ORDER'
+- name: FORCE ORDER cannot hide additional sources in a scalar expression
+  sql: SELECT id,(SELECT MAX(amount) FROM truthful_checkpoint_rows) AS highest FROM truthful_checkpoint_rows ORDER BY id OPTION(FORCE ORDER)
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL query hint: FORCE ORDER'
+- name: Nested TABLE HINT INDEX reaches the same refusal
+  sql: SELECT id,amount FROM truthful_checkpoint_rows AS h ORDER BY id OPTION(TABLE HINT(h,INDEX(0)))
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL table hint: INDEX'
+- name: All refused contracts leave every original typed row unchanged
+  sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: Typed WITH(UPDLOCK) admission preserves the original OFF transaction and earlier rows
+  sql: |-
+    SET XACT_ABORT OFF;
+    DECLARE @denied INT=0;
+    BEGIN TRANSACTION;
+    INSERT INTO truthful_checkpoint_rows VALUES(99,123);
+    BEGIN TRY
+     EXEC sp_executesql N'UPDATE truthful_checkpoint_rows WITH(UPDLOCK) SET amount=999 WHERE id=1';
+    END TRY
+    BEGIN CATCH
+     IF ERROR_NUMBER()=50000 AND ERROR_STATE()=1 AND ERROR_MESSAGE() LIKE N'%unsupported T-SQL table hint: UPDLOCK%' SET @denied=1;
+     ELSE THROW;
+    END CATCH;
+    SELECT id,amount,@@TRANCOUNT AS depth,XACT_STATE() AS state,@denied AS denied
+    FROM truthful_checkpoint_rows ORDER BY id;
+    ROLLBACK;
+  critical: true
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      amount: 10
+      depth: 1
+      state: 1
+      denied: 1
+    - id: 2
+      amount: 20
+      depth: 1
+      state: 1
+      denied: 1
+    - id: 3
+      amount: 30
+      depth: 1
+      state: 1
+      denied: 1
+    - id: 99
+      amount: 123
+      depth: 1
+      state: 1
+      denied: 1
+- name: Rollback after WITH(UPDLOCK) preserves the complete original row set
+  sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: Typed OPTION(MAXRECURSION -1) admission preserves the original OFF transaction and earlier rows
+  sql: |-
+    SET XACT_ABORT OFF;
+    DECLARE @denied INT=0;
+    BEGIN TRANSACTION;
+    INSERT INTO truthful_checkpoint_rows VALUES(99,123);
+    BEGIN TRY
+     EXEC sp_executesql N'UPDATE truthful_checkpoint_rows SET amount=999 WHERE id=1 OPTION(MAXRECURSION -1)';
+    END TRY
+    BEGIN CATCH
+     IF ERROR_NUMBER()=50000 AND ERROR_STATE()=1 AND ERROR_MESSAGE() LIKE N'%MAXRECURSION must be between 0 and 32767%' SET @denied=1;
+     ELSE THROW;
+    END CATCH;
+    SELECT id,amount,@@TRANCOUNT AS depth,XACT_STATE() AS state,@denied AS denied
+    FROM truthful_checkpoint_rows ORDER BY id;
+    ROLLBACK;
+  critical: true
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      amount: 10
+      depth: 1
+      state: 1
+      denied: 1
+    - id: 2
+      amount: 20
+      depth: 1
+      state: 1
+      denied: 1
+    - id: 3
+      amount: 30
+      depth: 1
+      state: 1
+      denied: 1
+    - id: 99
+      amount: 123
+      depth: 1
+      state: 1
+      denied: 1
+- name: Rollback after OPTION(MAXRECURSION -1) preserves the complete original row set
+  sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: A serial read returns the full ordered relation through a CTE
+  sql: WITH items AS (SELECT id,amount FROM truthful_checkpoint_rows) SELECT id,amount FROM items ORDER BY id OPTION(MAXDOP 1)
+  expect: {rows: 3, data: *id001}
+- name: A serial read applies to a whole union
+  sql: SELECT id,amount FROM truthful_checkpoint_rows WHERE id<2 UNION ALL SELECT id,amount FROM truthful_checkpoint_rows WHERE id>=2 ORDER BY id OPTION(MAXDOP 1)
+  expect: {rows: 3, data: *id001}
+- name: Serial assignment reads current uncommitted values on the original transaction
+  sql: |
+    BEGIN TRANSACTION;
+    UPDATE truthful_checkpoint_rows SET amount=12 WHERE id=1;
+    DECLARE @total INT;
+    SELECT @total=SUM(amount) FROM truthful_checkpoint_rows OPTION(MAXDOP 1);
+    SELECT @total AS total,@@TRANCOUNT AS depth;
+    ROLLBACK;
+  expect: {rows: 1, data: [{total: 62, depth: 1}]}
+- name: Conflicting degrees cannot be silently ignored
+  sql: SELECT id FROM truthful_checkpoint_rows OPTION(MAXDOP 0, MAXDOP 1)
+  expect: {error: true, contains: duplicate MAXDOP hint}
+- name: A nested read cannot discard its serial requirement
+  sql: SELECT a.id FROM (SELECT id FROM truthful_checkpoint_rows OPTION(MAXDOP 1)) a
+  expect: {error: true, contains: positive MAXDOP requires an implemented query parallelism cap}
+- name: A serial cursor fetch observes the next modified row and releases its scope on return
+  sql: |
+    BEGIN TRANSACTION;
+    DECLARE serial_read CURSOR LOCAL FORWARD_ONLY DYNAMIC FOR SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id OPTION(MAXDOP 1);
+    OPEN serial_read;
+    DECLARE @first INT,@amount INT,@next INT,@changed INT;
+    FETCH NEXT FROM serial_read INTO @first,@amount;
+    UPDATE truthful_checkpoint_rows SET amount=23 WHERE id=2;
+    FETCH NEXT FROM serial_read INTO @next,@changed;
+    CLOSE serial_read;
+    DEALLOCATE serial_read;
+    SELECT @first AS first_id,@amount AS first_amount,@next AS next_id,@changed AS next_amount,@@TRANCOUNT AS depth;
+    ROLLBACK;
+  expect: {rows: 1, data: [{first_id: 1, first_amount: 10, next_id: 2, next_amount: 23, depth: 1}]}
+- name: A failed serial assignment preserves its target and prior transaction work
+  sql: |
+    SET XACT_ABORT OFF;
+    BEGIN TRANSACTION;
+    UPDATE truthful_checkpoint_rows SET amount=13 WHERE id=1;
+    DECLARE @value INT=7; DECLARE @source NVARCHAR(10)=N'bad';
+    BEGIN TRY
+      SELECT @value=CONVERT(INT,@source) FROM truthful_checkpoint_rows WHERE id=1 OPTION(MAXDOP 1);
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@value AS value;
+    END CATCH;
+    SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id;
+    ROLLBACK;
+  expect:
+    rows: 4
+    data:
+    - {number: 245, state: 1, value: 7}
+    - {id: 1, amount: 13}
+    - {id: 2, amount: 20}
+    - {id: 3, amount: 30}
+- name: Unhinted reads see all original values after serial cursor rollback
+  sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
+  expect: {rows: 3, data: *id001}
+- name: A serial read can be explained with a CTE and a final option
+  sql: EXPLAIN WITH items AS (SELECT id,amount FROM truthful_checkpoint_rows) SELECT id,amount FROM items ORDER BY id OPTION(MAXDOP 1)
+  expect: {rows: 1}
+- name: Reordering a serial read accepts a top-level cap
+  sql: EXPLAIN REORDER SELECT amount FROM truthful_checkpoint_rows OPTION(MAXDOP 1)
+  expect: {rows: 1}
+- name: Compile diagnostics accept a serial UNION at the outer boundary
+  sql: EXPLAIN COMPILE SELECT id FROM truthful_checkpoint_rows UNION ALL SELECT id FROM truthful_checkpoint_rows OPTION(MAXDOP 1)
+  expect: {rows: 1}
+- name: Physical diagnostics admit a serial outer read
+  sql: EXPLAIN PHYSICAL SELECT id FROM truthful_checkpoint_rows ORDER BY id OPTION(MAXDOP 1)
+  expect: {rows: 1}
+- name: Explaining a read still rejects unsupported parallelism
+  sql: EXPLAIN IR SELECT id FROM truthful_checkpoint_rows OPTION(MAXDOP 2)
+  expect: {error: true, contains: positive MAXDOP requires an implemented query parallelism cap}
+- name: Explaining a read still rejects a nested serial hint
+  sql: EXPLAIN IR SELECT a.id FROM (SELECT id FROM truthful_checkpoint_rows OPTION(MAXDOP 1)) a
+  expect: {error: true, contains: positive MAXDOP requires an implemented query parallelism cap}
+- name: Explaining a read still rejects duplicate caps
+  sql: EXPLAIN SELECT id FROM truthful_checkpoint_rows OPTION(MAXDOP 1,MAXDOP 0)
+  expect: {error: true, contains: duplicate MAXDOP hint}
+- name: Explaining serial reads leaves every row unchanged
+  sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
+  expect: {rows: 3, data: *id001}
+- name: A missing named index reports SQL Server error 308
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (INDEX(ix_amount)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: Declare the requested index
+  sql: CREATE INDEX ix_amount ON truthful_checkpoint_rows(amount)
+  expect: {affected_rows: 0}
+- name: The same request for a declared index reaches the physical access check
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (INDEX(ix_amount)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 50000}]}
+- name: A matching prefix does not identify a T-SQL index
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (INDEX(ix_am)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: An index list checks its last entry
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (INDEX(ix_amount, ix_missing)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: A parameterized seek binds the requested index
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (FORCESEEK(ix_missing(amount))) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: A combined seek and index checks the declaration
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (FORCESEEK, INDEX(ix_missing)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: A numeric access mode does not name a missing index
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (INDEX(0)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 50000}]}
+- name: A table option reports an absent index on its alias
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM truthful_checkpoint_rows AS h WHERE h.id=1 OPTION(TABLE HINT(h, FORCESEEK, INDEX(ix_absent)))';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: A table option binds its alias before testing access
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM truthful_checkpoint_rows AS h WHERE h.id=1 OPTION(TABLE HINT(h, FORCESEEK, INDEX(ix_amount)))';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 50000}]}
+- name: Remove the index without affecting its table
+  sql: DROP INDEX ix_amount ON truthful_checkpoint_rows
+  expect: {affected_rows: 0}
+- name: The original request again reports 308 after removal
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (INDEX(ix_amount)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: Hint binding and removal leave every source row intact
+  sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
+  expect: {rows: 3, data: *id001}
+- name: Space separated granularity hints conflict
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT id FROM truthful_checkpoint_rows WITH (NOLOCK ROWLOCK) ORDER BY id';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 4138}]}
+- name: Comma separated granularity hints conflict in reverse order
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT id FROM truthful_checkpoint_rows WITH (ROWLOCK, NOLOCK) ORDER BY id';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 4138}]}
+- name: Two isolation levels conflict even when supported separately
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT id FROM truthful_checkpoint_rows WITH (NOLOCK, READCOMMITTED) ORDER BY id';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 4138}]}
+- name: Two layout choices conflict independently of isolation
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT id FROM truthful_checkpoint_rows WITH (PAGLOCK, ROWLOCK) ORDER BY id';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 4138}]}
+- name: An update lock and a row lock are compatible but require native support
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT id FROM truthful_checkpoint_rows WITH (ROWLOCK, UPDLOCK) ORDER BY id';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 50000}]}
+- name: A single INDEX equals request cannot name two indexes
+  sql: SELECT id FROM truthful_checkpoint_rows WITH (INDEX = (ix_one,ix_two))
+  expect: {error: true}
+- name: Two INDEX hints cannot replace a single index list
+  sql: SELECT id FROM truthful_checkpoint_rows WITH (INDEX(ix_one),INDEX(ix_two))
+  expect: {error: true, contains: duplicate INDEX hint}
+- name: A seek with columns has already chosen the index
+  sql: SELECT id FROM truthful_checkpoint_rows WITH (INDEX(ix_one),FORCESEEK(ix_two(id)))
+  expect: {error: true, contains: parameterized FORCESEEK cannot accompany}
+- name: A second seek cannot change a parameterized seek
+  sql: SELECT id FROM truthful_checkpoint_rows WITH (FORCESEEK(ix_one(id)),FORCESEEK)
+  expect: {error: true, contains: parameterized FORCESEEK cannot accompany}
+- name: A scan and a seek cannot be required together
+  sql: SELECT id FROM truthful_checkpoint_rows WITH (FORCESEEK,FORCESCAN)
+  expect: {error: true, contains: FORCESCAN conflicts with FORCESEEK}
+- name: Query level hints observe the same restriction on a single source
+  sql: SELECT h.id FROM truthful_checkpoint_rows h OPTION (TABLE HINT(h, FORCESCAN, FORCESEEK))
+  expect: {error: true, contains: FORCESCAN conflicts with FORCESEEK}
+- name: Rejected access requests leave all source rows intact
+  sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
+  expect: {rows: 3, data: *id001}
+cleanup:
+- sql: IF @@TRANCOUNT>0 ROLLBACK
+- sql: DROP TABLE IF EXISTS truthful_checkpoint_rows

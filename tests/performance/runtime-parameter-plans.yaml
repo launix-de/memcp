@@ -42,7 +42,7 @@ test_cases:
           (lambda (row) (begin
             (if (answer "seen") (error "ordered query returned more than one row") true)
             (answer "seen" true)
-            (answer "row" row))) (lambda args true) '())
+            (answer "row" row))) (lambda args true) (list))
         (define expected_name (concat "O" (+ 1000000 (intdiv index 8))))
         (define expected_permission (concat "P" (+ 100 (mod index 8))))
         (if (and (answer "seen") (expression_equal? (answer "row")

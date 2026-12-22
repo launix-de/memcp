@@ -110,5 +110,51 @@ test_cases:
           value: 30
           name: "thirty"
 
+  - name: "Arithmetic and BETWEEN bind before AND and OR with a negated pattern"
+    sql: |
+      SELECT ID, name FROM numbers
+      WHERE value + 5 BETWEEN 20 AND 40 AND name NOT RLIKE '^tw'
+         OR value IN (10, 50) AND name NOT LIKE 't%'
+      ORDER BY ID
+    expect:
+      rows: 2
+      data: [{ID: 3, name: "thirty"}, {ID: 5, name: "fifty"}]
+
+  - name: "BETWEEN and NOT IN retain the NULL of the compared operand"
+    sql: |
+      SELECT ID, CASE WHEN value NOT BETWEEN 20 AND 40 THEN 1
+                      WHEN value NOT IN (20, NULL) THEN 2
+                      WHEN value IN (20, NULL) THEN 3 ELSE 4 END AS outcome
+      FROM numbers ORDER BY ID
+    expect:
+      rows: 5
+      data: [{ID: 1, outcome: 1}, {ID: 2, outcome: 3}, {ID: 3, outcome: 4},
+             {ID: 4, outcome: 4}, {ID: 5, outcome: 1}]
+
+  - name: "Subquery membership and escaped LIKE share a disjunction"
+    sql: |
+      SELECT ID FROM numbers
+      WHERE ID NOT IN (SELECT ID FROM numbers WHERE value BETWEEN 20 AND 50)
+         OR name COLLATE utf8mb4_bin LIKE 'tw%' ESCAPE '!'
+      ORDER BY ID
+    expect:
+      rows: 2
+      data: [{ID: 1}, {ID: 2}]
+
+  - name: "JSON membership retains the computed left operand"
+    sql: |
+      SELECT ID FROM numbers WHERE ID + 1 MEMBER OF ('[2,4]') ORDER BY ID
+    expect:
+      rows: 2
+      data: [{ID: 1}, {ID: 3}]
+
+  - name: "Bare operands keep their exact result names before separators and FROM"
+    sql: |
+      SELECT 1  , value + 1
+      FROM numbers WHERE ID = 2
+    expect:
+      rows: 1
+      data: [{'1': 1, 'value + 1': 21}]
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS numbers"

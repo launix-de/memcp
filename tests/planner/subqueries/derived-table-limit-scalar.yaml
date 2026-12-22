@@ -97,6 +97,7 @@ setup:
           (list "temp" true)
           (list "k0")
           (lambda (k0) 1)))
+
   - sql: DROP TABLE IF EXISTS dtl_window_ref
   - sql: DROP TABLE IF EXISTS dtl_window_member
   - sql: DROP TABLE IF EXISTS dtl_window_input
@@ -547,7 +548,7 @@ test_cases:
         (define y66_child_ag (list 1 (quote +) 0))
         (define y66_child_stage (make_group_stage
           "y66-child"
-          (sql_capture_source_declarations (list "child" "memcp-tests" "child_source" false nil nil) nil nil false nil)
+          (list "child" "memcp-tests" "child_source" false nil (sql_relation_declarations "memcp-tests" "child_source" nil))
           '() '(1) (list y66_child_ag) nil '() '() nil nil '()))
         (define y66_parent_ag (list
           (list (quote scalar_first_probe)
@@ -558,7 +559,7 @@ test_cases:
           0))
         (define y66_parent_stage (make_group_stage
           "y66-parent"
-          (sql_capture_source_declarations (list "parent" "memcp-tests" (make_stage_output_relation "y66-child") false nil nil) nil nil false nil)
+          (list "parent" "memcp-tests" (make_stage_output_relation "y66-child") false nil nil)
           '() '(1) (list y66_parent_ag) nil '() '() nil nil '()))
         (define y66_fixture (rebind_derived_stages
           "lookup"
@@ -581,12 +582,13 @@ test_cases:
           (equal? (nth y66_rebound_ref 3) y66_rebound_col))
           "ok"
           (error "derived aggregate rebinding kept a stale column handle")))
+
   - name: "stage graph rewrite separates root identity from internal references"
     scm: |
       (begin
         (define y66_graph_stage (make_group_stage
           "root-old"
-          (sql_capture_source_declarations (list "probe" "memcp-tests" (make_stage_output_relation "dep-old") false nil nil) nil nil false nil)
+          (list "probe" "memcp-tests" (make_stage_output_relation "dep-old") false nil nil)
           '() '(1) '() nil '() '() nil nil '()))
         (define y66_graph_id_map (list
           (list "root-old" "root-new")
@@ -604,13 +606,14 @@ test_cases:
             (source_relation (gs_input y66_graph_rebound))) "dep-new"))
           "ok"
           (error "stage graph rewrite mixed root identity with reference rebinding")))
+
   - name: "Single aggregate stage output uses its canonical column"
     scm: |
       (begin
         (define y66_interface_ag (list (list (quote and) true false) (quote max) false))
         (define y66_interface_target (make_group_stage
           "interface-target"
-          (sql_capture_source_declarations (list "target-row" "memcp-tests" "dtl_join_ref" false nil nil) nil nil false nil)
+          (list "target-row" "memcp-tests" "dtl_join_ref" false nil (sql_relation_declarations "memcp-tests" "dtl_join_ref" nil))
           '() '(1) (list y66_interface_ag) nil '() '() nil nil '()))
         (define y66_interface_consumer_ag (list
           (list (quote get_column) "target-output" false
@@ -621,8 +624,8 @@ test_cases:
           "interface-consumer"
           (make_query_block
             "memcp-tests"
-            (list (sql_capture_source_declarations (list "target-output" "memcp-tests"
-              (make_stage_output_relation "interface-target") true true nil) nil nil false nil))
+            (list (list "target-output" "memcp-tests"
+              (make_stage_output_relation "interface-target") true true nil))
             '() true nil nil nil nil nil '() '() '())
           '() '(1) (list y66_interface_consumer_ag) nil '() '() nil nil '()))
         (define y66_interface_root (make_query_block "memcp-tests" '() '()
@@ -637,6 +640,7 @@ test_cases:
           (aggregate_col_name_using (gs_input y66_interface_target) (list false (quote max) false)))
           "ok"
           (error "single aggregate stage output kept a stale column")))
+
   - name: "Multi aggregate stage output is not guessed"
     scm: |
       (begin
@@ -644,15 +648,15 @@ test_cases:
         (define y66_ambiguous_second (list false (quote min) true))
         (define y66_ambiguous_target (make_group_stage
           "ambiguous-target"
-          (sql_capture_source_declarations (list "target-row" "memcp-tests" "dtl_join_ref" false nil nil) nil nil false nil)
+          (list "target-row" "memcp-tests" "dtl_join_ref" false nil (sql_relation_declarations "memcp-tests" "dtl_join_ref" nil))
           '() '(1) (list y66_ambiguous_first y66_ambiguous_second)
           nil '() '() nil nil '()))
         (define y66_ambiguous_consumer (make_group_stage
           "ambiguous-consumer"
           (make_query_block
             "memcp-tests"
-            (list (sql_capture_source_declarations (list "target-output" "memcp-tests"
-              (make_stage_output_relation "ambiguous-target") true true nil) nil nil false nil))
+            (list (list "target-output" "memcp-tests"
+              (make_stage_output_relation "ambiguous-target") true true nil))
             '() true nil nil nil nil nil '() '() '())
           '() '(1) (list (list
             (list (quote get_column) "target-output" false "agg_unknown" false)
@@ -665,6 +669,7 @@ test_cases:
         (if (equal? (nth y66_ambiguous_ref 3) "agg_unknown")
           "ok"
           (error "multi aggregate stage output guessed a column")))
+
   - name: "Boolean aggregate renames propagate through nested stage outputs"
     scm: |
       (begin
@@ -672,7 +677,7 @@ test_cases:
           (list (quote and) true false) (quote max) false))
         (define y66_fold_child (make_group_stage
           "fold-child"
-          (sql_capture_source_declarations (list "child-row" "memcp-tests" "dtl_join_ref" false nil nil) nil nil false nil)
+          (list "child-row" "memcp-tests" "dtl_join_ref" false nil (sql_relation_declarations "memcp-tests" "dtl_join_ref" nil))
           '() '(1) (list y66_fold_child_ag) nil '() '() nil nil '()))
         (define y66_fold_child_col (aggregate_col_name_using
           (gs_input y66_fold_child) y66_fold_child_ag))
@@ -682,8 +687,8 @@ test_cases:
         (define y66_fold_middle (make_group_stage
           "fold-middle"
           (make_query_block "memcp-tests"
-            (list (sql_capture_source_declarations (list "fold-child-output" "memcp-tests"
-              (make_stage_output_relation "fold-child") true true nil) nil nil false nil))
+            (list (list "fold-child-output" "memcp-tests"
+              (make_stage_output_relation "fold-child") true true nil))
             '() true nil nil nil nil nil '() '() '())
           '() '(1) (list y66_fold_middle_ag) nil '() '() nil nil '()))
         (define y66_fold_middle_col (aggregate_col_name_using
@@ -694,15 +699,15 @@ test_cases:
         (define y66_fold_top (make_group_stage
           "fold-top"
           (make_query_block "memcp-tests"
-            (list (sql_capture_source_declarations (list "fold-middle-output" "memcp-tests"
-              (make_stage_output_relation "fold-middle") true true nil) nil nil false nil))
+            (list (list "fold-middle-output" "memcp-tests"
+              (make_stage_output_relation "fold-middle") true true nil))
             '() true nil nil nil nil nil '() '() '())
           '() '(1) (list y66_fold_top_ag) nil '() '() nil nil '()))
         (define y66_fold_top_col (aggregate_col_name_using
           (gs_input y66_fold_top) y66_fold_top_ag))
         (define y66_fold_root (make_query_block "memcp-tests"
-          (list (sql_capture_source_declarations (list "fold-top-output" "memcp-tests"
-            (make_stage_output_relation "fold-top") true true nil) nil nil false nil))
+          (list (list "fold-top-output" "memcp-tests"
+            (make_stage_output_relation "fold-top") true true nil))
           (list "value" (list (quote get_column)
             "fold-top-output" false y66_fold_top_col false))
           true nil nil nil nil nil '()
@@ -725,6 +730,7 @@ test_cases:
           (equal? y66_root_output_col y66_final_top_col))
           "ok"
           (error "nested boolean folding kept a stale stage-output column")))
+
   - name: "Repeated global EXISTS in derived wrapper stays scalar"
     sql: |
       SELECT t.* FROM (
@@ -1161,7 +1167,7 @@ test_cases:
       (begin
         (define ag (list 1 (quote +) 0))
         (define facts (list (list (quote null_semantics) (quote scalar))))
-        (define input (sql_capture_source_declarations (list "r" "memcp-tests" "dtl_join_ref" false nil nil) nil nil false nil))
+        (define input (list "r" "memcp-tests" "dtl_join_ref" false nil (sql_relation_declarations "memcp-tests" "dtl_join_ref" nil)))
         (define first (make_group_stage "catalog-first" input '() '(1)
           (list ag) nil '() '() nil nil facts))
         (define second (make_group_stage "catalog-second" input '() '(1)
@@ -1169,8 +1175,8 @@ test_cases:
         (define stages (list first second))
         (define branch (make_query_block "memcp-tests"
           (list
-            (sql_capture_source_declarations (list "a" "memcp-tests" (make_stage_output_relation "catalog-first") true true nil) nil nil false nil)
-            (sql_capture_source_declarations (list "b" "memcp-tests" (make_stage_output_relation "catalog-second") true true nil) nil nil false nil))
+            (list "a" "memcp-tests" (make_stage_output_relation "catalog-first") true true nil)
+            (list "b" "memcp-tests" (make_stage_output_relation "catalog-second") true true nil))
           (list "value" (list (quote get_column) "b" false (aggregate_col_name ag) false))
           true nil nil nil nil nil '() stages '()))
         (define merged (merge_compatible_stage_output_left_joins_ir
@@ -1181,6 +1187,7 @@ test_cases:
           (equal? (map (ir_stages merged) gs_id) (map branch_stages gs_id)))
           "ok"
           (error "UNION retained a stale pre-merge stage catalog")))
+
   - name: MYSQL limited membership completes before outer join multiplication
     syntax: mysql
     sql: "SELECT x.id,r.label FROM (\n  SELECT d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.member_id\
@@ -1419,11 +1426,35 @@ test_cases:
         label: one-b
   - name: TSQL limited membership completes before outer join multiplication
     syntax: tsql
-    sql: "SELECT x.id,r.label FROM (\n  SELECT TOP 3 d.id,d.partition_key FROM dtl_window_input d\n  WHERE\
-      \ d.position>=10 AND d.member_id IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n\
-      \    UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM\
-      \ dtl_window_input n WHERE n.id=5\n  ) ORDER BY d.position,d.id \n) x LEFT JOIN dtl_window_ref r ON\
-      \ r.partition_key=x.partition_key\nORDER BY x.id,r.id"
+    sql: "SELECT x.id,r.label FROM (\n  SELECT TOP 3 d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.position>=10 AND\
+      \ d.member_id IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM dtl_window_member\
+      \ m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5\n  ) ORDER BY d.position,d.id\
+      \ \n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\nORDER BY x.id,r.id"
+    expect:
+      rows: 5
+      data:
+      - id: 2
+        label: one-a
+      - id: 2
+        label: one-b
+      - id: 6
+        label: null
+      - id: 8
+        label: one-a
+      - id: 8
+        label: one-b
+  - name: TSQL limited membership completes before outer join multiplication (OFFSET and FETCH)
+    syntax: tsql
+    sql: |-
+      SELECT x.id,r.label FROM (
+        SELECT d.id,d.partition_key FROM dtl_window_input d
+        WHERE d.member_id IN (
+          SELECT m.id FROM dtl_window_member m WHERE m.label='hit'
+          UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1
+          UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5
+        ) ORDER BY d.position,d.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+      ) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key
+      ORDER BY x.id,r.id
     expect:
       rows: 5
       data:
@@ -1439,20 +1470,25 @@ test_cases:
         label: one-b
   - name: TSQL limited membership remains fresh across source mutations
     syntax: tsql
-    scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n \
-      \ (define query \"SELECT x.id,r.label FROM (\\n  SELECT TOP 3 d.id,d.partition_key FROM dtl_window_input\
-      \ d\\n  WHERE d.position>=10 AND d.member_id IN (\\n    SELECT m.id FROM dtl_window_member m WHERE\
-      \ m.label='hit'\\n    UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1\\n    UNION SELECT\
-      \ n.member_id FROM dtl_window_input n WHERE n.id=5\\n  ) ORDER BY d.position,d.id \\n) x LEFT JOIN\
-      \ dtl_window_ref r ON r.partition_key=x.partition_key\\nORDER BY x.id,r.id\")\n  (define execute (lambda\
-      \ (text) (begin\n    (define out (newsession)) (out \"count\" 0)\n    (tsql_execute_request \"memcp-tests\"\
-      \ text s nil 0\n      (lambda (row) (begin\n        (define i (out \"count\"))\n        (out (concat\
-      \ i) (list (row \"id\") (row \"label\")))\n        (out \"count\" (+ i 1)) true)) (lambda fields true))\n\
-      \    (map (produceN (out \"count\")) (lambda (i) (out (concat i)))))))\n  (define first (execute query))\n\
-      \  (tsql_execute_request \"memcp-tests\" \"UPDATE dtl_window_member SET enabled=0\" s nil 0\n    (lambda\
-      \ (_row) true) (lambda fields true))\n  (define changed (execute query))\n  (tsql_execute_request\
-      \ \"memcp-tests\" \"UPDATE dtl_window_member SET enabled=1 WHERE id IN(20,40)\" s nil 0\n    (lambda\
-      \ (_row) true) (lambda fields true))\n  (list first changed (execute query)))\n"
+    scm: |
+      (begin
+        (define s (newsession)) (s "username" "root") (s "schema" "memcp-tests")
+        (define query "SELECT x.id,r.label FROM (\n  SELECT TOP 3 d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.position>=10 AND d.member_id IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5\n  ) ORDER BY d.position,d.id \n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\nORDER BY x.id,r.id")
+        (define execute (lambda (text) (begin
+          (define out (newsession)) (out "count" 0)
+          (tsql_execute_request "memcp-tests" text s nil 0
+            (lambda (row) (begin
+              (define i (out "count"))
+              (out (concat i) (list (row "id") (row "label")))
+              (out "count" (+ i 1)) true)) (lambda fields true))
+          (map (produceN (out "count")) (lambda (i) (out (concat i)))))))
+        (define first (execute query))
+        (tsql_execute_request "memcp-tests" "UPDATE dtl_window_member SET enabled=0" s nil 0
+          (lambda (_row) true) (lambda fields true))
+        (define changed (execute query))
+        (tsql_execute_request "memcp-tests" "UPDATE dtl_window_member SET enabled=1 WHERE id IN(20,40)" s nil 0
+          (lambda (_row) true) (lambda fields true))
+        (list first changed (execute query)))
     expect:
       result:
       - - - 2
@@ -1481,22 +1517,115 @@ test_cases:
           - one-a
         - - 8
           - one-b
+  - name: TSQL limited membership remains fresh across source mutations (OFFSET and FETCH)
+    syntax: tsql
+    steps:
+    - sql: |-
+        SELECT x.id,r.label FROM (
+          SELECT d.id,d.partition_key FROM dtl_window_input d
+          WHERE d.member_id IN (
+            SELECT m.id FROM dtl_window_member m WHERE m.label='hit'
+            UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1
+            UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5
+          ) ORDER BY d.position,d.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+        ) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key
+        ORDER BY x.id,r.id
+      expect:
+        rows: 5
+        data:
+        - id: 2
+          label: one-a
+        - id: 2
+          label: one-b
+        - id: 6
+          label: null
+        - id: 8
+          label: one-a
+        - id: 8
+          label: one-b
+      syntax: tsql
+      session_id: limited-membership-tsql
+    - sql: UPDATE dtl_window_member SET enabled=0
+      syntax: tsql
+      session_id: limited-membership-tsql
+    - sql: |-
+        SELECT x.id,r.label FROM (
+          SELECT d.id,d.partition_key FROM dtl_window_input d
+          WHERE d.member_id IN (
+            SELECT m.id FROM dtl_window_member m WHERE m.label='hit'
+            UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1
+            UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5
+          ) ORDER BY d.position,d.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+        ) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key
+        ORDER BY x.id,r.id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          label: one-a
+        - id: 1
+          label: one-b
+        - id: 7
+          label: null
+      syntax: tsql
+      session_id: limited-membership-tsql
+    - sql: UPDATE dtl_window_member SET enabled=1 WHERE id IN(20,40)
+      syntax: tsql
+      session_id: limited-membership-tsql
+    - sql: |-
+        SELECT x.id,r.label FROM (
+          SELECT d.id,d.partition_key FROM dtl_window_input d
+          WHERE d.member_id IN (
+            SELECT m.id FROM dtl_window_member m WHERE m.label='hit'
+            UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1
+            UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5
+          ) ORDER BY d.position,d.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+        ) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key
+        ORDER BY x.id,r.id
+      expect:
+        rows: 5
+        data:
+        - id: 2
+          label: one-a
+        - id: 2
+          label: one-b
+        - id: 6
+          label: null
+        - id: 8
+          label: one-a
+        - id: 8
+          label: one-b
+      syntax: tsql
+      session_id: limited-membership-tsql
   - name: TSQL outer predicate remains above the limited helper relation
     syntax: tsql
-    sql: "SELECT x.id,r.label FROM (\n  SELECT TOP 3 d.id,d.partition_key FROM dtl_window_input d\n  WHERE\
-      \ d.position>=10 AND d.member_id IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n\
-      \    UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM\
-      \ dtl_window_input n WHERE n.id=5\n  ) ORDER BY d.position,d.id \n) x LEFT JOIN dtl_window_ref r ON\
-      \ r.partition_key=x.partition_key\nWHERE x.id=1 ORDER BY x.id,r.id"
+    sql: "SELECT x.id,r.label FROM (\n  SELECT TOP 3 d.id,d.partition_key FROM dtl_window_input d\n  WHERE d.position>=10 AND\
+      \ d.member_id IN (\n    SELECT m.id FROM dtl_window_member m WHERE m.label='hit'\n    UNION SELECT m.id FROM dtl_window_member\
+      \ m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5\n  ) ORDER BY d.position,d.id\
+      \ \n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\nWHERE x.id=1 ORDER BY x.id,r.id"
+    expect:
+      rows: 0
+      data: []
+  - name: TSQL outer predicate remains above the limited helper relation (OFFSET and FETCH)
+    syntax: tsql
+    sql: |-
+      SELECT x.id,r.label FROM (
+        SELECT d.id,d.partition_key FROM dtl_window_input d
+        WHERE d.member_id IN (
+          SELECT m.id FROM dtl_window_member m WHERE m.label='hit'
+          UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1
+          UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5
+        ) ORDER BY d.position,d.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+      ) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key
+      WHERE x.id=1 ORDER BY x.id,r.id
     expect:
       rows: 0
       data: []
   - name: TSQL limited scalar projection keeps its complete producer stages
     syntax: tsql
-    sql: "SELECT x.id,x.flag,r.label FROM (\n SELECT TOP 3 d.id,d.partition_key,(SELECT TOP 1 m.enabled\
-      \ FROM dtl_window_member m WHERE m.id=d.member_id) AS flag\n FROM dtl_window_input d WHERE d.position>=5\
-      \ ORDER BY d.position,d.id \n) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key\nORDER\
-      \ BY x.id,r.id"
+    sql: "SELECT x.id,x.flag,r.label FROM (\n SELECT TOP 3 d.id,d.partition_key,(SELECT TOP 1 m.enabled FROM dtl_window_member\
+      \ m WHERE m.id=d.member_id) AS flag\n FROM dtl_window_input d WHERE d.position>=5 ORDER BY d.position,d.id \n) x LEFT\
+      \ JOIN dtl_window_ref r ON r.partition_key=x.partition_key\nORDER BY x.id,r.id"
     expect:
       rows: 5
       data:
@@ -1515,7 +1644,32 @@ test_cases:
       - id: 8
         flag: 1
         label: one-b
-
+  - name: TSQL limited scalar projection keeps its complete producer stages (OFFSET and FETCH)
+    syntax: tsql
+    sql: |-
+      SELECT x.id,x.flag,r.label FROM (
+       SELECT d.id,d.partition_key,(SELECT TOP 1 m.enabled FROM dtl_window_member m WHERE m.id=d.member_id) AS flag
+       FROM dtl_window_input d ORDER BY d.position,d.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+      ) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key
+      ORDER BY x.id,r.id
+    expect:
+      rows: 5
+      data:
+      - id: 2
+        flag: 1
+        label: one-a
+      - id: 2
+        flag: 1
+        label: one-b
+      - id: 4
+        flag: 0
+        label: two
+      - id: 8
+        flag: 1
+        label: one-a
+      - id: 8
+        flag: 1
+        label: one-b
   - name: Local twin mysql-ordered-membership-operand-retains-null-extension
     syntax: mysql
     sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM dtl_remote_keys
@@ -1716,13 +1870,12 @@ test_cases:
         member_hit: true
         member_miss: false
 
-
-  # Retained membership reductions keep their window and fresh source inputs.
   - name: MYSQL reduction preserves the limited membership producer
     syntax: mysql
-    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT m.id
-      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
-      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input
+      d WHERE d.id IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION
+      SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
     expect:
       rows: 1
       data:
@@ -1730,9 +1883,10 @@ test_cases:
         total: 11
   - name: MYSQL unbounded membership aggregation consumes every match
     syntax: mysql
-    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
-      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
-      FROM dtl_window_input n WHERE n.id=5)
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id
+      IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id FROM dtl_window_input
+      n WHERE n.id=5)
     expect:
       rows: 1
       data:
@@ -1740,9 +1894,10 @@ test_cases:
         total: 13
   - name: PSQL reduction preserves the limited membership producer
     syntax: psql
-    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT m.id
-      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
-      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input
+      d WHERE d.id IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION
+      SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC LIMIT 2) x
     expect:
       rows: 1
       data:
@@ -1750,9 +1905,10 @@ test_cases:
         total: 11
   - name: PSQL unbounded membership aggregation consumes every match
     syntax: psql
-    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
-      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
-      FROM dtl_window_input n WHERE n.id=5)
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id
+      IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id FROM dtl_window_input
+      n WHERE n.id=5)
     expect:
       rows: 1
       data:
@@ -1760,9 +1916,10 @@ test_cases:
         total: 13
   - name: TSQL reduction preserves the limited membership producer
     syntax: tsql
-    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT TOP 2 d.id FROM dtl_window_input d WHERE d.id IN(SELECT
-      m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7)
-      UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC) x
+    sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT TOP 2 d.id FROM dtl_window_input
+      d WHERE d.id IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION
+      SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
+      FROM dtl_window_input n WHERE n.id=5) ORDER BY d.id DESC) x
     expect:
       rows: 1
       data:
@@ -1770,14 +1927,18 @@ test_cases:
         total: 11
   - name: TSQL unbounded membership aggregation consumes every match
     syntax: tsql
-    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id IN(SELECT m.id FROM dtl_window_input
-      m WHERE m.id IN(2,4,7) UNION SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id
-      FROM dtl_window_input n WHERE n.id=5)
+    sql: SELECT COUNT(*) AS n,SUM(d.id) AS total FROM dtl_window_input d WHERE d.id
+      IN(SELECT m.id FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT m.id
+      FROM dtl_window_input m WHERE m.id IN(2,4,7) UNION SELECT n.member_id FROM dtl_window_input
+      n WHERE n.id=5)
     expect:
       rows: 1
       data:
       - n: 3
         total: 13
+
+
+  # Retained membership reductions keep their window and fresh source inputs.
   - name: MYSQL bounded aggregate reads fresh warm
     syntax: mysql
     sql: SELECT COUNT(*) AS n,SUM(x.id) AS total FROM (SELECT d.id FROM dtl_window_input d WHERE d.id IN(SELECT m.id
@@ -2197,119 +2358,124 @@ test_cases:
 
   - name: Ranked membership keeps the complete pair before the outer tenant join
     setup:
-      - sql: |
-          DROP TABLE IF EXISTS dtl_rank_doc
-      - sql: |
-          DROP TABLE IF EXISTS dtl_rank_file
-      - sql: |
-          DROP TABLE IF EXISTS dtl_rank_acl
-      - sql: |
-          CREATE TABLE dtl_rank_file (
-            ID INT PRIMARY KEY,
-            filename VARCHAR(64),
-            search VARCHAR(128)
-          )
-      - sql: |
-          CREATE TABLE dtl_rank_doc (
-            ID INT PRIMARY KEY,
-            file_id INT,
-            tenant INT,
-            sort_key INT
-          )
-      - sql: |
-          CREATE TABLE dtl_rank_acl (
-            ID INT PRIMARY KEY,
-            tenant INT,
-            allowed INT
-          )
-      - sql: |
-          INSERT INTO dtl_rank_file (ID, filename, search) VALUES
-          (10, 'invoice-hit.pdf', 'other'),
-          (20, 'other.pdf', 'needle token'),
-          (30, 'miss.pdf', 'other'),
-          (40, 'cold-a.pdf', 'other'),
-          (50, 'cold-b.pdf', 'other'),
-          (60, 'cold-c.pdf', 'other'),
-          (70, 'cold-d.pdf', 'other'),
-          (80, 'cold-f.pdf', 'other'),
-          (90, 'cold-g.pdf', 'other'),
-          (100, 'cold-h.pdf', 'other')
-      - sql: |
-          INSERT INTO dtl_rank_doc (ID, file_id, tenant, sort_key) VALUES
-          (1, 10, 1, 20),
-          (2, 20, 1, 10),
-          (3, 30, 1, 30),
-          (4, 10, 2, 5)
-      - sql: |
-          INSERT INTO dtl_rank_acl (ID, tenant, allowed) VALUES
-          (1, 1, 1),
-          (2, 2, 0)
+    - sql: |
+        DROP TABLE IF EXISTS dtl_rank_doc
+    - sql: |
+        DROP TABLE IF EXISTS dtl_rank_file
+    - sql: |
+        DROP TABLE IF EXISTS dtl_rank_acl
+    - sql: |
+        CREATE TABLE dtl_rank_file (
+          ID INT PRIMARY KEY,
+          filename VARCHAR(64),
+          search VARCHAR(128)
+        )
+    - sql: |
+        CREATE TABLE dtl_rank_doc (
+          ID INT PRIMARY KEY,
+          file_id INT,
+          tenant INT,
+          sort_key INT
+        )
+    - sql: |
+        CREATE TABLE dtl_rank_acl (
+          ID INT PRIMARY KEY,
+          tenant INT,
+          allowed INT
+        )
+    - sql: |
+        INSERT INTO dtl_rank_file (ID, filename, search) VALUES
+        (10, 'invoice-hit.pdf', 'other'),
+        (20, 'other.pdf', 'needle token'),
+        (30, 'miss.pdf', 'other'),
+        (40, 'cold-a.pdf', 'other'),
+        (50, 'cold-b.pdf', 'other'),
+        (60, 'cold-c.pdf', 'other'),
+        (70, 'cold-d.pdf', 'other'),
+        (80, 'cold-f.pdf', 'other'),
+        (90, 'cold-g.pdf', 'other'),
+        (100, 'cold-h.pdf', 'other')
+    - sql: |
+        INSERT INTO dtl_rank_doc (ID, file_id, tenant, sort_key) VALUES
+        (1, 10, 1, 20),
+        (2, 20, 1, 10),
+        (3, 30, 1, 30),
+        (4, 10, 2, 5)
+    - sql: |
+        INSERT INTO dtl_rank_acl (ID, tenant, allowed) VALUES
+        (1, 1, 1),
+        (2, 2, 0)
     steps:
-      - sql: |
-          SELECT x.ID, r.tenant
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM dtl_rank_doc d
-            WHERE d.file_id IN (
-              SELECT f.ID FROM dtl_rank_file f WHERE f.filename LIKE '%hit%'
-              UNION
-              SELECT f.ID FROM dtl_rank_file f WHERE f.search LIKE '%needle%'
-            )
-            ORDER BY d.sort_key
-            LIMIT 2
-          ) x
-          LEFT JOIN dtl_rank_acl r ON r.tenant = x.tenant
-        expect:
-          rows: 2
-          unordered: true
-          data:
-            - {ID: 4, tenant: 2}
-            - {ID: 2, tenant: 1}
-      - sql: |
-          SELECT x.ID, r.tenant
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM dtl_rank_doc d
-            WHERE d.tenant = 1 AND d.file_id IN (
-              SELECT f.ID FROM dtl_rank_file f WHERE f.filename LIKE '%hit%'
-              UNION
-              SELECT f.ID FROM dtl_rank_file f WHERE f.search LIKE '%needle%'
-            )
-            ORDER BY d.sort_key
-            LIMIT 2
-          ) x
-          LEFT JOIN dtl_rank_acl r ON r.tenant = x.tenant
-        expect:
-          rows: 2
-          unordered: true
-          data:
-            - {ID: 1, tenant: 1}
-            - {ID: 2, tenant: 1}
-      - sql: |
-          SELECT x.ID, r.tenant
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM dtl_rank_doc d
-            WHERE d.file_id IN (
-              SELECT f.ID FROM dtl_rank_file f WHERE f.filename LIKE '%hit%'
-              UNION
-              SELECT f.ID FROM dtl_rank_file f WHERE f.search LIKE '%needle%'
-            )
-            ORDER BY d.sort_key
-            LIMIT 2
-          ) x
-          LEFT JOIN dtl_rank_acl r ON r.tenant = x.tenant
-          ORDER BY x.ID
-        expect:
-          rows: 2
-          data:
-            - {ID: 2, tenant: 1}
-            - {ID: 4, tenant: 2}
+    - sql: |
+        SELECT x.ID, r.tenant
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM dtl_rank_doc d
+          WHERE d.file_id IN (
+            SELECT f.ID FROM dtl_rank_file f WHERE f.filename LIKE '%hit%'
+            UNION
+            SELECT f.ID FROM dtl_rank_file f WHERE f.search LIKE '%needle%'
+          )
+          ORDER BY d.sort_key
+          LIMIT 2
+        ) x
+        LEFT JOIN dtl_rank_acl r ON r.tenant = x.tenant
+      expect:
+        rows: 2
+        unordered: true
+        data:
+        - ID: 4
+          tenant: 2
+        - ID: 2
+          tenant: 1
+    - sql: |
+        SELECT x.ID, r.tenant
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM dtl_rank_doc d
+          WHERE d.tenant = 1 AND d.file_id IN (
+            SELECT f.ID FROM dtl_rank_file f WHERE f.filename LIKE '%hit%'
+            UNION
+            SELECT f.ID FROM dtl_rank_file f WHERE f.search LIKE '%needle%'
+          )
+          ORDER BY d.sort_key
+          LIMIT 2
+        ) x
+        LEFT JOIN dtl_rank_acl r ON r.tenant = x.tenant
+      expect:
+        rows: 2
+        unordered: true
+        data:
+        - ID: 1
+          tenant: 1
+        - ID: 2
+          tenant: 1
+    - sql: |
+        SELECT x.ID, r.tenant
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM dtl_rank_doc d
+          WHERE d.file_id IN (
+            SELECT f.ID FROM dtl_rank_file f WHERE f.filename LIKE '%hit%'
+            UNION
+            SELECT f.ID FROM dtl_rank_file f WHERE f.search LIKE '%needle%'
+          )
+          ORDER BY d.sort_key
+          LIMIT 2
+        ) x
+        LEFT JOIN dtl_rank_acl r ON r.tenant = x.tenant
+        ORDER BY x.ID
+      expect:
+        rows: 2
+        data:
+        - ID: 2
+          tenant: 1
+        - ID: 4
+          tenant: 2
     cleanup:
-      - sql: DROP TABLE IF EXISTS dtl_rank_doc
-      - sql: DROP TABLE IF EXISTS dtl_rank_file
-      - sql: DROP TABLE IF EXISTS dtl_rank_acl
-
+    - sql: DROP TABLE IF EXISTS dtl_rank_doc
+    - sql: DROP TABLE IF EXISTS dtl_rank_file
+    - sql: DROP TABLE IF EXISTS dtl_rank_acl
 cleanup:
   - sql: "DROP TABLE IF EXISTS dtl_main"
   - sql: "DROP TABLE IF EXISTS dtl_hist"

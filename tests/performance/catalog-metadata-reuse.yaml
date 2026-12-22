@@ -1,0 +1,39 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: One cold and ten repeated ordinary information-schema joins retain
+    complete column order and nullability in one original transaction
+setup:
+- sql: CREATE TABLE catalog_common_reuse_probe(id INT NOT NULL PRIMARY KEY,label VARCHAR(24)
+    NULL,amount BIGINT NOT NULL DEFAULT 7)
+test_cases:
+- name: Common metadata table-column join includes cold plus ten warm executions
+  session_id: catalog_common_reuse_owner
+  setup:
+  - sql: BEGIN TRANSACTION
+  sql: SELECT c.column_name,c.ordinal_position,c.is_nullable FROM INFORMATION_SCHEMA.TABLES
+    t JOIN INFORMATION_SCHEMA.COLUMNS c ON c.table_catalog=t.table_catalog AND c.table_schema=t.table_schema
+    AND c.table_name=t.table_name WHERE t.table_name='catalog_common_reuse_probe'
+    ORDER BY c.ordinal_position
+  timing_samples: 11
+  timing_aggregation: total
+  warmup: 0
+  threshold_ms: 5000
+  expect:
+    rows: 3
+    data:
+    - column_name: id
+      ordinal_position: 1
+      is_nullable: 'NO'
+    - column_name: label
+      ordinal_position: 2
+      is_nullable: 'YES'
+    - column_name: amount
+      ordinal_position: 3
+      is_nullable: 'NO'
+  cleanup:
+  - sql: ROLLBACK TRANSACTION
+cleanup:
+- sql: DROP TABLE IF EXISTS catalog_common_reuse_probe

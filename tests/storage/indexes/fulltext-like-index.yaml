@@ -42,7 +42,10 @@ test_cases:
         birthdate DATE
       )
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert customer data"
     setup:
@@ -168,7 +171,10 @@ test_cases:
         name TEXT
       )
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert 30000 rows (needle-in-a-haystack)"
     setup:
@@ -564,7 +570,10 @@ test_cases:
         name TEXT
       )
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert alternating data"
     setup:
@@ -624,7 +633,7 @@ test_cases:
         name TEXT,
         tag TEXT
       )
-    expect: { rows: 0 }
+    expect: { affected_rows: 0 , result_contains: '"affected_rows"', rows: 1, data: [{affected_rows: 0}]}
 
   - name: "Insert exact match-set data"
     scm: |
@@ -704,7 +713,7 @@ test_cases:
     setup:
       - scm: '(settings "ShardSize" 32)'
     sql: "CREATE TABLE ft_multishard (id INT PRIMARY KEY, search TEXT)"
-    expect: { rows: 0 }
+    expect: { affected_rows: 0 , result_contains: '"affected_rows"', rows: 1, data: [{affected_rows: 0}]}
 
   - name: "Insert multi-shard LIKE candidate data"
     setup:

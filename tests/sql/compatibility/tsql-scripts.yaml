@@ -88,7 +88,7 @@ test_cases:
 - name: EXEC arguments use shared expression and identifier grammar
   scm: |
     (equal? (parse_tsql_batch "memcp-tests" "EXEC dbo.inspect @table_name=N'a; ELSE', @owner=@who")
-      (list "batch" (list (list "execute" "memcp-tests" "inspect"
+      (list "batch" (list (list "execute" 'tsql_default_owner "inspect"
         (list (list "table_name" "N'a; ELSE'") (list "owner" "@who"))))))
   expect: {result: true}
 - name: Batch rejects malformed declaration dimensions
@@ -104,7 +104,7 @@ test_cases:
   scm: |
     (equal? (parse_tsql_batch "memcp-tests"
       "CREATE PROCEDURE dbo.adjust @tenant INT=1, @value DECIMAL(12,2) OUTPUT AS BEGIN SET @value=@value+1; SELECT @tenant AS tenant END")
-      (list "batch" (list (list "create-procedure" "memcp-tests" "adjust"
+      (list "batch" (list (list "create-procedure" 'tsql_default_owner "adjust"
         (list (list "tenant" '("INT") "1" false)
           (list "value" '("DECIMAL" 12 2) nil true))
         "BEGIN SET @value=@value+1; SELECT @tenant AS tenant END" false))))
@@ -115,7 +115,7 @@ test_cases:
 - name: Procedure body may contain several ordinary statements without a block
   scm: |
     (equal? (parse_tsql_batch "memcp-tests" "CREATE OR ALTER PROC dbo.sequence AS SELECT 1; SELECT 2")
-      (list "batch" (list (list "create-procedure" "memcp-tests" "sequence"
+      (list "batch" (list (list "create-procedure" 'tsql_default_owner "sequence"
         '() "SELECT 1; SELECT 2" true))))
   expect: {result: true}
 - name: A spanning comment closes before a physical separator line
@@ -215,10 +215,10 @@ test_cases:
 - name: REST rejects a scalar IF value without a predicate contract
   sql: IF 1 SELECT 7 AS value
   expect: {error: true}
+# Historical case IDs remain stable; relational predicates now use the common planner.
 - name: REST rejects a relational scalar fallback in IF
-  sql: |
-    IF EXISTS(SELECT 1) SELECT 7 AS value
-  expect: {"rows": 1, "data": [{"value": 7}]}
+  sql: IF EXISTS(SELECT 1) SELECT 7 AS value
+  expect: {rows: 1, data: [{value: 7}]}
 - name: REST source procedures bind named positional and default arguments
   sql: |
     CREATE PROCEDURE dbo.script_rest_proc @value INT, @amount INT=3 AS
@@ -576,10 +576,10 @@ test_cases:
 - name: WHILE requires a Boolean expression contract
   sql: WHILE 0 BREAK
   expect: {error: true}
+# This formerly rejected shape now terminates through the ordinary loop path.
 - name: WHILE rejects relational scalar fallback
-  sql: |
-    WHILE EXISTS(SELECT 1) BREAK; SELECT 7 AS value
-  expect: {"rows": 1, "data": [{"value": 7}]}
+  sql: WHILE EXISTS(SELECT 1) BREAK; SELECT 7 AS value
+  expect: {rows: 1, data: [{value: 7}]}
 - name: Loop writes use the same native explicit transaction
   setup:
   - sql: DROP TABLE IF EXISTS dbo.script_loop_rows
@@ -1263,7 +1263,9 @@ test_cases:
       empty: null
 - name: Unary plus rejects a declared character operand
   sql: SELECT +CAST(N'3' AS NVARCHAR(4)) AS value
-  expect: {rows: 1, data: [{value: '3'}]}
+  expect:
+    rows: 1
+    data: [{value: '3'}]
 
 - name: A called error helper sees the enclosing CATCH context
   setup:
@@ -1337,7 +1339,7 @@ test_cases:
   scm: |
     (equal? (parse_tsql_batch "memcp-tests" "SELECT 1; EXEC dbo.inspect @value=2")
       (list "batch" (list (list "statement" "SELECT 1")
-        (list "execute" "memcp-tests" "inspect" (list (list "value" "2"))))))
+        (list "execute" 'tsql_default_owner "inspect" (list (list "value" "2"))))))
   expect: {result: true}
 - name: Submitted UTF8 scripts accept a leading byte order mark
   sql: "\uFEFFSELECT 9 AS value"
@@ -1415,9 +1417,35 @@ test_cases:
 - name: Bitmask BIT variable compound assignment rejects its declared target
   sql: DECLARE @flags BIT=1; SET @flags &= 0
   expect: {rows: 1, data: [{affected_rows: 0}]}
+- name: Unary positive retains typed character widths and NULL over TDS
+  tds:
+    statements:
+    - sql: SELECT +CAST(N'003' AS NVARCHAR(4)) AS padded, +CAST(NULL AS VARCHAR(9)) AS missing
+      expect:
+        rows: 1
+        data:
+        - padded: '003'
+          missing: null
+        column_types:
+        - name: padded
+          type: NVARCHAR
+          length: 4
+        - name: missing
+          type: VARCHAR
+          length: 9
+- name: Bitmask BIT variable compound assignment returns the complete value
+  sql: DECLARE @flags BIT=1; SET @flags &= 0; SELECT @flags AS flags
+  expect:
+    rows: 1
+    data: [{flags: false}]
 - name: Bitmask NULL BIT variable still rejects compound assignment
   sql: DECLARE @flags BIT=NULL; SET @flags ^= 1
   expect: {rows: 1, data: [{affected_rows: 0}]}
+- name: Bitmask NULL BIT variable compound assignment returns NULL
+  sql: DECLARE @flags BIT=NULL; SET @flags ^= 1; SELECT @flags AS flags
+  expect:
+    rows: 1
+    data: [{flags: null}]
 - name: Bitmask narrowing variable assignment uses the existing declared range
   sql: DECLARE @flags TINYINT=255; SET @flags ^= 256
   expect:
@@ -2028,22 +2056,50 @@ test_cases:
     \   (equal? (session \"__tsql_datefirst\") 2)))"
   expect:
     result: true
-- name: Unary positive retains typed character widths and NULL over TDS
-  tds:
-    statements:
-    - sql: SELECT +CAST(N'003' AS NVARCHAR(4)) AS padded, +CAST(NULL AS VARCHAR(9)) AS missing
-      expect:
-        rows: 1
-        data: [{padded: '003', missing: null}]
-        column_types: [{name: padded, type: NVARCHAR, length: 4}, {name: missing, type: VARCHAR, length: 9}]
-- name: Bitmask BIT variable compound assignment returns the complete value
-  sql: DECLARE @flags BIT=1; SET @flags &= 0; SELECT @flags AS flags
-  expect:
-    rows: 1
-    data: [{flags: false}]
-- name: Bitmask NULL BIT variable compound assignment returns NULL
-  sql: DECLARE @flags BIT=NULL; SET @flags ^= 1; SELECT @flags AS flags
-  expect:
-    rows: 1
-    data: [{flags: null}]
+- name: Decorative block comment terminators preserve every odd and even star run
+  scm: |
+    (reduce (list "/**/" "/***/" "/****/" "/*****/" "/******/" "/*******/"
+      "/* alpha**/" "/* beta***/" "/* slash / star * slash / end****/")
+      (lambda (valid header) (begin
+        (define text (concat header "\nSELECT 7\n"))
+        (and valid (expression_equal? (tsql_script_batches (concat text "GO\n"))
+          (list (list "text" text "repeat" 1)))))) true)
+  expect: {result: true}
+- name: Adjacent decorative headers remain complete lexical comment tokens
+  scm: |
+    (begin
+      (define headers (list "/****** first******/" "/*** second***/" "/**** third****/"
+        "/** fourth**/" "/***** fifth*****/"))
+      (define prefix (apply concat headers))
+      (and (expression_equal? (map (tsql_script_tokens prefix) cadr) headers)
+        (expression_equal? (tsql_script_batches (concat prefix "\nSELECT 8\nGO\n"))
+          (list (list "text" (concat prefix "\nSELECT 8\n") "repeat" 1)))))
+  expect: {result: true}
+- name: Nested decorative comments keep separator text and punctuation inside their token
+  scm: |
+    (begin
+      (define header "/****** outer\n/* inner**/\nGO\n/* next***/\nouter******/")
+      (and (expression_equal? (tsql_script_tokens header) (list (list "comment" header)))
+        (expression_equal? (tsql_script_batches (concat header "\nSELECT 9\nGO\n"))
+          (list (list "text" (concat header "\nSELECT 9\n") "repeat" 1)))))
+  expect: {result: true}
+- name: A nested comment cannot borrow the outer decorative terminator
+  scm: (tsql_script_batches "/****** outer /* still nested******/\nSELECT 9\nGO\n")
+  expect: {error: true}
+- name: A decorative unterminated comment remains a syntax error
+  scm: (tsql_script_batches "/****** missing close******\nSELECT 9\nGO\n")
+  expect: {error: true}
+- name: A procedure with adjacent decorative headers executes its real body
+  setup:
+  - sql: DROP PROCEDURE IF EXISTS dbo.script_comment_proc
+  - sql: |
+      /****** declaration******/ /** second**/ /**** third****/
+      CREATE PROCEDURE dbo.script_comment_proc @value INT AS
+      /* ordinary multiline
+         body header */
+      BEGIN SELECT @value+1 AS value END
+  sql: EXEC dbo.script_comment_proc 8
+  cleanup:
+  - sql: DROP PROCEDURE IF EXISTS dbo.script_comment_proc
+  expect: {rows: 1, data: [{value: 9}]}
 cleanup: []

@@ -139,7 +139,7 @@ test_cases:
             (define formula (cached_parse (counter "plans") "sql" (list parse_sql)
               "memcp-tests" query nil "root" request true nil))
             (with_autocommit request nil 0 query (lambda (tx)
-              (sql_execute_formula request tx formula receive (lambda (fields) true) '()))))))
+              (sql_execute_formula request tx formula receive (lambda (fields) true) (list)))))))
         (if (> n 0) (execute (concat "UPDATE grc_write_events SET amount=3 WHERE id=" n)
           (lambda (row) true)) true)
         (define rows (newsession))

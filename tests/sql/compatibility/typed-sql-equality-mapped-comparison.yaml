@@ -1,0 +1,320 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Declared SQL character equality uses an actual String/NULL comparison mapper without changing native values
+    or binding identities
+setup:
+- sql: DROP TABLE IF EXISTS tmc_values
+- sql: CREATE TABLE tmc_values(id INT PRIMARY KEY,v TEXT COLLATE utf8mb4_general_ci) ENGINE=safe
+- scm: "(insert (table \"memcp-tests\" false \"tmc_values\" false nil) (list \"id\" \"v\")\n (list (list 1 \"a \") (list 2\
+    \ \"A\") (list 3 \"B\") (list 4 nil)\n (list 5 \"K\") (list 6 \"K\") (list 7 \"k\") (list 8 \"xİ\") (list 9 \"xi\")\n\
+    \ (list 10 \"\") (list 11 \"  \") (list 12 3) (list 13 \"03\")\n (list 14 true) (list 15 \"true\") (list 16 \"A \")))"
+- sql: DROP TABLE IF EXISTS tmc_bin
+- sql: CREATE TABLE tmc_bin(id INT PRIMARY KEY,v VARCHAR(8) COLLATE utf8mb4_bin)
+- sql: INSERT INTO tmc_bin VALUES(1,'A '),(2,'A'),(3,'a'),(4,NULL)
+- scm: "(begin\n (droptable \"memcp-tests\" \"tmc_case\" true)\n (droptable \"memcp-tests\" \"TMC_CASE\" true)\n (createtable\
+    \ \"memcp-tests\" \"tmc_case\" (list (list \"column\" \"tmc_lower\" \"INT\" (list) (list))) (list) false nil)\n (createtable\
+    \ \"memcp-tests\" \"TMC_CASE\" (list (list \"column\" \"tmc_upper\" \"INT\" (list) (list))) (list) false nil))"
+cleanup:
+- sql: DROP TABLE IF EXISTS tmc_values
+- sql: DROP TABLE IF EXISTS tmc_bin
+- scm: (droptable "memcp-tests" "tmc_case" true)
+- scm: (droptable "memcp-tests" "TMC_CASE" true)
+test_cases:
+- name: Actual native mixed carriers remain unchanged by SQL equality construction
+  sql: SELECT id,v FROM tmc_values ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 16
+    data:
+    - id: 1
+      v: 'a '
+    - id: 2
+      v: A
+    - id: 3
+      v: B
+    - id: 4
+      v: null
+    - id: 5
+      v: K
+    - id: 6
+      v: K
+    - id: 7
+      v: k
+    - id: 8
+      v: xİ
+    - id: 9
+      v: xi
+    - id: 10
+      v: ''
+    - id: 11
+      v: '  '
+    - id: 12
+      v: 3
+    - id: 13
+      v: '03'
+    - id: 14
+      v: true
+    - id: 15
+      v: 'true'
+    - id: 16
+      v: 'A '
+- name: Direct declared character equality folds case and ASCII trailing spaces
+  sql: SELECT id FROM tmc_values WHERE v='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+    - id: 2
+    - id: 16
+- name: Empty and all-space values share the declared PAD key
+  sql: SELECT id FROM tmc_values WHERE v='' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 10
+    - id: 11
+- name: Unicode SimpleFold includes Kelvin while retaining all matching rows
+  sql: SELECT id FROM tmc_values WHERE v='k' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 5
+    - id: 6
+    - id: 7
+- name: Dotted capital I does not enter the ordinary i equivalence class
+  sql: SELECT id FROM tmc_values WHERE v='xi' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 9
+- name: Actual native Int in a TEXT declaration is explicitly converted rather than treated as a representation proof
+  sql: SELECT id FROM tmc_values WHERE v='3' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 12
+- name: Actual native Bool and ordinary text use the same explicit character conversion
+  sql: SELECT id FROM tmc_values WHERE v='true' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 14
+    - id: 15
+- name: SQL equality to NULL remains UNKNOWN for every native carrier
+  sql: SELECT id FROM tmc_values WHERE v=NULL ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 0
+    data: []
+- name: Explicit binary comparison keeps its original case-sensitive owner
+  sql: SELECT id FROM tmc_values WHERE v COLLATE utf8mb4_bin='K' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - id: 5
+- name: Binary character declaration retains case and its declared PAD policy
+  sql: SELECT id FROM tmc_bin WHERE v='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 2
+- name: Catalog schema equality keeps the case-insensitive SQL predicate
+  sql: SELECT schema_name FROM information_schema.schemata WHERE schema_name='MEMCP-TESTS' ORDER BY schema_name
+  critical: true
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - schema_name: memcp-tests
+- name: Catalog column equality retains both case-distinct native declarations
+  sql: SELECT column_name FROM information_schema.columns WHERE table_schema='memcp-tests' AND table_name='tmc_case' ORDER
+    BY column_name
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - column_name: tmc_lower
+    - column_name: tmc_upper
+- name: Actual MAIN rebuild preserves all matching case and space variants
+  sql: SELECT id FROM tmc_values WHERE v='A' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - id: 1
+    - id: 2
+    - id: 16
+  setup:
+  - scm: (rebuild (table "memcp-tests" false "tmc_values" false nil) true false nil true)
+- name: New delta values join an already exercised computed comparison input
+  sql: SELECT id FROM tmc_values WHERE v='k' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 5
+    - id: 6
+    - id: 7
+    - id: 17
+  setup:
+  - scm: (insert (table "memcp-tests" false "tmc_values" false nil) (list "id" "v") (list (list 17 "K ")))
+- name: A second real rebuild preserves exact full native values and the new delta
+  sql: SELECT id,v FROM tmc_values ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 17
+    data:
+    - id: 1
+      v: 'a '
+    - id: 2
+      v: A
+    - id: 3
+      v: B
+    - id: 4
+      v: null
+    - id: 5
+      v: K
+    - id: 6
+      v: K
+    - id: 7
+      v: k
+    - id: 8
+      v: xİ
+    - id: 9
+      v: xi
+    - id: 10
+      v: ''
+    - id: 11
+      v: '  '
+    - id: 12
+      v: 3
+    - id: 13
+      v: '03'
+    - id: 14
+      v: true
+    - id: 15
+      v: 'true'
+    - id: 16
+      v: 'A '
+    - id: 17
+      v: 'K '
+  setup:
+  - scm: (rebuild (table "memcp-tests" false "tmc_values" false nil) true false nil true)
+- name: Restart the actual mapped-comparison native column
+  sql: SHUTDOWN
+  critical: true
+  max_time: 5
+  restart_timeout: 30
+  expect:
+    rows: 0
+- name: Cold native readers preserve exact mixed values after restart
+  sql: SELECT id,v FROM tmc_values ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 17
+    data:
+    - id: 1
+      v: 'a '
+    - id: 2
+      v: A
+    - id: 3
+      v: B
+    - id: 4
+      v: null
+    - id: 5
+      v: K
+    - id: 6
+      v: K
+    - id: 7
+      v: k
+    - id: 8
+      v: xİ
+    - id: 9
+      v: xi
+    - id: 10
+      v: ''
+    - id: 11
+      v: '  '
+    - id: 12
+      v: 3
+    - id: 13
+      v: '03'
+    - id: 14
+      v: true
+    - id: 15
+      v: 'true'
+    - id: 16
+      v: 'A '
+    - id: 17
+      v: 'K '
+- name: Cold MAIN readers retain the full Unicode and PAD equivalence class
+  sql: SELECT id FROM tmc_values WHERE v='k' ORDER BY id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - id: 5
+    - id: 6
+    - id: 7
+    - id: 17
+- name: Identity ordered unknown mixed and session comparisons retain their original scalar owner
+  critical: true
+  max_time: 5
+  scm: "(begin\n (define col (list 'get_column \"x\" false \"v\" false))\n (define text (lambda (formula) (sql_info formula\
+    \ \"VARCHAR\" (list \"utf8mb4_general_ci\" 2))))\n (define raw (lambda (head left right) (sql_info_formula (sql_comparison_info\
+    \ head left right))))\n (list\n  (expression_equal? (raw 'equal? (text col) (text \"A\")) (list 'equal? col \"A\"))\n\
+    \  (expression_equal? (raw '< (text col) (text \"A\")) (list '< col \"A\"))\n  (expression_equal? (raw 'equal?? (sql_info\
+    \ col \"any\" nil) (text \"A\")) (list 'equal?? col \"A\"))\n  (expression_equal? (raw 'equal?? (sql_info col \"VARBINARY\"\
+    \ nil) (text \"A\")) (list 'equal?? col \"A\"))\n  (expression_equal? (raw 'equal?? (text col) (sql_info 3 \"BIGINT\"\
+    \ nil)) (list 'equal?? col 3))\n  (expression_equal? (raw 'equal?? (text col) (sql_info (list 'session \"key\") \"any\"\
+    \ nil)) (list 'equal?? col (list 'session \"key\")))\n  (expression_equal? (raw 'equal?? (sql_info col \"VARCHAR\" (list\
+    \ \"utf8mb4_0900_bin\" 2))\n   (sql_info \"A\" \"VARCHAR\" (list \"utf8mb4_0900_bin\" 2))) (list 'equal?? col \"A\"))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: The typed SQL owner constructs without executing and evaluates each operand once
+  critical: true
+  max_time: 5
+  scm: "(begin\n (define calls (newsession)) (calls \"n\" 0)\n (define operand (lambda (value) (begin (calls \"n\" (+ 1 (calls\
+    \ \"n\"))) value)))\n (define info (lambda (formula) (sql_info formula \"VARCHAR\" (list \"UTF8MB4_GENERAL_CI\" 2))))\n\
+    \ (define formula (sql_info_formula (sql_comparison_info 'equal??\n  (info (list operand \"a \")) (info (list operand\
+    \ \"A\")))))\n (define before (calls \"n\")) (define value (eval formula))\n (list (expression_equal? before 0) (expression_equal?\
+    \ value true) (expression_equal? (calls \"n\") 2)))"
+  expect:
+    result:
+    - true
+    - true
+    - true

@@ -235,3 +235,21 @@ test_cases:
     expect:
       rows: 1
       result_not_contains: ['ordered_or:', 'scan_order_multi']
+
+  - name: Cold disjoint index prefixes share a visit bound while overlapping or unknown prefixes add
+    critical: true
+    scm: |
+      (begin
+        (define db "memcp-tests")
+        (define src (list "o" db "or_test" false nil (sql_relation_declarations db "or_test" nil)))
+        (define block (make_query_block db (list src) (list "n" 1) true nil nil nil nil nil '() '() '()))
+        (define point (lambda (n) (list 'equal? (list 'get_column "o" false "a" false) n)))
+        (define left (list (point 10) (list 1 7 14 2 21 7 70 2)))
+        (define combined (lambda (prefix)
+          (ordered_or_merge_work block (list left (list prefix (list 1 7 7 3 28 14 35 3))))))
+        (list (combined (point 20)) (combined (point 10)) (combined nil)))
+    expect:
+      result:
+        - [2, 7, 14, 5, 28, 14, 70, 5]
+        - [2, 14, 21, 5, 49, 21, 105, 5]
+        - [2, 14, 21, 5, 49, 21, 105, 5]

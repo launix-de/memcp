@@ -124,5 +124,50 @@ test_cases:
     sql: "DELETE FROM policy_t"
     expect: { error: true }
 
+  - name: Publish a view beside the protected base table
+    setup:
+      - sql: DROP VIEW IF EXISTS policy_catalog_view
+    sql: CREATE VIEW policy_catalog_view AS SELECT id FROM policy_t
+    expect: {}
+
+  - name: A stored view and its base table share the current account visibility filter
+    username: alice
+    password: pw
+    sql: &policy_catalog_rows |
+      SELECT table_name, table_type, table_rows IS NULL AS missing_rows,
+             (data_length IS NULL OR (table_type='BASE TABLE' AND data_length>=0)) AS valid_size
+      FROM information_schema.tables
+      WHERE table_schema='memcp-tests' AND table_name IN ('policy_t','policy_catalog_view')
+      ORDER BY table_name
+    expect: {rows: 0}
+
+  - name: Grant database access for the same catalog projection
+    sql: "GRANT ALL ON `memcp-tests`.* TO alice"
+    expect: {}
+
+  - name: Only the base table exposes storage statistics after the grant
+    username: alice
+    password: pw
+    sql: *policy_catalog_rows
+    expect:
+      rows: 2
+      data:
+        - {table_name: policy_catalog_view, table_type: VIEW, missing_rows: true, valid_size: true}
+        - {table_name: policy_t, table_type: BASE TABLE, missing_rows: false, valid_size: true}
+
+  - name: Revoke access to both sources of the table catalog
+    sql: "REVOKE ALL ON `memcp-tests`.* FROM alice"
+    expect: {}
+
+  - name: The same catalog projection hides both declarations after revocation
+    username: alice
+    password: pw
+    sql: *policy_catalog_rows
+    expect: {rows: 0}
+
+  - name: Drop the stored view after checking its visibility
+    sql: DROP VIEW policy_catalog_view
+    expect: {}
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS policy_t"

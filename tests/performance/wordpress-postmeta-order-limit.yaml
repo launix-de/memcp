@@ -127,7 +127,7 @@ test_cases:
               (concat "SELECT ID FROM wordpress_perf_posts WHERE ID = " (+ i 1000)) nil "root" sess true nil)
             (lambda (row) (if (equal? (cadr row) (+ i 1000))
               (results "count" (+ (results "count") 1)) (error "literal binding changed")))
-            (lambda (_fields) nil) '())))
+            (lambda (_fields) nil) (list))))
         (if (and (equal? (results "count") 100) (equal? (count (cache)) 1))
           true (error "literal variants did not share their compiled shape")))
     expect:

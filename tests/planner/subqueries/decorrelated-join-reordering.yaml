@@ -121,7 +121,7 @@ test_cases:
           (list (list "d" "u") 1 'where nil true nil 1)
           (list (list "d" "s") 0.001 'outer-on "s" true nil 0.001)
           (list (list "s") 0.001 'where nil true "s" 0.001)))
-        (define plan (qassoc_get (join_order_adaptive '() nodes predicates '()) 'tree nil))
+        (define plan (qassoc_get (join_order_adaptive '() nodes predicates '() nil nil) 'tree nil))
         (and (equal? (car plan) 'join-node)
           (not (equal? (cadr plan) 'left-outer))
           (reduce (list (nth plan 2) (nth plan 3)) (lambda (found child)
@@ -156,7 +156,7 @@ test_cases:
           (list (list "d" "u") 0.0001 'where nil true nil 0.0001)
           (list (list "d" "s") 0.001 'outer-on "s" true nil 0.001)
           (list (list "s") 0.001 'where nil true "s" 0.001)))
-        (define plan (qassoc_get (join_order_adaptive '() nodes predicates '()) 'tree nil))
+        (define plan (qassoc_get (join_order_adaptive '() nodes predicates '() nil nil) 'tree nil))
         (and (equal? (car plan) 'join-node)
           (equal? (cadr plan) 'left-outer)
           (equal? (car (join_optimizer_tree_aliases (nth plan 3))) "s")))
@@ -432,3 +432,48 @@ test_cases:
       data:
       - id: 4
         tenant_id: 2
+  - name: A correlated residual membership probe visits pairs before filtering
+    scm: |
+      (begin
+        (define aliases (list "a" "b"))
+        (define a (join_order_leaf_plan (list "a" 100)))
+        (define b (join_order_leaf_plan (list "b" 50)))
+        (define probe (list 'membership_requirement_probe nil (list 'get_column "a" false "id" false)))
+        (define cost (lambda (left right expr refs)
+          (join_order_join_plan aliases (list (list refs 0.1 'where nil expr nil 0.1)) left right)))
+        (define residual (cost a b probe aliases))
+        (define projected (cost b a probe aliases))
+        (define ordinary (cost a b true aliases))
+        (and
+          (equal? (join_order_plan_cardinality residual) 500)
+          (equal? (join_order_plan_cardinality projected) 500)
+          (equal? (- (join_order_plan_cost residual) (join_order_plan_cost ordinary))
+            (* 5000 planner_membership_direct_probe_row_ns))
+          (equal? (join_order_plan_cost projected) (join_order_plan_cost (cost b a true aliases)))
+          (equal? (join_order_plan_cost (cost a b probe (list "a")))
+            (join_order_plan_cost (cost a b true (list "a"))))
+          (equal? (eval (join_order_plan_cost_expr residual)) (join_order_plan_cost residual))
+          (equal? (eval (join_order_plan_cost_expr projected)) (join_order_plan_cost projected))))
+    expect:
+      data:
+      - true
+
+  - name: "A reduction with nullable inputs retains the cost of scanning and probing rows"
+    scm: |
+      (begin
+        (define nodes (list
+          (list "a" 2 2 'inner '())
+          (list "b" 2 2 'inner '())
+          (list "c" 220000 220000 'inner '())
+          (list "e" 2 2 'left-outer (list "c"))))
+        (define predicates (list
+          (list (list "a" "b") 0.5 'where nil true nil 0.5)
+          (list (list "b" "c") 0.000003125 'where nil true nil 0.000003125)
+          (list (list "c" "e") 0.000003125 'outer-on "e" true nil 0.000003125)))
+        (define costs (lambda (properties) (begin
+          (define result (join_order_adaptive '() nodes predicates properties nil nil))
+          (list (> (qassoc_get result 'cost 0) 0)
+            (> (qassoc_get (qassoc_get result 'cost_components nil) 'execution_ns 0) 0)))))
+        (list (costs '()) (costs (list (list 'pipeline_reduce_width 6)))))
+    expect:
+      result: [[true,true],[true,true]]

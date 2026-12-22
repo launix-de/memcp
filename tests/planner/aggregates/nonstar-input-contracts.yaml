@@ -1,0 +1,181 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Transfer already certified grouping keys through prejoin and preserve canonical proof expression
+    ownership
+setup:
+- sql: DROP TABLE IF EXISTS group_owner_p
+- sql: DROP TABLE IF EXISTS group_owner_m
+- sql: DROP TABLE IF EXISTS group_owner_callers
+- sql: DROP TABLE IF EXISTS group_owner_policy
+- sql: DROP TABLE IF EXISTS group_owner_text_pk
+- sql: CREATE TABLE group_owner_p(id INT PRIMARY KEY,grp INT,amount INT)
+- sql: INSERT group_owner_p VALUES(1,1,10),(2,1,20),(3,2,NULL),(4,3,40)
+- sql: CREATE TABLE group_owner_m(id INT PRIMARY KEY,row_key INT,tag INT)
+- sql: INSERT group_owner_m VALUES(1,1,100),(2,1,101),(3,2,200),(4,3,NULL),(5,4,400)
+- sql: CREATE TABLE group_owner_callers(x INT)
+- sql: INSERT group_owner_callers VALUES(NULL),(1),(2),(3),(4)
+- sql: CREATE TABLE group_owner_policy(grp INT,tag INT)
+- sql: INSERT group_owner_policy VALUES(1,7),(1,7),(2,8),(3,9)
+- sql: CREATE TABLE group_owner_text_pk(id VARCHAR(8) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,v INT)
+- sql: INSERT group_owner_text_pk VALUES('A',10),('a',20)
+cleanup:
+- sql: DROP TABLE IF EXISTS group_owner_p
+- sql: DROP TABLE IF EXISTS group_owner_m
+- sql: DROP TABLE IF EXISTS group_owner_callers
+- sql: DROP TABLE IF EXISTS group_owner_policy
+- sql: DROP TABLE IF EXISTS group_owner_text_pk
+test_cases:
+- name: Prejoined global aggregation still emits one zero count on empty input
+  sql: SELECT COUNT(*) AS n FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key WHERE p.id<0
+  max_time: 5
+  expect:
+    rows: 1
+    data:
+    - n: 0
+- name: Prejoined explicit grouping still emits no empty groups
+  sql: SELECT p.id,p.amount+1 AS value,COUNT(*) AS n FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key
+    WHERE p.id<0 GROUP BY p.id ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 0
+    data: []
+- name: Prejoined grouped PK values stay available inside a completed HAVING expression
+  sql: SELECT p.id,p.amount+1 AS value,COUNT(*) AS n FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key
+    GROUP BY p.id HAVING p.amount>=20 ORDER BY p.id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - id: 2
+      value: 21
+      n: 1
+    - id: 4
+      value: 41
+      n: 1
+- name: A closed aggregate child retains its NULL result independently of parent grouping
+  sql: SELECT p.grp,(SELECT MAX(child.tag) FROM group_owner_m AS child WHERE child.tag IS NULL) AS child FROM group_owner_p
+    AS p INNER JOIN group_owner_policy AS m ON p.grp=m.grp GROUP BY p.grp ORDER BY p.grp
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - grp: 1
+      child: null
+    - grp: 2
+      child: null
+    - grp: 3
+      child: null
+- name: A closed scalar aggregate with HAVING retains its missing-row NULL result
+  sql: SELECT p.grp,(SELECT MAX(child.tag) FROM group_owner_m AS child HAVING MAX(child.tag)<0) AS child FROM group_owner_p
+    AS p INNER JOIN group_owner_policy AS m ON p.grp=m.grp GROUP BY p.grp ORDER BY p.grp
+  max_time: 5
+  expect:
+    rows: 3
+    data:
+    - grp: 1
+      child: null
+    - grp: 2
+      child: null
+    - grp: 3
+      child: null
+- name: A grouped prejoined UNION branch keeps its native PK dependency proof
+  sql: SELECT id,value,n FROM (SELECT p.id,p.amount+1 AS value,COUNT(*) AS n FROM group_owner_p AS p INNER JOIN
+    group_owner_m AS m ON p.id=m.row_key GROUP BY p.id UNION ALL SELECT p.id,p.amount+1 AS value,COUNT(*) AS n FROM
+    group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key WHERE p.id=2 GROUP BY p.id) AS result ORDER
+    BY id,n
+  max_time: 5
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      value: 11
+      n: 2
+    - id: 2
+      value: 21
+      n: 1
+    - id: 2
+      value: 21
+      n: 1
+    - id: 3
+      value: null
+      n: 1
+    - id: 4
+      value: 41
+      n: 1
+- name: A closed scalar aggregate publishes its aggregate cardinality contract rather than scalar syntax
+  scm: |
+    (begin
+     (define declaration (lambda (column) (list "columns"
+      (list (list "Field" column "Type" "INT" "RawType" "INT" "Dimensions" (list) "Null" true "Key" ""))
+      "constraints" (list "Unique" (list) "ForeignKeys" (list)))))
+     (define p (list "p" "memcp-tests" "unused_p" false nil (declaration "grp")))
+     (define m (list "m" "memcp-tests" "unused_m" false nil (declaration "tag")))
+     (define private (list "m" "memcp-tests" "unused_private" false nil
+      (list "columns" (merge (list (get_assoc (declaration "k") "columns")
+       (get_assoc (declaration "k2") "columns")))
+       "constraints" (list "Unique" (list) "ForeignKeys" (list)))))
+     (define outer (list 'get_column "q" false "x" false))
+     (define local (list 'get_column "m" false "tag" false))
+     (define inner (list 'get_column "m" false "k" false))
+     (define stage (make_group_stage "group-owner-unit" private (list) (list 1)
+      (list aggregate_count_descriptor) nil (list) (list) nil nil
+      (list (list 'null_semantics 'aggregate) (list 'result_max_rows_per_partition 1)
+       (list 'lookup-keys (list)) (list 'partition_by (list 1)))))
+     (define source (list "s" "memcp-tests" (make_stage_output_relation (gs_id stage))
+      true true nil))
+     (define catalog (make_lowering_catalog (list stage)))
+     (group_source_fixed? catalog (list p m source) source (list)))
+  expect:
+    result: true
+- name: An aggregate row bound over a different partition cannot certify these output keys
+  scm: |
+    (begin
+     (define declaration (lambda (column) (list "columns"
+      (list (list "Field" column "Type" "INT" "RawType" "INT" "Dimensions" (list) "Null" true "Key" ""))
+      "constraints" (list "Unique" (list) "ForeignKeys" (list)))))
+     (define p (list "p" "memcp-tests" "unused_p" false nil (declaration "grp")))
+     (define m (list "m" "memcp-tests" "unused_m" false nil (declaration "tag")))
+     (define private (list "m" "memcp-tests" "unused_private" false nil
+      (list "columns" (merge (list (get_assoc (declaration "k") "columns")
+       (get_assoc (declaration "k2") "columns")))
+       "constraints" (list "Unique" (list) "ForeignKeys" (list)))))
+     (define outer (list 'get_column "q" false "x" false))
+     (define local (list 'get_column "m" false "tag" false))
+     (define inner (list 'get_column "m" false "k" false))
+     (define stage (make_group_stage "group-owner-unit" private (list) (list 1)
+      (list aggregate_count_descriptor) nil (list) (list) nil nil
+      (list (list 'null_semantics 'aggregate) (list 'result_max_rows_per_partition 1)
+       (list 'lookup-keys (list)) (list 'partition_by (list inner)))))
+     (define source (list "s" "memcp-tests" (make_stage_output_relation (gs_id stage))
+      true true nil))
+     (define catalog (make_lowering_catalog (list stage)))
+     (group_source_fixed? catalog (list p m source) source (list)))
+  expect:
+    result: false
+- name: Nested canonical lookup expressions reuse the exact root objects during proof
+  scm: |
+    (begin
+     (define declaration (lambda (column) (list "columns"
+      (list (list "Field" column "Type" "INT" "RawType" "INT" "Dimensions" (list) "Null" true "Key" ""))
+      "constraints" (list "Unique" (list) "ForeignKeys" (list)))))
+     (define p (list "p" "memcp-tests" "unused_p" false nil (declaration "grp")))
+     (define m (list "m" "memcp-tests" "unused_m" false nil (declaration "tag")))
+     (define private (list "m" "memcp-tests" "unused_private" false nil
+      (list "columns" (merge (list (get_assoc (declaration "k") "columns")
+       (get_assoc (declaration "k2") "columns")))
+       "constraints" (list "Unique" (list) "ForeignKeys" (list)))))
+     (define outer (list 'get_column "q" false "x" false))
+     (define local (list 'coalesceNil (list 'get_column "m" false "tag" false) 0))
+     (define inner (list 'get_column "m" false "k" false))
+     (define stage (make_group_stage "group-owner-unit" private (list local) (list inner)
+      (list aggregate_count_descriptor) nil (list "value" (list 'aggregate 1 '+ 0)) (list) nil nil
+      (list (list 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)
+       (list 'lookup-keys (list local)))))
+     (define source (list "s" "memcp-tests" (make_stage_output_relation (gs_id stage)) true (make_stage_binding_join_condition "s" (group_key_cols (gs_keys stage)) (gs_keys stage) (list local)) nil))
+     (define catalog (make_lowering_catalog (list stage)))
+     (group_source_fixed? catalog (list p m source) source (list local)))
+  expect:
+    result: true

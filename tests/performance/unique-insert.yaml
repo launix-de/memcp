@@ -70,8 +70,32 @@ test_cases:
             (rebuild))
     sql: "INSERT IGNORE INTO perf_unique (id, val, name) SELECT id + {rows}, val, CONCAT('dup_', name) FROM perf_unique"
     threshold_ms: 30000
+    # Canonical DML completion, including the old empty-body zero protocol.
     expect:
-      rows: 0
+      affected_rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+    # Run after every timed fixture, before suite cleanup. Count plus the
+    # complete tuple predicate and the existing primary key prove the original
+    # set survived: no duplicate insertion, replacement, loss or value change.
+    cleanup:
+      - scm: |
+          (begin
+            (define s (newsession))
+            (s "username" "root")
+            (s "schema" "{database}")
+            (define out (newsession))
+            (with_autocommit s nil 0 "duplicate insert invariant" (lambda (tx)
+              (mysql_run_sql_statement tx "{database}"
+                "SELECT COUNT(*) AS n, SUM(CASE WHEN id >= 0 AND id < {rows} AND val = id AND name COLLATE utf8mb4_bin = CONCAT('name_', id) THEN 1 ELSE 0 END) AS valid FROM perf_unique"
+                s (lambda (row) (begin
+                  (if (out "seen") (error "duplicate invariant returned multiple rows") true)
+                  (out "seen" true)
+                  (out "n" (row "n"))
+                  (out "valid" (row "valid"))))
+                (lambda (_fields) true))))
+            (if (and (out "seen") (equal? (out "n") {rows}) (equal? (out "valid") {rows}))
+              true (error "duplicate insert changed the original tuple set")))
 
   # High-cardinality text group caches use the same live UNIQUE delta-index
   # path. Unicode comparison state must be prepared once per inserted value,

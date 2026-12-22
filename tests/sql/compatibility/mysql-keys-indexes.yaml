@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
 # MySQL Compatibility v1 — Keys and Indexes (acceptance)
 
 metadata:
@@ -5,13 +7,20 @@ metadata:
   description: "MySQL v1: PK/UK creation and basic behavior"
 
 setup:
+  - sql: DROP TABLE IF EXISTS k_inline
   - sql: "DROP TABLE IF EXISTS k"
 
 test_cases:
   - name: "CREATE TABLE with PK and UNIQUE"
     sql: "CREATE TABLE k (id INT PRIMARY KEY, email VARCHAR(100) UNIQUE)"
     expect:
-      affected_rows: 1
+      affected_rows: 0
+      result_contains: '"affected_rows"'
+
+  - name: "Completed MySQL declaration is present: CREATE TABLE with PK and UNIQUE"
+    syntax: mysql
+    sql: "SHOW CREATE TABLE k"
+    expect: {rows: 1,data: [{Table: "k"}]}
 
   - name: "CREATE INDEX accepted"
     sql: "CREATE INDEX idx_email ON k (email)"
@@ -32,5 +41,90 @@ test_cases:
     expect:
       error: true
 
+  # MariaDB resolves a named key before choosing an adaptive access path.
+  - name: A standalone declaration is available by name
+    sql: SELECT id,email FROM k FORCE INDEX (idx_email) WHERE id=1
+    expect: {rows: 1, data: [{id: 1, email: a@example.com}]}
+  - name: A duplicate declaration cannot silently replace a different column
+    sql: CREATE INDEX idx_email ON k (id)
+    expect: {error: true, contains: idx_email}
+  - name: A unique index prefix binds through its table alias
+    sql: SELECT a.id FROM k AS a USE KEY (idx_em) WHERE a.id=1
+    expect: {rows: 1, data: [{id: 1}]}
+  - name: A second index shares the name prefix
+    sql: CREATE INDEX idx_employee ON k (id)
+  - name: A previously cached prefix is now ambiguous
+    sql: SELECT a.id FROM k AS a USE KEY (idx_em) WHERE a.id=1
+    expect: {error: true, contains: idx_em}
+  - name: The primary key is available with a case insensitive name
+    sql: SELECT id FROM k IGNORE INDEX (PrImArY) WHERE id=1
+    expect: {rows: 1, data: [{id: 1}]}
+  - name: Drop the second standalone declaration
+    sql: ALTER TABLE k DROP INDEX idx_employee
+  - name: The same prefix binds after removal
+    sql: SELECT a.id FROM k AS a USE KEY (idx_em) WHERE a.id=1
+    expect: {rows: 1, data: [{id: 1}]}
+  - name: Drop the first standalone declaration
+    sql: DROP INDEX idx_email ON k
+  - name: FORCE INDEX cannot reuse a plan bound to the removed name
+    sql: SELECT id,email FROM k FORCE INDEX (idx_email) WHERE id=1
+    expect: {error: true, contains: idx_email}
+  - name: IGNORE INDEX checks even the last key in a list
+    sql: SELECT id FROM k IGNORE INDEX (PRIMARY, absent_idx)
+    expect: {error: true, contains: absent_idx}
+  - name: USE INDEX checks the addressed table
+    sql: SELECT id FROM k USE INDEX (absent_idx)
+    expect: {error: true, contains: absent_idx}
+  - name: Removing a standalone index leaves the original uniqueness rule intact
+    sql: INSERT INTO k VALUES (2,'a@example.com')
+    expect: {error: true}
+  - name: Index declaration errors preserve all table rows
+    sql: SELECT id,email FROM k ORDER BY id
+    expect: {rows: 1, data: [{id: 1, email: a@example.com}]}
+
+  - name: A failed inline definition publishes no partial table
+    sql: CREATE TABLE k_inline (id INT, v INT, KEY ix(v), KEY IX(id))
+    expect: {error: true}
+  - name: The same name is available with a composite secondary key
+    sql: CREATE TABLE k_inline (id INT, v INT, KEY ix(v,id))
+  - name: A guarded second creation cannot modify the first declaration
+    sql: CREATE TABLE IF NOT EXISTS k_inline (id INT, KEY other_key(id))
+  - name: ALTER adds a second named key
+    sql: ALTER TABLE k_inline ADD INDEX ix_added (id,v)
+  - name: Both named indexes are visible in declared column order
+    sql: >
+      SELECT index_name,seq_in_index,column_name,non_unique FROM information_schema.statistics
+      WHERE table_schema=DATABASE() AND table_name='k_inline' ORDER BY index_name,seq_in_index
+    expect:
+      rows: 4
+      data:
+        - {index_name: ix, seq_in_index: 1, column_name: v, non_unique: 1}
+        - {index_name: ix, seq_in_index: 2, column_name: id, non_unique: 1}
+        - {index_name: ix_added, seq_in_index: 1, column_name: id, non_unique: 1}
+        - {index_name: ix_added, seq_in_index: 2, column_name: v, non_unique: 1}
+  - name: Inline names take precedence over a longer matching key
+    sql: SELECT id FROM k_inline FORCE INDEX (ix)
+    expect: {rows: 0}
+  - name: ALTER names resolve in a hint
+    sql: SELECT id FROM k_inline USE INDEX (ix_added)
+    expect: {rows: 0}
+
+  - name: USE allows an empty list
+    sql: SELECT id FROM k USE INDEX () ORDER BY id
+    expect: {rows: 1, data: [{id: 1}]}
+  - name: FORCE requires a nonempty index list
+    sql: SELECT id FROM k FORCE INDEX ()
+    expect: {error: true}
+  - name: IGNORE requires a nonempty index list
+    sql: SELECT id FROM k IGNORE KEY ()
+    expect: {error: true}
+  - name: FORCE and USE conflict even across clauses on one source
+    sql: SELECT id FROM k USE INDEX FOR JOIN () FORCE INDEX FOR ORDER BY (PRIMARY)
+    expect: {error: true, contains: "USE INDEX and FORCE INDEX"}
+  - name: Different sources have separate sets of index hints
+    sql: SELECT a.id FROM k a USE INDEX (PRIMARY) JOIN k b FORCE INDEX (PRIMARY) ON b.id=a.id
+    expect: {rows: 1, data: [{id: 1}]}
+
 cleanup:
+  - sql: DROP TABLE IF EXISTS k_inline
   - sql: "DROP TABLE IF EXISTS k"

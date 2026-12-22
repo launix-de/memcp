@@ -247,7 +247,7 @@ test_cases:
     \ (extract_assoc fields (lambda (_title expr) expr)))\n    (define results (map (list (list -1 0) (list 2 1))\
     \ (lambda (window) (begin\n      (define plan (lower_materialized_join_order \"memcp-tests\" (list source)\n\
     \        (query_block_join_plan block (list source)) \"d\" needed condition fields order\n        (cadr window)\
-    \ (car window) (list) (list)))\n      (define formula (sql_queryplan_compile_formula tx plan\n        (list\
+    \ (car window) (list) (list) nil))\n      (define formula (sql_queryplan_compile_formula tx plan\n        (list\
     \ 'session 'tx 'resultrow 'resultfields '__published_callables_0 '__published_callables_1)))\n      (define\
     \ rows (newsession))\n      (formula request tx (lambda (row) (rows (string (count (rows)))\n        (list (row\
     \ \"id\") (row \"shifted\") (row \"captured\") (string (row \"literal\")))))\n        (lambda (_fields) nil)\

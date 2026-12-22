@@ -71,35 +71,24 @@ setup:
         true)
 
 test_cases:
-  - name: "Membership normalization publishes the final source catalog before join search"
-    scm: |
-      (begin
-        (define driver (sql_capture_source_declarations '("d" "memcp-tests" "membership_item" false nil nil) nil nil false nil))
-        (define peer (sql_capture_source_declarations '("p" "memcp-tests" "membership_item" false nil nil) nil nil false nil))
-        (define input (sql_capture_source_declarations '("r" "memcp-tests" "membership_assignment" false nil nil) nil nil false nil))
-        (define probe (list 'get_column "d" false "ID" false))
-        (define key (list 'get_column "r" false "result" false))
-        (define stage (make_group_stage "membership-contract" input (list probe) (list key)
-          (list aggregate_count_descriptor) nil nil nil nil nil
-          (list (list 'purpose 'in_membership) (list 'condition true)
-            (list 'lookup-keys (list probe)))))
-        (define output (sql_capture_source_declarations (list "lookup" "memcp-tests" (make_stage_output_relation (gs_id stage)) true nil nil) nil nil false nil))
-        (define block (make_query_block "memcp-tests" (list driver peer output) (list "ID" probe)
-          (list 'or (list 'equal? probe 2) (list 'membership_truth probe "lookup" "count"))
-          nil nil nil nil nil nil (list stage) nil))
-        (define reordered (join_reorder_node_using (list stage) block nil nil))
-        (define tree (qassoc_get (qb_facts reordered) 'join_plan nil))
-        (define physical (apply_join_optimizer_plan_node reordered))
-        (if (and (equal? (qb_sources reordered) (list driver peer))
-              (not (expr_contains_membership_truth? (qb_where reordered)))
-              (strlike (serialize (qb_where reordered)) "%membership_requirement_probe%")
-              (not (strlike (serialize (qb_where reordered)) "%driver_membership_probe%"))
-              (equal? (qb_sources physical) (qb_sources reordered))
-              (equal? (sort (join_optimizer_tree_aliases tree) <) '("d" "p"))
-              (equal? (join_optimizer_tree_aliases (qassoc_get (qb_facts physical) 'join_plan nil))
-                (join_optimizer_tree_aliases tree)))
-          true (error "membership source elimination escaped logical planning")))
-
+  - name: Membership normalization publishes the final source catalog before join search
+    scm: "(begin\n  (define driver '(\"d\" \"memcp-tests\" \"membership_item\" false nil (sql_relation_declarations \"memcp-tests\"\
+      \ \"membership_item\" nil)))\n  (define peer '(\"p\" \"memcp-tests\" \"membership_item\" false nil (sql_relation_declarations\
+      \ \"memcp-tests\" \"membership_item\" nil)))\n  (define input '(\"r\" \"memcp-tests\" \"membership_assignment\" false\
+      \ nil (sql_relation_declarations \"memcp-tests\" \"membership_assignment\" nil)))\n  (define probe (list 'get_column \"\
+      d\" false \"ID\" false))\n  (define key (list 'get_column \"r\" false \"result\" false))\n  (define stage (make_group_stage\
+      \ \"membership-contract\" input (list probe) (list key)\n    (list aggregate_count_descriptor) nil nil nil nil nil\n \
+      \   (list (list 'purpose 'in_membership) (list 'condition true)\n      (list 'lookup-keys (list probe)))))\n  (define\
+      \ output (list \"lookup\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true nil nil))\n  (define block (make_query_block\
+      \ \"memcp-tests\" (list driver peer output) (list \"ID\" probe)\n    (list 'or (list 'equal? probe 2) (list 'membership_truth\
+      \ probe \"lookup\" \"count\"))\n    nil nil nil nil nil nil (list stage) nil))\n  (define reordered (join_reorder_node_using\
+      \ (list stage) block nil nil))\n  (define tree (qassoc_get (qb_facts reordered) 'join_plan nil))\n  (define physical (apply_join_optimizer_plan_node\
+      \ reordered))\n  (if (and (equal? (qb_sources reordered) (list driver peer))\n        (not (expr_contains_membership_truth?\
+      \ (qb_where reordered)))\n        (strlike (serialize (qb_where reordered)) \"%membership_requirement_probe%\")\n    \
+      \    (not (strlike (serialize (qb_where reordered)) \"%driver_membership_probe%\"))\n        (equal? (qb_sources physical)\
+      \ (qb_sources reordered))\n        (equal? (sort (join_optimizer_tree_aliases tree) <) '(\"d\" \"p\"))\n        (equal?\
+      \ (join_optimizer_tree_aliases (qassoc_get (qb_facts physical) 'join_plan nil))\n          (join_optimizer_tree_aliases\
+      \ tree)))\n    true (error \"membership source elimination escaped logical planning\")))\n"
   - name: "Normalized membership preserves a sibling OR and duplicate RHS keys"
     sql: |
       SELECT ID FROM membership_item
@@ -880,806 +869,808 @@ test_cases:
             - "__union_distinct_rows"
             - "__union_distinct_seen"
 
-  - name: "IN UNION joined order limit uses guarded keyset fallback"
-    fail_comment: "query is not fully decorrelated anymore; logical IR must not contain subquery markers"
+  - name: IN UNION joined order limit uses guarded keyset fallback
+    fail_comment: query is not fully decorrelated anymore; logical IR must not contain subquery markers
     setup:
-      - sql: "DROP TABLE IF EXISTS in_dv_doc"
-      - sql: "DROP TABLE IF EXISTS in_dv_file"
-      - sql: "DROP TABLE IF EXISTS in_dv_acl"
-      - sql: "DROP TABLE IF EXISTS in_batch_doc"
-      - sql: "DROP TABLE IF EXISTS in_batch_file"
-      - sql: "DROP TABLE IF EXISTS in_skew_doc"
-      - sql: "DROP TABLE IF EXISTS in_skew_acl"
-      - sql: |
-          CREATE TABLE in_dv_file (
-            ID INT PRIMARY KEY,
-            filename VARCHAR(64),
-            search VARCHAR(128)
-          )
-      - sql: |
-          CREATE TABLE in_dv_doc (
-            ID INT PRIMARY KEY,
-            file_id INT,
-            tenant INT,
-            sort_key INT
-          )
-      - sql: |
-          CREATE TABLE in_dv_acl (
-            ID INT PRIMARY KEY,
-            tenant INT,
-            allowed INT
-          )
-      - sql: "CREATE TABLE in_batch_file (ID INT PRIMARY KEY, flag INT, search VARCHAR(8192))"
-      - sql: "CREATE TABLE in_batch_doc (ID INT PRIMARY KEY, file_id INT, sort_key INT)"
-      - sql: "CREATE TABLE in_skew_doc (ID INT PRIMARY KEY, file_id INT, sort_key INT)"
-      - sql: "CREATE TABLE in_skew_acl (ID INT PRIMARY KEY, document_id INT UNIQUE, allowed INT)"
-      - sql: |
-          INSERT INTO in_dv_file (ID, filename, search) VALUES
-          (10, 'invoice-hit.pdf', 'other'),
-          (20, 'other.pdf', 'needle token'),
-          (30, 'miss.pdf', 'other'),
-          (40, 'cold-a.pdf', 'other'),
-          (50, 'cold-b.pdf', 'other'),
-          (60, 'cold-c.pdf', 'other'),
-          (70, 'cold-d.pdf', 'other'),
-          (80, 'cold-f.pdf', 'other'),
-          (90, 'cold-g.pdf', 'other'),
-          (100, 'cold-h.pdf', 'other')
-      - sql: |
-          INSERT INTO in_dv_doc (ID, file_id, tenant, sort_key) VALUES
-          (1, 10, 1, 20),
-          (2, 20, 1, 10),
-          (3, 30, 1, 30),
-          (4, 10, 2, 5)
-      - sql: |
-          INSERT INTO in_dv_acl (ID, tenant, allowed) VALUES
-          (1, 1, 1),
-          (2, 2, 0)
-      - scm: |
-          (begin
-            (define long_search (reduce (produceN 192) (lambda (text _i)
-              (concat text "common searchable text ")) ""))
-            (insert (table "memcp-tests" false "in_batch_file" false nil) '("ID" "flag" "search")
-              (map (produceN 8000) (lambda (i)
-                (list (+ i 1) 1 long_search))))
-            (insert (table "memcp-tests" false "in_batch_doc" false nil) '("ID" "file_id" "sort_key")
-              (map (produceN 10000) (lambda (i)
-                (list (+ i 1) (if (< i 8000) (+ i 1) (- i 7999)) (- 10000 i)))))
-            /* All candidate keys match flag=1, but none occurs in this driver.
-            This deliberately breaks the uniform-FK assumption which cannot be
-            repaired by more accurate source-local selectivity statistics. */
-            (insert (table "memcp-tests" false "in_skew_doc" false nil) '("ID" "file_id" "sort_key")
-              (map (produceN 100000) (lambda (i)
-                (list (+ i 1) 9000 (- 100000 i)))))
-            (insert (table "memcp-tests" false "in_skew_acl" false nil) '("ID" "document_id" "allowed")
-              (map (produceN 10000) (lambda (i)
-                (list (+ i 1) (+ i 1) 1))))
-            (rebuild (table "memcp-tests" false "in_batch_file" false nil) true false)
-            (rebuild (table "memcp-tests" false "in_batch_doc" false nil) true false)
-            (rebuild (table "memcp-tests" false "in_skew_doc" false nil) true false)
-            (rebuild (table "memcp-tests" false "in_skew_acl" false nil) true false)
-            true)
+    - sql: DROP TABLE IF EXISTS in_dv_doc
+    - sql: DROP TABLE IF EXISTS in_dv_file
+    - sql: DROP TABLE IF EXISTS in_dv_acl
+    - sql: DROP TABLE IF EXISTS in_batch_doc
+    - sql: DROP TABLE IF EXISTS in_batch_file
+    - sql: DROP TABLE IF EXISTS in_skew_doc
+    - sql: DROP TABLE IF EXISTS in_skew_acl
+    - sql: |
+        CREATE TABLE in_dv_file (
+          ID INT PRIMARY KEY,
+          filename VARCHAR(64),
+          search VARCHAR(128)
+        )
+    - sql: |
+        CREATE TABLE in_dv_doc (
+          ID INT PRIMARY KEY,
+          file_id INT,
+          tenant INT,
+          sort_key INT
+        )
+    - sql: |
+        CREATE TABLE in_dv_acl (
+          ID INT PRIMARY KEY,
+          tenant INT,
+          allowed INT
+        )
+    - sql: CREATE TABLE in_batch_file (ID INT PRIMARY KEY, flag INT, search VARCHAR(8192))
+    - sql: CREATE TABLE in_batch_doc (ID INT PRIMARY KEY, file_id INT, sort_key INT)
+    - sql: CREATE TABLE in_skew_doc (ID INT PRIMARY KEY, file_id INT, sort_key INT)
+    - sql: CREATE TABLE in_skew_acl (ID INT PRIMARY KEY, document_id INT UNIQUE, allowed INT)
+    - sql: |
+        INSERT INTO in_dv_file (ID, filename, search) VALUES
+        (10, 'invoice-hit.pdf', 'other'),
+        (20, 'other.pdf', 'needle token'),
+        (30, 'miss.pdf', 'other'),
+        (40, 'cold-a.pdf', 'other'),
+        (50, 'cold-b.pdf', 'other'),
+        (60, 'cold-c.pdf', 'other'),
+        (70, 'cold-d.pdf', 'other'),
+        (80, 'cold-f.pdf', 'other'),
+        (90, 'cold-g.pdf', 'other'),
+        (100, 'cold-h.pdf', 'other')
+    - sql: |
+        INSERT INTO in_dv_doc (ID, file_id, tenant, sort_key) VALUES
+        (1, 10, 1, 20),
+        (2, 20, 1, 10),
+        (3, 30, 1, 30),
+        (4, 10, 2, 5)
+    - sql: |
+        INSERT INTO in_dv_acl (ID, tenant, allowed) VALUES
+        (1, 1, 1),
+        (2, 2, 0)
+    - scm: |
+        (begin
+          (define long_search (reduce (produceN 192) (lambda (text _i)
+            (concat text "common searchable text ")) ""))
+          (insert (table "memcp-tests" false "in_batch_file" false nil) '("ID" "flag" "search")
+            (map (produceN 8000) (lambda (i)
+              (list (+ i 1) 1 long_search))))
+          (insert (table "memcp-tests" false "in_batch_doc" false nil) '("ID" "file_id" "sort_key")
+            (map (produceN 10000) (lambda (i)
+              (list (+ i 1) (if (< i 8000) (+ i 1) (- i 7999)) (- 10000 i)))))
+          /* All candidate keys match flag=1, but none occurs in this driver.
+          This deliberately breaks the uniform-FK assumption which cannot be
+          repaired by more accurate source-local selectivity statistics. */
+          (insert (table "memcp-tests" false "in_skew_doc" false nil) '("ID" "file_id" "sort_key")
+            (map (produceN 100000) (lambda (i)
+              (list (+ i 1) 9000 (- 100000 i)))))
+          (insert (table "memcp-tests" false "in_skew_acl" false nil) '("ID" "document_id" "allowed")
+            (map (produceN 10000) (lambda (i)
+              (list (+ i 1) (+ i 1) 1))))
+          (rebuild (table "memcp-tests" false "in_batch_file" false nil) true false)
+          (rebuild (table "memcp-tests" false "in_batch_doc" false nil) true false)
+          (rebuild (table "memcp-tests" false "in_skew_doc" false nil) true false)
+          (rebuild (table "memcp-tests" false "in_skew_acl" false nil) true false)
+          true)
     steps:
-      - sql: |
-          SELECT d.ID
+    - sql: |
+        SELECT d.ID
+        FROM in_dv_doc d
+        JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ORDER BY d.sort_key
+        LIMIT 2
+      expect:
+        rows: 2
+        data:
+        - ID: 2
+        - ID: 1
+    - sql: |
+        SELECT d.ID
+        FROM in_dv_doc d
+        WHERE d.file_id IN (
+          SELECT ID FROM in_dv_file WHERE filename LIKE '%does-not-match%'
+          UNION
+          SELECT ID FROM in_dv_file WHERE search LIKE '%needle%'
+        )
+        ORDER BY d.ID
+      expect:
+        rows: 1
+        data:
+        - ID: 2
+    - sql: |
+        SELECT d.ID
+        FROM in_dv_doc d
+        WHERE d.file_id IN (
+          SELECT ID FROM in_dv_file WHERE filename LIKE '%invoice-hit%'
+          UNION
+          SELECT ID FROM in_dv_file WHERE search LIKE '%does-not-match%'
+        )
+        ORDER BY d.ID
+      expect:
+        rows: 2
+        data:
+        - ID: 1
+        - ID: 4
+    - sql: |
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
           FROM in_dv_doc d
           JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ORDER BY d.sort_key
-          LIMIT 2
-        expect:
-          rows: 2
-          data:
-            - ID: 2
-            - ID: 1
-      - sql: |
-          SELECT d.ID
+        ) t
+        WHERE t.file_id IN (
+          SELECT ID FROM in_dv_file WHERE filename LIKE '%does-not-match%'
+          UNION
+          SELECT ID FROM in_dv_file WHERE search LIKE '%needle%'
+        )
+        ORDER BY t.ID
+      expect:
+        rows: 1
+        data:
+        - ID: 2
+    - sql: |
+        EXPLAIN IR
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
           FROM in_dv_doc d
-          WHERE d.file_id IN (
-            SELECT ID FROM in_dv_file WHERE filename LIKE '%does-not-match%'
-            UNION
-            SELECT ID FROM in_dv_file WHERE search LIKE '%needle%'
-          )
-          ORDER BY d.ID
-        expect:
-          rows: 1
-          data:
-            - ID: 2
-      - sql: |
-          SELECT d.ID
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT ID FROM in_dv_file WHERE filename LIKE '%does-not-match%'
+          UNION
+          SELECT ID FROM in_dv_file WHERE search LIKE '%needle%'
+        )
+        ORDER BY t.ID
+      expect:
+        contains:
+        - in_candidate_union
+        - (get_column "in_dv_file" false "ID" false)
+    - sql: |
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
           FROM in_dv_doc d
-          WHERE d.file_id IN (
-            SELECT ID FROM in_dv_file WHERE filename LIKE '%invoice-hit%'
-            UNION
-            SELECT ID FROM in_dv_file WHERE search LIKE '%does-not-match%'
-          )
-          ORDER BY d.ID
-        expect:
-          rows: 2
-          data:
-            - ID: 1
-            - ID: 4
-      - sql: |
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT ID FROM in_dv_file WHERE filename LIKE '%does-not-match%'
-            UNION
-            SELECT ID FROM in_dv_file WHERE search LIKE '%needle%'
-          )
-          ORDER BY t.ID
-        expect:
-          rows: 1
-          data:
-            - ID: 2
-      - sql: |
-          EXPLAIN IR
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT ID FROM in_dv_file WHERE filename LIKE '%does-not-match%'
-            UNION
-            SELECT ID FROM in_dv_file WHERE search LIKE '%needle%'
-          )
-          ORDER BY t.ID
-        expect:
-          contains:
-            - "in_candidate_union"
-            - '(get_column "in_dv_file" false "ID" false)'
-      - sql: |
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE EXISTS (
-            SELECT 1
-            FROM in_dv_file f
-            WHERE f.ID = t.file_id AND ID = 20
-          )
-          ORDER BY t.ID
-        expect:
-          rows: 1
-          data:
-            - ID: 2
-      - sql: |
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE EXISTS (
-            SELECT 1
-            FROM in_dv_file f1
-            JOIN in_dv_file f2 ON f2.ID = f1.ID
-            WHERE ID = t.file_id
-          )
-        expect:
-          error: true
-      - sql: |
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%'
-          )
-          ORDER BY t.sort_key
-          LIMIT 10
-        expect:
-          rows: 2
-          data:
-            - ID: 2
-            - ID: 1
-      - sql: |
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY t.sort_key
-          LIMIT 10
-        expect:
-          rows: 3
-          data:
-            - ID: 2
-            - ID: 1
-            - ID: 3
-      - sql: |
-          EXPLAIN REORDER
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%'
-          )
-          ORDER BY t.sort_key
-          LIMIT 10
-        expect:
-          contains:
-            - "in_candidate"
-            - "candidate"
-            - "membership_requirement"
-            - "membership_selectivity_class"
-            - "selective"
-            - "membership_driver_rows"
-            - "membership_candidate_input_rows"
-            - "reuse"
-            - "source_estimates"
-            - "group_requirement"
-            - "lookup-keys"
-          not_contains:
-            - "inner_select"
-            - "dependent-subquery"
-            - "in_membership"
-            - "membership_plan_strategy"
-            - "driver_order_membership_probe"
-            - "candidate_keyset"
-            - "group_cache_read"
-            - "tempcol_materialize_reusable"
-            - "subscan_partition_limit"
-            - ".grp:"
-            - "group_cache_create"
-      - scm: |
-          (begin
-            (define cache (newcachemap))
-            (define sess session)
-            (define query "SELECT d.ID FROM in_dv_doc d WHERE d.file_id IN (SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%' UNION SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%') ORDER BY d.sort_key LIMIT 10")
-            (define formula ((lambda (session tx)
-              (cached_parse cache "sql" (list parse_sql) "memcp-tests" query
-                (sql_policy "root") "root" session true tx)) sess nil))
-            (define eval_guard (lambda (guard guard_session guard_tx)
-              ((sql_queryplan_compile_formula nil guard (list (quote session) (quote tx) (quote resultrow) (quote resultfields)))
-                guard_session guard_tx (lambda (_row) nil) (lambda (_fields) nil))))
-            (define entry (car (cache (car (cache)))))
-            (define guard (car (car (entry "variants"))))
-            (define cold_guard (eval_guard guard sess nil))
-            (rebuild (table "memcp-tests" false "in_dv_file" false nil) true false)
-            (define rebuilt_guard (eval_guard guard sess nil))
-            (if (and cold_guard (not rebuilt_guard))
-              "ok"
-              (error (concat "membership carrier guard did not follow refined statistics: "
-                cold_guard "/" rebuilt_guard))))
-        expect:
-          data: ["ok"]
-      - sql: |
-          EXPLAIN
-          SELECT d.ID
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE EXISTS (
+          SELECT 1
+          FROM in_dv_file f
+          WHERE f.ID = t.file_id AND ID = 20
+        )
+        ORDER BY t.ID
+      expect:
+        rows: 1
+        data:
+        - ID: 2
+    - sql: |
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
           FROM in_dv_doc d
-          WHERE d.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%'
-          )
-          ORDER BY d.sort_key
-          LIMIT 10
-        expect:
-          contains:
-            - "recset_key_index"
-            - "scan_order"
-          not_contains:
-            - "group_cache_create"
-            - "__union_distinct_rows"
-            - "__union_distinct_seen"
-      - sql: |
-          EXPLAIN
-          SELECT d.ID
-          FROM in_batch_doc d
-          WHERE d.file_id IN (
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE EXISTS (
+          SELECT 1
+          FROM in_dv_file f1
+          JOIN in_dv_file f2 ON f2.ID = f1.ID
+          WHERE ID = t.file_id
+        )
+      expect:
+        error: true
+    - sql: |
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM in_dv_doc d
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 10
+      expect:
+        rows: 2
+        data:
+        - ID: 2
+        - ID: 1
+    - sql: |
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM in_dv_doc d
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 10
+      expect:
+        rows: 3
+        data:
+        - ID: 2
+        - ID: 1
+        - ID: 3
+    - sql: |
+        EXPLAIN REORDER
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM in_dv_doc d
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 10
+      expect:
+        contains:
+        - in_candidate
+        - candidate
+        - membership_requirement
+        - membership_selectivity_class
+        - selective
+        - membership_driver_rows
+        - membership_candidate_input_rows
+        - reuse
+        - source_estimates
+        - group_requirement
+        - lookup-keys
+        not_contains:
+        - inner_select
+        - dependent-subquery
+        - in_membership
+        - membership_plan_strategy
+        - driver_order_membership_probe
+        - candidate_keyset
+        - group_cache_read
+        - tempcol_materialize_reusable
+        - subscan_partition_limit
+        - '.grp:'
+        - group_cache_create
+    - scm: |
+        (begin
+          (define cache (newcachemap))
+          (define sess session)
+          (define query "SELECT d.ID FROM in_dv_doc d WHERE d.file_id IN (SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%' UNION SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%') ORDER BY d.sort_key LIMIT 10")
+          (define formula ((lambda (session tx)
+            (cached_parse cache "sql" (list parse_sql) "memcp-tests" query
+              (sql_policy "root") "root" session true tx)) sess nil))
+          (define matches_variant (lambda (variant guard_session guard_tx)
+            (not (nil? (call_with_invocation_group_lifetime (lambda (scopes initializers observations) (begin
+                    (define matched (sql_queryplan_matching_variant (list variant)
+              guard_session guard_tx (lambda (_row) nil) (lambda (_fields) nil) nil (list scopes initializers observations)))
+                    (if (nil? matched) nil (car matched)))))))))
+          (define entry (car (cache (car (cache)))))
+          (define variant (car (entry "variants")))
+          (define cold_guard (matches_variant variant sess nil))
+          (rebuild (table "memcp-tests" false "in_dv_file" false nil) true false)
+          (define rebuilt_guard (matches_variant variant sess nil))
+          (if (and cold_guard (not rebuilt_guard))
+            "ok"
+            (error (concat "membership carrier guard did not follow refined statistics: "
+              cold_guard "/" rebuilt_guard))))
+      expect:
+        data:
+        - ok
+    - sql: |
+        EXPLAIN
+        SELECT d.ID
+        FROM in_dv_doc d
+        WHERE d.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%'
+        )
+        ORDER BY d.sort_key
+        LIMIT 10
+      expect:
+        contains:
+        - recset_key_index
+        - scan_order
+        not_contains:
+        - group_cache_create
+        - __union_distinct_rows
+        - __union_distinct_seen
+    - sql: |
+        EXPLAIN
+        SELECT d.ID
+        FROM in_batch_doc d
+        WHERE d.file_id IN (
+          SELECT f.ID FROM in_batch_file f WHERE f.flag = 0
+          UNION
+          SELECT f.ID FROM in_batch_file f WHERE f.flag = 1
+        )
+        ORDER BY d.sort_key
+        LIMIT 5
+      expect:
+        contains:
+        - scan_order_batch_accept
+    - sql: |
+        EXPLAIN PHYSICAL
+        SELECT d.ID
+        FROM in_batch_doc d
+        WHERE d.ID > 0
+          AND d.file_id IN (
             SELECT f.ID FROM in_batch_file f WHERE f.flag = 0
             UNION
             SELECT f.ID FROM in_batch_file f WHERE f.flag = 1
           )
-          ORDER BY d.sort_key
-          LIMIT 5
-        expect:
-          contains:
-            - "scan_order_batch_accept"
-      - sql: |
-          EXPLAIN PHYSICAL
-          SELECT d.ID
-          FROM in_batch_doc d
-          WHERE d.ID > 0
-            AND d.file_id IN (
-              SELECT f.ID FROM in_batch_file f WHERE f.flag = 0
-              UNION
-              SELECT f.ID FROM in_batch_file f WHERE f.flag = 1
-            )
-          ORDER BY d.sort_key
-          LIMIT 5
-        expect:
-          contains:
-            - "ordered_batch_accept"
-            - "batch_predicate_lowering"
-            - "candidate_then_residual"
-            - "residual_probe_rows"
-      - sql: |
-          SELECT d.ID
-          FROM in_batch_doc d
-          WHERE d.ID > 0
-            AND d.file_id IN (
-              SELECT f.ID FROM in_batch_file f WHERE f.flag = 0
-              UNION
-              SELECT f.ID FROM in_batch_file f WHERE f.flag = 1
-            )
-          ORDER BY d.sort_key
-          LIMIT 5
-        expect:
-          rows: 5
-          data:
-            - ID: 10000
-            - ID: 9999
-            - ID: 9998
-            - ID: 9997
-            - ID: 9996
-      - sql: |
-          EXPLAIN
-          SELECT d.ID
+        ORDER BY d.sort_key
+        LIMIT 5
+      expect:
+        contains:
+        - ordered_batch_accept
+        - batch_predicate_lowering
+        - candidate_then_residual
+        - residual_probe_rows
+    - sql: |
+        SELECT d.ID
+        FROM in_batch_doc d
+        WHERE d.ID > 0
+          AND d.file_id IN (
+            SELECT f.ID FROM in_batch_file f WHERE f.flag = 0
+            UNION
+            SELECT f.ID FROM in_batch_file f WHERE f.flag = 1
+          )
+        ORDER BY d.sort_key
+        LIMIT 5
+      expect:
+        rows: 5
+        data:
+        - ID: 10000
+        - ID: 9999
+        - ID: 9998
+        - ID: 9997
+        - ID: 9996
+    - sql: |
+        EXPLAIN
+        SELECT d.ID
+        FROM in_dv_doc d
+        WHERE d.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY d.sort_key
+        LIMIT 2
+      expect:
+        contains:
+        - recset_key_index
+        - recset_union
+        - scan_order
+        - in_dv_doc
+        not_contains:
+        - group_cache_create
+        - __union_distinct_rows
+        - __union_distinct_seen
+    - sql: |
+        EXPLAIN PHYSICAL
+        SELECT d.ID
+        FROM in_dv_doc d
+        WHERE d.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY d.sort_key
+        LIMIT 2
+      expect:
+        contains:
+        - membership_carrier
+        - candidate_keyset
+        - driver_order_membership_probe
+        - ordered_batch_accept
+        - recset_key_index
+        - recset_union
+        - scan_order
+        - chosen
+        - rejected
+    - sql: |
+        EXPLAIN PHYSICAL CALIBRATE DISCOVER
+        SELECT d.ID
+        FROM in_dv_doc d
+        WHERE d.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY d.sort_key
+        LIMIT 2
+      expect:
+        rows: 1
+        contains:
+        - membership_carrier
+        - ordered_batch_accept
+    - sql: |
+        EXPLAIN PHYSICAL CALIBRATE
+        SELECT d.ID
+        FROM in_dv_doc d
+        WHERE d.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY d.sort_key
+        LIMIT 2 OFFSET 1
+      expect:
+        rows: 3
+        contains:
+        - candidate_keyset
+        - driver_order_membership_probe
+        - ordered_batch_accept
+        - operator_consistent
+        - result_equal
+        not_contains:
+        - result_equal false
+    - sql: |
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM in_dv_doc d
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 10
+      expect:
+        rows: 2
+        data:
+        - ID: 2
+        - ID: 1
+    - sql: |
+        SELECT x.ID, r.tenant
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
           FROM in_dv_doc d
           WHERE d.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY d.sort_key
-          LIMIT 2
-        expect:
-          contains:
-            # Twelve broad candidate keys against four driver rows make the
-            # measured key-index fallback cheaper than target projection.
-            - "recset_key_index"
-            - "recset_union"
-            - "scan_order"
-            - "in_dv_doc"
-          not_contains:
-            - "group_cache_create"
-            - "__union_distinct_rows"
-            - "__union_distinct_seen"
-      - sql: |
-          EXPLAIN PHYSICAL
-          SELECT d.ID
-          FROM in_dv_doc d
-          WHERE d.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY d.sort_key
-          LIMIT 2
-        expect:
-          contains:
-            - "membership_carrier"
-            - "candidate_keyset"
-            - "driver_order_membership_probe"
-            - "ordered_batch_accept"
-            - "recset_key_index"
-            - "recset_union"
-            - "scan_order"
-            - "chosen"
-            - "rejected"
-      - sql: |
-          EXPLAIN PHYSICAL CALIBRATE DISCOVER
-          SELECT d.ID
-          FROM in_dv_doc d
-          WHERE d.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY d.sort_key
-          LIMIT 2
-        expect:
-          rows: 1
-          contains:
-            - "membership_carrier"
-            - "ordered_batch_accept"
-      - sql: |
-          EXPLAIN PHYSICAL CALIBRATE
-          SELECT d.ID
-          FROM in_dv_doc d
-          WHERE d.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY d.sort_key
-          LIMIT 2 OFFSET 1
-        expect:
-          rows: 3
-          contains:
-            - "candidate_keyset"
-            - "driver_order_membership_probe"
-            - "ordered_batch_accept"
-            - "operator_consistent"
-            - "result_equal"
-          not_contains:
-            - "result_equal false"
-      - sql: |
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
             SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%'
             UNION
             SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%'
           )
-          ORDER BY t.sort_key
-          LIMIT 10
-        expect:
-          rows: 2
-          data:
-            - {ID: 2}
-            - {ID: 1}
-      - sql: |
-          SELECT x.ID, r.tenant
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            WHERE d.file_id IN (
-              SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%hit%'
-              UNION
-              SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%needle%'
-            )
-            ORDER BY d.sort_key
-            LIMIT 2
-          ) x
-          LEFT JOIN in_dv_acl r ON r.tenant = x.tenant
-        expect:
-          rows: 2
-          unordered: true
-          data:
-            - {ID: 4, tenant: 2}
-            - {ID: 2, tenant: 1}
-      - sql: |
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY t.sort_key
-          LIMIT 2
-        expect:
-          rows: 2
-          data:
-            - ID: 2
-            - ID: 1
-      - sql: |
-          EXPLAIN REORDER
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%co%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%co%'
-          )
-          ORDER BY t.sort_key
-          LIMIT 10
-        expect:
-          contains:
-            - "membership_requirement"
-            - "membership_selectivity_class"
-            - "broad"
-            - "membership_candidate_estimated_rows"
-            - "membership_candidate_estimate_input"
-          not_contains:
-            - "inner_select"
-            - "dependent-subquery"
-            - "membership_plan_strategy"
-            - "driver_order_membership_probe"
-            - "candidate_keyset"
-            - "projected_membership_cost"
-      - sql: |
-          EXPLAIN REORDER
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY t.sort_key
-          LIMIT 10
-        expect:
-          contains:
-            - "membership_requirement"
-            - "membership_selectivity_class"
-            - "broad"
-            - "membership_driver_rows"
-            - "membership_candidate_input_rows"
-            - "source_estimates"
-            - "group_requirement"
-          not_contains:
-            - "inner_select"
-            - "dependent-subquery"
-            - "membership_plan_strategy"
-            - "driver_order_membership_probe"
-            - "candidate_keyset"
-            - "projected_membership_cost"
-            - "driver_membership_probe"
-            - "group_cache_read"
-            - "tempcol_materialize_reusable"
-            - "subscan_partition_limit"
-            - ".grp:"
-            - "group_cache_create"
-      - sql: |
-          EXPLAIN PHYSICAL
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY t.sort_key
-          LIMIT 10
-        expect:
-          contains:
-            - "membership_carrier"
-            - "candidate_keyset"
-            - "driver_order_membership_probe"
-            - "candidate_rows"
-            - "driver_rows"
-            - "total_ns"
-            - "memory_bytes"
-            - "chosen"
-            - "rejected"
-      - sql: |
-          SELECT t.ID, t.allowed
-          FROM (
-            SELECT d.ID, d.file_id, d.sort_key, a.allowed
-            FROM in_batch_doc d
-            LEFT JOIN in_dv_acl a ON a.ID = d.file_id
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_batch_file f WHERE f.search LIKE '%common%'
-            UNION
-            SELECT f.ID FROM in_batch_file f WHERE f.flag = 0
-          )
-          ORDER BY t.sort_key
-          LIMIT 72
-        expect:
-          rows: 72
-      - sql: |
-          EXPLAIN PHYSICAL
-          SELECT t.ID, t.allowed
-          FROM (
-            SELECT d.ID, d.file_id, d.sort_key, a.allowed
-            FROM in_batch_doc d
-            LEFT JOIN in_dv_acl a ON a.ID = d.file_id
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_batch_file f WHERE f.search LIKE '%common%'
-            UNION
-            SELECT f.ID FROM in_batch_file f WHERE f.flag = 0
-          )
-          ORDER BY t.sort_key
-          LIMIT 72
-        expect:
-          contains:
-            - "ordered_batch_accept"
-            - "candidate_keyset"
-            - "driver_order_membership_probe"
-      - sql: |
-          EXPLAIN PHYSICAL
-          SELECT d.ID
-          FROM in_skew_doc d
-          WHERE d.file_id IN (
-              SELECT f.ID FROM in_batch_file f WHERE f.search LIKE '%common%'
-              UNION
-              SELECT f.ID FROM in_batch_file f WHERE f.search LIKE '%unmatched%'
-            )
-            AND COALESCE((
-              SELECT a.allowed FROM in_skew_acl a
-              WHERE a.document_id = d.ID
-              LIMIT 1
-            ), 0) = 0
           ORDER BY d.sort_key
-          LIMIT 72
-        expect:
-          contains:
-            - "adaptive_observation_required true"
-            - "projection_interval_lower_rows 0"
-            - "projection_crossover_rows"
-      - name: "Projected membership skew is observed once before expensive probes"
-        sql: |
-          SELECT d.ID
-          FROM in_skew_doc d
-          WHERE d.file_id IN (
-              SELECT f.ID FROM in_batch_file f WHERE f.search LIKE '%common%'
-              UNION
-              SELECT f.ID FROM in_batch_file f WHERE f.search LIKE '%unmatched%'
-            )
-            AND COALESCE((
-              SELECT a.allowed FROM in_skew_acl a
-              WHERE a.document_id = d.ID
-              LIMIT 1
-            ), 0) = 0
-          ORDER BY d.sort_key
-          LIMIT 72
-        max_time: 10.0
-        expect:
-          rows: 0
-      - sql: |
-          EXPLAIN
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY t.sort_key
-          LIMIT 10
-        expect:
-          contains:
-            - "in_dv_file"
-            - "recset_key_index"
-            - "recset_union"
-          not_contains:
-            - "$break"
-            - ".grp:in_dv_file"
-            - "group_cache_create"
-      - sql: |
-          EXPLAIN PHYSICAL CALIBRATE
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY t.sort_key
-          LIMIT 10
-        expect:
-          rows: 2
-          contains:
-            - "candidate_keyset"
-            - "driver_order_membership_probe"
-            - "operator_consistent"
-            - "estimated_ns"
-            - "whole_query_execution_ns"
-            - "operator_ns"
-            - "shared_sequential_diagnostic"
-            - "fit_eligible"
-            - "candidate_rows"
-            - "driver_rows"
-            - "result_equal"
-          not_contains:
-            - "operator_consistent false"
-      - sql: |
-          EXPLAIN PHYSICAL CALIBRATE
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.sort_key
-            FROM in_dv_doc d
-            LEFT JOIN in_dv_acl a ON a.ID = d.file_id
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY t.sort_key
           LIMIT 2
-        expect:
-          rows: 3
-          contains:
-            - "candidate_keyset"
-            - "driver_order_membership_probe"
-            - "ordered_batch_accept"
-            - "operator_consistent"
-            - "result_equal"
-          not_contains:
-            - "operator_consistent false"
-            - "result_equal false"
-      - sql: |
-          EXPLAIN PHYSICAL CALIBRATE DISCOVER
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY t.sort_key
-          LIMIT 10
-        expect:
-          rows: 1
-          contains:
-            - "decision_id"
-            - "alternatives"
-            - "estimated_ns"
-      - sql: |
-          EXPLAIN PHYSICAL CALIBRATE VARIANT 'missing-decision' 'missing-variant'
-          SELECT t.ID
-          FROM (
-            SELECT d.ID, d.file_id, d.tenant, d.sort_key
-            FROM in_dv_doc d
-            JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
-          ) t
-          WHERE t.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
-            UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
-          )
-          ORDER BY t.sort_key
-          LIMIT 10
-        expect:
-          rows: 1
-          contains:
-            - "unknown physical calibration decision or variant"
-      - sql: |
-          EXPLAIN PHYSICAL
-          SELECT COUNT(*)
+        ) x
+        LEFT JOIN in_dv_acl r ON r.tenant = x.tenant
+      expect:
+        rows: 2
+        unordered: true
+        data:
+        - ID: 4
+          tenant: 2
+        - ID: 2
+          tenant: 1
+    - sql: |
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
           FROM in_dv_doc d
-          WHERE d.file_id IN (
-            SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 2
+      expect:
+        rows: 2
+        data:
+        - ID: 2
+        - ID: 1
+    - sql: |
+        EXPLAIN REORDER
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM in_dv_doc d
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%co%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%co%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 10
+      expect:
+        contains:
+        - membership_requirement
+        - membership_selectivity_class
+        - broad
+        - membership_candidate_estimated_rows
+        - membership_candidate_estimate_input
+        not_contains:
+        - inner_select
+        - dependent-subquery
+        - membership_plan_strategy
+        - driver_order_membership_probe
+        - candidate_keyset
+        - projected_membership_cost
+    - sql: |
+        EXPLAIN REORDER
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM in_dv_doc d
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 10
+      expect:
+        contains:
+        - membership_requirement
+        - membership_selectivity_class
+        - broad
+        - membership_driver_rows
+        - membership_candidate_input_rows
+        - source_estimates
+        - group_requirement
+        not_contains:
+        - inner_select
+        - dependent-subquery
+        - membership_plan_strategy
+        - driver_order_membership_probe
+        - candidate_keyset
+        - projected_membership_cost
+        - driver_membership_probe
+        - group_cache_read
+        - tempcol_materialize_reusable
+        - subscan_partition_limit
+        - '.grp:'
+        - group_cache_create
+    - sql: |
+        EXPLAIN PHYSICAL
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM in_dv_doc d
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 10
+      expect:
+        contains:
+        - membership_carrier
+        - candidate_keyset
+        - driver_order_membership_probe
+        - candidate_rows
+        - driver_rows
+        - total_ns
+        - memory_bytes
+        - chosen
+        - rejected
+    - sql: |
+        SELECT t.ID, t.allowed
+        FROM (
+          SELECT d.ID, d.file_id, d.sort_key, a.allowed
+          FROM in_batch_doc d
+          LEFT JOIN in_dv_acl a ON a.ID = d.file_id
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_batch_file f WHERE f.search LIKE '%common%'
+          UNION
+          SELECT f.ID FROM in_batch_file f WHERE f.flag = 0
+        )
+        ORDER BY t.sort_key
+        LIMIT 72
+      expect:
+        rows: 72
+    - sql: |
+        EXPLAIN PHYSICAL
+        SELECT t.ID, t.allowed
+        FROM (
+          SELECT d.ID, d.file_id, d.sort_key, a.allowed
+          FROM in_batch_doc d
+          LEFT JOIN in_dv_acl a ON a.ID = d.file_id
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_batch_file f WHERE f.search LIKE '%common%'
+          UNION
+          SELECT f.ID FROM in_batch_file f WHERE f.flag = 0
+        )
+        ORDER BY t.sort_key
+        LIMIT 72
+      expect:
+        contains:
+        - ordered_batch_accept
+        - candidate_keyset
+        - driver_order_membership_probe
+    - sql: |
+        EXPLAIN PHYSICAL
+        SELECT d.ID
+        FROM in_skew_doc d
+        WHERE d.file_id IN (
+            SELECT f.ID FROM in_batch_file f WHERE f.search LIKE '%common%'
             UNION
-            SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+            SELECT f.ID FROM in_batch_file f WHERE f.search LIKE '%unmatched%'
           )
-        expect:
-          contains:
-            - "membership_carrier"
-            - "consumer"
-            - "aggregate"
-
+          AND COALESCE((
+            SELECT a.allowed FROM in_skew_acl a
+            WHERE a.document_id = d.ID
+            LIMIT 1
+          ), 0) = 0
+        ORDER BY d.sort_key
+        LIMIT 72
+      expect:
+        contains:
+        - adaptive_observation_required true
+        - projection_interval_lower_rows 0
+        - projection_crossover_rows
+    - name: Projected membership skew is observed once before expensive probes
+      sql: |
+        SELECT d.ID
+        FROM in_skew_doc d
+        WHERE d.file_id IN (
+            SELECT f.ID FROM in_batch_file f WHERE f.search LIKE '%common%'
+            UNION
+            SELECT f.ID FROM in_batch_file f WHERE f.search LIKE '%unmatched%'
+          )
+          AND COALESCE((
+            SELECT a.allowed FROM in_skew_acl a
+            WHERE a.document_id = d.ID
+            LIMIT 1
+          ), 0) = 0
+        ORDER BY d.sort_key
+        LIMIT 72
+      max_time: 10.0
+      expect:
+        rows: 0
+    - sql: |
+        EXPLAIN
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM in_dv_doc d
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 10
+      expect:
+        contains:
+        - in_dv_file
+        - recset_key_index
+        - recset_union
+        not_contains:
+        - $break
+        - .grp:in_dv_file
+        - group_cache_create
+    - sql: |
+        EXPLAIN PHYSICAL CALIBRATE
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM in_dv_doc d
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 10
+      expect:
+        rows: 2
+        contains:
+        - candidate_keyset
+        - driver_order_membership_probe
+        - operator_consistent
+        - estimated_ns
+        - whole_query_execution_ns
+        - operator_ns
+        - shared_sequential_diagnostic
+        - fit_eligible
+        - candidate_rows
+        - driver_rows
+        - result_equal
+        not_contains:
+        - operator_consistent false
+    - sql: |
+        EXPLAIN PHYSICAL CALIBRATE
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.sort_key
+          FROM in_dv_doc d
+          LEFT JOIN in_dv_acl a ON a.ID = d.file_id
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 2
+      expect:
+        rows: 3
+        contains:
+        - candidate_keyset
+        - driver_order_membership_probe
+        - ordered_batch_accept
+        - operator_consistent
+        - result_equal
+        not_contains:
+        - operator_consistent false
+        - result_equal false
+    - sql: |
+        EXPLAIN PHYSICAL CALIBRATE DISCOVER
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM in_dv_doc d
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 10
+      expect:
+        rows: 1
+        contains:
+        - decision_id
+        - alternatives
+        - estimated_ns
+    - sql: |
+        EXPLAIN PHYSICAL CALIBRATE VARIANT 'missing-decision' 'missing-variant'
+        SELECT t.ID
+        FROM (
+          SELECT d.ID, d.file_id, d.tenant, d.sort_key
+          FROM in_dv_doc d
+          JOIN in_dv_acl a ON a.tenant = d.tenant AND a.allowed = 1
+        ) t
+        WHERE t.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+        ORDER BY t.sort_key
+        LIMIT 10
+      expect:
+        rows: 1
+        contains:
+        - unknown physical calibration decision or variant
+    - sql: |
+        EXPLAIN PHYSICAL
+        SELECT COUNT(*)
+        FROM in_dv_doc d
+        WHERE d.file_id IN (
+          SELECT f.ID FROM in_dv_file f WHERE f.filename LIKE '%e%'
+          UNION
+          SELECT f.ID FROM in_dv_file f WHERE f.search LIKE '%e%'
+        )
+      expect:
+        contains:
+        - membership_carrier
+        - consumer
+        - aggregate
   - name: "Selective ordered membership keeps its node-local RecSet carrier"
     fail_comment: "a selective candidate_keyset choice must reach scan_order as its RecSet source"
     setup:
@@ -3083,15 +3074,8 @@ test_cases:
           (nil? (direct_positive_in_term_rewrite_using
             (list 'sql_type_expr (list 'if true term false) "BOOLEAN" nil) '() ctx true)))
           true (error "typed positive membership crossed a non-conjunct boundary")))
-  - cleanup:
-    - sql: DROP TABLE IF EXISTS typed_in_members
-    - sql: DROP TABLE IF EXISTS typed_in_target
-    expect:
-      data:
-      - amount: 10
-        id: 1
-      rows: 1
-    name: TSQL typed grouped IN preserves HAVING and duplicate group semantics
+  - name: TSQL typed grouped IN preserves HAVING and duplicate group semantics
+    syntax: tsql
     setup:
     - sql: DROP TABLE IF EXISTS typed_in_members
     - sql: DROP TABLE IF EXISTS typed_in_target
@@ -3101,18 +3085,16 @@ test_cases:
     - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
     sql: SELECT id,amount FROM typed_in_target WHERE id IN(SELECT member_id FROM typed_in_members GROUP BY member_id HAVING
       COUNT(*)>1) ORDER BY id
-    syntax: tsql
-  - cleanup:
+    expect:
+      rows: 1
+      data:
+      - id: 1
+        amount: 10
+    cleanup:
     - sql: DROP TABLE IF EXISTS typed_in_members
     - sql: DROP TABLE IF EXISTS typed_in_target
-    expect:
-      data:
-      - amount: 10
-        id: 1
-      - amount: 20
-        id: 2
-      rows: 2
-    name: TSQL typed grouped IN remains a positive AND conjunct with NULL and duplicate RHS
+  - name: TSQL typed grouped IN remains a positive AND conjunct with NULL and duplicate RHS
+    syntax: tsql
     setup:
     - sql: DROP TABLE IF EXISTS typed_in_members
     - sql: DROP TABLE IF EXISTS typed_in_target
@@ -3122,110 +3104,106 @@ test_cases:
     - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
     sql: SELECT id,amount FROM typed_in_target WHERE id<=2 AND id IN(SELECT member_id FROM typed_in_members GROUP BY member_id)
       ORDER BY id
-    syntax: tsql
-  - cleanup:
-    - sql: DROP TABLE IF EXISTS typed_in_members
-    - sql: DROP TABLE IF EXISTS typed_in_target
     expect:
-      data:
-      - amount: 20
-        id: 2
-      - amount: 40
-        id: 4
       rows: 2
-    name: TSQL positive amount conjunct preserves typed grouped membership context
-    setup:
-    - sql: DROP TABLE IF EXISTS typed_in_members
-    - sql: DROP TABLE IF EXISTS typed_in_target
-    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
-    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
-    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
-    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
-    sql: SELECT id,amount FROM typed_in_target WHERE amount>=20 AND id IN(SELECT member_id FROM typed_in_members GROUP BY
-      member_id) ORDER BY id
-    syntax: tsql
-  - cleanup:
-    - sql: DROP TABLE IF EXISTS typed_in_members
-    - sql: DROP TABLE IF EXISTS typed_in_target
-    name: TSQL typed grouped IN updates each physical target once despite duplicate membership
-    setup:
-    - sql: DROP TABLE IF EXISTS typed_in_members
-    - sql: DROP TABLE IF EXISTS typed_in_target
-    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
-    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
-    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
-    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
-    steps:
-    - sql: UPDATE typed_in_target SET amount=amount+1 WHERE id IN(SELECT member_id FROM typed_in_members GROUP BY member_id)
-    - expect:
-        data:
-        - amount: 11
-          id: 1
-        - amount: 21
-          id: 2
-        - amount: 30
-          id: 3
-        - amount: 41
-          id: 4
-        rows: 4
-      sql: SELECT id,amount FROM typed_in_target ORDER BY id
-    syntax: tsql
-  - cleanup:
-    - sql: DROP TABLE IF EXISTS typed_in_members
-    - sql: DROP TABLE IF EXISTS typed_in_target
-    name: TSQL typed grouped IN deletes only actual nonNULL memberships
-    setup:
-    - sql: DROP TABLE IF EXISTS typed_in_members
-    - sql: DROP TABLE IF EXISTS typed_in_target
-    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
-    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
-    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
-    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
-    steps:
-    - sql: DELETE FROM typed_in_target WHERE id IN(SELECT member_id FROM typed_in_members GROUP BY member_id)
-    - expect:
-        data:
-        - amount: 30
-          id: 3
-        rows: 1
-      sql: SELECT id,amount FROM typed_in_target ORDER BY id
-    syntax: tsql
-  - cleanup:
-    - sql: DROP TABLE IF EXISTS typed_in_members
-    - sql: DROP TABLE IF EXISTS typed_in_target
-    expect:
-      data:
-      - amount: 30
-        id: 3
-      - amount: 40
-        id: 4
-      rows: 2
-    name: Typed membership does not alter OR UNKNOWN behavior with a nullable RHS
-    setup:
-    - sql: DROP TABLE IF EXISTS typed_in_members
-    - sql: DROP TABLE IF EXISTS typed_in_target
-    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
-    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
-    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
-    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
-    sql: SELECT id,amount FROM typed_in_target WHERE id=3 OR id IN(SELECT member_id FROM typed_in_members WHERE bucket=2)
-      ORDER BY id
-    syntax: tsql
-  - cleanup:
-    - sql: DROP TABLE IF EXISTS typed_in_members
-    - sql: DROP TABLE IF EXISTS typed_in_target
-    expect:
       data:
       - id: 1
-        match_value: -1
+        amount: 10
       - id: 2
-        match_value: -1
-      - id: 3
-        match_value: -1
+        amount: 20
+    cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+  - name: TSQL positive amount conjunct preserves typed grouped membership context
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    sql: SELECT id,amount FROM typed_in_target WHERE amount>=20 AND id IN(SELECT member_id FROM typed_in_members GROUP BY member_id)
+      ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 2
+        amount: 20
       - id: 4
-        match_value: 1
-      rows: 4
-    name: Typed membership in CASE retains full UNKNOWN value semantics
+        amount: 40
+    cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+  - name: TSQL typed grouped IN updates each physical target once despite duplicate membership
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    steps:
+    - sql: UPDATE typed_in_target SET amount=amount+1 WHERE id IN(SELECT member_id FROM typed_in_members GROUP BY member_id)
+    - sql: SELECT id,amount FROM typed_in_target ORDER BY id
+      expect:
+        rows: 4
+        data:
+        - id: 1
+          amount: 11
+        - id: 2
+          amount: 21
+        - id: 3
+          amount: 30
+        - id: 4
+          amount: 41
+  - name: TSQL typed grouped IN deletes only actual nonNULL memberships
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    steps:
+    - sql: DELETE FROM typed_in_target WHERE id IN(SELECT member_id FROM typed_in_members GROUP BY member_id)
+    - sql: SELECT id,amount FROM typed_in_target ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 3
+          amount: 30
+  - name: Typed membership does not alter OR UNKNOWN behavior with a nullable RHS
+    syntax: tsql
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    sql: SELECT id,amount FROM typed_in_target WHERE id=3 OR id IN(SELECT member_id FROM typed_in_members WHERE bucket=2) ORDER
+      BY id
+    expect:
+      rows: 2
+      data:
+      - id: 3
+        amount: 30
+      - id: 4
+        amount: 40
+    cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+  - name: Typed membership in CASE retains full UNKNOWN value semantics
+    syntax: tsql
     setup:
     - sql: DROP TABLE IF EXISTS typed_in_members
     - sql: DROP TABLE IF EXISTS typed_in_target
@@ -3235,8 +3213,66 @@ test_cases:
     - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
     sql: SELECT id,CASE WHEN id IN(SELECT member_id FROM typed_in_members WHERE bucket=2) THEN 1 WHEN NOT(id IN(SELECT member_id
       FROM typed_in_members WHERE bucket=2)) THEN 0 ELSE -1 END AS match_value FROM typed_in_target ORDER BY id
-    syntax: tsql
-
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        match_value: -1
+      - id: 2
+        match_value: -1
+      - id: 3
+        match_value: -1
+      - id: 4
+        match_value: 1
+    cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+  - name: SQL bare grouped positive IN retains complete row results
+    syntax: sql
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    sql: SELECT id,amount FROM typed_in_target WHERE id IN(SELECT member_id FROM typed_in_members GROUP BY member_id) ORDER
+      BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 10
+      - id: 2
+        amount: 20
+      - id: 4
+        amount: 40
+    cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+  - name: PSQL bare grouped positive IN retains complete row results
+    syntax: psql
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    sql: SELECT id,amount FROM typed_in_target WHERE id IN(SELECT member_id FROM typed_in_members GROUP BY member_id) ORDER
+      BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 10
+      - id: 2
+        amount: 20
+      - id: 4
+        amount: 40
+    cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
   - name: "SQL ordered membership with overlapping aliases"
     syntax: mysql
     sql: |

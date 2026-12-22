@@ -1,0 +1,177 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://learn.microsoft.com/sql/relational-databases/system-catalog-views/sys-objects-transact-sql
+metadata:
+  syntax: tsql
+  requires_tds: true
+  isolated: true
+  description: Native key declarations own PK and UQ object identities and typed catalog selection
+setup:
+- sql: CREATE TABLE key_object_parent(id INT NOT NULL,code INT,CONSTRAINT PK_key_object_parent PRIMARY KEY(id),CONSTRAINT UQ_key_object_code UNIQUE(code))
+- sql: CREATE TABLE key_object_other(id INT NOT NULL,CONSTRAINT PK_key_object_other PRIMARY KEY(id))
+- sql: CREATE VIEW key_object_view AS SELECT id FROM key_object_parent
+cleanup:
+- sql: DROP VIEW IF EXISTS key_object_view
+- sql: DROP TABLE IF EXISTS key_object_parent
+- sql: DROP TABLE IF EXISTS key_object_other
+- sql: DROP TABLE IF EXISTS key_object_staged
+- sql: DROP TABLE IF EXISTS key_object_rolled_back
+test_cases:
+- name: sys.objects projects the actual primary and unique constraint identities
+  sql: SELECT name,RTRIM(type) AS kind,type_desc,CASE WHEN object_id=OBJECT_ID(N'dbo.'+name,type) THEN 1 ELSE 0 END AS same_id FROM sys.objects WHERE name IN(N'PK_key_object_parent',N'UQ_key_object_code') ORDER BY name
+  expect:
+    rows: 2
+    data:
+    - {name: PK_key_object_parent,kind: PK,type_desc: PRIMARY_KEY_CONSTRAINT,same_id: 1}
+    - {name: UQ_key_object_code,kind: UQ,type_desc: UNIQUE_CONSTRAINT,same_id: 1}
+- name: Typed key OBJECT_ID rejects missing and incorrect kinds
+  sql: SELECT OBJECT_ID(N'PK_key_object_parent',N'UQ') AS wrong_unique,OBJECT_ID(N'UQ_key_object_code',N'PK') AS wrong_primary,OBJECT_ID(N'missing_key',N'PK') AS missing_key,OBJECT_ID(N'key_object_parent',N'PK') AS table_is_not_key
+  expect: {rows: 1,data: [{wrong_unique: null,wrong_primary: null,missing_key: null,table_is_not_key: null}]}
+- name: The public key catalog exposes only real primary and unique declarations
+  sql: SELECT name,RTRIM(type) AS kind,type_desc,CASE WHEN object_id=OBJECT_ID(N'dbo.'+name,type) AND parent_object_id=OBJECT_ID(N'dbo.key_object_parent',N'U') THEN 1 ELSE 0 END AS same_owner FROM sys.key_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.key_object_parent',N'U') ORDER BY name
+  expect:
+    rows: 2
+    data:
+    - {name: PK_key_object_parent,kind: PK,type_desc: PRIMARY_KEY_CONSTRAINT,same_owner: 1}
+    - {name: UQ_key_object_code,kind: UQ,type_desc: UNIQUE_CONSTRAINT,same_owner: 1}
+- name: Untyped key OBJECT_ID agrees with its explicit kind
+  sql: SELECT CASE WHEN OBJECT_ID(N'PK_key_object_parent')=OBJECT_ID(N'PK_key_object_parent',N'PK') THEN 1 ELSE 0 END AS primary_id,CASE WHEN OBJECT_ID(N'UQ_key_object_code')=OBJECT_ID(N'UQ_key_object_code',N'UQ') THEN 1 ELSE 0 END AS unique_id
+  expect: {rows: 1,data: [{primary_id: 1,unique_id: 1}]}
+- name: A literal key address retains runtime kind and database qualification
+  sql: DECLARE @kind NVARCHAR(2)=N'PK'; SELECT CASE WHEN OBJECT_ID(N'memcp-tests.dbo.PK_key_object_parent',@kind)=OBJECT_ID(N'PK_key_object_parent',N'PK') THEN 1 ELSE 0 END AS same_id,OBJECT_ID(N'other_owner.PK_key_object_parent',@kind) AS wrong_owner
+  expect: {rows: 1,data: [{same_id: 1,wrong_owner: null}]}
+- name: A nullable runtime kind preserves untyped key lookup
+  sql: DECLARE @kind NVARCHAR(2)=NULL; SELECT CASE WHEN OBJECT_ID(N'dbo.UQ_key_object_code',@kind)=OBJECT_ID(N'UQ_key_object_code',N'UQ') THEN 1 ELSE 0 END AS same_id
+  expect: {rows: 1,data: [{same_id: 1}]}
+- name: The primary constraint points to its actual containing table
+  sql: SELECT name,RTRIM(type) AS kind FROM sys.objects WHERE object_id=OBJECT_ID(N'PK_key_object_parent',N'PK') AND parent_object_id=OBJECT_ID(N'key_object_parent',N'U')
+  expect: {rows: 1,data: [{name: PK_key_object_parent,kind: PK}]}
+- name: Parent-object equality does not imply that the child is a user table
+  sql: SELECT name,RTRIM(type) AS kind FROM sys.objects WHERE parent_object_id=OBJECT_ID(N'key_object_parent',N'U') AND type IN(N'PK',N'UQ') ORDER BY name
+  expect: {rows: 2,data: [{name: PK_key_object_parent,kind: PK},{name: UQ_key_object_code,kind: UQ}]}
+- name: A disjunction keeps the view branch outside its typed key equality
+  sql: SELECT name,RTRIM(type) AS kind FROM sys.objects WHERE object_id=OBJECT_ID(N'PK_key_object_parent',N'PK') OR name=N'key_object_view' ORDER BY name
+  expect: {rows: 2,data: [{name: key_object_view,kind: V},{name: PK_key_object_parent,kind: PK}]}
+- name: Reversed object equality retains the primary identity
+  sql: SELECT name FROM sys.objects WHERE OBJECT_ID(N'PK_key_object_parent',N'PK')=object_id
+  expect: {rows: 1,data: [{name: PK_key_object_parent}]}
+- name: A foreign alias kind cannot restrict a separate source
+  sql: SELECT a.name AS primary_name,b.name AS view_name FROM sys.objects a INNER JOIN sys.objects b ON b.name=N'key_object_view' WHERE a.object_id=OBJECT_ID(N'PK_key_object_parent',N'PK')
+  expect: {rows: 1,data: [{primary_name: PK_key_object_parent,view_name: key_object_view}]}
+- name: Serializable CREATE and metadata key existence checks remain declaration-only until INSERT
+  tds:
+    statements:
+    - {connection: owner,sql: 'SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRANSACTION; CREATE TABLE key_object_staged(id INT NOT NULL)'}
+    - connection: owner
+      sql: IF NOT EXISTS(SELECT 1 FROM sys.objects WHERE object_id=OBJECT_ID(N'PK_key_object_staged',N'PK') AND parent_object_id=OBJECT_ID(N'key_object_staged',N'U')) ALTER TABLE key_object_staged ADD CONSTRAINT PK_key_object_staged PRIMARY KEY(id)
+    - connection: owner
+      sql: SELECT name,RTRIM(type) AS kind FROM sys.objects WHERE object_id=OBJECT_ID(N'PK_key_object_staged',N'PK') AND parent_object_id=OBJECT_ID(N'key_object_staged',N'U')
+      expect: {rows: 1,data: [{name: PK_key_object_staged,kind: PK}]}
+    - connection: observer
+      sql: SELECT OBJECT_ID(N'PK_key_object_staged',N'PK') AS hidden
+      expect: {rows: 1,data: [{hidden: null}]}
+    - {connection: owner,sql: 'INSERT key_object_staged VALUES(7); COMMIT TRANSACTION'}
+    - connection: observer
+      sql: SELECT id FROM key_object_staged
+      expect: {rows: 1,data: [{id: 7}]}
+- name: A rolled-back declaration retires its typed key identity
+  tds:
+    statements:
+    - {connection: owner,sql: 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRANSACTION; CREATE TABLE key_object_rolled_back(id INT NOT NULL)'}
+    - {connection: owner,sql: 'IF NOT EXISTS(SELECT 1 FROM sys.objects WHERE object_id=OBJECT_ID(N''PK_key_object_rolled_back'',N''PK'') AND parent_object_id=OBJECT_ID(N''key_object_rolled_back'',N''U'')) ALTER TABLE key_object_rolled_back ADD CONSTRAINT PK_key_object_rolled_back PRIMARY KEY(id)'}
+    - connection: owner
+      sql: SELECT CASE WHEN OBJECT_ID(N'PK_key_object_rolled_back',N'PK')>0 THEN 1 ELSE 0 END AS own_key
+      expect: {rows: 1,data: [{own_key: 1}]}
+    - {connection: owner,sql: ROLLBACK TRANSACTION}
+    - connection: owner
+      sql: SELECT OBJECT_ID(N'PK_key_object_rolled_back',N'PK') AS missing_key
+      expect: {rows: 1,data: [{missing_key: null}]}
+- name: Legacy key classifications distinguish primary from unique through the visible object row
+  sql: |
+    SELECT o.name, RTRIM(o.xtype) AS kind, OBJECTPROPERTY(o.id,N'IsPrimaryKey') AS pk_flag,
+           OBJECTPROPERTY(o.id,N'IsUniqueCnst') AS uq_flag, OBJECTPROPERTY(o.id,N'IsConstraint') AS is_key
+    FROM dbo.sysobjects o WHERE o.name IN(N'PK_key_object_parent',N'UQ_key_object_code')
+    ORDER BY o.name
+  expect:
+    rows: 2
+    data:
+    - {name: PK_key_object_parent, kind: PK, pk_flag: 1, uq_flag: 0, is_key: 1}
+    - {name: UQ_key_object_code, kind: UQ, pk_flag: 0, uq_flag: 1, is_key: 1}
+- name: Runtime property names and shipped flags retain object lookup semantics
+  sql: |
+    SELECT o.name, OBJECTPROPERTY(o.id, CASE WHEN o.name=N'key_object_parent'
+      THEN N'IsUserTable' ELSE N'IsView' END) AS classified, OBJECTPROPERTY(o.id,N'IsMSShipped') AS shipped
+    FROM sysobjects o WHERE o.name IN(N'key_object_parent', N'key_object_view') ORDER BY o.name
+  expect:
+    rows: 2
+    data:
+    - {name: key_object_parent, classified: 1, shipped: 0}
+    - {name: key_object_view, classified: 1, shipped: 0}
+- name: An unmatched legacy object has no classification
+  sql: |
+    SELECT d.n, OBJECTPROPERTY(o.id, N'IsUserTable') AS flag
+    FROM (SELECT 1 AS n) d LEFT JOIN dbo.sysobjects o ON o.name=N'key_object_absent'
+  expect: {rows: 1, data: [{n: 1, flag: null}]}
+- name: A lexical sysobjects with a misleading xtype cannot change the actual object kind
+  sql: |
+    WITH sysobjects AS (SELECT OBJECT_ID(N'key_object_parent') AS id, N'V' AS xtype)
+    SELECT o.xtype AS supplied, OBJECTPROPERTY(o.id, N'IsUserTable') AS flag FROM sysobjects o
+  expect: {rows: 1, data: [{supplied: V, flag: 1}]}
+- name: Guarded primary key creation follows progress and target writes in the same transaction
+  setup:
+  - sql: DROP TABLE IF EXISTS key_progress
+  - sql: DROP TABLE IF EXISTS key_populated
+  - sql: CREATE TABLE key_progress(id INT PRIMARY KEY, step_no INT)
+  - sql: INSERT key_progress VALUES(1,0)
+  - sql: CREATE TABLE key_populated(id INT NOT NULL, detail INT)
+  - sql: INSERT key_populated VALUES(1,7)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS key_populated
+  - sql: DROP TABLE IF EXISTS key_progress
+  tds:
+    statements:
+    - sql: SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
+    - sql: BEGIN TRANSACTION
+    - sql: &progress_update UPDATE key_progress SET step_no=step_no+1 WHERE id=1
+      expect: {affected_rows: 1}
+    - sql: &append_row INSERT key_populated VALUES(2,9)
+      expect: {affected_rows: 1}
+    - sql: &ensure_pk |
+        IF NOT EXISTS (SELECT 1 FROM sys.objects
+          WHERE object_id=OBJECT_ID(N'[dbo].[PK_key_populated]',N'PK')
+            AND parent_object_id=OBJECT_ID(N'[dbo].[key_populated]',N'U'))
+        ALTER TABLE [dbo].[key_populated] ADD CONSTRAINT [PK_key_populated] PRIMARY KEY CLUSTERED ([id])
+    - sql: &visible_pk |
+        SELECT name FROM sys.objects WHERE object_id=OBJECT_ID(N'dbo.PK_key_populated',N'PK')
+          AND parent_object_id=OBJECT_ID(N'dbo.key_populated',N'U')
+      expect: &published_pk {rows: 1, data: [{name: PK_key_populated}]}
+    - connection: observer
+      sql: *visible_pk
+      expect: &absent_pk {rows: 0, data: []}
+    - sql: ROLLBACK TRANSACTION
+    - sql: *visible_pk
+      expect: *absent_pk
+    - sql: &progress_read SELECT id,step_no FROM key_progress
+      expect: {rows: 1, data: [{id: 1, step_no: 0}]}
+    - sql: &target_read SELECT id,detail FROM key_populated ORDER BY id
+      expect: {rows: 1, data: [{id: 1, detail: 7}]}
+    - sql: BEGIN TRANSACTION
+    - sql: *progress_update
+      expect: {affected_rows: 1}
+    - sql: *append_row
+      expect: {affected_rows: 1}
+    - sql: *ensure_pk
+    - sql: *ensure_pk
+    - sql: COMMIT TRANSACTION
+    - connection: observer
+      sql: *visible_pk
+      expect: *published_pk
+    - connection: observer
+      sql: *progress_read
+      expect: {rows: 1, data: [{id: 1, step_no: 1}]}
+    - connection: observer
+      sql: INSERT key_populated VALUES(2,99)
+      expect: {error: true, contains: [Duplicate entry]}
+    - connection: observer
+      sql: *target_read
+      expect: {rows: 2, data: [{id: 1, detail: 7}, {id: 2, detail: 9}]}

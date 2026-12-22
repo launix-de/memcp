@@ -1,0 +1,128 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Workload frozen before the source repair: 4096 native rows,7 fresh A/B pairs,11 samples,0 warmup,total.
+metadata:
+  isolated: true
+  description: Independent UNION inputs retain relational boundaries without a Cartesian compile-time branch product
+setup:
+- sql: DROP TABLE IF EXISTS union_join_values
+- sql: CREATE TABLE union_join_values(id INT PRIMARY KEY,payload INT)
+- scm: |-
+    (begin
+     (insert (table "memcp-tests" false "union_join_values" false nil) (list "id" "payload")
+      (map (produceN 4096) (lambda (id) (list id (if (equal? (mod id 11) 0) nil (mod id 7))))))
+     (rebuild)
+     true)
+cleanup:
+- sql: DROP TABLE IF EXISTS union_join_values
+test_cases:
+- name: sql independent UNION bags preserve complete joined rows
+  syntax: sql
+  sql: SELECT a.id,a.payload AS left_value,b.payload AS right_value FROM (SELECT id,payload FROM union_join_values WHERE id>=0
+    AND id<1024 UNION ALL SELECT id,payload FROM union_join_values WHERE id>=1024 AND id<2048 UNION ALL SELECT id,payload
+    FROM union_join_values WHERE id>=2048 AND id<3072 UNION ALL SELECT id,payload FROM union_join_values WHERE id>=3072 AND
+    id<4096) a JOIN (SELECT id,payload FROM union_join_values WHERE id>=0 AND id<1024 UNION ALL SELECT id,payload FROM union_join_values
+    WHERE id>=1024 AND id<2048 UNION ALL SELECT id,payload FROM union_join_values WHERE id>=2048 AND id<3072 UNION ALL SELECT
+    id,payload FROM union_join_values WHERE id>=3072 AND id<4096) b ON b.id=a.id WHERE a.id IN(0,1024,2048,3072) ORDER BY
+    a.id
+  expect:
+    rows: 4
+    data: &id001
+    - id: 0
+      left_value: null
+      right_value: null
+    - id: 1024
+      left_value: 2
+      right_value: 2
+    - id: 2048
+      left_value: 4
+      right_value: 4
+    - id: 3072
+      left_value: 6
+      right_value: 6
+  critical: true
+  max_time: 5
+- name: sql joined UNION bags retain duplicates NULLs and the nullable set boundary
+  syntax: sql
+  sql: SELECT a.id,a.payload AS left_value,b.id AS matched_id FROM (SELECT id,payload FROM union_join_values WHERE id IN(0,1)
+    UNION ALL SELECT id,payload FROM union_join_values WHERE id=1) a LEFT JOIN (SELECT id,payload FROM union_join_values WHERE
+    id=1 UNION SELECT id,payload FROM union_join_values WHERE id=1) b ON b.id=a.id ORDER BY a.id,b.id
+  expect:
+    rows: 3
+    data: &id002
+    - id: 0
+      left_value: null
+      matched_id: null
+    - id: 1
+      left_value: 1
+      matched_id: 1
+    - id: 1
+      left_value: 1
+      matched_id: 1
+  critical: true
+  max_time: 5
+- name: psql independent UNION bags preserve complete joined rows
+  syntax: psql
+  sql: SELECT a.id,a.payload AS left_value,b.payload AS right_value FROM (SELECT id,payload FROM union_join_values WHERE id>=0
+    AND id<1024 UNION ALL SELECT id,payload FROM union_join_values WHERE id>=1024 AND id<2048 UNION ALL SELECT id,payload
+    FROM union_join_values WHERE id>=2048 AND id<3072 UNION ALL SELECT id,payload FROM union_join_values WHERE id>=3072 AND
+    id<4096) a JOIN (SELECT id,payload FROM union_join_values WHERE id>=0 AND id<1024 UNION ALL SELECT id,payload FROM union_join_values
+    WHERE id>=1024 AND id<2048 UNION ALL SELECT id,payload FROM union_join_values WHERE id>=2048 AND id<3072 UNION ALL SELECT
+    id,payload FROM union_join_values WHERE id>=3072 AND id<4096) b ON b.id=a.id WHERE a.id IN(0,1024,2048,3072) ORDER BY
+    a.id
+  expect:
+    rows: 4
+    data: *id001
+  critical: true
+  max_time: 5
+- name: psql joined UNION bags retain duplicates NULLs and the nullable set boundary
+  syntax: psql
+  sql: SELECT a.id,a.payload AS left_value,b.id AS matched_id FROM (SELECT id,payload FROM union_join_values WHERE id IN(0,1)
+    UNION ALL SELECT id,payload FROM union_join_values WHERE id=1) a LEFT JOIN (SELECT id,payload FROM union_join_values WHERE
+    id=1 UNION SELECT id,payload FROM union_join_values WHERE id=1) b ON b.id=a.id ORDER BY a.id,b.id
+  expect:
+    rows: 3
+    data: *id002
+  critical: true
+  max_time: 5
+- name: tsql independent UNION bags preserve complete joined rows
+  syntax: tsql
+  sql: SELECT a.id,a.payload AS left_value,b.payload AS right_value FROM (SELECT id,payload FROM union_join_values WHERE id>=0
+    AND id<1024 UNION ALL SELECT id,payload FROM union_join_values WHERE id>=1024 AND id<2048 UNION ALL SELECT id,payload
+    FROM union_join_values WHERE id>=2048 AND id<3072 UNION ALL SELECT id,payload FROM union_join_values WHERE id>=3072 AND
+    id<4096) a JOIN (SELECT id,payload FROM union_join_values WHERE id>=0 AND id<1024 UNION ALL SELECT id,payload FROM union_join_values
+    WHERE id>=1024 AND id<2048 UNION ALL SELECT id,payload FROM union_join_values WHERE id>=2048 AND id<3072 UNION ALL SELECT
+    id,payload FROM union_join_values WHERE id>=3072 AND id<4096) b ON b.id=a.id WHERE a.id IN(0,1024,2048,3072) ORDER BY
+    a.id
+  expect:
+    rows: 4
+    data: *id001
+  critical: true
+  max_time: 5
+- name: tsql joined UNION bags retain duplicates NULLs and the nullable set boundary
+  syntax: tsql
+  sql: SELECT a.id,a.payload AS left_value,b.id AS matched_id FROM (SELECT id,payload FROM union_join_values WHERE id IN(0,1)
+    UNION ALL SELECT id,payload FROM union_join_values WHERE id=1) a LEFT JOIN (SELECT id,payload FROM union_join_values WHERE
+    id=1 UNION SELECT id,payload FROM union_join_values WHERE id=1) b ON b.id=a.id ORDER BY a.id,b.id
+  expect:
+    rows: 3
+    data: *id002
+  critical: true
+  max_time: 5
+- name: Independent UNION operands compile once before repeated joined reads
+  syntax: sql
+  sql: SELECT a.id,a.payload AS left_value,b.payload AS right_value FROM (SELECT id,payload FROM union_join_values WHERE id>=0
+    AND id<1024 UNION ALL SELECT id,payload FROM union_join_values WHERE id>=1024 AND id<2048 UNION ALL SELECT id,payload
+    FROM union_join_values WHERE id>=2048 AND id<3072 UNION ALL SELECT id,payload FROM union_join_values WHERE id>=3072 AND
+    id<4096) a JOIN (SELECT id,payload FROM union_join_values WHERE id>=0 AND id<1024 UNION ALL SELECT id,payload FROM union_join_values
+    WHERE id>=1024 AND id<2048 UNION ALL SELECT id,payload FROM union_join_values WHERE id>=2048 AND id<3072 UNION ALL SELECT
+    id,payload FROM union_join_values WHERE id>=3072 AND id<4096) b ON b.id=a.id WHERE a.id IN(0,1024,2048,3072) ORDER BY
+    a.id
+  expect:
+    rows: 4
+    data: *id001
+  performance_rows: 4096
+  warmup: 0
+  timing_samples: 11
+  timing_aggregation: total
+  threshold_ms: 10000

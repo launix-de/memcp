@@ -1,0 +1,52 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://learn.microsoft.com/en-us/sql/t-sql/queries/select-clause-transact-sql
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Row GUID references use the nearest declared marker in SELECT
+setup:
+- sql: DROP TABLE IF EXISTS rg_left
+- sql: DROP TABLE IF EXISTS rg_right
+- sql: CREATE TABLE rg_left(id INT PRIMARY KEY, first_guid UNIQUEIDENTIFIER ROWGUIDCOL, second_guid UNIQUEIDENTIFIER, [$ROWGUID] INT)
+- sql: INSERT INTO rg_left(id,first_guid,second_guid,[$ROWGUID]) VALUES(1,'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002',7),(2,NULL,NULL,8)
+- sql: CREATE TABLE rg_right(id INT PRIMARY KEY, other_guid UNIQUEIDENTIFIER ROWGUIDCOL)
+- sql: INSERT INTO rg_right VALUES(1,'00000000-0000-0000-0000-000000000003')
+cleanup:
+- sql: DROP TABLE IF EXISTS rg_left
+- sql: DROP TABLE IF EXISTS rg_right
+test_cases:
+- name: Declared marker and quoted ordinary identifier stay distinct
+  sql: SELECT $ROWGUID AS g,[$ROWGUID] AS v FROM rg_left ORDER BY id
+  expect: {data: [{g: '00000000-0000-0000-0000-000000000001', v: 7}, {g: null, v: 8}]}
+- name: Two markers require an explicit qualifier
+  sql: SELECT $ROWGUID AS g FROM rg_left a JOIN rg_right b ON a.id=b.id
+  expect: {error: true, contains: "ambiguous column"}
+- name: Each source alias owns its own column
+  sql: SELECT a.$rowguid AS x,b.$ROWGUID AS y FROM rg_left a JOIN rg_right b ON a.id=b.id
+  expect: {data: [{x: '00000000-0000-0000-0000-000000000001', y: '00000000-0000-0000-0000-000000000003'}]}
+- name: Drop the first marker without removing its values
+  sql: ALTER TABLE rg_left ALTER COLUMN first_guid DROP ROWGUIDCOL
+- name: A GUID type alone does not provide a marker
+  sql: SELECT $ROWGUID AS g,[$ROWGUID] AS v FROM rg_left ORDER BY id
+  expect: {error: true, contains: "Column does not exist"}
+- name: Assign the other marker
+  sql: ALTER TABLE rg_left ALTER COLUMN second_guid ADD ROWGUIDCOL
+- name: The same SQL now reads the newly marked column
+  sql: SELECT $ROWGUID AS g,[$ROWGUID] AS v FROM rg_left ORDER BY id
+  expect: {data: [{g: '00000000-0000-0000-0000-000000000002', v: 7}, {g: null, v: 8}]}
+- name: Inner alias without a marker hides the outer marked source
+  sql: SELECT (SELECT a.$ROWGUID FROM (SELECT 1 AS id) a) AS g FROM rg_left a
+  expect: {error: true, contains: "Column does not exist"}
+- name: A correlated reference resolves an explicit outer alias
+  sql: SELECT a.id,(SELECT a.$ROWGUID FROM rg_right b WHERE b.id=a.id) AS g FROM rg_left a ORDER BY a.id
+  expect: {data: [{id: 1, g: '00000000-0000-0000-0000-000000000002'}, {id: 2, g: null}]}
+- name: Marked GUIDs group by the actual nullable input
+  sql: SELECT a.$ROWGUID AS g,COUNT(*) AS n FROM rg_left a GROUP BY a.$ROWGUID ORDER BY g
+  expect: {data: [{g: null, n: 1}, {g: '00000000-0000-0000-0000-000000000002', n: 1}]}
+- name: The column keeps the uniqueidentifier conversion contract
+  sql: SELECT CAST($ROWGUID AS VARCHAR(36)) AS g FROM rg_left WHERE $ROWGUID IS NOT NULL
+  expect: {data: [{g: '00000000-0000-0000-0000-000000000002'}]}
+- name: A token cannot be a prefix of a longer pseudo column
+  sql: SELECT $ROWGUIDx FROM rg_left
+  expect: {error: true}

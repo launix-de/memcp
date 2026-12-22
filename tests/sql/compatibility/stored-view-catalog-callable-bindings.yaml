@@ -1,0 +1,179 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Actual worker admission is covered by cluster contracts. These two ordinary
+# codecs exercise captured values under hostile helper names, not strict wire.
+# Source-list rebuilding removes only SourceInfo wrappers, preserving AST data.
+metadata:
+  syntax: mysql
+  isolated: true
+  description: Compiled stored view catalog scans retain their native access descriptors through both procedure codecs
+setup:
+- sql: CREATE TABLE stored_capture_anchor(id INT PRIMARY KEY)
+- sql: INSERT INTO stored_capture_anchor VALUES(1)
+- sql: CREATE VIEW stored_capture_first AS SELECT id FROM stored_capture_anchor
+- sql: CREATE VIEW stored_capture_second AS SELECT id+1 AS id FROM stored_capture_anchor
+- scm: |-
+    (begin
+      (define restore (lambda (codec)
+        (begin
+          (define source_lists (lambda (node)
+            (match node '() '() (cons head tail) (cons (source_lists head) (source_lists tail)) _ node)))
+          (define names (list 'compiled_scan_access_header 'info_schema_name_matches 'sql_catalog_visible_table))
+          (define request (newsession))
+          (request "username" "root")
+          (request "schema" "memcp-tests")
+          (define column (lambda (name) (list 'get_column "v" false name false)))
+          (define catalog (sql_table_catalog_query "memcp-tests" nil))
+          (define query (make_query_block "memcp-tests"
+            (list (list "v" "memcp-tests" catalog false nil nil))
+            (merge (map (queryplan_result_titles catalog) (lambda (name) (list name (column name)))))
+            (list 'and (list 'equal? (column "table_type") "VIEW")
+              (list 'equal? (column "table_schema") (list 'session "requested_database"))
+              (list 'session "enabled")
+              (list 'or (list 'nil? (list 'session "requested_name"))
+                (list 'equal? (column "table_name") (list 'session "requested_name"))))
+            nil nil nil nil nil '() '() '()))
+          (define compiled (with_autocommit request nil nil "compile view declarations" (lambda (tx)
+            (sql_queryplan_compile_formula tx (build_queryplan_term query (newsession) tx)
+              (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs)))))
+          (define code (list 'lambda names (close_procedure compiled)))
+          (define decoded (if (equal? codec "json") (json_decode_scmer (json_encode code))
+            (apply (eval (optimize (list 'lambda '() (source_lists (scheme (serialize code)))))) '())))
+          (define restored (apply decoded (map names (lambda (name)
+            (lambda args (error (concat "unbound stored-view helper: " name)))))))
+          (lambda (database tx selection) (begin
+            (define executing (newsession))
+            (executing "username" "root")
+            (executing "schema" "memcp-tests")
+            (executing "requested_database" database)
+            (executing "enabled" (not (expression_equal? selection false)))
+            (executing "requested_name" (match selection '("table" selector) (match selector '("exact" name) name _ (error "expected exact name")) _ nil))
+            (define rows (newsession)) (rows "values" (list))
+            (define run (lambda (active)
+              (sql_execute_formula executing active restored
+                (lambda (row) (rows "values" (append (rows "values") row))) (lambda fields true) '())))
+            (with_session executing (lambda ()
+              (if (nil? tx) (with_autocommit executing nil nil "read view declarations" run) (run tx))))
+            (rows "values"))))))
+      (globalvars "__restore_stored_view_rows" (close_procedure restore))
+      true)
+cleanup:
+- scm: (globalvars "__restore_stored_view_rows" nil)
+- sql: DROP VIEW IF EXISTS stored_capture_first
+- sql: DROP VIEW IF EXISTS stored_capture_second
+- sql: DROP TABLE IF EXISTS stored_capture_anchor
+test_cases:
+- name: json stored view rows retain complete native catalog values under hostile helper bindings
+  scm: |-
+    (begin
+      (define restored ((globalvars "__restore_stored_view_rows") "json"))
+      (define rows (restored "memcp-tests" nil (list "table" (list "exact" "stored_capture_first"))))
+      (map rows (lambda (row) (map '("table_catalog" "table_schema" "table_name" "table_type" "engine" "table_rows" "data_length" "table_collation" "table_comment")
+        (lambda (key) (row key))))))
+  expect:
+    result:
+    - - def
+      - memcp-tests
+      - stored_capture_first
+      - VIEW
+      - null
+      - null
+      - null
+      - null
+      - VIEW
+- name: json stored view selection preserves FALSE empty matches and invocation database
+  scm: |-
+    (begin
+      (define restored ((globalvars "__restore_stored_view_rows") "json"))
+      (list (restored "memcp-tests" nil false)
+        (restored "memcp-tests" nil (list "table" (list "exact" "stored_capture_missing")))
+        (restored "stored_capture_absent_database" nil nil)
+        (map (restored "memcp-tests" nil (list "table" (list "exact" "stored_capture_second")))
+          (lambda (row) (row "table_name")))))
+  expect:
+    result:
+    - []
+    - []
+    - []
+    - - stored_capture_second
+- name: json stored view scan retains actual owner visibility and rollback
+  scm: |-
+    (begin
+      (define restored ((globalvars "__restore_stored_view_rows") "json"))
+      (define template (sql_find_view nil "memcp-tests" "stored_capture_first"))
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (try (lambda () (begin
+        /* A native catalog-row fixture explicitly retains its data writer. */
+        (insert (table "system" false "views" false tx)
+          '("database" "name" "dialect" "sql" "ir")
+          (list (list "memcp-tests" "stored_capture_pending_json" (car template) (cadr template) (nth template 2)))
+          '() (lambda () true) false nil tx)
+        (define selection (list "table" (list "exact" "stored_capture_pending_json")))
+        (define own (map (restored "memcp-tests" tx selection) (lambda (row) (row "table_name"))))
+        (define outside (restored "memcp-tests" nil selection))
+        (tx_rollback owner)
+        (list own outside (restored "memcp-tests" nil selection))))
+      (lambda (failure) (begin (tx_rollback owner) (error failure)))))
+  expect:
+    result:
+    - - stored_capture_pending_json
+    - []
+    - []
+- name: source stored view rows retain complete native catalog values under hostile helper bindings
+  scm: |-
+    (begin
+      (define restored ((globalvars "__restore_stored_view_rows") "source"))
+      (define rows (restored "memcp-tests" nil (list "table" (list "exact" "stored_capture_first"))))
+      (map rows (lambda (row) (map '("table_catalog" "table_schema" "table_name" "table_type" "engine" "table_rows" "data_length" "table_collation" "table_comment")
+        (lambda (key) (row key))))))
+  expect:
+    result:
+    - - def
+      - memcp-tests
+      - stored_capture_first
+      - VIEW
+      - null
+      - null
+      - null
+      - null
+      - VIEW
+- name: source stored view selection preserves FALSE empty matches and invocation database
+  scm: |-
+    (begin
+      (define restored ((globalvars "__restore_stored_view_rows") "source"))
+      (list (restored "memcp-tests" nil false)
+        (restored "memcp-tests" nil (list "table" (list "exact" "stored_capture_missing")))
+        (restored "stored_capture_absent_database" nil nil)
+        (map (restored "memcp-tests" nil (list "table" (list "exact" "stored_capture_second")))
+          (lambda (row) (row "table_name")))))
+  expect:
+    result:
+    - []
+    - []
+    - []
+    - - stored_capture_second
+- name: source stored view scan retains actual owner visibility and rollback
+  scm: |-
+    (begin
+      (define restored ((globalvars "__restore_stored_view_rows") "source"))
+      (define template (sql_find_view nil "memcp-tests" "stored_capture_first"))
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (try (lambda () (begin
+        /* A native catalog-row fixture explicitly retains its data writer. */
+        (insert (table "system" false "views" false tx)
+          '("database" "name" "dialect" "sql" "ir")
+          (list (list "memcp-tests" "stored_capture_pending_source" (car template) (cadr template) (nth template 2)))
+          '() (lambda () true) false nil tx)
+        (define selection (list "table" (list "exact" "stored_capture_pending_source")))
+        (define own (map (restored "memcp-tests" tx selection) (lambda (row) (row "table_name"))))
+        (define outside (restored "memcp-tests" nil selection))
+        (tx_rollback owner)
+        (list own outside (restored "memcp-tests" nil selection))))
+      (lambda (failure) (begin (tx_rollback owner) (error failure)))))
+  expect:
+    result:
+    - - stored_capture_pending_source
+    - []
+    - []

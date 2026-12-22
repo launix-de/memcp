@@ -1,0 +1,119 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Binary padding applies to the complete concatenation after SQL argument conversion
+setup:
+- sql: "DROP TABLE IF EXISTS pad_lookup"
+- sql: "CREATE TABLE pad_lookup(id INT PRIMARY KEY, part VARCHAR(20) COLLATE utf8mb4_bin, code VARCHAR(20) COLLATE utf8mb4_bin)"
+- sql: "INSERT INTO pad_lookup VALUES(1,'x','p:x  '),(2,'x ','p:x'),(3,'  ','p:'),(4,'','p: '),(5,'z','p: z')"
+cleanup:
+- sql: "DROP TABLE IF EXISTS pad_lookup"
+test_cases:
+- name: A fixed prefix preserves padded equality in mysql
+  syntax: mysql
+  sql: "SELECT a.id AS lhs,b.id AS rhs FROM pad_lookup a CROSS JOIN pad_lookup b WHERE a.code=CONCAT('p:',b.part) ORDER BY a.id,b.id"
+  expect:
+    rows: 8
+    data:
+    - {lhs: 1, rhs: 1}
+    - {lhs: 1, rhs: 2}
+    - {lhs: 2, rhs: 1}
+    - {lhs: 2, rhs: 2}
+    - {lhs: 3, rhs: 3}
+    - {lhs: 3, rhs: 4}
+    - {lhs: 4, rhs: 3}
+    - {lhs: 4, rhs: 4}
+- name: A fixed suffix makes internal spaces significant in mysql
+  syntax: mysql
+  sql: "SELECT a.id AS lhs,b.id AS rhs FROM pad_lookup a CROSS JOIN pad_lookup b WHERE CONCAT('p:',a.part,':end')=CONCAT('p:',b.part,':end') ORDER BY a.id,b.id"
+  expect:
+    rows: 5
+    data:
+    - {lhs: 1, rhs: 1}
+    - {lhs: 2, rhs: 2}
+    - {lhs: 3, rhs: 3}
+    - {lhs: 4, rhs: 4}
+    - {lhs: 5, rhs: 5}
+- name: A space at the prefix boundary can disappear in mysql
+  syntax: mysql
+  sql: "SELECT a.id AS lhs,b.id AS rhs FROM pad_lookup a CROSS JOIN pad_lookup b WHERE a.code=CONCAT('p: ',b.part) ORDER BY a.id,b.id"
+  expect:
+    rows: 5
+    data:
+    - {lhs: 3, rhs: 3}
+    - {lhs: 3, rhs: 4}
+    - {lhs: 4, rhs: 3}
+    - {lhs: 4, rhs: 4}
+    - {lhs: 5, rhs: 5}
+- name: A fixed prefix preserves padded equality in postgresql
+  syntax: postgresql
+  sql: "SELECT a.id AS lhs,b.id AS rhs FROM pad_lookup a CROSS JOIN pad_lookup b WHERE a.code=CONCAT('p:',b.part) ORDER BY a.id,b.id"
+  expect:
+    rows: 8
+    data:
+    - {lhs: 1, rhs: 1}
+    - {lhs: 1, rhs: 2}
+    - {lhs: 2, rhs: 1}
+    - {lhs: 2, rhs: 2}
+    - {lhs: 3, rhs: 3}
+    - {lhs: 3, rhs: 4}
+    - {lhs: 4, rhs: 3}
+    - {lhs: 4, rhs: 4}
+- name: A fixed suffix makes internal spaces significant in postgresql
+  syntax: postgresql
+  sql: "SELECT a.id AS lhs,b.id AS rhs FROM pad_lookup a CROSS JOIN pad_lookup b WHERE CONCAT('p:',a.part,':end')=CONCAT('p:',b.part,':end') ORDER BY a.id,b.id"
+  expect:
+    rows: 5
+    data:
+    - {lhs: 1, rhs: 1}
+    - {lhs: 2, rhs: 2}
+    - {lhs: 3, rhs: 3}
+    - {lhs: 4, rhs: 4}
+    - {lhs: 5, rhs: 5}
+- name: A space at the prefix boundary can disappear in postgresql
+  syntax: postgresql
+  sql: "SELECT a.id AS lhs,b.id AS rhs FROM pad_lookup a CROSS JOIN pad_lookup b WHERE a.code=CONCAT('p: ',b.part) ORDER BY a.id,b.id"
+  expect:
+    rows: 5
+    data:
+    - {lhs: 3, rhs: 3}
+    - {lhs: 3, rhs: 4}
+    - {lhs: 4, rhs: 3}
+    - {lhs: 4, rhs: 4}
+    - {lhs: 5, rhs: 5}
+- name: A fixed prefix preserves padded equality in tsql
+  syntax: tsql
+  sql: "SELECT a.id AS lhs,b.id AS rhs FROM pad_lookup a CROSS JOIN pad_lookup b WHERE a.code=CONCAT('p:',b.part) ORDER BY a.id,b.id"
+  expect:
+    rows: 8
+    data:
+    - {lhs: 1, rhs: 1}
+    - {lhs: 1, rhs: 2}
+    - {lhs: 2, rhs: 1}
+    - {lhs: 2, rhs: 2}
+    - {lhs: 3, rhs: 3}
+    - {lhs: 3, rhs: 4}
+    - {lhs: 4, rhs: 3}
+    - {lhs: 4, rhs: 4}
+- name: A fixed suffix makes internal spaces significant in tsql
+  syntax: tsql
+  sql: "SELECT a.id AS lhs,b.id AS rhs FROM pad_lookup a CROSS JOIN pad_lookup b WHERE CONCAT('p:',a.part,':end')=CONCAT('p:',b.part,':end') ORDER BY a.id,b.id"
+  expect:
+    rows: 5
+    data:
+    - {lhs: 1, rhs: 1}
+    - {lhs: 2, rhs: 2}
+    - {lhs: 3, rhs: 3}
+    - {lhs: 4, rhs: 4}
+    - {lhs: 5, rhs: 5}
+- name: A space at the prefix boundary can disappear in tsql
+  syntax: tsql
+  sql: "SELECT a.id AS lhs,b.id AS rhs FROM pad_lookup a CROSS JOIN pad_lookup b WHERE a.code=CONCAT('p: ',b.part) ORDER BY a.id,b.id"
+  expect:
+    rows: 5
+    data:
+    - {lhs: 3, rhs: 3}
+    - {lhs: 3, rhs: 4}
+    - {lhs: 4, rhs: 3}
+    - {lhs: 4, rhs: 4}
+    - {lhs: 5, rhs: 5}

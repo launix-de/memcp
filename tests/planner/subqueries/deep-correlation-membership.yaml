@@ -214,8 +214,6 @@ test_cases:
         - id: 4
 
   - name: "Depth three scalar EXISTS references outermost scope"
-    noncritical: true
-    fail_comment: "Neumann D is metadata-only here; the nested scalar cache loses empty outer domains"
     sql: |
       SELECT p.id,
         (SELECT
@@ -311,8 +309,6 @@ test_cases:
           has_large_item: false
 
   - name: "Projected EXISTS keeps false through two scalar levels"
-    noncritical: true
-    fail_comment: "the nullable presence key replaces D and turns FALSE into an absent scalar row"
     sql: |
       SELECT p.id,
         (SELECT
@@ -384,6 +380,26 @@ test_cases:
         - id: 1
         - id: 2
         - id: 4
+
+  - name: "IN over UNION ALL plans both nested EXISTS predicates and emits each parent once"
+    max_time: 1
+    max_plan_size: 30000
+    sql: |
+      SELECT p.id FROM dcm_parent p
+      WHERE p.id IN (
+        SELECT i.parent_id FROM dcm_item i
+        WHERE EXISTS (SELECT 1 FROM dcm_event e WHERE e.item_id=i.id AND e.status='open')
+        UNION ALL
+        SELECT j.parent_id FROM dcm_item j
+        WHERE EXISTS (SELECT 1 FROM dcm_event f WHERE f.item_id=j.id AND f.status='closed')
+      )
+      ORDER BY p.id
+    expect:
+      rows: 3
+      data:
+        - id: 1
+        - id: 2
+        - id: 3
 
   - name: "Correlated IN over UNION references the outer row in both branches"
     sql: |
@@ -493,8 +509,6 @@ test_cases:
       rows: 0
 
   - name: "Deep NOT IN skips scopes and preserves NULL semantics"
-    noncritical: true
-    fail_comment: "skip-level anti-membership does not retain the complete outer D relation"
     sql: |
       SELECT p.id,
         (SELECT

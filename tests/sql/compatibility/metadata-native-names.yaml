@@ -1,0 +1,315 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Relational metadata getters keep logical column markers, renamed native names, complete PK/FK rows,
+    NULL values and current actor visibility
+setup:
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS marker_metadata_reader" nil))
+- sql: DROP TABLE IF EXISTS marker_display_child_new
+- sql: DROP TABLE IF EXISTS marker_display_child
+- sql: DROP TABLE IF EXISTS marker_display_parent_new
+- sql: DROP TABLE IF EXISTS marker_display_parent
+- sql: CREATE TABLE marker_display_parent(old_id INT CONSTRAINT marker_parent_pk PRIMARY KEY)
+- sql: CREATE TABLE marker_display_child(id INT CONSTRAINT marker_child_pk PRIMARY KEY,parent_id INT,memo NVARCHAR(8))
+- sql: ALTER TABLE marker_display_child ADD CONSTRAINT marker_child_fk FOREIGN KEY(parent_id) REFERENCES marker_display_parent(old_id)
+- sql: INSERT INTO marker_display_parent(old_id) VALUES(7),(8)
+- sql: INSERT INTO marker_display_child(id,parent_id,memo) VALUES(1,7,N'kept'),(2,NULL,NULL)
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER marker_metadata_reader IDENTIFIED BY 'marker-test-pw'" nil))
+test_cases:
+- name: sql reads complete parent and child key names
+  syntax: sql
+  sql: SELECT constraint_name,table_name,column_name,ordinal_position FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE
+    table_schema='memcp-tests' AND table_name IN ('marker_display_child','marker_display_parent') ORDER BY table_name,constraint_name,ordinal_position
+  expect:
+    rows: 3
+    data:
+    - constraint_name: marker_child_fk
+      table_name: marker_display_child
+      column_name: parent_id
+      ordinal_position: 1
+    - constraint_name: marker_child_pk
+      table_name: marker_display_child
+      column_name: id
+      ordinal_position: 1
+    - constraint_name: marker_parent_pk
+      table_name: marker_display_parent
+      column_name: old_id
+      ordinal_position: 1
+- name: postgresql reads complete parent and child key names
+  syntax: postgresql
+  sql: SELECT constraint_name,table_name,column_name,ordinal_position FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE
+    table_schema='memcp-tests' AND table_name IN ('marker_display_child','marker_display_parent') ORDER BY table_name,constraint_name,ordinal_position
+  expect:
+    rows: 3
+    data:
+    - constraint_name: marker_child_fk
+      table_name: marker_display_child
+      column_name: parent_id
+      ordinal_position: 1
+    - constraint_name: marker_child_pk
+      table_name: marker_display_child
+      column_name: id
+      ordinal_position: 1
+    - constraint_name: marker_parent_pk
+      table_name: marker_display_parent
+      column_name: old_id
+      ordinal_position: 1
+- name: tsql reads complete parent and child key names
+  syntax: tsql
+  sql: SELECT constraint_name,table_name,column_name,ordinal_position FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE
+    table_catalog=N'memcp-tests' AND table_schema=N'dbo' AND table_name IN ('marker_display_child','marker_display_parent')
+    ORDER BY table_name,constraint_name,ordinal_position
+  expect:
+    rows: 3
+    data:
+    - constraint_name: marker_child_fk
+      table_name: marker_display_child
+      column_name: parent_id
+      ordinal_position: 1
+    - constraint_name: marker_child_pk
+      table_name: marker_display_child
+      column_name: id
+      ordinal_position: 1
+    - constraint_name: marker_parent_pk
+      table_name: marker_display_parent
+      column_name: old_id
+      ordinal_position: 1
+- name: Table and column renames publish actual names through every frontend
+  steps:
+  - sql: EXEC sp_rename N'dbo.marker_display_parent',N'marker_display_parent_new',N'OBJECT'
+  - sql: EXEC sp_rename N'dbo.marker_display_child',N'marker_display_child_new',N'OBJECT'
+  - sql: EXEC sp_rename N'dbo.marker_display_parent_new.old_id',N'new_id',N'COLUMN'
+  - sql: EXEC sp_rename N'dbo.marker_display_child_new.parent_id',N'parent_key',N'COLUMN'
+  - syntax: sql
+    sql: SELECT constraint_name,table_name,column_name,ordinal_position FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+      WHERE table_schema='memcp-tests' AND table_name IN ('marker_display_child_new','marker_display_parent_new')
+      ORDER BY table_name,constraint_name,ordinal_position
+    expect:
+      rows: 3
+      data:
+      - constraint_name: marker_child_fk
+        table_name: marker_display_child_new
+        column_name: parent_key
+        ordinal_position: 1
+      - constraint_name: marker_child_pk
+        table_name: marker_display_child_new
+        column_name: id
+        ordinal_position: 1
+      - constraint_name: marker_parent_pk
+        table_name: marker_display_parent_new
+        column_name: new_id
+        ordinal_position: 1
+  - syntax: postgresql
+    sql: SELECT constraint_name,table_name,column_name,ordinal_position FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+      WHERE table_schema='memcp-tests' AND table_name IN ('marker_display_child_new','marker_display_parent_new')
+      ORDER BY table_name,constraint_name,ordinal_position
+    expect:
+      rows: 3
+      data:
+      - constraint_name: marker_child_fk
+        table_name: marker_display_child_new
+        column_name: parent_key
+        ordinal_position: 1
+      - constraint_name: marker_child_pk
+        table_name: marker_display_child_new
+        column_name: id
+        ordinal_position: 1
+      - constraint_name: marker_parent_pk
+        table_name: marker_display_parent_new
+        column_name: new_id
+        ordinal_position: 1
+  - syntax: tsql
+    sql: SELECT constraint_name,table_name,column_name,ordinal_position FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+      WHERE table_catalog=N'memcp-tests' AND table_schema=N'dbo' AND table_name IN ('marker_display_child_new','marker_display_parent_new')
+      ORDER BY table_name,constraint_name,ordinal_position
+    expect:
+      rows: 3
+      data:
+      - constraint_name: marker_child_fk
+        table_name: marker_display_child_new
+        column_name: parent_key
+        ordinal_position: 1
+      - constraint_name: marker_child_pk
+        table_name: marker_display_child_new
+        column_name: id
+        ordinal_position: 1
+      - constraint_name: marker_parent_pk
+        table_name: marker_display_parent_new
+        column_name: new_id
+        ordinal_position: 1
+- name: sql absent metadata scalar yields actual SQL NULL
+  syntax: sql
+  sql: SELECT (SELECT table_name FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE table_schema='memcp-tests' AND table_name='marker_display_absent')
+    AS missing_name
+  expect:
+    rows: 1
+    data:
+    - missing_name: null
+- name: sql renamed rows preserve NULL foreign key and payload values
+  syntax: sql
+  sql: SELECT id,parent_key,memo FROM marker_display_child_new ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      parent_key: 7
+      memo: kept
+    - id: 2
+      parent_key: null
+      memo: null
+- name: postgresql absent metadata scalar yields actual SQL NULL
+  syntax: postgresql
+  sql: SELECT (SELECT table_name FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE table_schema='memcp-tests' AND table_name='marker_display_absent')
+    AS missing_name
+  expect:
+    rows: 1
+    data:
+    - missing_name: null
+- name: postgresql renamed rows preserve NULL foreign key and payload values
+  syntax: postgresql
+  sql: SELECT id,parent_key,memo FROM marker_display_child_new ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      parent_key: 7
+      memo: kept
+    - id: 2
+      parent_key: null
+      memo: null
+- name: tsql absent metadata scalar yields actual SQL NULL
+  syntax: tsql
+  sql: SELECT (SELECT table_name FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE table_catalog=N'memcp-tests' AND
+    table_schema=N'dbo' AND table_name='marker_display_absent') AS missing_name
+  expect:
+    rows: 1
+    data:
+    - missing_name: null
+- name: tsql renamed rows preserve NULL foreign key and payload values
+  syntax: tsql
+  sql: SELECT id,parent_key,memo FROM marker_display_child_new ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      parent_key: 7
+      memo: kept
+    - id: 2
+      parent_key: null
+      memo: null
+- name: sql foreign key display coordinates track both endpoint renames
+  syntax: sql
+  sql: SELECT constraint_name,column_name,referenced_table_name,referenced_column_name FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+    WHERE table_schema='memcp-tests' AND table_name='marker_display_child_new' ORDER BY constraint_name
+  expect:
+    rows: 2
+    data:
+    - constraint_name: marker_child_fk
+      column_name: parent_key
+      referenced_table_name: marker_display_parent_new
+      referenced_column_name: new_id
+    - constraint_name: marker_child_pk
+      column_name: id
+      referenced_table_name: null
+      referenced_column_name: null
+- name: postgresql foreign key display coordinates track both endpoint renames
+  syntax: postgresql
+  sql: SELECT constraint_name,column_name,referenced_table_name,referenced_column_name FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+    WHERE table_schema='memcp-tests' AND table_name='marker_display_child_new' ORDER BY constraint_name
+  expect:
+    rows: 2
+    data:
+    - constraint_name: marker_child_fk
+      column_name: parent_key
+      referenced_table_name: marker_display_parent_new
+      referenced_column_name: new_id
+    - constraint_name: marker_child_pk
+      column_name: id
+      referenced_table_name: null
+      referenced_column_name: null
+- name: The current ungranted actor cannot read key metadata
+  username: marker_metadata_reader
+  password: marker-test-pw
+  session_id: marker-metadata-current-reader
+  sql: SELECT constraint_name,table_name,column_name,ordinal_position FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE
+    table_catalog=N'memcp-tests' AND table_schema=N'dbo' AND table_name IN ('marker_display_child_new','marker_display_parent_new')
+    ORDER BY table_name,constraint_name,ordinal_position
+  expect:
+    error: true
+    contains: access denied
+- name: Grant database membership through its existing native owner
+  scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO marker_metadata_reader" nil))
+- name: The authorized current actor receives every renamed key row
+  username: marker_metadata_reader
+  password: marker-test-pw
+  session_id: marker-metadata-current-reader
+  sql: SELECT constraint_name,table_name,column_name,ordinal_position FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE
+    table_catalog=N'memcp-tests' AND table_schema=N'dbo' AND table_name IN ('marker_display_child_new','marker_display_parent_new')
+    ORDER BY table_name,constraint_name,ordinal_position
+  expect:
+    rows: 3
+    data:
+    - constraint_name: marker_child_fk
+      table_name: marker_display_child_new
+      column_name: parent_key
+      ordinal_position: 1
+    - constraint_name: marker_child_pk
+      table_name: marker_display_child_new
+      column_name: id
+      ordinal_position: 1
+    - constraint_name: marker_parent_pk
+      table_name: marker_display_parent_new
+      column_name: new_id
+      ordinal_position: 1
+- name: Revoke database membership through the existing owner
+  scm: (eval (parse_sql "memcp-tests" "REVOKE ALL ON `memcp-tests`.* FROM marker_metadata_reader" nil))
+- name: The same authenticated actor is refused after revocation
+  username: marker_metadata_reader
+  password: marker-test-pw
+  session_id: marker-metadata-current-reader
+  sql: SELECT constraint_name,table_name,column_name,ordinal_position FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE
+    table_catalog=N'memcp-tests' AND table_schema=N'dbo' AND table_name IN ('marker_display_child_new','marker_display_parent_new')
+    ORDER BY table_name,constraint_name,ordinal_position
+  expect:
+    error: true
+    contains: access denied
+- name: Regrant database membership without replacing the actor
+  scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO marker_metadata_reader" nil))
+- name: The same authenticated actor receives complete rows after regrant
+  username: marker_metadata_reader
+  password: marker-test-pw
+  session_id: marker-metadata-current-reader
+  sql: SELECT constraint_name,table_name,column_name,ordinal_position FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE
+    table_catalog=N'memcp-tests' AND table_schema=N'dbo' AND table_name IN ('marker_display_child_new','marker_display_parent_new')
+    ORDER BY table_name,constraint_name,ordinal_position
+  expect:
+    rows: 3
+    data:
+    - constraint_name: marker_child_fk
+      table_name: marker_display_child_new
+      column_name: parent_key
+      ordinal_position: 1
+    - constraint_name: marker_child_pk
+      table_name: marker_display_child_new
+      column_name: id
+      ordinal_position: 1
+    - constraint_name: marker_parent_pk
+      table_name: marker_display_parent_new
+      column_name: new_id
+      ordinal_position: 1
+- name: Public metadata access never grants direct backing namespace access
+  username: marker_metadata_reader
+  password: marker-test-pw
+  session_id: marker-metadata-current-reader
+  sql: SELECT schema_name,table_name FROM [system_schema].dbo.columns
+  expect:
+    error: true
+    contains: access denied
+cleanup:
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS marker_metadata_reader" nil))
+- sql: DROP TABLE IF EXISTS marker_display_child_new
+- sql: DROP TABLE IF EXISTS marker_display_child
+- sql: DROP TABLE IF EXISTS marker_display_parent_new
+- sql: DROP TABLE IF EXISTS marker_display_parent

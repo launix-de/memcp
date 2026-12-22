@@ -27,9 +27,29 @@ test_cases:
   - name: Missing table or column and SQL null return null lengths
     sql: SELECT COL_LENGTH('missing_table','label') AS missing_table, COL_LENGTH('tsql_decl_columns','missing') AS missing_column, COL_LENGTH(NULL,'label') AS absent, COL_LENGTH('tsql_decl_columns',NULL) AS absent_column
     expect: {rows: 1, data: [{missing_table: null, missing_column: null, absent: null, absent_column: null}]}
-  - name: Prepare a cached assignment against the narrow declaration
+  - name: Enabled warnings reject a narrow assignment before cached truncation
+    session_id: declaration_width_profile
+    setup:
+    - sql: SET ANSI_WARNINGS ON
     sql: UPDATE tsql_decl_columns SET national=N'long replacement' WHERE id=1
-    expect: {affected_rows: 1}
+    expect:
+      error: true
+      contains: truncated
+  - name: Rejected narrow assignment preserves the original row
+    sql: SELECT national FROM tsql_decl_columns WHERE id=1
+    expect:
+      rows: 1
+      data:
+      - national: Ä
+  - name: Prepare a cached assignment against the narrow declaration
+    session_id: declaration_width_profile
+    setup:
+    - sql: SET ANSI_WARNINGS OFF
+    sql: UPDATE tsql_decl_columns SET national=N'long replacement' WHERE id=1
+    expect:
+      affected_rows: 1
+    cleanup:
+    - sql: SET ANSI_WARNINGS ON
   - name: Narrow declaration initially truncates the supplied text
     sql: SELECT national FROM tsql_decl_columns WHERE id=1
     expect: {rows: 1, data: [{national: long}]}
@@ -53,8 +73,14 @@ test_cases:
     sql: ALTER TABLE tsql_decl_columns ALTER COLUMN national NVARCHAR(MAX) NULL
     expect: {rows: 0}
   - name: Cached assignments rebind after compatible declaration changes
+    session_id: declaration_width_profile
+    setup:
+    - sql: SET ANSI_WARNINGS OFF
     sql: UPDATE tsql_decl_columns SET national=N'long replacement' WHERE id=1
-    expect: {affected_rows: 1}
+    expect:
+      affected_rows: 1
+    cleanup:
+    - sql: SET ANSI_WARNINGS ON
   - name: Rebound assignments use the entire widened width
     sql: SELECT national FROM tsql_decl_columns WHERE id=1
     expect: {rows: 1, data: [{national: long replacement}]}
@@ -117,8 +143,14 @@ test_cases:
         required: 24
     noncritical: true
   - name: Cache a typed insert against a replaceable native table
+    session_id: declaration_width_profile
+    setup:
+    - sql: SET ANSI_WARNINGS OFF
     sql: INSERT INTO tsql_decl_rebound VALUES (1,N'longer')
-    expect: {affected_rows: 1}
+    expect:
+      affected_rows: 1
+    cleanup:
+    - sql: SET ANSI_WARNINGS ON
   - name: Initial insert observes the original width
     sql: SELECT value FROM tsql_decl_rebound WHERE id=1
     expect: {rows: 1, data: [{value: lo}]}
@@ -129,8 +161,14 @@ test_cases:
     sql: CREATE TABLE tsql_decl_rebound (id INT PRIMARY KEY, value NVARCHAR(8))
     expect: {rows: 0}
   - name: Cached insert rebinds to the replacement table declaration
+    session_id: declaration_width_profile
+    setup:
+    - sql: SET ANSI_WARNINGS OFF
     sql: INSERT INTO tsql_decl_rebound VALUES (1,N'longer')
-    expect: {affected_rows: 1}
+    expect:
+      affected_rows: 1
+    cleanup:
+    - sql: SET ANSI_WARNINGS ON
   - name: Replacement declaration reaches both storage and frontend cast
     sql: SELECT value FROM tsql_decl_rebound WHERE id=1
     expect: {rows: 1, data: [{value: longer}]}
@@ -373,10 +411,8 @@ test_cases:
     setup:
     - sql: DROP PROCEDURE IF EXISTS dbo.tsql_builtin_name_proc
     - sql: CREATE PROCEDURE dbo.tsql_builtin_name_proc @name SYSNAME=N'default' AS SELECT @name AS value
-    scm: |-
-      (begin
-        (define p (car (showprocedures "memcp-tests" "tsql_builtin_name_proc")))
-        (equal? (cadr (car (p "parameters"))) '("SYSNAME")))
+    scm: "(begin\n  (define p (car (showprocedures \"memcp-tests\" \"tsql_builtin_name_proc\")))\n  (equal? (cadr (car (tsql_procedure_parameters\
+      \ (p \"parameters\")))) '(\"SYSNAME\")))"
     expect:
       result: true
     cleanup:
@@ -426,12 +462,13 @@ test_cases:
     setup:
     - sql: DROP TABLE IF EXISTS tsql_builtin_names
     - sql: CREATE TABLE tsql_builtin_names(id INT PRIMARY KEY,name SYSNAME NULL)
-    scm: |-
-      (begin
-        (define result (tsql_metadata_result "memcp-tests" "sp_columns" (list (list "table_name" "tsql_builtin_names") (list "column_name" "name") (list "odbcver" 3)) nil))
-        (define row (car (result "rows")))
-        (and (equal? (row "TYPE_NAME") "sysname") (equal? (row "DATA_TYPE") -9)
-          (equal? (row "PRECISION") 128) (equal? (row "CHAR_OCTET_LENGTH") 256) (equal? (row "NULLABLE") 1)))
+    scm: "(begin\n  (define result (with_query_request (newsession) nil 0 \"native metadata fixture\" \"cursor-stability\"\
+      \n  (lambda (__fixture_metadata_statement)\n    (__fixture_metadata_statement \"native metadata fixture\" false\n\
+      \      (lambda (__fixture_metadata_tx) (tsql_metadata_result \"memcp-tests\" \"sp_columns\" (list (list \"table_name\"\
+      \ \"tsql_builtin_names\") (list \"column_name\" \"name\") (list \"odbcver\" 3)) nil nil __fixture_metadata_tx))))))\n\
+      \  (define row (car (result \"rows\")))\n  (and (equal? (row \"TYPE_NAME\") \"sysname\") (equal? (row \"DATA_TYPE\"\
+      ) -9)\n    (equal? (row \"PRECISION\") 128) (equal? (row \"CHAR_OCTET_LENGTH\") 256) (equal? (row \"NULLABLE\"\
+      ) 1)))"
     expect:
       result: true
     cleanup:
@@ -492,11 +529,17 @@ test_cases:
     - sql: DROP TABLE IF EXISTS tsql_builtin_names
   - name: Built-in name type does not enable an explicit CAST alias target
     sql: SELECT CAST(N'box' AS SYSNAME) AS value
-    expect: {data: [{value: box}], rows: 1}
+    expect:
+      rows: 1
+      data:
+      - value: box
     noncritical: true
   - name: Built-in name type does not enable an explicit CONVERT alias target
     sql: SELECT CONVERT(SYSNAME,N'box') AS value
-    expect: {data: [{value: box}], rows: 1}
+    expect:
+      rows: 1
+      data:
+      - value: box
     noncritical: true
   - name: Built-in name type does not create an alias catalog row
     setup:
@@ -524,11 +567,17 @@ test_cases:
     - sql: DROP TYPE IF EXISTS dbo.builtin_control
   - name: Built-in name type rejects a NULL CAST alias target
     sql: SELECT CAST(NULL AS SYSNAME) AS value
-    expect: {data: [{value: null}], rows: 1}
+    expect:
+      rows: 1
+      data:
+      - value: null
     noncritical: true
   - name: Built-in name type rejects a NULL styled CONVERT alias target
     sql: SELECT CONVERT(SYSNAME,NULL,NULL) AS value
-    expect: {data: [{value: null}], rows: 1}
+    expect:
+      rows: 1
+      data:
+      - value: null
     noncritical: true
   - name: Built-in name type ALTER retains its fixed declaration while relaxing NULL
     setup:
@@ -557,10 +606,8 @@ test_cases:
     setup:
     - sql: DROP PROCEDURE IF EXISTS dbo.tsql_builtin_name_proc
     - sql: CREATE PROCEDURE dbo.tsql_builtin_name_proc @name [sys].[sysname]=N'default' AS SELECT @name AS value
-    scm: |-
-      (begin
-        (define p (car (showprocedures "memcp-tests" "tsql_builtin_name_proc")))
-        (equal? (cadr (car (p "parameters"))) '("[sys].[SYSNAME]")))
+    scm: "(begin\n  (define p (car (showprocedures \"memcp-tests\" \"tsql_builtin_name_proc\")))\n  (equal? (cadr (car (tsql_procedure_parameters\
+      \ (p \"parameters\")))) '(\"[sys].[SYSNAME]\")))"
     expect:
       result: true
     cleanup:
@@ -576,9 +623,11 @@ test_cases:
     - sql: DROP TABLE IF EXISTS tsql_builtin_names
   - name: Built-in name type qualified NULL CAST target remains forbidden
     sql: SELECT CAST(NULL AS [sys].[sysname]) AS value
-    expect: {data: [{value: null}], rows: 1}
+    expect:
+      rows: 1
+      data:
+      - value: null
     noncritical: true
-
   - name: Built-in name conversions use their declared width on resolved columns
     setup:
     - sql: DROP TABLE IF EXISTS tsql_name_input

@@ -303,3 +303,852 @@ test_cases:
       ) t
     expect:
       rows: 0
+
+  - name: mysql complete grouped window aggregates
+    syntax: mysql
+    setup: &id001
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+    - sql: CREATE TABLE grouped_window_values(id INT,category INT,amount INT)
+    - sql: INSERT INTO grouped_window_values VALUES(1,1,1),(2,1,2),(3,2,10),(4,2,NULL),(5,3,NULL),(6,3,NULL),(7,4,-3)
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total,COUNT(*)
+      OVER () AS groups,AVG(SUM(amount)) OVER () AS mean,MAX(SUM(amount)) OVER () AS
+      highest,MIN(SUM(amount)) OVER () AS lowest FROM grouped_window_values GROUP BY
+      category ORDER BY category
+    expect:
+      rows: 4
+      data:
+      - category: 1
+        subtotal: 3
+        total: 10
+        groups: 4
+        mean: 3.3333333333333335
+        highest: 10
+        lowest: -3
+      - category: 2
+        subtotal: 10
+        total: 10
+        groups: 4
+        mean: 3.3333333333333335
+        highest: 10
+        lowest: -3
+      - category: 3
+        subtotal: null
+        total: 10
+        groups: 4
+        mean: 3.3333333333333335
+        highest: 10
+        lowest: -3
+      - category: 4
+        subtotal: -3
+        total: 10
+        groups: 4
+        mean: 3.3333333333333335
+        highest: 10
+        lowest: -3
+    cleanup: &id002
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+  - name: mysql HAVING precedes window totals
+    syntax: mysql
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total,COUNT(*)
+      OVER () AS groups FROM grouped_window_values GROUP BY category HAVING SUM(amount)>0
+      ORDER BY category
+    expect:
+      rows: 2
+      data:
+      - category: 1
+        subtotal: 3
+        total: 13
+        groups: 2
+      - category: 2
+        subtotal: 10
+        total: 13
+        groups: 2
+    cleanup: *id002
+  - name: mysql partition consumes completed group expressions
+    syntax: mysql
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER (PARTITION BY
+      category%2) AS total FROM grouped_window_values GROUP BY category ORDER BY category
+    expect:
+      rows: 4
+      data:
+      - category: 1
+        subtotal: 3
+        total: 3
+      - category: 2
+        subtotal: 10
+        total: 7
+      - category: 3
+        subtotal: null
+        total: 3
+      - category: 4
+        subtotal: -3
+        total: 7
+    cleanup: *id002
+  - name: mysql row limit follows the complete window
+    syntax: mysql
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total FROM
+      grouped_window_values GROUP BY category ORDER BY subtotal DESC LIMIT 2 OFFSET
+      1
+    expect:
+      rows: 2
+      data:
+      - category: 1
+        subtotal: 3
+        total: 10
+      - category: 4
+        subtotal: -3
+        total: 10
+    cleanup: *id002
+  - name: mysql empty scalar group is one window row
+    syntax: mysql
+    setup: *id001
+    sql: SELECT SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total,COUNT(*) OVER
+      () AS groups FROM grouped_window_values WHERE id<0
+    expect:
+      rows: 1
+      data:
+      - subtotal: null
+        total: null
+        groups: 1
+    cleanup: *id002
+  - name: postgresql complete grouped window aggregates
+    syntax: postgresql
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total,COUNT(*)
+      OVER () AS groups,AVG(SUM(amount)) OVER () AS mean,MAX(SUM(amount)) OVER () AS
+      highest,MIN(SUM(amount)) OVER () AS lowest FROM grouped_window_values GROUP BY
+      category ORDER BY category
+    expect:
+      rows: 4
+      data:
+      - category: 1
+        subtotal: 3
+        total: 10
+        groups: 4
+        mean: 3.3333333333333335
+        highest: 10
+        lowest: -3
+      - category: 2
+        subtotal: 10
+        total: 10
+        groups: 4
+        mean: 3.3333333333333335
+        highest: 10
+        lowest: -3
+      - category: 3
+        subtotal: null
+        total: 10
+        groups: 4
+        mean: 3.3333333333333335
+        highest: 10
+        lowest: -3
+      - category: 4
+        subtotal: -3
+        total: 10
+        groups: 4
+        mean: 3.3333333333333335
+        highest: 10
+        lowest: -3
+    cleanup: *id002
+  - name: postgresql HAVING precedes window totals
+    syntax: postgresql
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total,COUNT(*)
+      OVER () AS groups FROM grouped_window_values GROUP BY category HAVING SUM(amount)>0
+      ORDER BY category
+    expect:
+      rows: 2
+      data:
+      - category: 1
+        subtotal: 3
+        total: 13
+        groups: 2
+      - category: 2
+        subtotal: 10
+        total: 13
+        groups: 2
+    cleanup: *id002
+  - name: postgresql partition consumes completed group expressions
+    syntax: postgresql
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER (PARTITION BY
+      category%2) AS total FROM grouped_window_values GROUP BY category ORDER BY category
+    expect:
+      rows: 4
+      data:
+      - category: 1
+        subtotal: 3
+        total: 3
+      - category: 2
+        subtotal: 10
+        total: 7
+      - category: 3
+        subtotal: null
+        total: 3
+      - category: 4
+        subtotal: -3
+        total: 7
+    cleanup: *id002
+  - name: postgresql row limit follows the complete window
+    syntax: postgresql
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total FROM
+      grouped_window_values GROUP BY category ORDER BY subtotal DESC LIMIT 2 OFFSET
+      1
+    expect:
+      rows: 2
+      data:
+      - category: 1
+        subtotal: 3
+        total: 10
+      - category: 4
+        subtotal: -3
+        total: 10
+    cleanup: *id002
+  - name: postgresql empty scalar group is one window row
+    syntax: postgresql
+    setup: *id001
+    sql: SELECT SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total,COUNT(*) OVER
+      () AS groups FROM grouped_window_values WHERE id<0
+    expect:
+      rows: 1
+      data:
+      - subtotal: null
+        total: null
+        groups: 1
+    cleanup: *id002
+  # TSQL AVG(INT) retains its frontend INT result contract; MySQL/PSQL are fractional.
+  - name: tsql complete grouped window aggregates
+    syntax: tsql
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total,COUNT(*)
+      OVER () AS groups,AVG(SUM(amount)) OVER () AS mean,MAX(SUM(amount)) OVER () AS
+      highest,MIN(SUM(amount)) OVER () AS lowest FROM grouped_window_values GROUP BY
+      category ORDER BY category
+    expect:
+      rows: 4
+      data:
+      - category: 1
+        subtotal: 3
+        total: 10
+        groups: 4
+        mean: 3
+        highest: 10
+        lowest: -3
+      - category: 2
+        subtotal: 10
+        total: 10
+        groups: 4
+        mean: 3
+        highest: 10
+        lowest: -3
+      - category: 3
+        subtotal: null
+        total: 10
+        groups: 4
+        mean: 3
+        highest: 10
+        lowest: -3
+      - category: 4
+        subtotal: -3
+        total: 10
+        groups: 4
+        mean: 3
+        highest: 10
+        lowest: -3
+    cleanup: *id002
+  - name: tsql HAVING precedes window totals
+    syntax: tsql
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total,COUNT(*)
+      OVER () AS groups FROM grouped_window_values GROUP BY category HAVING SUM(amount)>0
+      ORDER BY category
+    expect:
+      rows: 2
+      data:
+      - category: 1
+        subtotal: 3
+        total: 13
+        groups: 2
+      - category: 2
+        subtotal: 10
+        total: 13
+        groups: 2
+    cleanup: *id002
+  - name: tsql partition consumes completed group expressions
+    syntax: tsql
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER (PARTITION BY
+      category%2) AS total FROM grouped_window_values GROUP BY category ORDER BY category
+    expect:
+      rows: 4
+      data:
+      - category: 1
+        subtotal: 3
+        total: 3
+      - category: 2
+        subtotal: 10
+        total: 7
+      - category: 3
+        subtotal: null
+        total: 3
+      - category: 4
+        subtotal: -3
+        total: 7
+    cleanup: *id002
+  - name: tsql row limit follows the complete window
+    syntax: tsql
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total FROM
+      grouped_window_values GROUP BY category ORDER BY subtotal DESC OFFSET 1 ROWS FETCH
+      NEXT 2 ROWS ONLY
+    expect:
+      rows: 2
+      data:
+      - category: 1
+        subtotal: 3
+        total: 10
+      - category: 4
+        subtotal: -3
+        total: 10
+    cleanup: *id002
+  - name: tsql empty scalar group is one window row
+    syntax: tsql
+    setup: *id001
+    sql: SELECT SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total,COUNT(*) OVER
+      () AS groups FROM grouped_window_values WHERE id<0
+    expect:
+      rows: 1
+      data:
+      - subtotal: null
+        total: null
+        groups: 1
+    cleanup: *id002
+  - name: COUNT-only projection retains every explicit group
+    setup: *id001
+    sql: SELECT COUNT(*) OVER () AS groups FROM grouped_window_values GROUP BY category
+    expect:
+      rows: 4
+      data:
+      - groups: 4
+      - groups: 4
+      - groups: 4
+      - groups: 4
+    cleanup: *id002
+  - name: outer filtering does not narrow the window input
+    setup: *id001
+    sql: SELECT category,subtotal,total FROM (SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount))
+      OVER () AS total FROM grouped_window_values GROUP BY category) grouped WHERE category=1
+    expect:
+      rows: 1
+      data:
+      - category: 1
+        subtotal: 3
+        total: 10
+    cleanup: *id002
+  - name: COUNT HAVING retains all-NULL completed group
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,COUNT(*) OVER () AS groups FROM grouped_window_values
+      GROUP BY category HAVING COUNT(*)>1 ORDER BY category
+    expect:
+      rows: 3
+      data:
+      - category: 1
+        subtotal: 3
+        groups: 3
+      - category: 2
+        subtotal: 10
+        groups: 3
+      - category: 3
+        subtotal: null
+        groups: 3
+    cleanup: *id002
+  - name: nonlinear inner average remains a group reduction
+    setup: *id001
+    sql: SELECT category,AVG(amount) AS subtotal,SUM(AVG(amount)) OVER () AS total FROM
+      grouped_window_values GROUP BY category ORDER BY category
+    expect:
+      rows: 4
+      data:
+      - category: 1
+        subtotal: 1.5
+        total: 8.5
+      - category: 2
+        subtotal: 10
+        total: 8.5
+      - category: 3
+        subtotal: null
+        total: 8.5
+      - category: 4
+        subtotal: -3
+        total: 8.5
+    cleanup: *id002
+  - name: Window inputs use fresh session bindings on the same grouped source
+    session_id: grouped-window-bindings
+    setup: *id001
+    steps:
+    - sql: SET @grouped_window_bias=5
+      expect:
+        affected_rows: 0
+    - sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)+@grouped_window_bias)
+        OVER () AS total FROM grouped_window_values GROUP BY category ORDER BY category
+      expect:
+        rows: 4
+        data:
+        - category: 1
+          subtotal: 3
+          total: 25
+        - category: 2
+          subtotal: 10
+          total: 25
+        - category: 3
+          subtotal: null
+          total: 25
+        - category: 4
+          subtotal: -3
+          total: 25
+    - sql: SET @grouped_window_bias=7
+      expect:
+        affected_rows: 0
+    - sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)+@grouped_window_bias)
+        OVER () AS total FROM grouped_window_values GROUP BY category ORDER BY category
+      expect:
+        rows: 4
+        data:
+        - category: 1
+          subtotal: 3
+          total: 31
+        - category: 2
+          subtotal: 10
+          total: 31
+        - category: 3
+          subtotal: null
+          total: 31
+        - category: 4
+          subtotal: -3
+          total: 31
+    cleanup: *id002
+  - name: postgresql rejects a non-grouped ordinary output beside a window
+    syntax: postgresql
+    setup: *id001
+    sql: SELECT id,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total FROM grouped_window_values
+      GROUP BY category
+    expect:
+      error: true
+    cleanup: *id002
+  - name: tsql rejects a non-grouped ordinary output beside a window
+    syntax: tsql
+    setup: *id001
+    sql: SELECT id,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total FROM grouped_window_values
+      GROUP BY category
+    expect:
+      error: true
+    cleanup: *id002
+  - name: Local window is rejected in WHERE
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total FROM
+      grouped_window_values WHERE COUNT(*) OVER ()>0 GROUP BY category
+    expect:
+      error: true
+      contains: window function is not allowed
+    cleanup: *id002
+  - name: Local window is rejected in GROUP BY
+    setup: *id001
+    sql: SELECT SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total FROM grouped_window_values
+      GROUP BY COUNT(*) OVER ()
+    expect:
+      error: true
+      contains: window function is not allowed
+    cleanup: *id002
+  - name: Local window is rejected in HAVING
+    setup: *id001
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total FROM
+      grouped_window_values GROUP BY category HAVING COUNT(*) OVER ()>0
+    expect:
+      error: true
+      contains: window function is not allowed
+    cleanup: *id002
+
+  - name: mysql Window row input retains an inner grouped join filter
+    syntax: mysql
+    setup: &windowrow001
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+    - sql: CREATE TABLE grouped_window_values(id INT,category INT,amount INT)
+    - sql: INSERT INTO grouped_window_values VALUES(1,1,1),(2,1,2),(3,2,10),(4,2,NULL),(5,3,NULL),(6,3,NULL),(7,4,-3)
+    sql: SELECT v.id,SUM(v.amount) OVER () AS total FROM grouped_window_values v JOIN
+      (SELECT category FROM grouped_window_values GROUP BY category HAVING SUM(amount)>0)
+      g ON g.category=v.category ORDER BY v.id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        total: 13
+      - id: 2
+        total: 13
+      - id: 3
+        total: 13
+      - id: 4
+        total: 13
+    cleanup: &windowrow002
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+  - name: mysql Window row input retains left-join fanout and unmatched rows
+    syntax: mysql
+    setup: *windowrow001
+    sql: SELECT v.id,d.id AS matched,SUM(v.amount) OVER () AS total,COUNT(*) OVER ()
+      AS row_count FROM grouped_window_values v LEFT JOIN grouped_window_values d ON
+      d.category=v.category AND d.id<=2 ORDER BY v.id,d.id
+    expect:
+      rows: 9
+      data:
+      - id: 1
+        matched: 1
+        total: 13
+        row_count: 9
+      - id: 1
+        matched: 2
+        total: 13
+        row_count: 9
+      - id: 2
+        matched: 1
+        total: 13
+        row_count: 9
+      - id: 2
+        matched: 2
+        total: 13
+        row_count: 9
+      - id: 3
+        matched: null
+        total: 13
+        row_count: 9
+      - id: 4
+        matched: null
+        total: 13
+        row_count: 9
+      - id: 5
+        matched: null
+        total: 13
+        row_count: 9
+      - id: 6
+        matched: null
+        total: 13
+        row_count: 9
+      - id: 7
+        matched: null
+        total: 13
+        row_count: 9
+    cleanup: *windowrow002
+  - name: mysql Window row input retains both native join operands
+    syntax: mysql
+    setup: *windowrow001
+    sql: SELECT v.id,g.id AS matched,SUM(v.amount) OVER () AS total FROM grouped_window_values
+      v JOIN grouped_window_values g ON g.category=v.category WHERE g.id<=2 ORDER BY
+      v.id,g.id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        matched: 1
+        total: 6
+      - id: 1
+        matched: 2
+        total: 6
+      - id: 2
+        matched: 1
+        total: 6
+      - id: 2
+        matched: 2
+        total: 6
+    cleanup: *windowrow002
+  - name: mysql FROM-less window consumes the single implicit row
+    syntax: mysql
+    sql: SELECT COUNT(*) OVER () AS row_count,SUM(4) OVER () AS total
+    expect:
+      rows: 1
+      data:
+      - row_count: 1
+        total: 4
+  - name: postgresql Window row input retains an inner grouped join filter
+    syntax: postgresql
+    setup: *windowrow001
+    sql: SELECT v.id,SUM(v.amount) OVER () AS total FROM grouped_window_values v JOIN
+      (SELECT category FROM grouped_window_values GROUP BY category HAVING SUM(amount)>0)
+      g ON g.category=v.category ORDER BY v.id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        total: 13
+      - id: 2
+        total: 13
+      - id: 3
+        total: 13
+      - id: 4
+        total: 13
+    cleanup: *windowrow002
+  - name: postgresql Window row input retains left-join fanout and unmatched rows
+    syntax: postgresql
+    setup: *windowrow001
+    sql: SELECT v.id,d.id AS matched,SUM(v.amount) OVER () AS total,COUNT(*) OVER ()
+      AS row_count FROM grouped_window_values v LEFT JOIN grouped_window_values d ON
+      d.category=v.category AND d.id<=2 ORDER BY v.id,d.id
+    expect:
+      rows: 9
+      data:
+      - id: 1
+        matched: 1
+        total: 13
+        row_count: 9
+      - id: 1
+        matched: 2
+        total: 13
+        row_count: 9
+      - id: 2
+        matched: 1
+        total: 13
+        row_count: 9
+      - id: 2
+        matched: 2
+        total: 13
+        row_count: 9
+      - id: 3
+        matched: null
+        total: 13
+        row_count: 9
+      - id: 4
+        matched: null
+        total: 13
+        row_count: 9
+      - id: 5
+        matched: null
+        total: 13
+        row_count: 9
+      - id: 6
+        matched: null
+        total: 13
+        row_count: 9
+      - id: 7
+        matched: null
+        total: 13
+        row_count: 9
+    cleanup: *windowrow002
+  - name: postgresql Window row input retains both native join operands
+    syntax: postgresql
+    setup: *windowrow001
+    sql: SELECT v.id,g.id AS matched,SUM(v.amount) OVER () AS total FROM grouped_window_values
+      v JOIN grouped_window_values g ON g.category=v.category WHERE g.id<=2 ORDER BY
+      v.id,g.id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        matched: 1
+        total: 6
+      - id: 1
+        matched: 2
+        total: 6
+      - id: 2
+        matched: 1
+        total: 6
+      - id: 2
+        matched: 2
+        total: 6
+    cleanup: *windowrow002
+  - name: postgresql FROM-less window consumes the single implicit row
+    syntax: postgresql
+    sql: SELECT COUNT(*) OVER () AS row_count,SUM(4) OVER () AS total
+    expect:
+      rows: 1
+      data:
+      - row_count: 1
+        total: 4
+  - name: tsql Window row input retains an inner grouped join filter
+    syntax: tsql
+    setup: *windowrow001
+    sql: SELECT v.id,SUM(v.amount) OVER () AS total FROM grouped_window_values v JOIN
+      (SELECT category FROM grouped_window_values GROUP BY category HAVING SUM(amount)>0)
+      g ON g.category=v.category ORDER BY v.id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        total: 13
+      - id: 2
+        total: 13
+      - id: 3
+        total: 13
+      - id: 4
+        total: 13
+    cleanup: *windowrow002
+  - name: tsql Window row input retains left-join fanout and unmatched rows
+    syntax: tsql
+    setup: *windowrow001
+    sql: SELECT v.id,d.id AS matched,SUM(v.amount) OVER () AS total,COUNT(*) OVER ()
+      AS row_count FROM grouped_window_values v LEFT JOIN grouped_window_values d ON
+      d.category=v.category AND d.id<=2 ORDER BY v.id,d.id
+    expect:
+      rows: 9
+      data:
+      - id: 1
+        matched: 1
+        total: 13
+        row_count: 9
+      - id: 1
+        matched: 2
+        total: 13
+        row_count: 9
+      - id: 2
+        matched: 1
+        total: 13
+        row_count: 9
+      - id: 2
+        matched: 2
+        total: 13
+        row_count: 9
+      - id: 3
+        matched: null
+        total: 13
+        row_count: 9
+      - id: 4
+        matched: null
+        total: 13
+        row_count: 9
+      - id: 5
+        matched: null
+        total: 13
+        row_count: 9
+      - id: 6
+        matched: null
+        total: 13
+        row_count: 9
+      - id: 7
+        matched: null
+        total: 13
+        row_count: 9
+    cleanup: *windowrow002
+  - name: tsql Window row input retains both native join operands
+    syntax: tsql
+    setup: *windowrow001
+    sql: SELECT v.id,g.id AS matched,SUM(v.amount) OVER () AS total FROM grouped_window_values
+      v JOIN grouped_window_values g ON g.category=v.category WHERE g.id<=2 ORDER BY
+      v.id,g.id
+    expect:
+      rows: 4
+      data:
+      - id: 1
+        matched: 1
+        total: 6
+      - id: 1
+        matched: 2
+        total: 6
+      - id: 2
+        matched: 1
+        total: 6
+      - id: 2
+        matched: 2
+        total: 6
+    cleanup: *windowrow002
+  - name: tsql FROM-less window consumes the single implicit row
+    syntax: tsql
+    sql: SELECT COUNT(*) OVER () AS row_count,SUM(4) OVER () AS total
+    expect:
+      rows: 1
+      data:
+      - row_count: 1
+        total: 4
+
+  - name: mysql FROM-less filtering precedes all window results
+    syntax: mysql
+    sql: SELECT COUNT(*) OVER () AS row_count,SUM(4) OVER () AS total WHERE 1=0
+    expect:
+      rows: 0
+      data: []
+  - name: postgresql FROM-less filtering precedes all window results
+    syntax: postgresql
+    sql: SELECT COUNT(*) OVER () AS row_count,SUM(4) OVER () AS total WHERE 1=0
+    expect:
+      rows: 0
+      data: []
+  - name: tsql FROM-less filtering precedes all window results
+    syntax: tsql
+    sql: SELECT COUNT(*) OVER () AS row_count,SUM(4) OVER () AS total WHERE 1=0
+    expect:
+      rows: 0
+      data: []
+
+  - name: Window placement is checked before constant folding in WHERE
+    setup:
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+    - sql: CREATE TABLE grouped_window_values(id INT,category INT,amount INT)
+    - sql: INSERT INTO grouped_window_values VALUES(1,1,1),(2,1,2),(3,2,10),(4,2,NULL),(5,3,NULL),(6,3,NULL),(7,4,-3)
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total FROM
+      grouped_window_values WHERE 1=0 AND COUNT(*) OVER ()>0 GROUP BY category
+    expect:
+      error: true
+      contains: window function is not allowed
+    cleanup:
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+  - name: Window placement is checked before constant folding in HAVING
+    setup:
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+    - sql: CREATE TABLE grouped_window_values(id INT,category INT,amount INT)
+    - sql: INSERT INTO grouped_window_values VALUES(1,1,1),(2,1,2),(3,2,10),(4,2,NULL),(5,3,NULL),(6,3,NULL),(7,4,-3)
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total FROM
+      grouped_window_values GROUP BY category HAVING 1=0 AND COUNT(*) OVER ()>0
+    expect:
+      error: true
+      contains: window function is not allowed
+    cleanup:
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+  - name: Window placement is checked before constant folding in JOIN
+    setup:
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+    - sql: CREATE TABLE grouped_window_values(id INT,category INT,amount INT)
+    - sql: INSERT INTO grouped_window_values VALUES(1,1,1),(2,1,2),(3,2,10),(4,2,NULL),(5,3,NULL),(6,3,NULL),(7,4,-3)
+    sql: SELECT v.category,SUM(v.amount) AS subtotal,SUM(SUM(v.amount)) OVER () AS total
+      FROM grouped_window_values v JOIN grouped_window_values g ON 1=0 AND COUNT(*)
+      OVER ()>0 GROUP BY v.category
+    expect:
+      error: true
+      contains: window function is not allowed
+    cleanup:
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+  - name: Window placement is checked before constant folding in GROUP BY
+    setup:
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+    - sql: CREATE TABLE grouped_window_values(id INT,category INT,amount INT)
+    - sql: INSERT INTO grouped_window_values VALUES(1,1,1),(2,1,2),(3,2,10),(4,2,NULL),(5,3,NULL),(6,3,NULL),(7,4,-3)
+    sql: SELECT SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total FROM grouped_window_values
+      GROUP BY CASE WHEN 1=0 THEN COUNT(*) OVER () ELSE 0 END
+    expect:
+      error: true
+      contains: window function is not allowed
+    cleanup:
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+  - name: A nested query owns its window independently of the outer WHERE clause
+    setup:
+    - sql: DROP TABLE IF EXISTS grouped_window_values
+    - sql: CREATE TABLE grouped_window_values(id INT,category INT,amount INT)
+    - sql: INSERT INTO grouped_window_values VALUES(1,1,1),(2,1,2),(3,2,10),(4,2,NULL),(5,3,NULL),(6,3,NULL),(7,4,-3)
+    sql: SELECT category,SUM(amount) AS subtotal,SUM(SUM(amount)) OVER () AS total FROM
+      grouped_window_values WHERE EXISTS(SELECT COUNT(*) OVER () FROM grouped_window_values)
+      GROUP BY category ORDER BY category
+    expect:
+      rows: 4
+      data:
+      - category: 1
+        subtotal: 3
+        total: 10
+      - category: 2
+        subtotal: 10
+        total: 10
+      - category: 3
+        subtotal: null
+        total: 10
+      - category: 4
+        subtotal: -3
+        total: 10
+    cleanup:
+    - sql: DROP TABLE IF EXISTS grouped_window_values
