@@ -11872,11 +11872,18 @@ Row and shard merges retain the caller's existing reducer algebra. */
 												continuation_expr
 												(join_scan_skip_expr result_mode))))
 										(define combines_state (not (empty_list? future_aliases)))
-										(define reduce_expr (join_scan_reduce_expr result_mode combines_state))
+										/* A terminal COUNT maps every accepted row to one. No skip
+										marker can reach this callback. Shard and outer reductions
+										still combine the original partial states. */
+										(define count_row (and (not combines_state)
+											(expression_equal? result_mode '(reduce + 0 +))
+											(expression_equal? map_body '((lambda () 1)))
+											(not (scan_requires_record_reference? filtercols raw_mapcols))))
+										(define reduce_expr (if count_row '+ (join_scan_reduce_expr result_mode combines_state)))
 										/* At the terminal fold the generated tuple owns all map reads.
 										Keep predicate columns in the filter without decoding them again
 										for the reducer. Preserve the full ABI for record references. */
-										(define mapcols (if (or combines_state (not (join_scan_reduce? result_mode))
+										(define mapcols (if count_row '() (or combines_state (not (join_scan_reduce? result_mode))
 											(scan_requires_record_reference? filtercols raw_mapcols)) raw_mapcols
 											(match map_body
 												(cons (symbol list) _items)
@@ -11886,7 +11893,7 @@ Row and shard merges retain the caller's existing reducer algebra. */
 										(define mapreduce_expr (match
 											(list reduce_expr
 												(map mapcols (lambda (col) (scan_callback_symbol_for_alias alias col)))
-												map_body)
+												(if count_row 1 map_body))
 											'(nil params body) (list (quote lambda)
 												(cons (quote __scan_acc) params) body)
 											'(reducer params body) (scan_mapreduce_expr params reducer body)))
