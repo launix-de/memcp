@@ -48,6 +48,17 @@ test_cases:
     and audit row while preserving earlier private work
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM private_delete_trigger_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 30
     - connection: owner
       sql: SET XACT_ABORT OFF
     - connection: owner
@@ -96,17 +107,6 @@ test_cases:
         data:
         - depth: 1
           state: 1
-    - connection: observer
-      sql: SELECT id,value FROM private_delete_trigger_rows ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-        - id: 3
-          value: 30
     - connection: owner
       sql: DELETE FROM private_delete_trigger_rows WHERE id=2
       expect:
@@ -187,17 +187,19 @@ test_cases:
         data: []
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM private_delete_trigger_rows ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-        - id: 3
-          value: 30
+      pending_read: &released_0
+        connection: observer
+        sql: SELECT id,value FROM private_delete_trigger_rows ORDER BY id
+        expect:
+          rows: 3
+          data:
+          - id: 1
+            value: 10
+          - id: 2
+            value: 20
+          - id: 3
+            value: 30
+    - *released_0
     - connection: observer
       sql: SELECT id,value FROM private_delete_audit_rows ORDER BY id
       expect:
@@ -213,6 +215,15 @@ test_cases:
     it through savepoint rewind
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM private_delete_fk_parent ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
     - connection: owner
       sql: SET XACT_ABORT OFF
     - connection: owner
@@ -273,15 +284,6 @@ test_cases:
         data:
         - n: 0
     - connection: observer
-      sql: SELECT id,value FROM private_delete_fk_parent ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-    - connection: observer
       sql: SELECT COUNT(*) AS n FROM sys.foreign_keys WHERE name=N'private_delete_reference'
       expect:
         rows: 1
@@ -308,15 +310,17 @@ test_cases:
         - n: 1
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM private_delete_fk_parent ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
+      pending_read: &released_1
+        connection: observer
+        sql: SELECT id,value FROM private_delete_fk_parent ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            value: 10
+          - id: 2
+            value: 20
+    - *released_1
     - connection: observer
       sql: SELECT value FROM private_delete_progress WHERE id=1
       expect:
@@ -327,6 +331,17 @@ test_cases:
     original commit
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM private_delete_durable ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 30
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -348,27 +363,18 @@ test_cases:
         - id: 2
           value: 20
           stamp: 9
-    - connection: observer
-      sql: SELECT id,value FROM private_delete_durable ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-        - id: 3
-          value: 30
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,value,stamp FROM private_delete_durable ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 2
-          value: 20
-          stamp: 9
+      pending_read: &released_2
+        connection: observer
+        sql: SELECT id,value,stamp FROM private_delete_durable ORDER BY id
+        expect:
+          rows: 1
+          data:
+          - id: 2
+            value: 20
+            stamp: 9
+    - *released_2
     - connection: observer
       sql: SELECT COUNT(*) AS n FROM sys.key_constraints WHERE name=N'private_delete_durable_pk'
       expect:

@@ -47,10 +47,13 @@ test_cases:
     - connection: owner
       sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
       expect: {rows: 1,data: [{state: 1,depth: 1}]}
-    - {connection: owner, sql: COMMIT TRANSACTION}
-    - connection: observer
-      sql: SELECT id,value FROM float_decl_rows ORDER BY id
-      expect: {rows: 3,data: [{id: 1,value: 0},{id: 2,value: 1.25},{id: 3,value: -2.5}]}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+      pending_read: &published_float
+        connection: observer
+        sql: SELECT id,value FROM float_decl_rows ORDER BY id
+        expect: {rows: 3,data: [{id: 1,value: 0},{id: 2,value: 1.25},{id: 3,value: -2.5}]}
+    - *published_float
 - name: Precision and nullability describe the actual SQL contract
   sql: SELECT precision,max_length,CAST(is_nullable AS INT) AS nullable_flag FROM sys.columns WHERE object_id=OBJECT_ID(N'float_decl_rows') AND name=N'value'
   expect: {rows: 1,data: [{precision: 53,max_length: 8,nullable_flag: 0}]}

@@ -17,9 +17,11 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -57,6 +59,7 @@ type rpcPacket struct {
 }
 
 type statement struct {
+	PendingRead  *statement   `json:"pending_read"`
 	Connection   string       `json:"connection"`
 	Reset        bool         `json:"reset"`
 	Close        bool         `json:"close"`
@@ -315,6 +318,9 @@ func run() error {
 		}
 	}()
 	for i, stmt := range cfg.Statements {
+		if stmt.PendingRead != nil && (stmt.SQL == "" || stmt.Bulk != nil || stmt.Reset || stmt.Close || stmt.Prepare || stmt.PrepareOnly) {
+			return fmt.Errorf("statement %d: pending_read requires a direct release statement", i+1)
+		}
 		conn := connections[stmt.Connection]
 		if stmt.Close {
 			if conn == nil || stmt.Reset || stmt.SQL != "" {
@@ -351,9 +357,98 @@ func run() error {
 		if stmt.SQL == "" && stmt.Bulk == nil {
 			continue
 		}
-		if err := execute(ctx, conn, stmt); err != nil {
+		if stmt.PendingRead != nil {
+			err = executeWithPendingRead(ctx, &cfg, conn, connections[stmt.PendingRead.Connection], stmt)
+		} else {
+			err = execute(ctx, conn, stmt)
+		}
+		if err != nil {
 			return fmt.Errorf("statement %d: %w\nSQL: %s", i+1, err, stmt.SQL)
 		}
+	}
+	return nil
+}
+
+// A row query can wait for the other connection's schema decision. Observe
+// the exact request on the isolated test server before issuing that decision.
+// Both statements still go through the ordinary TDS result validator.
+func executeWithPendingRead(ctx context.Context, cfg *config, owner, reader *sql.Conn, stmt statement) error {
+	read := *stmt.PendingRead
+	if reader == nil || reader == owner || read.SQL == "" || read.Close || read.Reset || read.PendingRead != nil || read.Bulk != nil || read.PrepareOnly || read.Prepare {
+		return errors.New("pending_read requires a separate open connection and one direct query")
+	}
+	if reflect.DeepEqual(read.Expect, expectation{}) {
+		return errors.New("pending_read requires an explicit result expectation")
+	}
+	if cfg.Host != "127.0.0.1" || cfg.Port <= 2000 {
+		return errors.New("pending_read requires the local test runner")
+	}
+	// The runner binds TDS at HTTP + 2000. Poll the session list through
+	// the same loopback fixture without taking another SQL schema lease.
+	address := fmt.Sprintf("http://127.0.0.1:%d/scm", cfg.Port-2000)
+	const active = `(map (filter (show_processlist true) (lambda (row) (equal? (get_assoc row "Command") "Query"))) (lambda (row) (get_assoc row "Info")))`
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	wait, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	observed := func() (bool, error) {
+		req, err := http.NewRequestWithContext(wait, http.MethodPost, address, strings.NewReader(active))
+		if err != nil {
+			return false, err
+		}
+		req.SetBasicAuth(cfg.Username, cfg.Password)
+		resp, err := client.Do(req)
+		if err != nil {
+			return false, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return false, fmt.Errorf("process list: %s", resp.Status)
+		}
+		var queries []string
+		if err := json.NewDecoder(resp.Body).Decode(&queries); err != nil {
+			return false, err
+		}
+		return slices.Contains(queries, read.SQL), nil
+	}
+	readCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- execute(readCtx, reader, read)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	// Seeing the request twice also rules out merely observing its arrival.
+	for seen := 0; seen < 2; {
+		select {
+		case err := <-done:
+			return fmt.Errorf("reader completed before release (%v): %s", err, read.SQL)
+		case <-wait.Done():
+			return fmt.Errorf("reader never observed pending: %s", read.SQL)
+		case <-time.After(10 * time.Millisecond):
+		}
+		ok, err := observed()
+		if err != nil {
+			return err
+		}
+		if ok {
+			seen++
+		} else {
+			seen = 0
+		}
+	}
+	select {
+	case err := <-done:
+		return fmt.Errorf("reader completed before release (%v): %s", err, read.SQL)
+	default:
+	}
+	if err := execute(ctx, owner, stmt); err != nil {
+		return err
+	}
+	if err := <-done; err != nil {
+		return fmt.Errorf("released reader: %w", err)
 	}
 	return nil
 }

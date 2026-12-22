@@ -161,6 +161,18 @@ test_cases:
 - name: An unrelated row prefix and a new AFTER program share the original decision
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM late_trigger_unrelated ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 1
+    - connection: observer
+      sql: SELECT id,old_value,new_value,phase FROM late_trigger_unrelated_audit ORDER BY old_value,phase
+      expect:
+        rows: 0
+        data: []
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -189,18 +201,6 @@ test_cases:
           new_value: 2
           phase: 10
     - connection: observer
-      sql: SELECT id,value FROM late_trigger_unrelated ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 1
-    - connection: observer
-      sql: SELECT id,old_value,new_value,phase FROM late_trigger_unrelated_audit ORDER BY old_value,phase
-      expect:
-        rows: 0
-        data: []
-    - connection: observer
       sql: SELECT OBJECT_ID(N'late_trigger_unrelated_program',N'TR') AS trigger_id
       expect:
         rows: 1
@@ -215,13 +215,15 @@ test_cases:
           depth: 1
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM late_trigger_unrelated ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 2
+      pending_read: &released_0
+        connection: observer
+        sql: SELECT id,value FROM late_trigger_unrelated ORDER BY id
+        expect:
+          rows: 1
+          data:
+          - id: 1
+            value: 2
+    - *released_0
     - connection: observer
       sql: SELECT id,old_value,new_value,phase FROM late_trigger_unrelated_audit ORDER BY old_value,phase
       expect:
@@ -241,6 +243,13 @@ test_cases:
 - name: Earlier writes on the same endpoint do not fire a later trigger retroactively
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM late_trigger_same ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 1
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -266,22 +275,17 @@ test_cases:
           old_value: 2
           new_value: 3
           phase: 10
-    - connection: observer
-      sql: SELECT id,value FROM late_trigger_same ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 1
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM late_trigger_same ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 3
+      pending_read: &released_1
+        connection: observer
+        sql: SELECT id,value FROM late_trigger_same ORDER BY id
+        expect:
+          rows: 1
+          data:
+          - id: 1
+            value: 3
+    - *released_1
     - connection: observer
       sql: SELECT id,old_value,new_value,phase FROM late_trigger_same_audit ORDER BY old_value,phase
       expect:
@@ -418,6 +422,18 @@ test_cases:
 - name: ALTER after completed DML changes only subsequent statement programs
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM late_trigger_alter ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 1
+    - connection: observer
+      sql: SELECT id,old_value,new_value,phase FROM late_trigger_alter_audit ORDER BY old_value,phase
+      expect:
+        rows: 0
+        data: []
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -442,33 +458,23 @@ test_cases:
           old_value: 2
           new_value: 3
           phase: 20
-    - connection: observer
-      sql: SELECT id,value FROM late_trigger_alter ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 1
-    - connection: observer
-      sql: SELECT id,old_value,new_value,phase FROM late_trigger_alter_audit ORDER BY old_value,phase
-      expect:
-        rows: 0
-        data: []
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,old_value,new_value,phase FROM late_trigger_alter_audit ORDER BY old_value,phase
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          old_value: 1
-          new_value: 2
-          phase: 10
-        - id: 1
-          old_value: 2
-          new_value: 3
-          phase: 20
+      pending_read: &released_4
+        connection: observer
+        sql: SELECT id,old_value,new_value,phase FROM late_trigger_alter_audit ORDER BY old_value,phase
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            old_value: 1
+            new_value: 2
+            phase: 10
+          - id: 1
+            old_value: 2
+            new_value: 3
+            phase: 20
+    - *released_4
 - name: DROP after DML retains the preceding event and retires only following events
   tds:
     statements:
@@ -663,6 +669,18 @@ test_cases:
 - name: A new AFTER DELETE program captures only its actual subsequent transition
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM late_trigger_delete ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 1
+    - connection: observer
+      sql: SELECT id,old_value,new_value,phase FROM late_trigger_delete_audit ORDER BY id
+      expect:
+        rows: 0
+        data: []
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -688,25 +706,15 @@ test_cases:
           old_value: 1
           new_value: null
           phase: 10
-    - connection: observer
-      sql: SELECT id,value FROM late_trigger_delete ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 1
-    - connection: observer
-      sql: SELECT id,old_value,new_value,phase FROM late_trigger_delete_audit ORDER BY id
-      expect:
-        rows: 0
-        data: []
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM late_trigger_delete ORDER BY id
-      expect:
-        rows: 0
-        data: *id001
+      pending_read: &released_9
+        connection: observer
+        sql: SELECT id,value FROM late_trigger_delete ORDER BY id
+        expect:
+          rows: 0
+          data: *id001
+    - *released_9
     - connection: observer
       sql: SELECT id,old_value,new_value,phase FROM late_trigger_delete_audit ORDER BY id
       expect:
@@ -715,6 +723,18 @@ test_cases:
 - name: A new AFTER INSERT program captures only its actual subsequent transition
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM late_trigger_insert ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 1
+    - connection: observer
+      sql: SELECT id,old_value,new_value,phase FROM late_trigger_insert_audit ORDER BY id
+      expect:
+        rows: 0
+        data: []
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -744,25 +764,15 @@ test_cases:
           old_value: null
           new_value: 2
           phase: 10
-    - connection: observer
-      sql: SELECT id,value FROM late_trigger_insert ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 1
-    - connection: observer
-      sql: SELECT id,old_value,new_value,phase FROM late_trigger_insert_audit ORDER BY id
-      expect:
-        rows: 0
-        data: []
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM late_trigger_insert ORDER BY id
-      expect:
-        rows: 2
-        data: *id003
+      pending_read: &released_10
+        connection: observer
+        sql: SELECT id,value FROM late_trigger_insert ORDER BY id
+        expect:
+          rows: 2
+          data: *id003
+    - *released_10
     - connection: observer
       sql: SELECT id,old_value,new_value,phase FROM late_trigger_insert_audit ORDER BY id
       expect:
@@ -771,6 +781,13 @@ test_cases:
 - name: A rewound first trigger leaves a usable actual endpoint while another declaration survives
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM late_trigger_cross_rewind
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 1
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -806,13 +823,6 @@ test_cases:
         rows: 1
         data:
         - trigger_id: null
-    - connection: observer
-      sql: SELECT id,value FROM late_trigger_cross_rewind
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 1
     - connection: owner
       sql: UPDATE late_trigger_cross_rewind_prior SET value=DEFAULT WHERE id=1
     - connection: owner
@@ -824,13 +834,15 @@ test_cases:
           value: 42
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM late_trigger_cross_rewind
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 2
+      pending_read: &released_11
+        connection: observer
+        sql: SELECT id,value FROM late_trigger_cross_rewind
+        expect:
+          rows: 1
+          data:
+          - id: 1
+            value: 2
+    - *released_11
     - connection: observer
       sql: SELECT id,value FROM late_trigger_cross_rewind_prior
       expect:
@@ -846,6 +858,18 @@ test_cases:
 - name: Read committed row prefixes retain the same later trigger semantics
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM late_trigger_read_committed ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 1
+    - connection: observer
+      sql: SELECT id,old_value,new_value,phase FROM late_trigger_read_committed_audit ORDER BY old_value,phase
+      expect:
+        rows: 0
+        data: []
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL READ COMMITTED
     - connection: owner
@@ -875,18 +899,6 @@ test_cases:
           new_value: 2
           phase: 10
     - connection: observer
-      sql: SELECT id,value FROM late_trigger_read_committed ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 1
-    - connection: observer
-      sql: SELECT id,old_value,new_value,phase FROM late_trigger_read_committed_audit ORDER BY old_value,phase
-      expect:
-        rows: 0
-        data: []
-    - connection: observer
       sql: SELECT OBJECT_ID(N'late_trigger_read_committed_program',N'TR') AS trigger_id
       expect:
         rows: 1
@@ -901,13 +913,15 @@ test_cases:
           depth: 1
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM late_trigger_read_committed ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 2
+      pending_read: &released_12
+        connection: observer
+        sql: SELECT id,value FROM late_trigger_read_committed ORDER BY id
+        expect:
+          rows: 1
+          data:
+          - id: 1
+            value: 2
+    - *released_12
     - connection: observer
       sql: SELECT id,old_value,new_value,phase FROM late_trigger_read_committed_audit ORDER BY old_value,phase
       expect:

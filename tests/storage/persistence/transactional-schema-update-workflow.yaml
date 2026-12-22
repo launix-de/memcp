@@ -37,6 +37,9 @@ test_cases:
 - name: Rollback restores original keys, nullable declarations and rows after actual UPDATE
   tds:
     statements:
+    - connection: observer
+      sql: SELECT row_key,id,parent_id,amount FROM schema_update_rollback ORDER BY row_key
+      expect: {rows: 2,data: [{row_key: 1,id: 10,parent_id: 1,amount: null},{row_key: 2,id: 20,parent_id: 1,amount: null}]}
     - {connection: owner,sql: 'SET XACT_ABORT OFF; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRANSACTION'}
     - connection: owner
       sql: SELECT COUNT(*) AS n FROM schema_update_rollback WHERE id=0
@@ -55,13 +58,13 @@ test_cases:
     - connection: owner
       sql: SELECT row_key,id,parent_id,amount FROM schema_update_rollback ORDER BY row_key
       expect: {rows: 2,data: [{row_key: 1,id: 0,parent_id: 99,amount: 0},{row_key: 2,id: 0,parent_id: 99,amount: 0}]}
-    - connection: observer
-      sql: SELECT row_key,id,parent_id,amount FROM schema_update_rollback ORDER BY row_key
-      expect: {rows: 2,data: [{row_key: 1,id: 10,parent_id: 1,amount: null},{row_key: 2,id: 20,parent_id: 1,amount: null}]}
-    - {connection: owner,sql: ROLLBACK TRANSACTION}
-    - connection: observer
-      sql: SELECT row_key,id,parent_id,amount FROM schema_update_rollback ORDER BY row_key
-      expect: {rows: 2,data: [{row_key: 1,id: 10,parent_id: 1,amount: null},{row_key: 2,id: 20,parent_id: 1,amount: null}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+      pending_read: &released_0
+        connection: observer
+        sql: SELECT row_key,id,parent_id,amount FROM schema_update_rollback ORDER BY row_key
+        expect: {rows: 2,data: [{row_key: 1,id: 10,parent_id: 1,amount: null},{row_key: 2,id: 20,parent_id: 1,amount: null}]}
+    - *released_0
     - connection: observer
       sql: SELECT name,RTRIM(type) AS kind FROM sys.objects WHERE parent_object_id=OBJECT_ID(N'schema_update_rollback',N'U') AND type IN(N'PK',N'F') ORDER BY name
       expect: {rows: 2,data: [{name: FK_schema_update_rollback,kind: F},{name: PK_schema_update_rollback,kind: PK}]}
@@ -77,6 +80,9 @@ test_cases:
 - name: Commit publishes the complete schema and row transition through its original decision
   tds:
     statements:
+    - connection: observer
+      sql: SELECT row_key,id,parent_id,amount FROM schema_update_commit ORDER BY row_key
+      expect: {rows: 2,data: [{row_key: 1,id: 10,parent_id: 1,amount: null},{row_key: 2,id: 20,parent_id: 1,amount: null}]}
     - {connection: owner,sql: 'SET XACT_ABORT OFF; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRANSACTION'}
     - connection: owner
       sql: SELECT COUNT(*) AS n FROM schema_update_commit WHERE id=0
@@ -95,16 +101,19 @@ test_cases:
     - connection: owner
       sql: SELECT row_key,id,parent_id,amount FROM schema_update_commit ORDER BY row_key
       expect: {rows: 2,data: [{row_key: 1,id: 0,parent_id: 99,amount: 0},{row_key: 2,id: 0,parent_id: 99,amount: 0}]}
-    - connection: observer
-      sql: SELECT row_key,id,parent_id,amount FROM schema_update_commit ORDER BY row_key
-      expect: {rows: 2,data: [{row_key: 1,id: 10,parent_id: 1,amount: null},{row_key: 2,id: 20,parent_id: 1,amount: null}]}
-    - {connection: owner,sql: COMMIT TRANSACTION}
-    - connection: observer
-      sql: SELECT row_key,id,parent_id,amount FROM schema_update_commit ORDER BY row_key
-      expect: {rows: 2,data: [{row_key: 1,id: 0,parent_id: 99,amount: 0},{row_key: 2,id: 0,parent_id: 99,amount: 0}]}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+      pending_read: &released_1
+        connection: observer
+        sql: SELECT row_key,id,parent_id,amount FROM schema_update_commit ORDER BY row_key
+        expect: {rows: 2,data: [{row_key: 1,id: 0,parent_id: 99,amount: 0},{row_key: 2,id: 0,parent_id: 99,amount: 0}]}
+    - *released_1
 - name: Failed historical key validation preserves the real TDS transaction and prior row prefix
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM schema_update_prefix
+      expect: {rows: 1,data: [{id: 1,value: 10}]}
     - {connection: owner,sql: 'SET XACT_ABORT OFF; BEGIN TRANSACTION'}
     - {connection: owner,sql: 'UPDATE schema_update_prefix SET value=11 WHERE id=1'}
     - connection: owner
@@ -116,19 +125,22 @@ test_cases:
     - connection: owner
       sql: SELECT id,value FROM schema_update_prefix
       expect: {rows: 1,data: [{id: 1,value: 11}]}
-    - connection: observer
-      sql: SELECT id,value FROM schema_update_prefix
-      expect: {rows: 1,data: [{id: 1,value: 10}]}
-    - {connection: owner,sql: COMMIT TRANSACTION}
-    - connection: observer
-      sql: SELECT id,value FROM schema_update_prefix
-      expect: {rows: 1,data: [{id: 1,value: 11}]}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+      pending_read: &released_2
+        connection: observer
+        sql: SELECT id,value FROM schema_update_prefix
+        expect: {rows: 1,data: [{id: 1,value: 11}]}
+    - *released_2
     - connection: observer
       sql: SELECT name FROM sys.key_constraints WHERE name=N'UQ_schema_update_invalid'
       expect: {rows: 0}
 - name: Failed historical nullability validation preserves the actual row prefix and nullable declaration
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM schema_update_prefix
+      expect: {rows: 1,data: [{id: 1,value: 11}]}
     - {connection: owner,sql: 'SET XACT_ABORT OFF; BEGIN TRANSACTION'}
     - {connection: owner,sql: 'UPDATE schema_update_prefix SET value=12 WHERE id=1'}
     - connection: owner
@@ -140,10 +152,16 @@ test_cases:
     - connection: owner
       sql: SELECT id,value FROM schema_update_prefix
       expect: {rows: 1,data: [{id: 1,value: 12}]}
-    - connection: observer
-      sql: SELECT id,value FROM schema_update_prefix
-      expect: {rows: 1,data: [{id: 1,value: 11}]}
-    - {connection: owner,sql: COMMIT TRANSACTION}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+      pending_read:
+        connection: observer
+        sql: SELECT id,value FROM schema_update_prefix
+        expect:
+          rows: 1
+          data:
+          - id: 1
+            value: 12
     - connection: observer
       sql: INSERT schema_update_invalid VALUES(3,8,NULL)
       expect: {affected_rows: 1}
@@ -168,6 +186,9 @@ test_cases:
 - name: Rollback retains exact retired FK recipes across replacement and checked UPDATE
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,parent_id FROM schema_update_recipe_child ORDER BY id
+      expect: {rows: 1,data: [{id: 1,parent_id: 1}]}
     - {connection: owner,sql: 'SET XACT_ABORT OFF; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRANSACTION'}
     - {connection: owner,sql: 'ALTER TABLE schema_update_recipe_child DROP CONSTRAINT FK_schema_update_recipe'}
     - {connection: owner,sql: 'ALTER TABLE schema_update_recipe_child ADD CONSTRAINT FK_schema_update_recipe FOREIGN KEY(parent_id) REFERENCES schema_update_recipe_parent(code)'}
@@ -178,16 +199,19 @@ test_cases:
     - connection: owner
       sql: SELECT id,parent_id FROM schema_update_recipe_child ORDER BY id
       expect: {rows: 1,data: [{id: 1,parent_id: 99}]}
-    - connection: observer
-      sql: SELECT id,parent_id FROM schema_update_recipe_child ORDER BY id
-      expect: {rows: 1,data: [{id: 1,parent_id: 1}]}
-    - {connection: owner,sql: ROLLBACK TRANSACTION}
-    - connection: observer
-      sql: SELECT id,parent_id FROM schema_update_recipe_child ORDER BY id
-      expect: {rows: 1,data: [{id: 1,parent_id: 1}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+      pending_read: &released_10
+        connection: observer
+        sql: SELECT id,parent_id FROM schema_update_recipe_child ORDER BY id
+        expect: {rows: 1,data: [{id: 1,parent_id: 1}]}
+    - *released_10
 - name: Commit retains exact retired FK recipes across replacement and checked UPDATE
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,parent_id FROM schema_update_recipe_child ORDER BY id
+      expect: {rows: 1,data: [{id: 1,parent_id: 1}]}
     - {connection: owner,sql: 'SET XACT_ABORT OFF; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRANSACTION'}
     - {connection: owner,sql: 'ALTER TABLE schema_update_recipe_child DROP CONSTRAINT FK_schema_update_recipe'}
     - {connection: owner,sql: 'ALTER TABLE schema_update_recipe_child ADD CONSTRAINT FK_schema_update_recipe FOREIGN KEY(parent_id) REFERENCES schema_update_recipe_parent(code)'}
@@ -198,13 +222,13 @@ test_cases:
     - connection: owner
       sql: SELECT id,parent_id FROM schema_update_recipe_child ORDER BY id
       expect: {rows: 1,data: [{id: 1,parent_id: 99}]}
-    - connection: observer
-      sql: SELECT id,parent_id FROM schema_update_recipe_child ORDER BY id
-      expect: {rows: 1,data: [{id: 1,parent_id: 1}]}
-    - {connection: owner,sql: COMMIT TRANSACTION}
-    - connection: observer
-      sql: SELECT id,parent_id FROM schema_update_recipe_child ORDER BY id
-      expect: {rows: 1,data: [{id: 1,parent_id: 99}]}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+      pending_read: &released_11
+        connection: observer
+        sql: SELECT id,parent_id FROM schema_update_recipe_child ORDER BY id
+        expect: {rows: 1,data: [{id: 1,parent_id: 99}]}
+    - *released_11
 - name: Restart retains the complete retired FK recipe history and its UPDATE
   syntax: mysql
   sql: SHUTDOWN
@@ -220,6 +244,9 @@ test_cases:
 - name: Checked key mutation retains its effective FK BEFORE guard after another FK retirement
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,retired_parent,retained_parent FROM schema_update_guarded ORDER BY id
+      expect: {rows: 1,data: [{id: 1,retired_parent: 1,retained_parent: 1}]}
     - {connection: owner,sql: 'SET XACT_ABORT OFF; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRANSACTION'}
     - {connection: owner,sql: 'ALTER TABLE schema_update_guarded DROP CONSTRAINT FK_schema_update_guarded_retired'}
     - connection: owner
@@ -228,10 +255,17 @@ test_cases:
     - connection: owner
       sql: SELECT id,retired_parent,retained_parent FROM schema_update_guarded ORDER BY id
       expect: {rows: 1,data: [{id: 11,retired_parent: 99,retained_parent: 1}]}
-    - connection: observer
-      sql: SELECT id,retired_parent,retained_parent FROM schema_update_guarded ORDER BY id
-      expect: {rows: 1,data: [{id: 1,retired_parent: 1,retained_parent: 1}]}
-    - {connection: owner,sql: COMMIT TRANSACTION}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+      pending_read:
+        connection: observer
+        sql: SELECT id,retired_parent,retained_parent FROM schema_update_guarded ORDER BY id
+        expect:
+          rows: 1
+          data:
+          - id: 11
+            retired_parent: 99
+            retained_parent: 1
     - connection: observer
       sql: INSERT schema_update_guarded VALUES(11,777,1)
       expect: {error: true}

@@ -27,6 +27,26 @@ test_cases:
 - name: NOCHECK after original rows retains historical orphans and commits one private enforcement decision
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,parent_id,value FROM unchecked_row_child ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          parent_id: 99
+          value: 7
+        - id: 2
+          parent_id: 1
+          value: 8
+        - id: 3
+          parent_id: null
+          value: 9
+    - connection: observer
+      sql: SELECT value FROM unchecked_row_marker
+      expect:
+        rows: 1
+        data:
+        - value: 0
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -78,49 +98,31 @@ test_cases:
           disabled: 0
           untrusted: 1
     - connection: observer
-      sql: SELECT id,parent_id,value FROM unchecked_row_child ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          parent_id: 99
-          value: 7
-        - id: 2
-          parent_id: 1
-          value: 8
-        - id: 3
-          parent_id: null
-          value: 9
-    - connection: observer
       sql: SELECT name,CAST(is_disabled AS INT) AS disabled,CAST(is_not_trusted AS INT) AS untrusted FROM sys.foreign_keys WHERE name='unchecked_row_rule'
       expect:
         rows: 0
         data: []
-    - connection: observer
-      sql: SELECT value FROM unchecked_row_marker
-      expect:
-        rows: 1
-        data:
-        - value: 0
     - connection: owner
       sql: COMMIT TRAN
-    - connection: observer
-      sql: SELECT id,parent_id,value FROM unchecked_row_child ORDER BY id
-      expect:
-        rows: 4
-        data:
-        - id: 1
-          parent_id: 99
-          value: 7
-        - id: 2
-          parent_id: 1
-          value: 18
-        - id: 3
-          parent_id: null
-          value: 9
-        - id: 4
-          parent_id: 2
-          value: 10
+      pending_read: &released_0
+        connection: observer
+        sql: SELECT id,parent_id,value FROM unchecked_row_child ORDER BY id
+        expect:
+          rows: 4
+          data:
+          - id: 1
+            parent_id: 99
+            value: 7
+          - id: 2
+            parent_id: 1
+            value: 18
+          - id: 3
+            parent_id: null
+            value: 9
+          - id: 4
+            parent_id: 2
+            value: 10
+    - *released_0
     - connection: observer
       sql: SELECT name,CAST(is_disabled AS INT) AS disabled,CAST(is_not_trusted AS INT) AS untrusted FROM sys.foreign_keys WHERE name='unchecked_row_rule'
       expect:
@@ -248,6 +250,15 @@ test_cases:
 - name: Savepoint rewinds unchecked admission and its writer guard while preserving earlier original rows
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,parent_id FROM unchecked_probe_child ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          parent_id: 99
+        - id: 2
+          parent_id: 1
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -290,26 +301,19 @@ test_cases:
         data:
         - value: 7
           depth: 1
-    - connection: observer
-      sql: SELECT id,parent_id FROM unchecked_probe_child ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          parent_id: 99
-        - id: 2
-          parent_id: 1
     - connection: owner
       sql: ROLLBACK TRAN
-    - connection: observer
-      sql: SELECT id,parent_id FROM unchecked_probe_child ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          parent_id: 99
-        - id: 2
-          parent_id: 1
+      pending_read: &released_8
+        connection: observer
+        sql: SELECT id,parent_id FROM unchecked_probe_child ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            parent_id: 99
+          - id: 2
+            parent_id: 1
+    - *released_8
     - connection: observer
       sql: SELECT value FROM unchecked_row_marker
       expect:

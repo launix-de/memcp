@@ -24,6 +24,16 @@ test_cases:
 - name: Rollback restores separate-endpoint key and column declarations with the prior row prefix
   tds:
     statements:
+    - &id010
+      connection: observer
+      sql: SELECT id,amount FROM schema_separate_values ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          amount: null
+        - id: 2
+          amount: null
     - &id001
       connection: owner
       sql: SET XACT_ABORT OFF; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRANSACTION
@@ -60,27 +70,19 @@ test_cases:
           amount: 0
         - id: 2
           amount: 0
-    - &id010
-      connection: observer
-      sql: SELECT id,amount FROM schema_separate_values ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          amount: null
-        - id: 2
-          amount: null
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT id,amount FROM schema_separate_values ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          amount: null
-        - id: 2
-          amount: null
+      pending_read: &released_0
+        connection: observer
+        sql: SELECT id,amount FROM schema_separate_values ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            amount: null
+          - id: 2
+            amount: null
+    - *released_0
     - connection: observer
       sql: SELECT id,value FROM schema_separate_progress
       expect:
@@ -99,6 +101,7 @@ test_cases:
 - name: One original transaction commits unrelated key retirement and default-backed column update
   tds:
     statements:
+    - *id010
     - *id001
     - *id002
     - *id003
@@ -108,18 +111,19 @@ test_cases:
     - *id007
     - *id008
     - *id009
-    - *id010
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,amount FROM schema_separate_values ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          amount: 0
-        - id: 2
-          amount: 0
+      pending_read: &released_1
+        connection: observer
+        sql: SELECT id,amount FROM schema_separate_values ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            amount: 0
+          - id: 2
+            amount: 0
+    - *released_1
     - connection: observer
       sql: SELECT id,value FROM schema_separate_progress
       expect:

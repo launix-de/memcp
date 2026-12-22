@@ -31,6 +31,20 @@ test_cases:
 - name: One original decision freezes disabled untrusted and enabled trusted cascade FKs after row work
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,standard_id,report_id FROM disabled_row_child ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          standard_id: 99
+          report_id: 10
+        - id: 2
+          standard_id: 1
+          report_id: 10
+        - id: 3
+          standard_id: null
+          report_id: null
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -88,22 +102,23 @@ test_cases:
       expect:
         rows: 0
         data: []
-    - connection: observer
-      sql: SELECT id,standard_id,report_id FROM disabled_row_child ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          standard_id: 99
-          report_id: 10
-        - id: 2
-          standard_id: 1
-          report_id: 10
-        - id: 3
-          standard_id: null
-          report_id: null
     - connection: owner
       sql: COMMIT TRAN
+      pending_read: &released_0
+        connection: observer
+        sql: SELECT id,standard_id,report_id FROM disabled_row_child ORDER BY id
+        expect:
+          rows: 3
+          data:
+          - id: 1
+            standard_id: 99
+            report_id: 10
+          - id: 2
+            standard_id: 1
+            report_id: 11
+          - id: 3
+            standard_id: null
+            report_id: null
     - connection: observer
       sql: SELECT name,CAST(is_disabled AS INT) AS disabled,CAST(is_not_trusted AS INT) AS untrusted FROM sys.foreign_keys WHERE name IN ('disabled_row_standard','disabled_row_report')
         ORDER BY name
@@ -116,20 +131,7 @@ test_cases:
         - name: disabled_row_standard
           disabled: 1
           untrusted: 1
-    - connection: observer
-      sql: SELECT id,standard_id,report_id FROM disabled_row_child ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          standard_id: 99
-          report_id: 10
-        - id: 2
-          standard_id: 1
-          report_id: 11
-        - id: 3
-          standard_id: null
-          report_id: null
+    - *released_0
 - name: Disabled FK omits all four enforcement roles while the trusted FK still cascades
   tds:
     statements:
