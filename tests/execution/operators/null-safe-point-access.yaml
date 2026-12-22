@@ -45,6 +45,41 @@ setup:
      (globalvars "__npa_text" (make_reader "npa_unicode" "exact"))
      true)
 test_cases:
+- name: Bound SQL equality keeps Unicode folding and rejects NULL on either side
+  scm: |
+    (begin
+      (define reader (lambda (eq reverse) (begin
+        (define key (list 'outer 1 'value))
+        (define predicate (if reverse (list eq key 'bucket) (list eq 'bucket key)))
+        (define plan (compile_scan_plan 'scan_order nil
+          (list 'table "memcp-tests" false "npa_unicode" false nil)
+          (list 'quote (list "bucket")) (list 'lambda (list 'bucket) predicate)
+          (list 'quote (list "id")) (list 'quote (list >)) 0 0 5
+          (list 'quote (list "id"))
+          (list 'lambda (list 'rows 'id) (list 'append 'rows 'id))
+          (list 'quote (list)) false))
+        (eval (list 'lambda (list 'value) plan)))))
+      (define forward (reader equal?? false))
+      (define backward (reader equal?? true))
+      (define custom (reader (lambda (left right) true) false))
+      (list (forward "é") (backward "K") (forward nil) (backward nil)
+        (custom "absent") (forward "absent")))
+  expect:
+    result: [[2,1],[4,3],[],[],[5,4,3,2,1],[]]
+- name: Bound SQL equality cannot evaluate an error before a row exists
+  scm: |
+    (begin
+      (define plan (compile_scan_plan 'scan_order nil
+        (list 'table "memcp-tests" false "npa_empty" false nil)
+        (list 'quote (list "bucket"))
+        (list 'lambda (list 'bucket) (list equal?? 'bucket (list 'error "empty scan evaluated its predicate")))
+        (list 'quote (list "id")) (list 'quote (list >)) 0 0 5
+        (list 'quote (list "id"))
+        (list 'lambda (list 'rows 'id) (list 'append 'rows 'id))
+        (list 'quote (list)) false))
+      (eval plan))
+  expect:
+    result: []
 - name: Identity conjuncts preserve nullable lookup results across comparator changes
   scm: |
     (begin
