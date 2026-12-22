@@ -7,12 +7,12 @@ import "github.com/launix-de/memcp/scm"
 
 // The schema statement owns one savepoint for both the allocator epoch and
 // row visibility. The mapper cannot escape to a caller or submit assignments.
-func (t *table) truncateRows(tx *TxContext, restartIdentity bool) {
+func (t *table) truncateRows(tx *TxContext, restartIdentity bool) scm.Scmer {
 	if tx == nil || tx.transactionState == nil || tx.mutationOperation != nil || tx.remoteInvocation ||
 		tx.remoteObject != nil || tx.coordinator != nil || t == nil || t.schema == nil || !localCatalogRowDatabase(t.schema) {
 		panic("table clear requires a local stored table and its original transaction")
 	}
-	withSchemaStatement(tx, []*database{t.schema}, schemaMutationClear, func(binding *TxContext) bool {
+	return withSchemaStatement(tx, []*database{t.schema}, schemaMutationClear, func(binding *TxContext) scm.Scmer {
 		// Check the exact published generation before recording an undo
 		// image. Rewinding an obsolete handle must never restore its slot.
 		if !nativeLocalStoredTarget(t) || t.RuntimeIdentity == "" || !t.committedAt(t.schema.catalogView().version) {
@@ -28,14 +28,16 @@ func (t *table) truncateRows(tx *TxContext, restartIdentity bool) {
 		operation.declareEffect(t, nativeMutationDescriptor{event: nativeMutationClear}, nil)
 		// Traverse under the ordinary native writer, including transactional
 		// visibility, index maintenance, forwarding and the original row undo.
-		t.scan(binding, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
+		removed := t.scan(binding, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
 			scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }),
 			[]string{"$update"}, scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
 				scm.Apply(args[1])
-				return scm.NewNil()
-			}), scm.NewNil(), scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewNil() }), false)
+				return scm.NewInt(int64(scm.ToInt(args[0]) + 1))
+			}), scm.NewInt(0), scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+				return scm.NewInt(int64(scm.ToInt(args[0]) + scm.ToInt(args[1])))
+			}), false)
 		invalidateDependentCaches(t, true)
-		return true
+		return removed
 	})
 }
 
@@ -79,7 +81,6 @@ func initTableClear(en *scm.Env) {
 		if len(a) != 3 || !a[2].IsBool() {
 			panic("table clear requires a table, transaction and identity restart choice")
 		}
-		TableFromScmer(a[0]).truncateRows(scmerToTxContext(a[1]), scm.ToBool(a[2]))
-		return scm.NewBool(true)
-	}, Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true, Description: "Clear a local stored table in the caller transaction without DELETE events.", Params: []*scm.TypeDescriptor{{Kind: "table", Label: "target"}, {Kind: "any", Label: "tx"}, {Kind: "bool", Label: "restart_identity"}}, Return: &scm.TypeDescriptor{Kind: "bool"}}})
+		return TableFromScmer(a[0]).truncateRows(scmerToTxContext(a[1]), scm.ToBool(a[2]))
+	}, Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true, Description: "Clear a local stored table in the caller transaction without DELETE events.", Params: []*scm.TypeDescriptor{{Kind: "table", Label: "target"}, {Kind: "any", Label: "tx"}, {Kind: "bool", Label: "restart_identity"}}, Return: &scm.TypeDescriptor{Kind: "int"}}})
 }
