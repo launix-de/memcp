@@ -1733,7 +1733,7 @@ assignments. The conflict callback always uses the same physical names. */
 					nil nil order limit offset nil nil nil) planning_session tx)
 	)))
 
-	/* TRUNCATE [TABLE] tbl — alias for DELETE FROM tbl without WHERE */
+	/* Check incoming declarations before the unqualified row removal. */
 	(define sql_truncate (parser '(
 		(atom "TRUNCATE" true) (? (atom "TABLE" true))
 		/* schema-qualified */
@@ -1742,7 +1742,7 @@ assignments. The conflict callback always uses the same physical names. */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(define trunc_schema (coalesce schema2 schema))
 			(cons '!begin (list
-				(list (quote checktablemaintenance) trunc_schema tbl "truncate")
+				(list (quote sql_check_truncate_target) trunc_schema tbl (quote tx))
 				(build_dml_plan tbl nil
 					(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil nil)) nil true
 						nil nil nil nil nil nil nil nil) planning_session tx)))
