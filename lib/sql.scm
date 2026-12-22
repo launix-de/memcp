@@ -773,6 +773,9 @@ SQL value type or captured request object enters the resulting plan. */
 			(available_symbol (symbol (concat name "_"))) name)))
 	(define rewrite (lambda (expr) (match expr
 		((symbol quote) _value) expr
+		/* Reject residual typed IR on the same complete executable walk. */
+		(cons (symbol sql-typed-operation) _parts)
+		(error "typed scalar operation survived its binding owner")
 		(cons head tail) (begin
 			(define args (map tail rewrite))
 			(define bound (sql_queryplan_bind_execution_call (rewrite head) args))
@@ -813,10 +816,6 @@ public nil-Tx and every original-T native observation keep their old owner. */
 
 (define sql_queryplan_compile_formula (lambda (compile_tx formula parameters)
 	(begin
-		/* Final scalar owners must resolve their own typed operation records.
-		Quoted metadata remains data; unresolved executable IR cannot publish. */
-		(if (sql_typed_operation_present? formula)
-			(error "typed scalar operation survived its binding owner") true)
 		(jit (close_procedure (eval (optimize (list
 			(quote lambda)
 			parameters
