@@ -135,6 +135,7 @@ type storageShard struct {
 	// the immutable topology owning this shard and changes only on publication.
 	activeScanners        atomic.Int32
 	activeTransactions    atomic.Int32
+	hasRowIntents         atomic.Bool // generation-local fast negative for ordinary writers
 	prepared              atomic.Pointer[acidPreparation]
 	overlays              sync.Map      // native transaction owners, one entry on first mutation
 	visibilityProjections sync.Map      // non-owning native masks; never journals/participants
@@ -367,8 +368,7 @@ func (s *storageShard) catchUpRebuildLocked(next *storageShard, snapshotInsertCo
 		}
 	}
 	s.nextPendingVisibility = nil
-	// CS inserts that arrived after the initial snapshot have no per-coordinate
-	// visibility message. Enroll their actual original owner before publication
+	// Enroll every remaining owner before publication
 	// so the successor's WAL/payload cannot be evicted before a later undo.
 	for owner := range s.visibilityOwners() {
 		owner.retainVisibilityProjection(next)
@@ -1995,6 +1995,7 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 			targetIdx = idx
 		}
 		var maintenanceNext *storageShard
+		var forwarding *recMapTarget
 		if len(a) > 0 {
 			// update command
 			t.t.requireCheckMutation(currentTx, "UPDATE")
@@ -2093,6 +2094,7 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 					}
 				}
 
+				t.checkRowWriteLocked(currentTx, targetIdx)
 				// update statement -> also perform an insert
 				// TODO: check if we can do in-place editing in the delta storage (if idx > t.main_count)
 				changes := mustScmerSlice(a[0], "update changes")
@@ -2262,6 +2264,7 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 					})
 					d2[identityPosition] = value
 				}
+				t.checkRowWriteLocked(currentTx, targetIdx)
 				if attestReplacement && !currentTx.IsVisible(t, targetIdx) {
 					panic(sqldb.NewSQLError1(1213, "40001", "Concurrent row replacement; retry transaction"))
 				}
@@ -2272,7 +2275,7 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 					if withTrigger && triggerOldRow != nil {
 						triggerNewRow = schemaRowFromDelta(d2)
 					}
-					if attestReplacement {
+					if attestReplacement || t.nextReady.Load() {
 						locked := t.lockReplacementSuccessors(targetIdx, currentTx)
 						defer unlockReplacementSuccessors(locked)
 					}
@@ -2423,17 +2426,18 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 					// Keep old row visible until after we inserted the replacement in
 					// non-ACID mode. This avoids transient "row disappears" gaps that
 					// make concurrent UPDATE scans miss rows.
-					if acidMode && !attestReplacement && destination == nil {
+					if acidMode && !attestReplacement && destination == nil && !t.nextReady.Load() {
 						t.deletions.Set(uint(targetIdx), true) // staged delete in ACID overlay flow
 					}
 				}
 
+				t.checkRowWriteLocked(currentTx, targetIdx)
 				payloadCols, payloadRow := buildPayload()
 				if destination != nil {
 					t.movePreparedUpdateLocked(targetIdx, destination, payloadCols, payloadRow, currentTx, uniqueGuard)
 				} else {
 					var locked []*storageShard
-					if attestReplacement {
+					if attestReplacement || t.nextReady.Load() {
 						locked = t.lockReplacementSuccessors(targetIdx, currentTx)
 						defer unlockReplacementSuccessors(locked)
 					}
@@ -2477,6 +2481,11 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 		} else {
 			// delete
 			var eventChunk nativeMutationEventChunk
+			defer func() {
+				if forwarding != nil {
+					t.t.forwardingDeletes.Delete(forwarding)
+				}
+			}()
 			var eventDeletedRow dataset
 			var triggerDeletedRow dataset // for BEFORE/AFTER DELETE trigger
 
@@ -2567,6 +2576,7 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 						t.mu.Lock()
 						defer t.mu.Unlock()
 					}
+					forwarding = t.beginForwardedDeleteLocked(currentTx, idx)
 					// UNIQUE readers borrow this same shard lock while reading
 					// the staged-row journal. Match INSERT/UPDATE's source-write
 					// owner before appending an UnstageRow visibility change.
@@ -2592,6 +2602,7 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 						defer t.mu.Unlock() // write lock
 					}
 
+					forwarding = t.beginForwardedDeleteLocked(currentTx, idx)
 					t.deletions.Set(uint(idx), true) // mark as deleted
 					if currentTx != nil {
 						t.rollbackProtected.Set(uint(idx), true)
@@ -2694,7 +2705,8 @@ func (t *storageShard) lockReplacementSuccessors(recid uint32, tx *TxContext) (l
 	}()
 	current := t
 	for {
-		if !tx.IsVisible(current, recid) {
+		current.checkRowWriteLocked(tx, recid)
+		if tx != nil && !tx.IsVisible(current, recid) || tx == nil && current.deletions.Get(uint(recid)) {
 			panic(sqldb.NewSQLError1(1213, "40001", "Concurrent row replacement; retry transaction"))
 		}
 		next := current.loadNext()
@@ -2791,6 +2803,7 @@ func (t *storageShard) replacePreparedRowLocked(oldRecid uint32, columns []strin
 			// be able to reverse every mutation already made in memory.
 			currentTx.LogDelete(t, oldRecid)
 			currentTx.LogInsert(t, newRecid)
+			t.inheritRowReservationLocked(currentTx, oldRecid, t, newRecid)
 		}
 		if active && (t.t.PersistencyMode == Safe || t.t.PersistencyMode == Logged) && t.logfile != nil {
 			txID := ""
@@ -6159,6 +6172,7 @@ func (s *storageShard) movePreparedUpdateLocked(id uint32, target *storageShard,
 	if tx != nil && !tx.IsVisible(s, id) || tx == nil && s.deletions.Get(uint(id)) {
 		panic(sqldb.NewSQLError1(1213, "40001", "Concurrent row replacement; retry transaction"))
 	}
+	s.checkRowWriteLocked(tx, id)
 	if !remote {
 		if !target.mu.TryLock() {
 			panic(sqldb.NewSQLError1(1213, "40001", "Concurrent partition UPDATE; retry transaction"))
@@ -6166,7 +6180,10 @@ func (s *storageShard) movePreparedUpdateLocked(id uint32, target *storageShard,
 		defer target.mu.Unlock()
 		target.checkPartitionUpdate()
 		target.ensureMainCount(true, tx)
-		target.insertPreparedLocked(columns, [][]scm.Scmer{row}, nil, false, true, nil, tx, guard, nil)
+		newID := target.insertPreparedLocked(columns, [][]scm.Scmer{row}, nil, false, true, nil, tx, guard, nil)
+		if !acid && tx != nil {
+			s.inheritRowReservationLocked(tx, id, target, newID)
+		}
 	}
 	if acid {
 		if !tx.UnstageRow(s, id) {

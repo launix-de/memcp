@@ -733,6 +733,7 @@ func (initializer *atomicTableInitializer) UnmarshalJSON(data []byte) error {
 }
 
 type table struct {
+	forwardingDeletes     sync.Map // *recMapTarget, only while mirroring a delete to a ready successor
 	retired               atomic.Bool
 	scopedForeignLifetime atomic.Pointer[scopedForeignLifetime]
 	// Published only when this table crosses its share of the node's shard RAM.

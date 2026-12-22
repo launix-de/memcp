@@ -867,9 +867,10 @@ func (tx *TxContext) LogInsert(shard *storageShard, rowIndex uint32) {
 	st := tx.getOrCreateShardTxLocked(shard)
 	tx.mu.Unlock()
 	st.mu.Lock()
-	st.InsertMask.Set(uint(rowIndex), true)
+	setOwnedVisibilityBit(&st.InsertMask, uint(rowIndex), true)
 	st.InsertRecids = append(st.InsertRecids, rowIndex)
 	st.mu.Unlock()
+	tx.forwardVisibilityLocked(shard, rowIndex)
 }
 
 // LogDelete records that a row was deleted; on rollback it will be undeleted.
@@ -1743,7 +1744,7 @@ func (tx *TxContext) restoreCursorStabilityShard(shard *storageShard, st *storag
 				shard.writeRecoveryEntry(LogEntryDelete{idx: recid, txID: tx.durableID()})
 			}
 			shard.syncNextVisibilityLocked(recid, tracked, tx, persist, tx.writeHeld)
-			st.InsertMask.Set(uint(recid), false)
+			setOwnedVisibilityBit(&st.InsertMask, uint(recid), false)
 		}()
 	}
 }
@@ -2112,6 +2113,11 @@ func txRequiresQueryLocalCache(tx *TxContext) bool {
 
 func initTransaction(en scm.Env) {
 	initMutationBuiltins(&en)
+	scm.Declare(&en, &scm.Declaration{Name: "row_lock", Fn: func(a ...scm.Scmer) scm.Scmer {
+		tx := scmerToTxContext(a[0])
+		tx.lockRow(recordRefFromScmer(a[1]), a[2].Bool())
+		return scm.NewBool(true)
+	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "Exclusively reserve a local scan row until explicit transaction completion", HasSideEffects: true, Params: []*scm.TypeDescriptor{{Kind: "any", Label: "tx"}, {Kind: "any", Label: "record_ref"}, {Kind: "bool", Label: "nowait"}}, Return: &scm.TypeDescriptor{Kind: "bool"}}})
 	scm.Declare(&en, &scm.Declaration{Name: "tx_savepoint", Fn: func(a ...scm.Scmer) scm.Scmer {
 		tx := scmerToTxContext(a[0])
 		if tx == nil || tx.State != TxActive {
