@@ -1749,6 +1749,20 @@ normalizes a NULL WHERE result to absence. No stages or windows are consumed. */
 (define source_aliases (lambda (sources)
 	(map (coalesceNil sources '()) source_alias)))
 
+/* Only a flat join of base tables can promise the original source order.
+Grouped operators, dependent reads and expanded operands have independent
+driver requirements. Check this only for an explicit frontend request. */
+(define query_supports_source_order? (lambda (block tx)
+	(and (query_block? block) (not (empty_list? (qb_sources block)))
+		(empty_list? (qb_stages block)) (not (query_contains_subquery? block))
+		(empty_list? (qb_group block)) (not (query_block_has_aggregates? block))
+		(not (expr_contains_window? (cons 'list (qb_fields block))))
+		(not (qassoc_get (qb_facts block) 'select_distinct false))
+		(empty_list? (qassoc_get (qb_facts block) 'join_operand_scopes '()))
+		(reduce (qb_sources block) (lambda (valid src)
+			(and valid (not (source_outer? src)) (string? (source_relation src))
+				(not (nil? (table (source_schema src) false (source_relation src) false tx))))) true))))
+
 (define window_stage_sources (lambda (sources)
 	(filter (coalesceNil sources '()) (lambda (src)
 		(and (not (source_outer? src)) (source_is_base_table? src))))))

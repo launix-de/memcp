@@ -1,0 +1,79 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Explicit source order in flat joins is independent of result ordering
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS request_order_rows
+- sql: CREATE TABLE request_order_rows(id INT PRIMARY KEY, amount INT)
+- sql: INSERT INTO request_order_rows VALUES(1,10),(2,20),(3,30)
+test_cases:
+- name: MariaDB requests source order in the SELECT modifiers
+  syntax: sql
+  sql: SELECT STRAIGHT_JOIN a.id,b.amount FROM request_order_rows a JOIN request_order_rows b ON b.id=a.id+1 WHERE a.amount<30 ORDER BY b.id DESC
+  expect: &two
+    rows: 2
+    data: [{id: 2, amount: 30}, {id: 1, amount: 20}]
+- name: SQL Server requests source order on the whole statement
+  syntax: tsql
+  sql: SELECT a.id,b.amount FROM request_order_rows a JOIN request_order_rows b ON b.id=a.id+1 WHERE a.amount<30 ORDER BY b.id DESC OPTION(FORCE ORDER)
+  expect: *two
+- name: PostgreSQL ordinary JOIN preserves the same values
+  syntax: psql
+  sql: SELECT a.id,b.amount FROM request_order_rows a JOIN request_order_rows b ON b.id=a.id+1 WHERE a.amount<30 ORDER BY b.id DESC
+  expect: *two
+- name: PostgreSQL does not accept a SELECT STRAIGHT_JOIN modifier
+  syntax: psql
+  sql: SELECT STRAIGHT_JOIN a.id FROM request_order_rows a
+  expect: {error: true}
+- name: PostgreSQL does not accept a FORCE ORDER clause
+  syntax: psql
+  sql: SELECT a.id FROM request_order_rows a OPTION(FORCE ORDER)
+  expect: {error: true}
+- name: SQL Server does not accept a SELECT STRAIGHT_JOIN modifier
+  syntax: tsql
+  sql: SELECT STRAIGHT_JOIN a.id FROM request_order_rows a
+  expect: {error: true}
+- name: MariaDB does not accept a FORCE ORDER clause
+  syntax: sql
+  sql: SELECT a.id FROM request_order_rows a OPTION(FORCE ORDER)
+  expect: {error: true}
+- name: A modifier cannot silently cross an outer join
+  syntax: sql
+  sql: SELECT STRAIGHT_JOIN a.id FROM request_order_rows a LEFT JOIN request_order_rows b ON a.id=b.id
+  expect: {error: true, contains: unsupported STRAIGHT_JOIN}
+- name: A FORCE ORDER option cannot silently cross an outer join
+  syntax: tsql
+  sql: SELECT a.id FROM request_order_rows a LEFT JOIN request_order_rows b ON a.id=b.id OPTION(FORCE ORDER)
+  expect: {error: true, contains: 'unsupported T-SQL query hint: FORCE ORDER'}
+- name: sql explicitly selects the first alias a
+  syntax: sql
+  sql: EXPLAIN REORDER SELECT STRAIGHT_JOIN a.id,b.amount FROM request_order_rows a JOIN request_order_rows b ON a.amount=b.amount WHERE b.id=2
+  expect:
+    rows: 1
+    result_contains:
+    - '(join_driver \"a\")'
+- name: sql explicitly selects the first alias b
+  syntax: sql
+  sql: EXPLAIN REORDER SELECT STRAIGHT_JOIN a.id,b.amount FROM request_order_rows b JOIN request_order_rows a ON a.amount=b.amount WHERE b.id=2
+  expect:
+    rows: 1
+    result_contains:
+    - '(join_driver \"b\")'
+- name: tsql explicitly selects the first alias a
+  syntax: tsql
+  sql: EXPLAIN REORDER SELECT a.id,b.amount FROM request_order_rows a JOIN request_order_rows b ON a.amount=b.amount WHERE b.id=2 OPTION(FORCE ORDER)
+  expect:
+    rows: 1
+    result_contains:
+    - '(join_driver \"a\")'
+- name: tsql explicitly selects the first alias b
+  syntax: tsql
+  sql: EXPLAIN REORDER SELECT a.id,b.amount FROM request_order_rows b JOIN request_order_rows a ON a.amount=b.amount WHERE b.id=2 OPTION(FORCE ORDER)
+  expect:
+    rows: 1
+    result_contains:
+    - '(join_driver \"b\")'
+cleanup:
+- sql: DROP TABLE IF EXISTS request_order_rows

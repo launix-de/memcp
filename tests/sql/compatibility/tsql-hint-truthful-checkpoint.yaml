@@ -264,8 +264,36 @@ test_cases:
   expect:
     error: true
     contains: positive MAXDOP requires an implemented query parallelism cap
-- name: FORCE ORDER has no native selected source order contract
+- name: FORCE ORDER preserves the only source order for a base table
   sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id OPTION(FORCE ORDER)
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: FORCE ORDER keeps all matching values across a self join
+  sql: SELECT a.id,b.amount FROM truthful_checkpoint_rows a JOIN truthful_checkpoint_rows b ON a.id=b.id ORDER BY a.id OPTION(FORCE ORDER)
+  critical: true
+  max_time: 5
+  expect:
+    rows: 3
+    data: *id001
+- name: FORCE ORDER preserves predicates and sorts independently of the join driver
+  sql: SELECT a.id,b.amount,c.amount AS other FROM truthful_checkpoint_rows a JOIN truthful_checkpoint_rows b ON a.id+1=b.id JOIN truthful_checkpoint_rows c ON c.id=a.id WHERE b.amount>=20 ORDER BY b.id DESC OPTION(FORCE ORDER)
+  critical: true
+  max_time: 5
+  expect:
+    rows: 2
+    data: [{id: 2, amount: 30, other: 20}, {id: 1, amount: 20, other: 10}]
+- name: FORCE ORDER refuses a grouped join without a selected source order contract
+  sql: SELECT a.id,COUNT(*) AS n FROM truthful_checkpoint_rows a JOIN truthful_checkpoint_rows b ON a.id=b.id GROUP BY a.id OPTION(FORCE ORDER)
+  critical: true
+  max_time: 5
+  expect:
+    error: true
+    contains: 'unsupported T-SQL query hint: FORCE ORDER'
+- name: FORCE ORDER cannot hide additional sources in a scalar expression
+  sql: SELECT id,(SELECT MAX(amount) FROM truthful_checkpoint_rows) AS highest FROM truthful_checkpoint_rows ORDER BY id OPTION(FORCE ORDER)
   critical: true
   max_time: 5
   expect:

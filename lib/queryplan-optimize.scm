@@ -2987,7 +2987,18 @@ or new sample may refine an already consumed estimate. */
 			(empty_list? (qb_group block))
 			(not (query_block_has_aggregates? block))
 			(source_row_number_limit_driver? (qb_stages block) (car segment))))
-		(if (or (< (count segment) 2) preserve_row_number_driver)
+		/* A required source order constrains join enumeration, not result
+		sorting. Place normalized ON and WHERE predicates on the same tree
+		as the adaptive search and refuse an altered source domain. */
+		(define required_sources (qassoc_get (qb_facts block) 'required_source_order nil))
+		(if (not (nil? required_sources))
+			(if (expression_equal? required_sources (source_aliases sources))
+				(join_optimizer_reorder_result
+					(join_order_tree_with_predicates (join_optimizer_left_deep_tree sources)
+						(join_optimizer_metadata_costed_predicates sources default_alias graph required_sources planning_session))
+					'required-source-order 0 nil nil nil '())
+				(neumann_fail "join_reorder" "required source order no longer matches the logical sources"))
+			(or (< (count segment) 2) preserve_row_number_driver)
 			(join_optimizer_reorder_result
 				(join_optimizer_left_deep_tree sources)
 				(if preserve_row_number_driver (quote preserve-row-number-limit) (quote fixed))

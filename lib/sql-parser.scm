@@ -1400,8 +1400,9 @@ assignments. The conflict callback always uses the same physical names. */
 	(define sql_select_clear_stage (lambda (query) (match query
 		((symbol query-block) schema tables fields condition group having order limit offset hidden stages facts)
 		(list (quote query-block) schema tables fields condition group having nil nil nil '() '()
-			/* Clearing a window preserves both kinds of semantic dedup. */
+			/* Clearing a window preserves deduplication and explicit join order. */
 			(merge (list
+				(filter facts (lambda (entry) (equal? (car entry) 'required_source_order)))
 				(if (qassoc_get facts 'distinct_after_group false)
 					(list (list 'distinct_after_group true)) '())
 				(if (qassoc_get facts 'distinct_projection_group false)
@@ -1563,6 +1564,7 @@ assignments. The conflict callback always uses the same physical names. */
 		(atom "SELECT" true)
 		(define calc_found_rows (? (atom "SQL_CALC_FOUND_ROWS" true)))
 		(define distinct (? (atom "DISTINCT" true)))
+		(define straight (? (regex "STRAIGHT_JOIN\\b" true)))
 		(define cols (+ (or
 			(parser "*" '("*" '((quote get_column) nil false "*" false)))
 			(parser '((define tbl sql_identifier_quoted) "." "*") '("*" '((quote get_column) tbl false "*" false)))
@@ -1646,7 +1648,7 @@ assignments. The conflict callback always uses the same physical names. */
 			The common binder must expand its keys together with visible stars. */
 			(define distinct_projection_group (and distinct (not distinct_preserved_by_group)
 				(empty_list? group) (not grouped_distinct)))
-			(list (quote query-block) schema sources (merge cols) condition
+			(define block (list (quote query-block) schema sources (merge cols) condition
 				(if distinct_projection_group projected_exprs group)
 				having order limit offset '() '()
 				(merge (list
@@ -1661,7 +1663,12 @@ assignments. The conflict callback always uses the same physical names. */
 					(if distinct (list (list (quote select_distinct) true)) '())
 					(if distinct_projection_group (list (list 'distinct_projection_group true)) '())
 					(if grouped_distinct
-						(list (list (quote distinct_after_group) true)) '())))))))
+						(list (list (quote distinct_after_group) true)) '())))))
+			(if straight
+				(if (query_supports_source_order? block tx)
+					(query_block_with_reorder_facts block (list (list 'required_source_order (source_aliases sources))))
+					(error "unsupported STRAIGHT_JOIN source order"))
+				block))))
 	/* A parenthesized left operand owns its ORDER BY and LIMIT. Keep its
 	complete query or union block when composing the enclosing set. */
 	(define sql_union_left (parser (or sql_select_core

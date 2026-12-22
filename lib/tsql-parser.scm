@@ -2862,7 +2862,7 @@ https://learn.microsoft.com/sql/t-sql/queries/hints-transact-sql-table */
 	(parser '((regex "(?:HASH|LOOP|MERGE)\\b" true) tsql_keyword_join) true)
 	(parser '((regex "(?:HASH|ORDER)\\b" true) tsql_keyword_group) true)
 	(parser '((regex "(?:HASH|MERGE|CONCAT)\\b" true) tsql_keyword_union) true)
-	(parser '(tsql_keyword_force tsql_keyword_order) (tsql_raise_error 50000 "unsupported T-SQL query hint: FORCE ORDER" 1))
+	(parser '(tsql_keyword_force tsql_keyword_order) (list 'force-order))
 	(parser (regex "(?:RECOMPILE|ROBUST\\s+PLAN|KEEPFIXED\\s+PLAN|KEEP\\s+PLAN)\\b" true) true)
 	(parser '((define kind (regex "(?:MAXDOP|MAXRECURSION)\\b" true)) (define value tsql_int))
 		(tsql_admit_query_bound_hint kind value))
@@ -2881,15 +2881,24 @@ admission checks for nested queries, stored definitions and mutations. */
 		(define degrees (filter hints int?))
 		(if (> (count degrees) 1) (tsql_raise_error 50000 "duplicate MAXDOP hint" 1)
 			(cons (if (empty_list? degrees) 0 (car degrees)) (filter hints list?))))))
-(define tsql_check_table_options (lambda (requests query tx)
-	(map requests (lambda (request)
-		(tsql_check_access_hints (cadr request)
-			(if (query_block? query)
-				(find (qb_sources query) (lambda (source) (equal?? (source_alias source) (car request))) nil)
-				nil) tx)))))
+/* Only flat base-table reads can require the written order. Nested
+or grouped operands may introduce a different set of source boundaries.
+https://learn.microsoft.com/sql/t-sql/queries/hints-transact-sql-query */
+(define tsql_apply_read_options (lambda (requests query tx)
+	(reduce requests (lambda (block request)
+		(if (equal? (car request) 'force-order)
+			(if (query_supports_source_order? block tx)
+				(query_block_with_reorder_facts block (list (list 'required_source_order (source_aliases (qb_sources block)))))
+				(tsql_raise_error 50000 "unsupported T-SQL query hint: FORCE ORDER" 1))
+			(begin
+				(tsql_check_access_hints (cadr request)
+					(if (query_block? block)
+						(find (qb_sources block) (lambda (source) (equal?? (source_alias source) (car request))) nil)
+						nil) tx)
+				block))) query)))
 (define tsql_query_hints (parser (define options tsql_query_options)
 	(begin
-		(tsql_check_table_options (cdr options) nil nil)
+		(tsql_apply_read_options (cdr options) nil nil)
 		(if (equal? (car options) 0) true (tsql_raise_error 50000 "positive MAXDOP requires an implemented query parallelism cap" 1)))))
 (define tsql_read_hints (parser (define options tsql_query_options)
 	(if (> (car options) 1) (tsql_raise_error 50000 "positive MAXDOP requires an implemented query parallelism cap" 1)
@@ -7072,8 +7081,10 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		(if (and xml_mode targets) (error "SELECT assignment cannot use terminal XML formatting") true)
 		(define query (if targets (tsql_select_assignment_query query targets) query))
 		(define bound_query (tsql_finalize_sources query "query" '() '()))
-		(if (empty_list? (cdr (cdr read))) true (tsql_check_table_options (cdr (cdr read))
-			(if (or compile_only script_syntax (nil? access_policy)) nil bound_query) tx))
+		(define bound_query (if (empty_list? (cdr (cdr read))) bound_query (begin
+			(define checked (tsql_apply_read_options (cdr (cdr read))
+				(if (or compile_only script_syntax (nil? access_policy)) nil bound_query) tx))
+			(coalesceNil checked bound_query))))
 		(if compile_only
 			(tsql_compile_query_binding bound_query policy planning_session tx)
 			(begin
@@ -7847,8 +7858,10 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 			(define read_spec tsql_read_select))
 			(lambda () (begin
 				(define query (tsql_finalize_sources (car read_spec) "query" '() '()))
-				(if (empty_list? (cdr (cdr read_spec))) true (tsql_check_table_options (cdr (cdr read_spec))
-					(if (or compile_only script_syntax (nil? access_policy)) nil query) tx))
+				(define query (if (empty_list? (cdr (cdr read_spec))) query (begin
+					(define checked (tsql_apply_read_options (cdr (cdr read_spec))
+						(if (or compile_only script_syntax (nil? access_policy)) nil query) tx))
+					(coalesceNil checked query))))
 				(if compile_only (tsql_compile_query_binding query policy planning_session tx)
 					(begin
 						(define bound (tsql_bind_select_profile (tsql_prepare_query_relations query policy planning_session tx)))
