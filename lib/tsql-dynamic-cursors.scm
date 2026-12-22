@@ -164,7 +164,7 @@ is never retained by the cursor, its plan or a storage computed column. */
 			(qb_stages query) (qb_facts query)))
 		(build_reducing_queryplan_term bound_query
 			(make_result_reduction tsql_cursor_dynamic_row nil tsql_cursor_dynamic_row) planning tx
-			(lambda (formula) (tsql_read_formula serial (tsql_bind_parameter_inputs formula contracts))))))))
+			(lambda (formula) (tsql_statement_formula serial (tsql_bind_parameter_inputs formula contracts))))))))
 	(define input (tsql_cursor_dynamic_input session false (map keys (lambda (_key) nil))))
 	(define cache (newcachemap))
 	(define entry (sql_queryplan_new_entry cache "cursor" (list factory) (cursor "schema") (cursor "text") policy input tx nil nil))

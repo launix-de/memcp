@@ -2874,8 +2874,8 @@ https://learn.microsoft.com/sql/t-sql/queries/hints-transact-sql-table */
 	(parser '(tsql_keyword_table tsql_keyword_hint "(" (define alias tsql_identifier) "," (define hints (+ tsql_table_hint ",")) ")")
 		(list alias (tsql_table_access_requests hints)))
 )))
-/* Only an executable read owns a serial scan boundary. Keep the existing
-admission checks for nested queries, stored definitions and mutations. */
+/* Only a terminal statement owns a scan boundary. Nested queries and
+stored definitions cannot silently discard a positive cap. */
 (define tsql_query_options (parser '(tsql_keyword_option "(" (define hints (+ tsql_query_hint ",")) ")")
 	(begin
 		(define degrees (filter hints int?))
@@ -2900,10 +2900,14 @@ https://learn.microsoft.com/sql/t-sql/queries/hints-transact-sql-query */
 	(begin
 		(tsql_apply_read_options (cdr options) nil nil)
 		(if (equal? (car options) 0) true (tsql_raise_error 50000 "positive MAXDOP requires an implemented query parallelism cap" 1)))))
-(define tsql_read_hints (parser (define options tsql_query_options)
+(define tsql_statement_hints (parser (define options tsql_query_options)
 	(if (> (car options) 1) (tsql_raise_error 50000 "positive MAXDOP requires an implemented query parallelism cap" 1)
 		(cons (equal? (car options) 1) (cdr options)))))
-(define tsql_read_formula (lambda (serial formula)
+(define tsql_mutation_hints (parser (define options tsql_statement_hints)
+	(begin
+		(tsql_apply_read_options (cdr options) nil nil)
+		(car options))))
+(define tsql_statement_formula (lambda (serial formula)
 	(if serial (list 'tx_serial_scans 'tx (list 'lambda '() formula)) formula)))
 /* Index layout options are compile-time spelling, not persistent metadata.
 The two options which change uniqueness/admission remain explicit contracts. */
@@ -6639,7 +6643,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 	(define tsql_read_select (parser '(
 		(? (define definitions tsql_cte_definitions))
 		(define body tsql_select_body)
-		(? (define options tsql_read_hints)))
+		(? (define options tsql_statement_hints)))
 		(cons (if definitions (list 'tsql_pending_with definitions body) body) (coalesceNil options (list false)))))
 
 	/* A mutation target may name a FROM alias. Resolve that alias before checking
@@ -6811,8 +6815,10 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		(define cols (+ tsql_update_assignment ","))
 		(? tsql_keyword_from (define from (+ tabledefs ",")))
 		(? tsql_keyword_where (define selection tsql_mutation_selection))
-		(? tsql_query_hints)
+		(? (define serial tsql_mutation_hints))
 	) (lambda cte_arguments (begin
+			(if (and serial (frontend_options "__tsql_logical_mutation"))
+				(tsql_raise_error 50000 "MAXDOP requires an executable statement" 1) true)
 			(if rowcount_active (error "ROWCOUNT on a write statement requires its native target-limit contract") true)
 			(define condition (tsql_searched_mutation_condition selection compile_only))
 			(define cte_bindings (if (empty_list? cte_arguments) '() (car cte_arguments)))
@@ -6843,7 +6849,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 					(tsql_local_mutation_query query target true)
 					(if (or describe compile_only) (tsql_describe_dml query)
 						(tsql_build_dml_plan (source_relation target) (source_alias target) query
-							policy planning_session tx (tsql_arithmetic_enabled frontend_options))))))))))
+							policy planning_session tx (tsql_arithmetic_enabled frontend_options) serial)))))))))
 
 	(define tsql_delete (parser '(
 		tsql_keyword_delete
@@ -6852,8 +6858,10 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		(define target tsql_write_target)
 		(? tsql_keyword_from (define from (+ tabledefs ",")))
 		(? tsql_keyword_where (define selection tsql_mutation_selection))
-		(? tsql_query_hints)
+		(? (define serial tsql_mutation_hints))
 	) (lambda cte_arguments (begin
+			(if (and serial (frontend_options "__tsql_logical_mutation"))
+				(tsql_raise_error 50000 "MAXDOP requires an executable statement" 1) true)
 			(if rowcount_active (error "ROWCOUNT on a write statement requires its native target-limit contract") true)
 			(define condition (tsql_searched_mutation_condition selection compile_only))
 			(define cte_bindings (if (empty_list? cte_arguments) '() (car cte_arguments)))
@@ -6878,7 +6886,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 					(or describe compile_only) (tsql_describe_dml (tsql_write_query source_query target
 						(list "__prepare" (list (quote sql_type_expr) 1 "INT" nil))))
 					(tsql_build_dml_plan (source_relation target) (source_alias target)
-						(tsql_write_query source_query target nil) policy planning_session tx (tsql_arithmetic_enabled frontend_options)))))))))
+						(tsql_write_query source_query target nil) policy planning_session tx (tsql_arithmetic_enabled frontend_options) serial))))))))
 
 
 	(define tsql_truncate (parser '(
@@ -7109,7 +7117,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 						(if (frontend_options "__tsql_select_into_description")
 							(list descriptors (if xml_mode (map descriptors (lambda (_field) nil))
 								(tsql_select_into_provenance bound_query expanded tx))) descriptors)))
-					(tsql_read_formula serial (if targets (tsql_assignment_plan expanded targets)
+					(tsql_statement_formula serial (if targets (tsql_assignment_plan expanded targets)
 						xml_mode (tsql_for_xml_plan expanded xml_alias parameters planning_session tx)
 						(tsql_rowcount_query_plan expanded planning_session tx
 							(physical_result_consumer nil (lambda (plan _context)
@@ -7871,7 +7879,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 							"compile" (explain_queryplan_compile bound parse_started_ns (strlen s) planning_session tx)
 							"physical" (explain_queryplan_physical bound planning_session tx)
 							_ (list 'resultrow (list 'list "code" (pretty_print (optimize
-								(tsql_read_formula (cadr read_spec) (build_queryplan_term bound planning_session tx)))
+								(tsql_statement_formula (cadr read_spec) (build_queryplan_term bound planning_session tx)))
 								(settings "ExplainWidth"))))))))))
 		tsql_insert_bulk tsql_insert_into tsql_insert_default tsql_insert_select tsql_update tsql_delete tsql_truncate
 		tsql_create_view tsql_create_table tsql_rebuild_table tsql_alter_table tsql_create_index tsql_alter_index tsql_drop_index
@@ -8077,7 +8085,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 			OF may name source columns absent from the SELECT projection. */
 			(define tsql_script_cursor_update (parser '(tsql_keyword_for tsql_keyword_update
 				(? tsql_keyword_of (define columns (+ tsql_column ",")))
-				(define hints (? (capture tsql_read_hints))))
+				(define hints (? (capture tsql_statement_hints))))
 				(list "columns" (coalesceNil columns '()) "hints" (if hints (concat " " (car hints)) ""))))
 			(define tsql_script_cursor_reference tsql_cursor_reference)
 			(define tsql_script_declaration (parser (or

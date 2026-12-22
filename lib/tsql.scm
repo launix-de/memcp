@@ -301,14 +301,22 @@ and stages; only its final consumer differs. */
 		(tsql_bind_column_compilers
 			(tsql_expand_relational_scalar_calls expanded '() policy planning_session tx)
 			(tsql_column_compiler planning_session)))))
-(define tsql_build_dml_plan (lambda (name alias query policy planning_session tx enabled) (begin
+(define tsql_build_dml_plan (lambda (name alias query policy planning_session tx enabled serial) (begin
 	(define query (tsql_prepare_query_relations query policy planning_session tx))
 	(define query (make_query_block (qb_schema query) (qb_sources query) (qb_fields query) (qb_where query)
 		(qb_group query) (qb_having query) (qb_order query) (qb_limit query) (qb_offset query)
 		(qb_hidden query) (qb_stages query) (qassoc_set (qb_facts query) 'dml_count_matched true)))
 	(define expanded (if enabled query
 		(tsql_bind_computed_profile (sql_bind_catalog_declarations query tx planning_session) planning_session tx enabled)))
-	(define formula (build_dml_plan name alias expanded planning_session tx))
+	/* A simple target scan and its completion execute on the original
+	transaction's fanout owner. Separate producer stages can start independent
+	work, so they cannot inherit this promise from the target scan. */
+	(if serial
+		(if (and (string? name) (single_source? (qb_sources expanded))
+			(string? (source_relation (car (qb_sources expanded))))
+			(empty_list? (qb_stages expanded)) (not (query_contains_subquery? expanded))) true
+			(tsql_raise_error 50000 "MAXDOP 1 requires a single native mutation source" 1)) true)
+	(define formula (tsql_statement_formula serial (build_dml_plan name alias expanded planning_session tx)))
 	(if (local_relation_reference? name)
 		(tsql_table_variable_dml_expr (local_relation_symbol name)
 			(physical_dml_descriptor expanded (qb_schema expanded) name) formula)

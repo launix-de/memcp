@@ -250,13 +250,38 @@ test_cases:
   expect:
     error: true
     contains: MAXDOP must be between 0 and 32767
-- name: Positive MAXDOP 1 cannot be a silent ignored cap
+- name: Start an explicit transaction for serial mutations
+  sql: BEGIN TRANSACTION
+  session_id: serial_writer
+  expect: {affected_rows: 0}
+- name: Serial UPDATE changes only one target
   sql: UPDATE truthful_checkpoint_rows SET amount=999 WHERE id=1 OPTION(MAXDOP 1)
+  session_id: serial_writer
   critical: true
   max_time: 5
+  expect: {affected_rows: 1}
+- name: Serial DELETE changes only one target
+  sql: DELETE FROM truthful_checkpoint_rows WHERE id=2 OPTION(MAXDOP 1)
+  session_id: serial_writer
+  expect: {affected_rows: 1}
+- name: Both serial mutations use the caller transaction
+  sql: SELECT id,amount,@@TRANCOUNT AS depth FROM truthful_checkpoint_rows ORDER BY id
+  session_id: serial_writer
   expect:
-    error: true
-    contains: positive MAXDOP requires an implemented query parallelism cap
+    rows: 2
+    data: [{id: 1, amount: 999, depth: 1}, {id: 3, amount: 30, depth: 1}]
+- name: Restore all rows after serial writes
+  sql: ROLLBACK
+  session_id: serial_writer
+  expect: {affected_rows: 0}
+- name: A joined mutation cannot ignore the parallelism cap
+  sql: UPDATE a SET amount=b.amount FROM truthful_checkpoint_rows a JOIN truthful_checkpoint_rows b ON b.id=a.id+1 OPTION(MAXDOP 1)
+  critical: true
+  max_time: 5
+  expect: {error: true, contains: MAXDOP 1 requires a single native mutation source}
+- name: Duplicate caps refuse before serial DELETE
+  sql: DELETE FROM truthful_checkpoint_rows OPTION(MAXDOP 0, MAXDOP 1)
+  expect: {error: true, contains: duplicate MAXDOP hint}
 - name: Positive MAXDOP 32767 cannot be a silent ignored cap
   sql: UPDATE truthful_checkpoint_rows SET amount=999 WHERE id=1 OPTION(MAXDOP 32767)
   critical: true
