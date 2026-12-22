@@ -89,11 +89,14 @@ func (scope *scanDefinitionScope) matches(tx *TxContext) bool {
 
 func (scope *scanDefinitionScope) input(db *database, input remoteScanShard) *table {
 	if !scope.captured.Load() || db == nil || db.Name != scope.database || scope.incarnation == "" ||
+		input.Resource.Database != db.Name || input.Resource.Table == "" || input.Schema == 0 || scope.table == "" ||
 		db.incarnationID() != scope.incarnation || GetDatabase(db.Name) != db || db.schemaRecoveryRequired.Load() {
 		return nil
 	}
-	t := db.tables.Get(input.Resource.Table)
-	if !publicScanDefinition(db, t, input) || scope.table == "" || t.RuntimeIdentity != scope.table {
+	// A received catalog partition can precede its runtime table.
+	// Resolve the public descriptor only after validating the namespace.
+	t := db.loadCatalogTable(input.Resource.Table)
+	if !publicScanDefinition(db, t, input) || t.RuntimeIdentity != scope.table {
 		return nil
 	}
 	return t
