@@ -32,6 +32,7 @@ cleanup:
 - sql: DROP TABLE IF EXISTS cluster_context_default
 test_cases:
 - name: A private default is read through its native transaction on remote workers
+  timeout: 30
   scm: |
     (begin
       (define s (newsession)) (s "username" "root") (tx_begin s)
@@ -63,6 +64,7 @@ test_cases:
   scm: (equal? ((show (table "{database}" false "cluster_default_install" false nil) "column" "value" false) "DefaultName") "DF_cluster_value")
   expect: {result: true}
 - name: An anonymous outer scan cannot commit a captured private catalog transaction
+  timeout: 30
   scm: |
     (begin
       (define s (newsession)) (s "username" "root") (tx_begin s)
@@ -87,6 +89,7 @@ test_cases:
         (lambda (failure) (begin (tx_rollback s) (error failure))))) result)
   expect: {result: true,cluster: {min_remote_shards: 1}}
 - name: Deferred SQL defaults bind caller metadata before delegated INSERT SELECT rows
+  timeout: 30
   scm: |
     (begin
       (define s (newsession)) (s "username" "root") (s "schema" "{database}")
