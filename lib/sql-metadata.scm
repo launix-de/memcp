@@ -720,17 +720,27 @@ native tables. This also keeps unused statistics out of the union rows. */
 			(lambda (column) (list (column "Field") nil)))) false)
 		"partitions" (catalog_view_query '() (merge (map (information_schema_column_catalog schema relation)
 			(lambda (column) (list (column "Field") nil)))) false)
-		"statistics" (catalog_view_query (list (catalog_source "k" "keys") (catalog_source "kc" "key_columns"))
-			(list "table_catalog" "def" "table_schema" (catalog_col "k" "schema_name")
-				"table_name" (sql_catalog_display_table (catalog_col "k" "schema_name") (catalog_col "k" "table_name")) "non_unique" 0
-				"index_schema" (catalog_col "k" "schema_name") "index_name" (catalog_col "k" "id")
-				"seq_in_index" (list (quote +) (catalog_col "kc" "ordinal") 1)
-				"column_name" (sql_catalog_display_column (catalog_col "kc" "schema_name") (catalog_col "kc" "table_name") (catalog_col "kc" "column_name")) "collation" "A"
-				"cardinality" nil "sub_part" nil "packed" nil "nullable" "" "index_type" "BTREE" "comment" "" "index_comment" "")
-			(list (quote and) (catalog_visible_expr "k")
-				(list (quote sql_catalog_visible_table) (catalog_col "k" "table_name"))
-				(catalog_equal_col "k" "kc" "schema_name") (catalog_equal_col "k" "kc" "table_name")
-				(list (quote equal?) (catalog_col "k" "ordinal") (catalog_col "kc" "key_ordinal"))))
+		"statistics" (begin
+			/* Enforcing declarations already appear in keys. Only named
+			nonunique indexes add rows here. INCLUDE columns are not keys. */
+			(define branch (lambda (indexes columns identity parent non_unique predicate)
+				(catalog_view_query (list (catalog_source "k" indexes) (catalog_source "kc" columns))
+					(list "table_catalog" "def" "table_schema" (catalog_col "k" "schema_name")
+						"table_name" (sql_catalog_display_table (catalog_col "k" "schema_name") (catalog_col "k" "table_name")) "non_unique" non_unique
+						"index_schema" (catalog_col "k" "schema_name") "index_name" (catalog_col "k" identity)
+						"seq_in_index" (list '+ (catalog_col "kc" "ordinal") 1)
+						"column_name" (sql_catalog_display_column (catalog_col "kc" "schema_name") (catalog_col "kc" "table_name") (catalog_col "kc" "column_name"))
+						"collation" (if (equal? non_unique 1) (list 'if (catalog_col "kc" "descending") "D" "A") "A")
+						"cardinality" nil "sub_part" nil "packed" nil "nullable" "" "index_type" "BTREE" "comment" "" "index_comment" "")
+					(list 'and (catalog_visible_expr "k")
+						(list 'sql_catalog_visible_table (catalog_col "k" "table_name"))
+						(catalog_equal_col "k" "kc" "schema_name") (catalog_equal_col "k" "kc" "table_name")
+						(list 'equal? (catalog_col "k" "ordinal") (catalog_col "kc" parent)) predicate))))
+			(make_union_block 'all (list
+				(branch "keys" "key_columns" "id" "key_ordinal" 0 true)
+				(branch "logical_indexes" "logical_index_columns" "name" "index_ordinal" 1
+					(list 'and (list 'nil? (catalog_col "k" "key")) (list 'not (catalog_col "kc" "included")))))
+				nil nil nil '()))
 		"key_column_usage" (make_union_block (quote all) (list
 			(catalog_view_query (list (catalog_source "k" "keys") (catalog_source "kc" "key_columns"))
 				(list "constraint_catalog" "def" "constraint_schema" (catalog_col "k" "schema_name")
