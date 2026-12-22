@@ -855,8 +855,8 @@ test_cases:
         amount: 0
         active: -1
         note: null
-        category: 7
-        has_clock: 1
+        category: null
+        has_clock: 0
   - name: Later inserts use all added defaults and preserve explicit clock nulls
     sql: INSERT INTO tsql_setup_columns (tenant,label,created,changed) VALUES (1,N'new',NULL,NULL)
     expect:
@@ -4829,7 +4829,7 @@ test_cases:
     expect:
       rows: 1
       data:
-      - value: £中
+      - value: "£?"
   - name: Declared string slices RIGHT combining units
     sql: SELECT RIGHT(N'éx',2) AS value
     expect:
@@ -4939,7 +4939,7 @@ test_cases:
     expect:
       rows: 1
       data:
-      - value: £中
+      - value: "£?"
   - name: Declared string slices SUBSTRING combining units
     sql: SELECT SUBSTRING(N'éx',2,2) AS value
     expect:

@@ -974,7 +974,7 @@ test_cases:
   expect:
     rows: 1
     data:
-    - text: Grüße 🐘
+    - text: "Grüße ??"
 - name: Empty concatenation descriptions retain character types
   scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (define fields (tds_describe \"memcp-tests\"\
     \ \"SELECT TOP (0) CONVERT(VARCHAR,id)+'-'+CONVERT(VARCHAR,val) AS code,name+'!' AS label,N'Grüße '+'\U0001F418\

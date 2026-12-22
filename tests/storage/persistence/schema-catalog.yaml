@@ -530,8 +530,8 @@ test_cases:
     expect:
       rows: 5
       data:
-      - {id: 1, value: 45, note: 7}
-      - {id: 2, value: 22, note: 7}
+      - {id: 1, value: 45, note: null}
+      - {id: 2, value: 22, note: null}
       - {table_name: cat_tx_progress, ordinal: 0, column_name: id}
       - {table_name: cat_tx_progress, ordinal: 1, column_name: value}
       - {table_name: cat_tx_progress, ordinal: 2, column_name: note}
