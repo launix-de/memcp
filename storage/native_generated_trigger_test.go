@@ -674,3 +674,30 @@ func TestSavepointIncludesRepartitionOnlyShards(t *testing.T) {
 		t.Fatal("rollback failed to restore the prior repartition journal")
 	}
 }
+
+func TestTriggerSnapshotSelectsRequestedTiming(t *testing.T) {
+	source, _ := cacheMutationFixture(t, false)
+	source.mu.Lock()
+	source.Triggers = []TriggerDescription{
+		{Name: "other", Timing: BeforeInsert},
+		{Name: "first", Timing: AfterDelete, Hidden: true},
+		{Name: "user", Timing: AfterDelete},
+		{Name: "retired", Timing: AfterDelete, IsSystem: true},
+		{Name: "last", Timing: AfterDelete, IsSystem: true},
+	}
+	source.mu.Unlock()
+	if got := source.GetTriggers(BeforeDelete, nil, nativeAllTriggers, nil); len(got) != 0 {
+		t.Fatal("selected an unrelated event")
+	}
+	retired := map[nativeTriggerSlot]struct{}{{"retired", AfterDelete}: {}}
+	internal := source.GetTriggers(AfterDelete, retired, nativeInternalTriggers, nil)
+	if len(internal) != 2 || internal[0].Name != "first" || internal[1].Name != "last" {
+		t.Fatal("wrong internal snapshot or callback order")
+	}
+	internal[0].Name = "changed"
+	all := source.GetTriggers(AfterDelete, nil, nativeAllTriggers, nil)
+	if len(all) != 4 || all[0].Name != "first" || all[1].Name != "user" ||
+		all[2].Name != "retired" || all[3].Name != "last" {
+		t.Fatal("selection changed the published callbacks")
+	}
+}
