@@ -192,6 +192,9 @@ test_cases:
 - name: Reclaiming an occupied marker reports its semantic SQL error and preserves a valid prefix
   tds:
     statements:
+    - connection: observer
+      sql: SELECT value FROM property_claim_prefix
+      expect: {data: [{value: 12}]}
     - connection: owner
       sql: SET XACT_ABORT OFF; BEGIN TRANSACTION; UPDATE property_claim_prefix SET value=14 WHERE id=1
     - connection: owner
@@ -200,11 +203,14 @@ test_cases:
     - connection: owner
       sql: SELECT value FROM property_claim_prefix
       expect: {data: [{value: 14}]}
-    - connection: observer
-      sql: SELECT value FROM property_claim_prefix
-      expect: {data: [{value: 12}]}
     - connection: owner
       sql: COMMIT TRANSACTION
+      pending_statement:
+        connection: observer
+        sql: SELECT value FROM property_claim_prefix
+        expect:
+          data:
+          - value: 14
 - name: A second column cannot claim the same table-scoped marker
   sql: BEGIN TRY ALTER TABLE property_claim_rows ALTER COLUMN guid_b ADD ROWGUIDCOL; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS code; END CATCH
   expect: {data: [{code: 4925}]}
@@ -329,7 +335,6 @@ test_cases:
   sql: SELECT id,guid FROM property_claim_plain ORDER BY id
   expect: {data: [{id: 1, guid: null}, {id: 2, guid: null}]}
 - name: A same-endpoint type declaration and marker claim share one ordered decision
-  noncritical: true
   tds:
     statements:
     - connection: mixed_type
@@ -351,16 +356,23 @@ test_cases:
 - name: A claim followed by same-table retirement remains private and full rollback restores rows and metadata
   tds:
     statements:
+    - connection: drop_rollback_observer
+      sql: SELECT id,guid FROM property_claim_drop_rollback
+      expect: {data: [{id: 1, guid: null}]}
     - connection: drop_rollback_owner
       sql: BEGIN TRANSACTION; ALTER TABLE property_claim_drop_rollback ALTER COLUMN guid ADD ROWGUIDCOL; DROP TABLE property_claim_drop_rollback
     - connection: drop_rollback_owner
       sql: SELECT OBJECT_ID(N'property_claim_drop_rollback',N'U') AS id
       expect: {data: [{id: null}]}
-    - connection: drop_rollback_observer
-      sql: SELECT id,guid FROM property_claim_drop_rollback
-      expect: {data: [{id: 1, guid: null}]}
     - connection: drop_rollback_owner
       sql: ROLLBACK TRANSACTION
+      pending_statement:
+        connection: drop_rollback_observer
+        sql: SELECT id,guid FROM property_claim_drop_rollback
+        expect:
+          data:
+          - id: 1
+            guid: null
     - connection: drop_rollback_observer
       sql: SELECT name,CAST(is_rowguidcol AS INT) AS marked FROM sys.columns WHERE object_id=OBJECT_ID(N'property_claim_drop_rollback') ORDER BY column_id
       expect: {data: [{name: id, marked: 0}, {name: guid, marked: 0}]}
@@ -382,19 +394,21 @@ test_cases:
 - name: Same-table retirement supersedes property actions and shares the original row commit
   tds:
     statements:
-    - connection: drop_commit_owner
-      sql: BEGIN TRANSACTION; UPDATE property_claim_prefix SET value=20 WHERE id=1; ALTER TABLE property_claim_drop_commit ALTER COLUMN guid ADD ROWGUIDCOL; DROP TABLE property_claim_drop_commit
     - connection: drop_commit_observer
       sql: SELECT id,guid FROM property_claim_drop_commit
       expect: {data: [{id: 1, guid: null}]}
     - connection: drop_commit_owner
+      sql: BEGIN TRANSACTION; UPDATE property_claim_prefix SET value=20 WHERE id=1; ALTER TABLE property_claim_drop_commit ALTER COLUMN guid ADD ROWGUIDCOL; DROP TABLE property_claim_drop_commit
+    - connection: drop_commit_owner
       sql: COMMIT TRANSACTION
+      pending_statement: &released_32
+        connection: drop_commit_observer
+        sql: SELECT value FROM property_claim_prefix
+        expect: {data: [{value: 20}]}
     - connection: drop_commit_observer
       sql: SELECT OBJECT_ID(N'property_claim_drop_commit',N'U') AS id
       expect: {data: [{id: null}]}
-    - connection: drop_commit_observer
-      sql: SELECT value FROM property_claim_prefix
-      expect: {data: [{value: 20}]}
+    - *released_32
 - name: A netzero claim and property retirement leave only the whole-table retirement decision
   sql: BEGIN TRANSACTION; ALTER TABLE property_claim_drop_netzero ALTER COLUMN guid ADD ROWGUIDCOL; ALTER TABLE property_claim_drop_netzero ALTER COLUMN guid DROP ROWGUIDCOL; DROP TABLE property_claim_drop_netzero; COMMIT TRANSACTION
 - name: Accepted retired tables and restored savepoint claims survive interruption
@@ -413,7 +427,6 @@ test_cases:
   sql: SELECT r.id,r.guid,p.value FROM property_claim_drop_rollback r CROSS JOIN property_claim_prefix p
   expect: {data: [{id: 1, guid: null, value: 20}]}
 - name: Cross-table property composition 1 preserves the complete requested declaration and retirement result
-  noncritical: true
   setup:
   - sql: CREATE TABLE property_claim_cross_a1(id INT PRIMARY KEY,guid UNIQUEIDENTIFIER NULL)
   - sql: INSERT property_claim_cross_a1 VALUES(1,NULL)
@@ -430,7 +443,6 @@ test_cases:
       sql: SELECT OBJECT_ID(N'property_claim_cross_b1',N'U') AS removed_table
       expect: {data: [{removed_table: null}]}
 - name: Cross-table property composition 2 preserves the complete requested declaration and retirement result
-  noncritical: true
   setup:
   - sql: CREATE TABLE property_claim_cross_a2(id INT PRIMARY KEY,guid UNIQUEIDENTIFIER NULL)
   - sql: INSERT property_claim_cross_a2 VALUES(1,NULL)
@@ -447,7 +459,6 @@ test_cases:
       sql: SELECT OBJECT_ID(N'property_claim_cross_b2',N'U') AS removed_table
       expect: {data: [{removed_table: null}]}
 - name: Cross-table property composition 3 preserves the complete requested declaration and retirement result
-  noncritical: true
   setup:
   - sql: CREATE TABLE property_claim_cross_a3(id INT PRIMARY KEY,guid UNIQUEIDENTIFIER ROWGUIDCOL NULL)
   - sql: INSERT property_claim_cross_a3 VALUES(1,NULL)
@@ -464,7 +475,6 @@ test_cases:
       sql: SELECT OBJECT_ID(N'property_claim_cross_b3',N'U') AS removed_table
       expect: {data: [{removed_table: null}]}
 - name: Cross-table property composition 4 preserves the complete requested declaration and retirement result
-  noncritical: true
   setup:
   - sql: CREATE TABLE property_claim_cross_a4(id INT PRIMARY KEY,guid UNIQUEIDENTIFIER ROWGUIDCOL NULL)
   - sql: INSERT property_claim_cross_a4 VALUES(1,NULL)
@@ -671,6 +681,19 @@ test_cases:
 - name: Exact baseline property restoration and constant appends commit original UUID rows and defaults
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,CONVERT(VARCHAR(36),token) AS token,CONVERT(VARCHAR(36),spare) AS spare,marker FROM property_restore_commit ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          token: 00000000-0000-4000-8000-000000000001
+          spare: 00000000-0000-4000-8000-000000000011
+          marker: a
+        - id: 2
+          token: 00000000-0000-4000-8000-000000000002
+          spare: 00000000-0000-4000-8000-000000000012
+          marker: b
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -713,19 +736,6 @@ test_cases:
           inactive: 0
           attempts: 0
           note: ''
-    - connection: observer
-      sql: SELECT id,CONVERT(VARCHAR(36),token) AS token,CONVERT(VARCHAR(36),spare) AS spare,marker FROM property_restore_commit ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          token: 00000000-0000-4000-8000-000000000001
-          spare: 00000000-0000-4000-8000-000000000011
-          marker: a
-        - id: 2
-          token: 00000000-0000-4000-8000-000000000002
-          spare: 00000000-0000-4000-8000-000000000012
-          marker: b
     - connection: owner
       sql: SELECT COUNT(*) AS n FROM sys.columns WHERE object_id=OBJECT_ID(N'property_restore_commit') AND name IN ('inactive','attempts','note')
       expect:
@@ -768,26 +778,28 @@ test_cases:
           note: ''
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,CONVERT(VARCHAR(36),token) AS token,CONVERT(VARCHAR(36),spare) AS spare,marker,CAST(inactive AS INT) AS inactive,attempts,note FROM
-        property_restore_commit ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          token: 00000000-0000-4000-8000-000000000001
-          spare: 00000000-0000-4000-8000-000000000011
-          marker: a
-          inactive: 0
-          attempts: 0
-          note: ''
-        - id: 2
-          token: 00000000-0000-4000-8000-000000000002
-          spare: 00000000-0000-4000-8000-000000000012
-          marker: b
-          inactive: 0
-          attempts: 0
-          note: ''
+      pending_statement: &released_50
+        connection: observer
+        sql: SELECT id,CONVERT(VARCHAR(36),token) AS token,CONVERT(VARCHAR(36),spare) AS spare,marker,CAST(inactive AS INT) AS inactive,attempts,note FROM
+          property_restore_commit ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            token: 00000000-0000-4000-8000-000000000001
+            spare: 00000000-0000-4000-8000-000000000011
+            marker: a
+            inactive: 0
+            attempts: 0
+            note: ''
+          - id: 2
+            token: 00000000-0000-4000-8000-000000000002
+            spare: 00000000-0000-4000-8000-000000000012
+            marker: b
+            inactive: 0
+            attempts: 0
+            note: ''
+    - *released_50
     - connection: observer
       sql: SELECT CAST(is_rowguidcol AS INT) AS marked FROM sys.columns WHERE object_id=OBJECT_ID(N'property_restore_commit') AND name=N'token'
       expect:
@@ -838,6 +850,19 @@ test_cases:
 - name: Rollback of restored property and appended layout preserves original UUID rows and property
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,CONVERT(VARCHAR(36),token) AS token,CONVERT(VARCHAR(36),spare) AS spare,marker FROM property_restore_rollback ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          token: 00000000-0000-4000-8000-000000000001
+          spare: 00000000-0000-4000-8000-000000000011
+          marker: a
+        - id: 2
+          token: 00000000-0000-4000-8000-000000000002
+          spare: 00000000-0000-4000-8000-000000000012
+          marker: b
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -880,19 +905,6 @@ test_cases:
           inactive: 0
           attempts: 0
           note: ''
-    - connection: observer
-      sql: SELECT id,CONVERT(VARCHAR(36),token) AS token,CONVERT(VARCHAR(36),spare) AS spare,marker FROM property_restore_rollback ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          token: 00000000-0000-4000-8000-000000000001
-          spare: 00000000-0000-4000-8000-000000000011
-          marker: a
-        - id: 2
-          token: 00000000-0000-4000-8000-000000000002
-          spare: 00000000-0000-4000-8000-000000000012
-          marker: b
     - connection: owner
       sql: SELECT COUNT(*) AS n FROM sys.columns WHERE object_id=OBJECT_ID(N'property_restore_rollback') AND name IN ('inactive','attempts','note')
       expect:
@@ -935,19 +947,21 @@ test_cases:
           note: ''
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT id,CONVERT(VARCHAR(36),token) AS token,CONVERT(VARCHAR(36),spare) AS spare,marker FROM property_restore_rollback ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          token: 00000000-0000-4000-8000-000000000001
-          spare: 00000000-0000-4000-8000-000000000011
-          marker: a
-        - id: 2
-          token: 00000000-0000-4000-8000-000000000002
-          spare: 00000000-0000-4000-8000-000000000012
-          marker: b
+      pending_statement: &released_51
+        connection: observer
+        sql: SELECT id,CONVERT(VARCHAR(36),token) AS token,CONVERT(VARCHAR(36),spare) AS spare,marker FROM property_restore_rollback ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            token: 00000000-0000-4000-8000-000000000001
+            spare: 00000000-0000-4000-8000-000000000011
+            marker: a
+          - id: 2
+            token: 00000000-0000-4000-8000-000000000002
+            spare: 00000000-0000-4000-8000-000000000012
+            marker: b
+    - *released_51
     - connection: observer
       sql: SELECT CAST(is_rowguidcol AS INT) AS marked FROM sys.columns WHERE object_id=OBJECT_ID(N'property_restore_rollback') AND name=N'token'
       expect:
@@ -1246,6 +1260,19 @@ test_cases:
 - name: A real conflicting claim preserves the restored append prefix and original transaction
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,CONVERT(VARCHAR(36),token) AS token,CONVERT(VARCHAR(36),spare) AS spare,marker FROM property_restore_conflict ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          token: 00000000-0000-4000-8000-000000000001
+          spare: 00000000-0000-4000-8000-000000000011
+          marker: a
+        - id: 2
+          token: 00000000-0000-4000-8000-000000000002
+          spare: 00000000-0000-4000-8000-000000000012
+          marker: b
     - connection: owner
       sql: SET XACT_ABORT OFF
     - connection: owner
@@ -1301,41 +1328,30 @@ test_cases:
           inactive: 0
           attempts: 0
           note: ''
-    - connection: observer
-      sql: SELECT id,CONVERT(VARCHAR(36),token) AS token,CONVERT(VARCHAR(36),spare) AS spare,marker FROM property_restore_conflict ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          token: 00000000-0000-4000-8000-000000000001
-          spare: 00000000-0000-4000-8000-000000000011
-          marker: a
-        - id: 2
-          token: 00000000-0000-4000-8000-000000000002
-          spare: 00000000-0000-4000-8000-000000000012
-          marker: b
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,CONVERT(VARCHAR(36),token) AS token,CONVERT(VARCHAR(36),spare) AS spare,marker,CAST(inactive AS INT) AS inactive,attempts,note FROM
-        property_restore_conflict ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          token: 00000000-0000-4000-8000-000000000001
-          spare: 00000000-0000-4000-8000-000000000011
-          marker: a
-          inactive: 0
-          attempts: 0
-          note: ''
-        - id: 2
-          token: 00000000-0000-4000-8000-000000000002
-          spare: 00000000-0000-4000-8000-000000000012
-          marker: b
-          inactive: 0
-          attempts: 0
-          note: ''
+      pending_statement: &released_55
+        connection: observer
+        sql: SELECT id,CONVERT(VARCHAR(36),token) AS token,CONVERT(VARCHAR(36),spare) AS spare,marker,CAST(inactive AS INT) AS inactive,attempts,note FROM
+          property_restore_conflict ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            token: 00000000-0000-4000-8000-000000000001
+            spare: 00000000-0000-4000-8000-000000000011
+            marker: a
+            inactive: 0
+            attempts: 0
+            note: ''
+          - id: 2
+            token: 00000000-0000-4000-8000-000000000002
+            spare: 00000000-0000-4000-8000-000000000012
+            marker: b
+            inactive: 0
+            attempts: 0
+            note: ''
+    - *released_55
     - connection: observer
       sql: SELECT CAST(is_rowguidcol AS INT) AS marked FROM sys.columns WHERE object_id=OBJECT_ID(N'property_restore_conflict') AND name=N'token'
       expect:

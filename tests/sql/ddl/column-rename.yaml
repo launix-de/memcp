@@ -74,6 +74,15 @@ test_cases:
   - sql: INSERT rename_commit VALUES(1,17),(2,NULL)
   tds:
     statements:
+    - connection: observer
+      sql: SELECT old_id,payload FROM rename_commit ORDER BY old_id
+      expect:
+        rows: 2
+        data:
+        - old_id: 1
+          payload: 17
+        - old_id: 2
+          payload: null
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -96,15 +105,6 @@ test_cases:
         - new_id: 4
           payload: null
     - connection: observer
-      sql: SELECT old_id,payload FROM rename_commit ORDER BY old_id
-      expect:
-        rows: 2
-        data:
-        - old_id: 1
-          payload: 17
-        - old_id: 2
-          payload: null
-    - connection: observer
       sql: SELECT COL_LENGTH(N'dbo.rename_commit',N'new_id') AS new_length
       expect:
         rows: 1
@@ -112,17 +112,19 @@ test_cases:
         - new_length: null
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT new_id,payload FROM rename_commit ORDER BY new_id
-      expect:
-        rows: 3
-        data:
-        - new_id: 1
-          payload: 19
-        - new_id: 3
-          payload: 23
-        - new_id: 4
-          payload: null
+      pending_statement: &released_3
+        connection: observer
+        sql: SELECT new_id,payload FROM rename_commit ORDER BY new_id
+        expect:
+          rows: 3
+          data:
+          - new_id: 1
+            payload: 19
+          - new_id: 3
+            payload: 23
+          - new_id: 4
+            payload: null
+    - *released_3
     - connection: owner
       sql: SELECT @@TRANCOUNT AS nesting,XACT_STATE() AS state
       expect:

@@ -88,6 +88,17 @@ test_cases:
 - name: Historical main delta tombstones and original row prefix receive one range without early publication
   tds:
     statements:
+    - connection: observer
+      sql: SELECT code,payload FROM identity_add_rows ORDER BY code
+      expect:
+        rows: 3
+        data:
+        - code: 1
+          payload: 10
+        - code: 3
+          payload: 30
+        - code: 4
+          payload: 40
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -125,17 +136,6 @@ test_cases:
         rows: 1
         data:
         - identity_length: null
-    - connection: observer
-      sql: SELECT code,payload FROM identity_add_rows ORDER BY code
-      expect:
-        rows: 3
-        data:
-        - code: 1
-          payload: 10
-        - code: 3
-          payload: 30
-        - code: 4
-          payload: 40
     - connection: owner
       sql: SELECT kind,n FROM identity_add_audit ORDER BY kind
       expect:
@@ -167,16 +167,18 @@ test_cases:
           depth: 1
     - connection: owner
       sql: COMMIT TRAN
-    - connection: observer
-      sql: SELECT COUNT(*) AS n,COUNT(DISTINCT ID) AS distinct_ids,MIN(ID) AS lo,MAX(ID) AS hi,SUM(ID) AS total FROM identity_add_rows
-      expect:
-        rows: 1
-        data:
-        - n: 4
-          distinct_ids: 4
-          lo: 10
-          hi: 13
-          total: 46
+      pending_statement: &released_1
+        connection: observer
+        sql: SELECT COUNT(*) AS n,COUNT(DISTINCT ID) AS distinct_ids,MIN(ID) AS lo,MAX(ID) AS hi,SUM(ID) AS total FROM identity_add_rows
+        expect:
+          rows: 1
+          data:
+          - n: 4
+            distinct_ids: 4
+            lo: 10
+            hi: 13
+            total: 46
+    - *released_1
 - name: Full rollback removes both realized cells and the unpublished allocator branch
   tds:
     statements:

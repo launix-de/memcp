@@ -96,6 +96,10 @@ test_cases:
         (equal? ((show target "column" "value" false) "Default") 5)
         (equal? ((show target "column" "value" false) "DefaultName") "DF_public_native")))
   expect: {result: true}
+- name: An independent MySQL observer sees the empty table before ALTER
+  syntax: mysql
+  sql: SELECT id,value FROM public_default_mysql
+  expect: {rows: 0}
 - name: MySQL begins a default metadata transaction
   syntax: mysql
   session_id: public-default-mysql
@@ -113,14 +117,25 @@ test_cases:
   session_id: public-default-mysql
   sql: SELECT id,value FROM public_default_mysql
   expect: {rows: 1,data: [{id: 1,value: 11}]}
-- name: An independent MySQL observer cannot see the pending row
-  syntax: mysql
-  sql: SELECT id,value FROM public_default_mysql
-  expect: {rows: 0}
-- name: MySQL rolls back both native rows and the pending default
-  syntax: mysql
-  session_id: public-default-mysql
-  sql: ROLLBACK
+- name: MySQL reader waits for ROLLBACK before seeing the published default and rows
+  steps:
+  - syntax: mysql
+    background: true
+    sql: SELECT id,value FROM public_default_mysql
+    expect: {rows: 0}
+  - scm: |
+      (begin
+        (define wait (lambda (n)
+          (if (not (empty_list? (filter (show_processlist true) (lambda (row)
+            (and (equal? (get_assoc row "Command") "Query")
+              (equal? (get_assoc row "Info") "SELECT id,value FROM public_default_mysql")))))) true
+            (<= n 0) false (begin (sleep 0.01) (wait (- n 1))))))
+        (wait 500))
+    expect: {result: true}
+  - syntax: mysql
+    session_id: public-default-mysql
+    sql: ROLLBACK
+  - wait_for_background: true
 - name: MySQL uses the predecessor default after rollback
   syntax: mysql
   sql: INSERT INTO public_default_mysql(id) VALUES(2)
@@ -128,6 +143,10 @@ test_cases:
   syntax: mysql
   sql: SELECT id,value FROM public_default_mysql
   expect: {rows: 1,data: [{id: 2,value: 3}]}
+- name: An independent PostgreSQL observer sees the empty table before ALTER
+  syntax: psql
+  sql: SELECT id,value FROM public_default_psql
+  expect: {rows: 0}
 - name: PostgreSQL begins a default metadata transaction
   syntax: psql
   session_id: public-default-psql
@@ -145,14 +164,25 @@ test_cases:
   session_id: public-default-psql
   sql: SELECT id,value FROM public_default_psql
   expect: {rows: 1,data: [{id: 1,value: 13}]}
-- name: An independent PostgreSQL observer cannot see the pending row
-  syntax: psql
-  sql: SELECT id,value FROM public_default_psql
-  expect: {rows: 0}
-- name: PostgreSQL commits its pending default and row
-  syntax: psql
-  session_id: public-default-psql
-  sql: COMMIT
+- name: PostgreSQL reader waits for COMMIT before seeing the published default and rows
+  steps:
+  - syntax: psql
+    background: true
+    sql: SELECT id,value FROM public_default_psql
+    expect: {rows: 1,data: [{id: 1,value: 13}]}
+  - scm: |
+      (begin
+        (define wait (lambda (n)
+          (if (not (empty_list? (filter (show_processlist true) (lambda (row)
+            (and (equal? (get_assoc row "Command") "Query")
+              (equal? (get_assoc row "Info") "SELECT id,value FROM public_default_psql")))))) true
+            (<= n 0) false (begin (sleep 0.01) (wait (- n 1))))))
+        (wait 500))
+    expect: {result: true}
+  - syntax: psql
+    session_id: public-default-psql
+    sql: COMMIT
+  - wait_for_background: true
 - name: A PostgreSQL observer sees the committed row and future default
   syntax: psql
   sql: INSERT INTO public_default_psql(id) VALUES(2)
@@ -163,32 +193,35 @@ test_cases:
 - name: TDS source and public default declarations publish atomically with their row
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM public_default_tds
+      expect: {rows: 0}
+    - connection: observer
+      sql: SELECT id,value FROM public_default_tds
+      expect: {rows: 0}
     - {connection: owner, sql: BEGIN TRANSACTION}
     - {connection: owner, sql: 'ALTER TABLE public_default_tds ADD CONSTRAINT DF_public_tds DEFAULT 19 FOR value'}
     - {connection: owner, sql: 'CREATE PROCEDURE dbo.public_default_source AS SELECT 23 AS value'}
     - connection: owner
       sql: EXEC dbo.public_default_source
       expect: {rows: 1,data: [{value: 23}]}
-    - connection: observer
-      sql: SELECT id,value FROM public_default_tds
-      expect: {rows: 0}
     - {connection: owner, sql: 'INSERT public_default_tds(id) VALUES(1)'}
     - connection: owner
       sql: SELECT id,value FROM public_default_tds
       expect: {rows: 1,data: [{id: 1,value: 19}]}
     - connection: observer
-      sql: SELECT id,value FROM public_default_tds
-      expect: {rows: 0}
-    - connection: observer
       sql: EXEC dbo.public_default_source
       expect: {error: true,contains: ['procedure does not exist']}
-    - {connection: owner, sql: COMMIT TRANSACTION}
+    - connection: owner
+      sql: COMMIT TRANSACTION
+      pending_statement: &released_20
+        connection: observer
+        sql: SELECT id,value FROM public_default_tds
+        expect: {rows: 1,data: [{id: 1,value: 19}]}
     - connection: observer
       sql: EXEC dbo.public_default_source
       expect: {rows: 1,data: [{value: 23}]}
-    - connection: observer
-      sql: SELECT id,value FROM public_default_tds
-      expect: {rows: 1,data: [{id: 1,value: 19}]}
+    - *released_20
 - name: TDS rollback retires a named default without publishing a constraint
   tds:
     statements:

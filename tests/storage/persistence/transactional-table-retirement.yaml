@@ -35,18 +35,6 @@ test_cases:
 - name: Prior row effects and a public DROP remain private and roll back together
   tds:
     statements:
-    - connection: owner
-      sql: BEGIN TRANSACTION
-    - connection: owner
-      sql: UPDATE retirement_progress SET value=11 WHERE id=1
-    - connection: owner
-      sql: DROP TABLE retirement_rollback
-    - connection: owner
-      sql: SELECT OBJECT_ID(N'retirement_rollback',N'U') AS object_id
-      expect:
-        rows: 1
-        data:
-        - object_id: null
     - connection: observer
       sql: SELECT id FROM retirement_rollback
       expect:
@@ -60,7 +48,26 @@ test_cases:
         data:
         - value: 10
     - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: UPDATE retirement_progress SET value=11 WHERE id=1
+    - connection: owner
+      sql: DROP TABLE retirement_rollback
+    - connection: owner
+      sql: SELECT OBJECT_ID(N'retirement_rollback',N'U') AS object_id
+      expect:
+        rows: 1
+        data:
+        - object_id: null
+    - connection: owner
       sql: ROLLBACK TRANSACTION
+      pending_statement:
+        connection: observer
+        sql: SELECT id FROM retirement_rollback
+        expect:
+          rows: 1
+          data:
+          - id: 37
     - connection: owner
       sql: SELECT id FROM retirement_rollback
       expect:
@@ -122,6 +129,13 @@ test_cases:
 - name: Defaults and source changes compose with retirement of their table in one commit
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM retirement_mixed
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 7
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -135,13 +149,6 @@ test_cases:
     - connection: owner
       sql: DROP TABLE retirement_mixed
     - connection: observer
-      sql: SELECT id,value FROM retirement_mixed
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 7
-    - connection: observer
       sql: EXEC retirement_module
       expect:
         rows: 1
@@ -151,6 +158,13 @@ test_cases:
       sql: UPDATE retirement_progress SET value=32 WHERE id=1
     - connection: owner
       sql: COMMIT TRANSACTION
+      pending_statement: &released_2
+        connection: observer
+        sql: SELECT value FROM retirement_progress WHERE id=1
+        expect:
+          rows: 1
+          data:
+          - value: 32
     - connection: observer
       sql: SELECT OBJECT_ID(N'retirement_mixed',N'U') AS object_id
       expect:
@@ -163,12 +177,7 @@ test_cases:
         rows: 1
         data:
         - value: 5
-    - connection: observer
-      sql: SELECT value FROM retirement_progress WHERE id=1
-      expect:
-        rows: 1
-        data:
-        - value: 32
+    - *released_2
 - name: A later same-name generation never inherits predecessor rows
   sql: CREATE TABLE retirement_mixed(id INT,value INT DEFAULT 17)
 - name: The replacement starts empty

@@ -34,6 +34,9 @@ test_cases:
 - name: Prior writes main and delta prefixes and later writes share the original decision
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM constant_append_rows ORDER BY id
+      expect: {rows: 3,data: [{id: 1,value: 11},{id: 2,value: 22},{id: 3,value: 33}]}
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -47,9 +50,6 @@ test_cases:
     - connection: owner
       sql: SELECT id,value,amount FROM constant_append_rows ORDER BY id
       expect: {rows: 4,data: [{id: 1,value: 12,amount: 0},{id: 2,value: 22,amount: 0},{id: 3,value: 33,amount: 0},{id: 5,value: 55,amount: 0}]}
-    - connection: observer
-      sql: SELECT id,value FROM constant_append_rows ORDER BY id
-      expect: {rows: 3,data: [{id: 1,value: 11},{id: 2,value: 22},{id: 3,value: 33}]}
     - connection: observer
       sql: SELECT COUNT(*) AS n FROM sys.columns WHERE object_id=OBJECT_ID(N'constant_append_rows') AND name=N'amount'
       expect: {rows: 1,data: [{n: 0}]}
@@ -73,9 +73,11 @@ test_cases:
       expect: {rows: 1,data: [{id: null}]}
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,value,amount FROM constant_append_rows ORDER BY id
-      expect: {rows: 5,data: [{id: 1,value: 12,amount: 0},{id: 2,value: 22,amount: 7},{id: 3,value: 33,amount: 0},{id: 4,value: 44,amount: 0},{id: 5,value: 55,amount: 0}]}
+      pending_statement: &released_0
+        connection: observer
+        sql: SELECT id,value,amount FROM constant_append_rows ORDER BY id
+        expect: {rows: 5,data: [{id: 1,value: 12,amount: 0},{id: 2,value: 22,amount: 7},{id: 3,value: 33,amount: 0},{id: 4,value: 44,amount: 0},{id: 5,value: 55,amount: 0}]}
+    - *released_0
     - connection: observer
       sql: SELECT value FROM constant_append_other
       expect: {rows: 1,data: [{value: 8}]}

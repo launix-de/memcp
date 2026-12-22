@@ -102,6 +102,19 @@ test_cases:
     decision
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,payload FROM clock_commit ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          payload: 10
+        - &id001
+          id: 2
+          payload: 20
+        - &id002
+          id: 3
+          payload: 30
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -137,19 +150,6 @@ test_cases:
         rows: 1
         data:
         - stamp_length: null
-    - connection: observer
-      sql: SELECT id,payload FROM clock_commit ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          payload: 10
-        - &id001
-          id: 2
-          payload: 20
-        - &id002
-          id: 3
-          payload: 30
     - connection: owner
       sql: SELECT COUNT(*) AS n,COUNT(stamp) AS nonnull,CASE WHEN MIN(stamp)=MAX(stamp) THEN 1 ELSE 0 END AS shared
         FROM clock_commit
@@ -161,20 +161,22 @@ test_cases:
           shared: 1
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,payload,CASE WHEN stamp IS NULL THEN 0 ELSE 1 END AS realized FROM clock_commit ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          payload: 10
-          realized: 1
-        - id: 2
-          payload: 22
-          realized: 1
-        - id: 4
-          payload: 40
-          realized: 1
+      pending_statement: &released_2
+        connection: observer
+        sql: SELECT id,payload,CASE WHEN stamp IS NULL THEN 0 ELSE 1 END AS realized FROM clock_commit ORDER BY id
+        expect:
+          rows: 3
+          data:
+          - id: 1
+            payload: 10
+            realized: 1
+          - id: 2
+            payload: 22
+            realized: 1
+          - id: 4
+            payload: 40
+            realized: 1
+    - *released_2
 - name: Native declaration retains DATETIME and its named inert clock recipe instead of a sampled default
   scm: |-
     (begin

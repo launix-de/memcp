@@ -32,6 +32,31 @@ test_cases:
 - name: Original writes and temporal widening remain private and rewind with the same savepoint
   tds:
     statements:
+    - connection: observer
+      sql: SELECT value FROM validated_widen_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 0
+    - connection: observer
+      sql: SELECT TOP 0 stamp AS observed FROM validated_widen_parent
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: SMALLDATETIME
+          nullable: false
+    - connection: observer
+      sql: SELECT id,CONVERT(VARCHAR(19),stamp,120) AS stamp,value FROM validated_widen_parent ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          stamp: '2024-01-02 03:04:00'
+          value: 10
+        - id: 2
+          stamp: '2024-02-03 04:05:00'
+          value: 20
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -68,12 +93,6 @@ test_cases:
         data:
         - value: 100
           depth: 1
-    - connection: observer
-      sql: SELECT value FROM validated_widen_marker WHERE id=1
-      expect:
-        rows: 1
-        data:
-        - value: 0
     - connection: owner
       sql: SELECT max_length FROM sys.columns WHERE object_id=OBJECT_ID(N'validated_widen_parent') AND name=N'stamp'
       expect:
@@ -102,25 +121,6 @@ test_cases:
         rows: 1
         data:
         - max_length: 4
-    - connection: observer
-      sql: SELECT TOP 0 stamp AS observed FROM validated_widen_parent
-      expect:
-        rows: 0
-        column_types:
-        - name: observed
-          type: SMALLDATETIME
-          nullable: false
-    - connection: observer
-      sql: SELECT id,CONVERT(VARCHAR(19),stamp,120) AS stamp,value FROM validated_widen_parent ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          stamp: '2024-01-02 03:04:00'
-          value: 10
-        - id: 2
-          stamp: '2024-02-03 04:05:00'
-          value: 20
     - connection: owner
       sql: ROLLBACK TRAN before_widen
     - connection: owner
@@ -157,6 +157,15 @@ test_cases:
           depth: 1
     - connection: owner
       sql: ROLLBACK TRAN
+      pending_statement:
+        connection: observer
+        sql: SELECT TOP 0 stamp AS observed FROM validated_widen_parent
+        expect:
+          rows: 0
+          column_types:
+          - name: observed
+            type: SMALLDATETIME
+            nullable: false
     - connection: observer
       sql: SELECT value FROM validated_widen_marker WHERE id=1
       expect:
@@ -166,6 +175,31 @@ test_cases:
 - name: Ordered widening composes both rename orders keys cascades and allocator decisions
   tds:
     statements:
+    - connection: observer
+      sql: SELECT value FROM validated_widen_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 0
+    - connection: observer
+      sql: SELECT TOP 0 stamp AS observed FROM validated_widen_parent
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: SMALLDATETIME
+          nullable: false
+    - connection: observer
+      sql: SELECT id,CONVERT(VARCHAR(19),stamp,120) AS stamp,value FROM validated_widen_parent ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          stamp: '2024-01-02 03:04:00'
+          value: 10
+        - id: 2
+          stamp: '2024-02-03 04:05:00'
+          value: 20
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -229,12 +263,6 @@ test_cases:
         data:
         - value: 7
           depth: 1
-    - connection: observer
-      sql: SELECT value FROM validated_widen_marker WHERE id=1
-      expect:
-        rows: 1
-        data:
-        - value: 0
     - connection: owner
       sql: DBCC CHECKIDENT(validated_widen_counter,RESEED,20) WITH NO_INFOMSGS
     - connection: observer
@@ -243,27 +271,15 @@ test_cases:
         rows: 1
         data:
         - max_length: 4
-    - connection: observer
-      sql: SELECT TOP 0 stamp AS observed FROM validated_widen_parent
-      expect:
-        rows: 0
-        column_types:
-        - name: observed
-          type: SMALLDATETIME
-          nullable: false
-    - connection: observer
-      sql: SELECT id,CONVERT(VARCHAR(19),stamp,120) AS stamp,value FROM validated_widen_parent ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          stamp: '2024-01-02 03:04:00'
-          value: 10
-        - id: 2
-          stamp: '2024-02-03 04:05:00'
-          value: 20
     - connection: owner
       sql: COMMIT TRAN
+      pending_statement:
+        connection: observer
+        sql: SELECT value FROM validated_widen_marker WHERE id=1
+        expect:
+          rows: 1
+          data:
+          - value: 7
     - connection: owner
       sql: SELECT value,@@TRANCOUNT AS depth FROM validated_widen_marker WHERE id=1
       expect:

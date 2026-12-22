@@ -110,6 +110,13 @@ test_cases:
 - name: Two replacement copies nullable public append and typed indexes share the original decision
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM mixed_ix_old_a ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 11
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -180,13 +187,6 @@ test_cases:
         - name: IX_mixed_public_token
         - name: UX_mixed_owned_value
     - connection: observer
-      sql: SELECT id,value FROM mixed_ix_old_a ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 11
-    - connection: observer
       sql: SELECT COL_LENGTH(N'mixed_ix_public',N'token') AS absent
       expect:
         rows: 1
@@ -194,6 +194,16 @@ test_cases:
         - absent: null
     - connection: owner
       sql: COMMIT TRANSACTION
+      pending_statement:
+        connection: observer
+        sql: SELECT id,value FROM mixed_ix_old_a ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            value: 111
+          - id: 3
+            value: 333
 - name: Crash after the single accepted mixed V32 decision
   scm: (crash)
   expect:

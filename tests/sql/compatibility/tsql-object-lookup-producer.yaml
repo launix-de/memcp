@@ -167,15 +167,21 @@ test_cases:
 - name: Retiring a source is private until commit and rollback restores lookup
   tds:
     statements:
+    - &procedure_lookup
+      connection: observer
+      sql: SELECT OBJECT_NAME(object_id) AS name FROM lookup_saved WHERE label=N'procedure'
+      expect: {rows: 1,data: [{name: lookup_procedure}]}
     - {connection: owner,sql: BEGIN TRANSACTION}
     - {connection: owner,sql: DROP PROCEDURE lookup_procedure}
     - connection: owner
       sql: SELECT OBJECT_NAME(object_id) AS name FROM lookup_saved WHERE label=N'procedure'
       expect: {rows: 1,data: [{name: null}]}
     - connection: observer
-      sql: SELECT OBJECT_NAME(object_id) AS name FROM lookup_saved WHERE label=N'procedure'
+      sql: SELECT OBJECT_NAME(OBJECT_ID(N'lookup_procedure',N'P')) AS name
       expect: {rows: 1,data: [{name: lookup_procedure}]}
-    - {connection: owner,sql: ROLLBACK TRANSACTION}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+      pending_statement: *procedure_lookup
     - connection: owner
       sql: SELECT OBJECT_NAME(object_id) AS name FROM lookup_saved WHERE label=N'procedure'
       expect: {rows: 1,data: [{name: lookup_procedure}]}

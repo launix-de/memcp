@@ -38,6 +38,14 @@ test_cases:
 - name: Seven national text changes preserve original transaction savepoint values and observer metadata
   tds:
     statements:
+    - connection: observer
+      sql: SELECT TOP 0 first_name AS observed FROM projection_characters
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: VARCHAR
+          nullable: true
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -106,14 +114,6 @@ test_cases:
         data:
         - max_length: 35
           is_nullable: true
-    - connection: observer
-      sql: SELECT TOP 0 first_name AS observed FROM projection_characters
-      expect:
-        rows: 0
-        column_types:
-        - name: observed
-          type: VARCHAR
-          nullable: true
     - connection: owner
       sql: ROLLBACK TRAN before_characters
     - connection: owner
@@ -133,6 +133,15 @@ test_cases:
           depth: 1
     - connection: owner
       sql: ROLLBACK TRAN
+      pending_statement:
+        connection: observer
+        sql: SELECT TOP 0 first_name AS observed FROM projection_characters
+        expect:
+          rows: 0
+          column_types:
+          - name: observed
+            type: VARCHAR
+            nullable: true
     - connection: observer
       sql: SELECT value FROM projection_marker WHERE id=1
       expect:

@@ -164,6 +164,26 @@ test_cases:
 - name: Two unrelated replacement programs and a public nullable append publish one original decision
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM joint_append_commit_old_a ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 11
+    - connection: observer
+      sql: SELECT id,value FROM joint_append_commit_old_b ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 2
+          value: 22
+    - connection: observer
+      sql: SELECT value FROM joint_append_progress
+      expect:
+        rows: 1
+        data:
+        - value: 0
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -231,20 +251,6 @@ test_cases:
         rows: 1
         data:
         - width: null
-    - connection: observer
-      sql: SELECT id,value FROM joint_append_commit_old_a ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 11
-    - connection: observer
-      sql: SELECT id,value FROM joint_append_commit_old_b ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 2
-          value: 22
     - connection: owner
       sql: SELECT value,@@TRANCOUNT AS depth FROM joint_append_progress
       expect:
@@ -252,14 +258,16 @@ test_cases:
         data:
         - value: 1
           depth: 1
-    - connection: observer
-      sql: SELECT value FROM joint_append_progress
-      expect:
-        rows: 1
-        data:
-        - value: 0
     - connection: owner
       sql: COMMIT TRAN
+      pending_statement: &released_0
+        connection: observer
+        sql: SELECT id,value FROM joint_append_commit_old_a ORDER BY id
+        expect:
+          rows: 1
+          data:
+          - id: 1
+            value: 111
     - connection: observer
       sql: SELECT id,value,CONVERT(VARCHAR(36),link) AS link FROM joint_append_commit_target ORDER BY id
       expect:
@@ -277,13 +285,7 @@ test_cases:
         - id: 4
           value: 40
           link: 00000000-0000-4000-8000-000000000002
-    - connection: observer
-      sql: SELECT id,value FROM joint_append_commit_old_a ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 111
+    - *released_0
     - connection: observer
       sql: SELECT id,value FROM joint_append_commit_old_b ORDER BY id
       expect:
@@ -391,6 +393,13 @@ test_cases:
 - name: Savepoint after replacements rewinds only nullable header and rows then permits checked retry
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM joint_append_save_old_a ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 11
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -455,13 +464,6 @@ test_cases:
         data:
         - id: 1
           value: 111
-    - connection: observer
-      sql: SELECT id,value FROM joint_append_save_old_a ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 11
     - connection: owner
       sql: ALTER TABLE joint_append_save_target ADD link UNIQUEIDENTIFIER NULL
     - connection: owner
@@ -469,6 +471,14 @@ test_cases:
         WHERE link IS NULL
     - connection: owner
       sql: COMMIT TRAN
+      pending_statement: &released_2
+        connection: observer
+        sql: SELECT id,value FROM joint_append_save_old_a ORDER BY id
+        expect:
+          rows: 1
+          data:
+          - id: 1
+            value: 111
     - connection: observer
       sql: SELECT id,value,CONVERT(VARCHAR(36),link) AS link FROM joint_append_save_target ORDER BY id
       expect:
@@ -480,16 +490,17 @@ test_cases:
         - id: 2
           value: 20
           link: null
+    - *released_2
+- name: A real savepoint cancels the supporting constructor and dependent append while retaining a valid drop prefix
+  tds:
+    statements:
     - connection: observer
-      sql: SELECT id,value FROM joint_append_save_old_a ORDER BY id
+      sql: SELECT id,value FROM joint_append_cancel_old_a ORDER BY id
       expect:
         rows: 1
         data:
         - id: 1
-          value: 111
-- name: A real savepoint cancels the supporting constructor and dependent append while retaining a valid drop prefix
-  tds:
-    statements:
+          value: 11
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -544,15 +555,18 @@ test_cases:
         - constructor: null
           retired: null
           depth: 1
-    - connection: observer
-      sql: SELECT id,value FROM joint_append_cancel_old_a ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 11
     - connection: owner
       sql: COMMIT TRAN
+      pending_statement: &released_3
+        connection: observer
+        sql: SELECT id,value FROM joint_append_cancel_target ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            value: 10
+          - id: 2
+            value: 20
     - connection: observer
       sql: SELECT OBJECT_ID(N'joint_append_cancel_old_a',N'U') AS retired,@@TRANCOUNT AS depth
       expect:
@@ -560,18 +574,17 @@ test_cases:
         data:
         - retired: null
           depth: 0
-    - connection: observer
-      sql: SELECT id,value FROM joint_append_cancel_target ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
+    - *released_3
 - name: A savepoint restores a renamed table dropped after a nullable append
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM joint_append_name_support ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 8
+          value: 88
     - connection: owner
       sql: SET XACT_ABORT OFF
     - connection: owner
@@ -619,15 +632,16 @@ test_cases:
         - id: 1
           value: 10
           link: null
-    - connection: observer
-      sql: SELECT id,value FROM joint_append_name_support ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 8
-          value: 88
     - connection: owner
       sql: ROLLBACK TRAN
+      pending_statement:
+        connection: observer
+        sql: SELECT id,value FROM joint_append_name_support ORDER BY id
+        expect:
+          rows: 1
+          data:
+          - id: 8
+            value: 88
     - connection: owner
       sql: SELECT id,value FROM joint_append_name_support ORDER BY id
       expect:

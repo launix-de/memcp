@@ -15,6 +15,13 @@ test_cases:
   - sql: INSERT rename_table_before VALUES(1,17)
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM rename_table_before
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 17
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -33,13 +40,6 @@ test_cases:
         - id: 2
           value: 23
     - connection: observer
-      sql: SELECT id,value FROM rename_table_before
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 17
-    - connection: observer
       sql: SELECT OBJECT_ID(N'rename_table_after',N'U') AS absent_id
       expect:
         rows: 1
@@ -47,15 +47,17 @@ test_cases:
         - absent_id: null
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM rename_table_after ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          value: 19
-        - id: 2
-          value: 23
+      pending_statement: &released_0
+        connection: observer
+        sql: SELECT id,value FROM rename_table_after ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            value: 19
+          - id: 2
+            value: 23
+    - *released_0
     - connection: observer
       sql: SELECT OBJECT_ID(N'rename_table_before',N'U') AS absent_id
       expect:
@@ -104,6 +106,15 @@ test_cases:
   - sql: INSERT rename_swap_child VALUES(7,1)
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM rename_swap_source ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 17
+        - id: 2
+          value: 23
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -131,15 +142,6 @@ test_cases:
           value: 23
           extra: 5
     - connection: observer
-      sql: SELECT id,value FROM rename_swap_source ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          value: 17
-        - id: 2
-          value: 23
-    - connection: observer
       sql: SELECT COL_LENGTH(N'rename_swap_source',N'extra') AS absent_length
       expect:
         rows: 1
@@ -147,6 +149,18 @@ test_cases:
         - absent_length: null
     - connection: owner
       sql: COMMIT TRANSACTION
+      pending_statement:
+        connection: observer
+        sql: SELECT id,value,extra FROM rename_swap_source ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            value: 17
+            extra: 5
+          - id: 2
+            value: 23
+            extra: 5
     - connection: owner
       sql: UPDATE rename_swap_source SET id=3 WHERE id=1
     - connection: owner
@@ -347,6 +361,11 @@ test_cases:
   - sql: CREATE TABLE rename_program_audit(id INT,value INT)
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM rename_program_audit
+      expect:
+        rows: 0
+        data: []
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -362,13 +381,16 @@ test_cases:
         data:
         - id: 1
           value: 17
-    - connection: observer
-      sql: SELECT id,value FROM rename_program_audit
-      expect:
-        rows: 0
-        data: []
     - connection: owner
       sql: COMMIT TRANSACTION
+      pending_statement:
+        connection: observer
+        sql: SELECT id,value FROM rename_program_audit
+        expect:
+          rows: 1
+          data:
+          - id: 1
+            value: 17
     - connection: owner
       sql: INSERT rename_program_after VALUES(2,23)
     - connection: observer

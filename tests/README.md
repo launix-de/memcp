@@ -131,6 +131,16 @@ completed rows and informational messages before a later failure are verified.
 `sql/compatibility/tsql-print-messages.yaml` covers PRINT, informational RAISERROR,
 multiple resultsets, transaction state and database ENVCHANGE on error. HTTP
 streams carry notices as comments rather than relational result rows.
+
+For a schema change, open both TDS connections first. On the owner's COMMIT
+or ROLLBACK, put the concurrent query and its full `expect` under
+`pending_statement` with the other connection's label. The local probe checks
+that the request stays active across two process list samples, executes the
+owner's statement, then validates the waiting query's result. The request
+must still be pending before release. If the server reports a statement kind
+instead of the SQL text, set `pending_info` on the owner to that exact kind.
+Keep independent catalog reads in the transaction when they test visibility.
+
 Valid SQL that is not implemented retains its correct result expectation with
 `noncritical: true`. Invalid SQL and forbidden operations retain rejection
 assertions; implemented regressions are critical.

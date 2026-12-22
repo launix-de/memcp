@@ -58,16 +58,19 @@ test_cases:
   - name: Transactional callee replacement remains private and rollback restores warm binding
     tds:
       statements:
+        - &original_total
+          connection: observer
+          sql: SELECT dbo.nested_total(5) AS value
+          expect: {rows: 1, data: [{value: 17}]}
         - {connection: owner, sql: BEGIN TRANSACTION}
         - {connection: owner, sql: DROP FUNCTION dbo.nested_add}
         - {connection: owner, sql: 'CREATE FUNCTION dbo.nested_add(@value INT,@offset INT=20) RETURNS INT AS BEGIN RETURN @value+@offset; END'}
         - connection: owner
           sql: SELECT dbo.nested_total(5) AS value
           expect: {rows: 1, data: [{value: 25}]}
-        - connection: observer
-          sql: SELECT dbo.nested_total(5) AS value
-          expect: {rows: 1, data: [{value: 17}]}
-        - {connection: owner, sql: ROLLBACK TRANSACTION}
+        - connection: owner
+          sql: ROLLBACK TRANSACTION
+          pending_statement: *original_total
         - connection: owner
           sql: SELECT dbo.nested_total(5) AS value
           expect: {rows: 1, data: [{value: 17}]}

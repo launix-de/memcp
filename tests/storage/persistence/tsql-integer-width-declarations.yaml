@@ -56,20 +56,18 @@ test_cases:
     transaction work
   tds:
     statements:
-    - connection: owner
-      sql: BEGIN TRAN
-    - connection: owner
-      sql: UPDATE sdk_width_marker SET value=7 WHERE id=1
-    - connection: owner
-      sql: SAVE TRAN before_width
-    - connection: owner
-      sql: ALTER TABLE sdk_width_values ALTER COLUMN payload BIGINT NULL
-    - connection: owner
-      sql: INSERT sdk_width_values VALUES(6,2305843009213693952)
-    - connection: owner
+    - connection: observer
+      sql: SELECT TOP 0 payload AS observed FROM sdk_width_values
+      expect:
+        rows: 0
+        column_types:
+        - name: observed
+          type: INT
+          nullable: true
+    - connection: observer
       sql: SELECT id,payload FROM sdk_width_values ORDER BY id
       expect:
-        rows: 6
+        rows: 5
         data:
         - &id001
           id: 1
@@ -86,6 +84,32 @@ test_cases:
         - &id005
           id: 5
           payload: null
+    - connection: observer
+      sql: SELECT value FROM sdk_width_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 0
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: UPDATE sdk_width_marker SET value=7 WHERE id=1
+    - connection: owner
+      sql: SAVE TRAN before_width
+    - connection: owner
+      sql: ALTER TABLE sdk_width_values ALTER COLUMN payload BIGINT NULL
+    - connection: owner
+      sql: INSERT sdk_width_values VALUES(6,2305843009213693952)
+    - connection: owner
+      sql: SELECT id,payload FROM sdk_width_values ORDER BY id
+      expect:
+        rows: 6
+        data:
+        - *id001
+        - *id002
+        - *id003
+        - *id004
+        - *id005
         - id: 6
           payload: 2305843009213693952
     - connection: owner
@@ -105,14 +129,6 @@ test_cases:
         - max_length: 8
           is_nullable: true
     - connection: observer
-      sql: SELECT TOP 0 payload AS observed FROM sdk_width_values
-      expect:
-        rows: 0
-        column_types:
-        - name: observed
-          type: INT
-          nullable: true
-    - connection: observer
       sql: SELECT max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'sdk_width_values')
         AND name=N'payload'
       expect:
@@ -120,22 +136,6 @@ test_cases:
         data:
         - max_length: 4
           is_nullable: true
-    - connection: observer
-      sql: SELECT id,payload FROM sdk_width_values ORDER BY id
-      expect:
-        rows: 5
-        data:
-        - *id001
-        - *id002
-        - *id003
-        - *id004
-        - *id005
-    - connection: observer
-      sql: SELECT value FROM sdk_width_marker WHERE id=1
-      expect:
-        rows: 1
-        data:
-        - value: 0
     - connection: owner
       sql: ROLLBACK TRAN before_width
     - connection: owner
@@ -173,6 +173,15 @@ test_cases:
           depth: 1
     - connection: owner
       sql: ROLLBACK TRAN
+      pending_statement:
+        connection: observer
+        sql: SELECT TOP 0 payload AS observed FROM sdk_width_values
+        expect:
+          rows: 0
+          column_types:
+          - name: observed
+            type: INT
+            nullable: true
     - connection: observer
       sql: SELECT value FROM sdk_width_marker WHERE id=1
       expect:

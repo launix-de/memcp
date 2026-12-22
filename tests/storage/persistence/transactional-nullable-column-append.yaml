@@ -41,6 +41,9 @@ test_cases:
 - name: Original T reads the private nullable declaration while observers retain the predecessor
   tds:
     statements:
+    - connection: observer
+      sql: SELECT value FROM nullable_append_other
+      expect: {rows: 1,data: [{value: 7}]}
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -56,17 +59,16 @@ test_cases:
       expect: {rows: 1,data: [{max_length: 15,nullable_flag: 1}]}
     - connection: owner
       sql: UPDATE nullable_append_other SET value=9 WHERE id=1
-    - connection: observer
-      sql: SELECT value FROM nullable_append_other
-      expect: {rows: 1,data: [{value: 7}]}
     - connection: owner
       sql: COMMIT TRANSACTION
+      pending_statement: &released_0
+        connection: observer
+        sql: SELECT value FROM nullable_append_other
+        expect: {rows: 1,data: [{value: 9}]}
     - connection: observer
       sql: SELECT id,value,extra FROM nullable_append_rows ORDER BY id
       expect: {rows: 2,data: [{id: 1,value: 11,extra: null},{id: 2,value: 22,extra: null}]}
-    - connection: observer
-      sql: SELECT value FROM nullable_append_other
-      expect: {rows: 1,data: [{value: 9}]}
+    - *released_0
 - name: Published append accepts normal later writes through its real descriptor
   sql: UPDATE nullable_append_rows SET extra='stored' WHERE id=2
   expect: {affected_rows: 1}
@@ -76,6 +78,9 @@ test_cases:
 - name: Rolling back append and unrelated rows preserves both committed predecessors
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id FROM nullable_append_rollback
+      expect: {rows: 1,data: [{id: 3}]}
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -85,11 +90,15 @@ test_cases:
     - connection: owner
       sql: SELECT id,private_value FROM nullable_append_rollback
       expect: {rows: 1,data: [{id: 3,private_value: null}]}
-    - connection: observer
-      sql: SELECT id FROM nullable_append_rollback
-      expect: {rows: 1,data: [{id: 3}]}
     - connection: owner
       sql: ROLLBACK TRANSACTION
+      pending_statement:
+        connection: observer
+        sql: SELECT id FROM nullable_append_rollback
+        expect:
+          rows: 1
+          data:
+          - id: 3
     - connection: observer
       sql: SELECT COUNT(*) AS n FROM sys.columns WHERE object_id=OBJECT_ID(N'nullable_append_rollback') AND name=N'private_value'
       expect: {rows: 1,data: [{n: 0}]}

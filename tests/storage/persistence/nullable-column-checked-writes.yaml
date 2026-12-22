@@ -66,6 +66,32 @@ test_cases:
 - name: Nested inner COMMIT retains the nullable prefix for correlated UPDATE in the original transaction
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,parent_id,payload FROM np_rows ORDER BY id
+      expect:
+        rows: 5
+        data:
+        - id: 1
+          parent_id: 1
+          payload: 11
+        - id: 3
+          parent_id: 99
+          payload: 33
+        - id: 4
+          parent_id: 3
+          payload: 44
+        - id: 5
+          parent_id: null
+          payload: 55
+        - id: 6
+          parent_id: 2
+          payload: 66
+    - connection: observer
+      sql: SELECT value FROM np_heartbeat
+      expect:
+        rows: 1
+        data:
+        - value: 7
     - connection: owner
       sql: SET XACT_ABORT ON
     - connection: owner
@@ -124,26 +150,6 @@ test_cases:
         rows: 1
         data:
         - width: null
-    - connection: observer
-      sql: SELECT id,parent_id,payload FROM np_rows ORDER BY id
-      expect:
-        rows: 5
-        data:
-        - id: 1
-          parent_id: 1
-          payload: 11
-        - id: 3
-          parent_id: 99
-          payload: 33
-        - id: 4
-          parent_id: 3
-          payload: 44
-        - id: 5
-          parent_id: null
-          payload: 55
-        - id: 6
-          parent_id: 2
-          payload: 66
     - connection: owner
       sql: UPDATE np_rows SET new_name=(SELECT CONVERT(VARCHAR(49),ISNULL(name,'')) FROM np_source WHERE np_source.id=np_rows.parent_id) WHERE
         new_name IS NULL
@@ -179,14 +185,29 @@ test_cases:
         data:
         - value: 9
           depth: 1
-    - connection: observer
-      sql: SELECT value FROM np_heartbeat
-      expect:
-        rows: 1
-        data:
-        - value: 7
     - connection: owner
       sql: COMMIT TRANSACTION
+      pending_statement:
+        connection: observer
+        sql: SELECT id,parent_id,payload FROM np_rows ORDER BY id
+        expect:
+          rows: 5
+          data:
+          - id: 1
+            parent_id: 1
+            payload: 11
+          - id: 3
+            parent_id: 99
+            payload: 33
+          - id: 4
+            parent_id: 3
+            payload: 44
+          - id: 5
+            parent_id: null
+            payload: 55
+          - id: 6
+            parent_id: 2
+            payload: 66
     - connection: observer
       sql: SELECT id,parent_id,payload,new_name FROM np_rows ORDER BY id
       expect:
@@ -265,6 +286,17 @@ test_cases:
 - name: Old projection inputs remain valid across private ADD and full rollback
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,parent_id,payload FROM np_rollback ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          parent_id: 1
+          payload: 11
+        - id: 2
+          parent_id: 2
+          payload: 22
     - connection: owner
       sql: SELECT id,parent_id,payload FROM np_rollback ORDER BY id
       prepare: true
@@ -303,19 +335,20 @@ test_cases:
           parent_id: 3
           payload: 33
           new_name: private
-    - connection: observer
-      sql: SELECT id,parent_id,payload FROM np_rollback ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          parent_id: 1
-          payload: 11
-        - id: 2
-          parent_id: 2
-          payload: 22
     - connection: owner
       sql: ROLLBACK TRAN
+      pending_statement:
+        connection: observer
+        sql: SELECT id,parent_id,payload FROM np_rollback ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            parent_id: 1
+            payload: 11
+          - id: 2
+            parent_id: 2
+            payload: 22
     - connection: owner
       sql: SELECT id,parent_id,payload FROM np_rollback ORDER BY id
       prepare: true
@@ -405,6 +438,12 @@ test_cases:
 - name: A savepoint before ADD removes both declaration and row suffix while retaining unrelated prefix
   tds:
     statements:
+    - connection: observer
+      sql: SELECT value FROM np_heartbeat
+      expect:
+        rows: 1
+        data:
+        - value: 9
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -444,14 +483,15 @@ test_cases:
         data:
         - value: 10
           depth: 1
-    - connection: observer
-      sql: SELECT value FROM np_heartbeat
-      expect:
-        rows: 1
-        data:
-        - value: 9
     - connection: owner
       sql: COMMIT TRAN
+      pending_statement: &released_4
+        connection: observer
+        sql: SELECT value FROM np_heartbeat
+        expect:
+          rows: 1
+          data:
+          - value: 10
     - connection: observer
       sql: SELECT id,parent_id,payload FROM np_before_save ORDER BY id
       expect:
@@ -463,12 +503,7 @@ test_cases:
         - id: 2
           parent_id: 2
           payload: 22
-    - connection: observer
-      sql: SELECT value FROM np_heartbeat
-      expect:
-        rows: 1
-        data:
-        - value: 10
+    - *released_4
 - name: A later transaction can reappend the aborted name with genuine clean NULL history
   sql: ALTER TABLE np_before_save ADD new_name VARCHAR(50) NULL; SELECT id,parent_id,payload,new_name FROM np_before_save ORDER BY id
   expect:

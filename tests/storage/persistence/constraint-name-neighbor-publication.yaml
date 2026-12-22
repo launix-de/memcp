@@ -21,6 +21,13 @@ test_cases:
 - name: A referenced column rename retains actual owner and observer declarations
   tds:
     statements:
+    - connection: observer
+      sql: SELECT old_id,value FROM neighbor_names_parent
+      expect:
+        rows: 1
+        data:
+        - old_id: 7
+          value: 11
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -48,15 +55,16 @@ test_cases:
         rows: 1
         data:
         - column_name: old_id
-    - connection: observer
-      sql: SELECT old_id,value FROM neighbor_names_parent
-      expect:
-        rows: 1
-        data:
-        - old_id: 7
-          value: 11
     - connection: owner
       sql: COMMIT TRANSACTION
+      pending_statement:
+        connection: observer
+        sql: SELECT new_id,value FROM neighbor_names_parent
+        expect:
+          rows: 1
+          data:
+          - new_id: 7
+            value: 11
     - connection: observer
       sql: SELECT column_name FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE constraint_name=N'neighbor_names_pk' ORDER BY
         ordinal_position
@@ -79,6 +87,13 @@ test_cases:
 - name: Rollback of parent-only reversal preserves committed names and rows
   tds:
     statements:
+    - connection: observer
+      sql: SELECT new_id,value FROM neighbor_names_parent
+      expect:
+        rows: 1
+        data:
+        - new_id: 7
+          value: 11
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -106,15 +121,16 @@ test_cases:
         rows: 1
         data:
         - column_name: new_id
-    - connection: observer
-      sql: SELECT new_id,value FROM neighbor_names_parent
-      expect:
-        rows: 1
-        data:
-        - new_id: 7
-          value: 11
     - connection: owner
       sql: ROLLBACK TRANSACTION
+      pending_statement:
+        connection: observer
+        sql: SELECT new_id,value FROM neighbor_names_parent
+        expect:
+          rows: 1
+          data:
+          - new_id: 7
+            value: 11
     - connection: observer
       sql: SELECT column_name FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE constraint_name=N'neighbor_names_pk' ORDER BY
         ordinal_position
@@ -137,6 +153,13 @@ test_cases:
 - name: A separate original transaction restores the physical spelling
   tds:
     statements:
+    - connection: observer
+      sql: SELECT new_id,value FROM neighbor_names_parent
+      expect:
+        rows: 1
+        data:
+        - new_id: 7
+          value: 11
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -164,15 +187,16 @@ test_cases:
         rows: 1
         data:
         - column_name: new_id
-    - connection: observer
-      sql: SELECT new_id,value FROM neighbor_names_parent
-      expect:
-        rows: 1
-        data:
-        - new_id: 7
-          value: 11
     - connection: owner
       sql: COMMIT TRANSACTION
+      pending_statement:
+        connection: observer
+        sql: SELECT old_id,value FROM neighbor_names_parent
+        expect:
+          rows: 1
+          data:
+          - old_id: 7
+            value: 11
     - connection: observer
       sql: SELECT column_name FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE constraint_name=N'neighbor_names_pk' ORDER BY
         ordinal_position

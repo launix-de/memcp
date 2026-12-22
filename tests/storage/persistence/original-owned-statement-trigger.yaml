@@ -251,6 +251,13 @@ test_cases:
 - name: Canceling two original constructors releases exact slots and permits a fresh generation with the same names
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM owned_trigger_public ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 10
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -297,13 +304,6 @@ test_cases:
       expect:
         rows: 0
         data: []
-    - connection: observer
-      sql: SELECT id,value FROM owned_trigger_public ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 10
     - connection: owner
       sql: CREATE TABLE owned_trigger_cancel_a(id INT PRIMARY KEY,value INT)
     - connection: owner
@@ -323,6 +323,14 @@ test_cases:
           new_value: 101
     - connection: owner
       sql: COMMIT TRAN
+      pending_statement: &released_3
+        connection: observer
+        sql: SELECT id,value FROM owned_trigger_public ORDER BY id
+        expect:
+          rows: 1
+          data:
+          - id: 1
+            value: 21
     - connection: observer
       sql: SELECT id,value FROM owned_trigger_cancel_a ORDER BY id
       expect:
@@ -330,13 +338,7 @@ test_cases:
         data:
         - id: 1
           value: 101
-    - connection: observer
-      sql: SELECT id,value FROM owned_trigger_public ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 21
+    - *released_3
     - connection: owner
       sql: UPDATE owned_trigger_public SET value=10
 - name: Original constructor trigger ALTER state and deletion rewind to the exact earlier source
@@ -409,6 +411,13 @@ test_cases:
 - name: A public trigger target retains its original writer beside an unrelated private constructor
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM owned_trigger_public ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 10
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -428,22 +437,17 @@ test_cases:
         - id: 1
           old_value: 14
           new_value: 15
-    - connection: observer
-      sql: SELECT id,value FROM owned_trigger_public ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 10
     - connection: owner
       sql: COMMIT TRAN
-    - connection: observer
-      sql: SELECT id,value FROM owned_trigger_public ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 15
+      pending_statement: &released_5
+        connection: observer
+        sql: SELECT id,value FROM owned_trigger_public ORDER BY id
+        expect:
+          rows: 1
+          data:
+          - id: 1
+            value: 15
+    - *released_5
     - connection: owner
       sql: DROP TRIGGER owned_trigger_public_tr
     - connection: owner
@@ -451,6 +455,13 @@ test_cases:
 - name: Dropping a table before creating an unrelated trigger preserves both rollback boundaries
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM owned_trigger_retire_before ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 7
+          value: 70
     - connection: owner
       sql: SET XACT_ABORT OFF
     - connection: owner
@@ -496,15 +507,16 @@ test_cases:
         rows: 1
         data:
         - depth: 1
-    - connection: observer
-      sql: SELECT id,value FROM owned_trigger_retire_before ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 7
-          value: 70
     - connection: owner
       sql: ROLLBACK TRAN
+      pending_statement:
+        connection: observer
+        sql: SELECT id,value FROM owned_trigger_retire_before ORDER BY id
+        expect:
+          rows: 1
+          data:
+          - id: 7
+            value: 70
     - connection: owner
       sql: SELECT OBJECT_ID(N'owned_trigger_drop_before',N'U') AS target
       expect:
@@ -917,6 +929,13 @@ test_cases:
 - name: An unaccepted constructor and trigger remain private before abrupt loss
   session_id: owned-trigger-unaccepted
   steps:
+  - sql: SELECT OBJECT_ID(N'owned_trigger_unaccepted',N'U') AS target,(SELECT COUNT(*) FROM owned_trigger_audit WHERE phase=30) AS effects
+    session_id: owned-trigger-independent
+    expect:
+      rows: 1
+      data:
+      - target: null
+        effects: 0
   - sql: BEGIN TRAN
     session_id: owned-trigger-unaccepted
   - sql: CREATE TABLE owned_trigger_unaccepted(id INT PRIMARY KEY,value INT)
@@ -941,13 +960,6 @@ test_cases:
   - session_id: owned-trigger-independent
     sql: SELECT OBJECT_ID(N'owned_trigger_unaccepted',N'U') AS target,(SELECT COUNT(*) FROM sys.triggers WHERE name=N'owned_trigger_unaccepted_tr') AS recipes
     expect: {rows: 1,data: [{target: null,recipes: 0}]}
-  - sql: SELECT OBJECT_ID(N'owned_trigger_unaccepted',N'U') AS target,(SELECT COUNT(*) FROM owned_trigger_audit WHERE phase=30) AS effects
-    session_id: owned-trigger-independent
-    expect:
-      rows: 1
-      data:
-      - target: null
-        effects: 0
 - name: Crash without accepting the owned constructor trigger
   scm: (crash)
   expect:

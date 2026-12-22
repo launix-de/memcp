@@ -202,6 +202,27 @@ test_cases:
     rewind restores old policy
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,v,stamp FROM comparison_access WHERE id IN(1,2,3,4,4096) ORDER
+        BY id
+      expect:
+        rows: 5
+        data:
+        - id: 1
+          v: A
+          stamp: 0
+        - id: 2
+          v: B
+          stamp: 0
+        - id: 3
+          v: a
+          stamp: 0
+        - id: 4
+          v: b
+          stamp: 0
+        - id: 4096
+          v: a
+          stamp: 0
     - connection: owner
       sql: BEGIN TRANSACTION; UPDATE comparison_access SET stamp=7 WHERE id=4096;
         SAVE TRANSACTION before_policy; ALTER TABLE comparison_access ALTER COLUMN
@@ -258,27 +279,6 @@ test_cases:
           n: 512
         - first_id: 7
           n: 512
-    - connection: observer
-      sql: SELECT id,v,stamp FROM comparison_access WHERE id IN(1,2,3,4,4096) ORDER
-        BY id
-      expect:
-        rows: 5
-        data:
-        - id: 1
-          v: A
-          stamp: 0
-        - id: 2
-          v: B
-          stamp: 0
-        - id: 3
-          v: a
-          stamp: 0
-        - id: 4
-          v: b
-          stamp: 0
-        - id: 4096
-          v: a
-          stamp: 0
     - connection: owner
       sql: ROLLBACK TRANSACTION before_policy
     - connection: owner
@@ -348,6 +348,27 @@ test_cases:
           depth: 1
     - connection: owner
       sql: ROLLBACK TRANSACTION
+      pending_statement:
+        connection: observer
+        sql: SELECT id,v,stamp FROM comparison_access WHERE id IN(1,2,3,4,4096) ORDER BY id
+        expect:
+          rows: 5
+          data:
+          - id: 1
+            v: A
+            stamp: 0
+          - id: 2
+            v: B
+            stamp: 0
+          - id: 3
+            v: a
+            stamp: 0
+          - id: 4
+            v: b
+            stamp: 0
+          - id: 4096
+            v: a
+            stamp: 0
     - connection: observer
       sql: SELECT COUNT(*) AS n,SUM(id) AS ids FROM comparison_access WHERE v='a'
       expect:
