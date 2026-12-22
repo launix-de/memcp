@@ -3401,10 +3401,12 @@ func (t *storageShard) initMapReducer(mr *ShardMapReducer, cols []string, mapRed
 			mr.mainCols[i] = t.getColumnStorageInput(col, alreadyLocked, mr.columnInput, currentTx)
 		}
 	}
+	withRowPrograms := true
 	if mr.hasUpdateCol && currentTx != nil && currentTx.mutationOperation != nil {
 		var event nativeMutationEvent
 		mr.eventWriter, event, mr.assignments = currentTx.mutationOperation.eventWriter(t)
 		mr.exactUpdate = event == nativeMutationUpdate
+		withRowPrograms = event != nativeMutationClear
 	}
 	if slices.Contains(cols, "$update") {
 		mr.mutationColumns = mutationColumns(t.t, currentTx, mr.mutationInput, mr.eventWriter)
@@ -3543,7 +3545,7 @@ func (t *storageShard) initMapReducer(mr *ShardMapReducer, cols []string, mapRed
 		if needsMutationMetadata && mr.isUpdate[i] {
 			getter := func(id uint32, batchid uint32) scm.Scmer {
 				borrowedLock := mr.shardWriteLocked && (mr.currentTx == nil || mr.currentTx.mutationOperation == nil)
-				return mr.bindMutationCallback(mr.shard.updateFunctionBatch(id, true, borrowedLock, mr.deleteBatch, &mr.deletedRows, mr.currentTx, mr.uniqueGuard, mr.eventWriter, mr.mutationColumns, mr.mutationInput, mr.columnInput, mr.exactUpdate, mr.assignments, false, mr.repeatDistance, false, mr.cursorExtent))
+				return mr.bindMutationCallback(mr.shard.updateFunctionBatch(id, withRowPrograms, borrowedLock, mr.deleteBatch, &mr.deletedRows, mr.currentTx, mr.uniqueGuard, mr.eventWriter, mr.mutationColumns, mr.mutationInput, mr.columnInput, mr.exactUpdate, mr.assignments, false, mr.repeatDistance, false, mr.cursorExtent))
 			}
 			mr.mainGetters[i] = getter
 			mr.deltaGetters[i] = getter
