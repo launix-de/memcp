@@ -48,6 +48,7 @@ const (
 	nativeMutationInsert nativeMutationEvent = iota + 1
 	nativeMutationUpdate
 	nativeMutationDelete
+	nativeMutationClear // internal only, never parsed as a DML descriptor
 )
 
 func (event nativeMutationEvent) String() string {

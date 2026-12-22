@@ -938,6 +938,7 @@ func invalidateComputedRows(proxy *StorageComputeProxy, recids map[uint32]struct
 
 func Init(en scm.Env) {
 	initLogicalIndexes(&en)
+	initTableClear(&en)
 	initCatalogColumnInitialization(&en)
 	initIOInstrumentation(&en)
 	initRelationScopes(&en)
