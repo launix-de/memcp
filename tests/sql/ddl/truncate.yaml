@@ -118,6 +118,62 @@ test_cases:
       data:
         - c: 0
 
+  - name: Single table truncation before adding a foreign reference
+    setup:
+      - sql: DROP TABLE IF EXISTS trunc_child
+      - sql: DROP TABLE IF EXISTS trunc_parent
+      - sql: CREATE TABLE trunc_parent (id INT PRIMARY KEY)
+      - sql: INSERT INTO trunc_parent VALUES (1)
+    sql: TRUNCATE TABLE trunc_parent
+  - name: The unrestricted parent starts empty
+    sql: SELECT id FROM trunc_parent
+    expect: {rows: 0, data: []}
+  - name: Restore a row for reference checks
+    sql: INSERT INTO trunc_parent VALUES (3)
+    expect: {affected_rows: 1}
+  - name: Declare a cascading foreign key after the first truncation
+    sql: CREATE TABLE trunc_child (id INT PRIMARY KEY, parent_id INT, CONSTRAINT fk_trunc_parent FOREIGN KEY (parent_id) REFERENCES trunc_parent(id) ON DELETE CASCADE)
+  - name: The same MariaDB statement now rejects the reference from an empty child
+    sql: TRUNCATE TABLE trunc_parent
+    expect: {error: true, contains: fk_trunc_parent}
+  - name: PostgreSQL checks the reference independently of row count
+    syntax: psql
+    sql: TRUNCATE TABLE trunc_parent
+    expect: {error: true, contains: fk_trunc_parent}
+  - name: Attach a child to the retained parent
+    sql: INSERT INTO trunc_child VALUES (7,3)
+    expect: {affected_rows: 1}
+  - name: The MariaDB statement cannot execute an implicit delete cascade
+    sql: TRUNCATE TABLE trunc_parent
+    expect: {error: true, contains: fk_trunc_parent}
+  - name: PostgreSQL requires an explicit cascade or complete target list
+    syntax: psql
+    sql: TRUNCATE TABLE trunc_parent
+    expect: {error: true, contains: fk_trunc_parent}
+  - name: Both endpoints survive the refused operations
+    sql: SELECT p.id AS parent_id,c.id AS child_id FROM trunc_parent p JOIN trunc_child c ON p.id=c.parent_id
+    expect: {rows: 1, data: [{parent_id: 3, child_id: 7}]}
+  - name: PostgreSQL permits clearing the referencing endpoint
+    syntax: psql
+    sql: TRUNCATE TABLE trunc_child
+  - name: A cleared child still owns its declaration
+    sql: SELECT id FROM trunc_child
+    expect: {rows: 0, data: []}
+  - name: An empty child remains a dependency
+    sql: TRUNCATE TABLE trunc_parent
+    expect: {error: true, contains: fk_trunc_parent}
+  - name: Remove the reference while retaining the child table
+    sql: ALTER TABLE trunc_child DROP FOREIGN KEY fk_trunc_parent
+  - name: The identical SQL can clear its target after removing the reference
+    sql: TRUNCATE TABLE trunc_parent
+  - name: The parent is empty after the admitted statement
+    sql: SELECT id FROM trunc_parent
+    expect: {rows: 0, data: []}
+  - name: Remove the ordinary child
+    sql: DROP TABLE trunc_child
+  - name: Remove the ordinary parent
+    sql: DROP TABLE trunc_parent
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS trunc_t"
   - sql: "DELETE FROM system.access WHERE username = 'maintenance-guard-marker'"
