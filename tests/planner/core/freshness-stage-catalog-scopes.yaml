@@ -199,6 +199,26 @@ test_cases:
         (check (source "s" "memcp-tests" "first") target (list 'now))))
   expect:
     result: [[false, true], [true, true], [true, true], [true, true], [true, true]]
+- name: Nested scalar access resolves its own producer and rejects missing or volatile inputs
+  scm: |
+    (begin
+      (define stage (lambda (id sources value)
+        (make_group_stage id
+          (make_query_block "memcp-tests" sources (list "value" value) true nil nil nil nil nil nil '() nil)
+          '() '() (list (list 1 '+ 0)) nil '() '() nil nil '())))
+      (define stable (stage "leaf" '() 1))
+      (define changing (stage "leaf" '() (list 'uuid)))
+      (define parent (stage "parent"
+        (list (list "s" "memcp-tests" (make_stage_output_relation "leaf") false nil nil))
+        (list 'get_column "s" false "value" false)))
+      (define reusable (lambda (outer dependencies)
+        (query_result_reusable_using_stages? outer
+          (scalar_first_probe_expr parent "value" (cons parent dependencies)))))
+      (list (reusable '() (list stable))
+        (reusable '() '())
+        (reusable (list stable) (list changing))
+        (reusable (list changing) (list stable))))
+  expect: {result: [true, false, false, true]}
 cleanup:
 - syntax: mysql
   sql: DROP TABLE IF EXISTS freshness_scope_rows
