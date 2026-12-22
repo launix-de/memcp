@@ -877,34 +877,18 @@ prepare stage creates. */
 			(gs_facts retained))
 		retained)))
 
-(define collect_stage_variants_by_id (lambda (stages variants)
-	(match (coalesceNil stages '())
-		(cons stage rest) (begin
-			(define key (logical_stage_key stage))
-			(if (nil? key)
-				(collect_stage_variants_by_id rest variants)
-				(collect_stage_variants_by_id rest
-					(set_assoc variants key
-						(if (has_assoc? variants key)
-							(merge_same_id_stage_variants (variants key) stage)
-							stage)))))
-		_ variants)))
-
-(define unique_stages_by_id_acc (lambda (stages variants seen)
-	(match (coalesceNil stages '())
-		(cons stage rest) (begin
-			(define key (logical_stage_key stage))
-			(if (and (not (nil? key)) (has_assoc? seen key))
-				(unique_stages_by_id_acc rest variants seen)
-				(cons (if (nil? key) stage (variants key))
-					(unique_stages_by_id_acc rest variants
-						(if (nil? key) seen (set_assoc seen key true))))))
-		_ '())))
-
+/* set_assoc preserves the position of the first occurrence and calls
+the merger with the current value and each later variant. Unkeyed entries
+must retain their own positions even when they are identical. */
 (define unique_stages_by_id (lambda (stages)
 	(if (nil? stages) (list)
 		(< (count stages) 2) stages
-		(unique_stages_by_id_acc stages (collect_stage_variants_by_id stages '()) '()))))
+		(extract_assoc (reduce stages (lambda (variants stage) (begin
+			(define key (logical_stage_key stage))
+			(if (nil? key)
+				(set_assoc variants (concat "unkeyed:" (count variants)) stage)
+				(set_assoc variants key stage merge_same_id_stage_variants)))) '())
+			(lambda (_key stage) stage)))))
 
 (define qb_schema (lambda (node) (nth node 1)))
 (define qb_sources (lambda (node) (nth node 2)))
