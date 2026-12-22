@@ -310,7 +310,7 @@ and stages; only its final consumer differs. */
 		(tsql_bind_computed_profile (sql_bind_catalog_declarations query tx planning_session) planning_session tx enabled)))
 	(define formula (build_dml_plan name alias expanded planning_session tx))
 	(if (local_relation_reference? name)
-		(tsql_independent_dml_expr (local_relation_symbol name)
+		(tsql_table_variable_dml_expr (local_relation_symbol name)
 			(physical_dml_descriptor expanded (qb_schema expanded) name) formula)
 		formula))))
 (define create_sql_type_alias (lambda (database name base dimensions nullable tx session)
@@ -1284,16 +1284,43 @@ bind later columns without constructing a relation or a lifetime capability. */
 	(if previous previous (begin
 		(define declaration (tsql_table_variable_declaration (session "schema") name columns session))
 		(session "__tsql_local_relations" (append declarations declaration)) declaration)))))
+/* A top-level batch of local fills and reads has a decision per statement.
+A later SELECT can consume the committed input through the ordinary native
+table handle on any worker. Explicit transactions, modules and control flow
+retain the independent owner across public rollback. */
+(define tsql_batch_inputs? (lambda (commands)
+	(if (nil? (find commands (lambda (item) (equal? (car item) "declare-table")) nil)) false
+		(reduce commands (lambda (valid item) (and valid (match item
+			'("statement" text) (equal? (tsql_insert_exec_leaf_kind text) "SELECT")
+			(cons kind _args) (has? '("declare-table" "insert-local" "insert-local-source") kind)
+			_ false))) true))))
+/* Only omit an explicit nullable attribute when it is the native default.
+Keys, defaults and other column properties keep the full constructor. */
+(define tsql_input_column (lambda (column)
+	(match column
+		'("column" name type dimensions options)
+		(if (and (equal? (options "null") true)
+			(or (equal? (count options) 2)
+				(and (equal? (count options) 4) (string? (options "collate")))))
+			(list "column" name type dimensions
+				(if (options "collate") (list "collate" (options "collate")) '())) nil)
+		_ nil)))
 (define tsql_materialize_table_variable (lambda (session declaration tx) (begin
 	(define owner (session "__tsql_table_variables"))
+	(define caller (owner "caller"))
 	(define scope (owner "get_or_compute_scoped" "table-variables" "native-lifetime" (lambda ()
-		(new_relation_scope (tsql_connection_session session) nil "independent"))))
+		(new_relation_scope (tsql_connection_session session) nil (if caller "caller" "independent")))))
 	(owner "scope" scope)
-	(define physical_name (concat ".table-variable:" (uuid)))
 	(define database (nth declaration 4))
-	(createtable database physical_name (nth declaration 2)
-		(list "engine" "memory" "ephemeral" true "scope" scope) false tx)
-	(define handle (table database false physical_name false tx))
+	(define columns (nth declaration 2))
+	(define inputs (if caller (map columns tsql_input_column) nil))
+	(define handle (if (and caller (reduce inputs (lambda (valid col) (and valid (not (nil? col)))) true))
+		(new_relation_input tx database scope inputs)
+		(begin
+			(define physical_name (concat ".table-variable:" (uuid)))
+			(createtable database physical_name columns
+				(list "engine" "memory" "ephemeral" true "scope" scope) false tx)
+			(table database false physical_name false tx))))
 	(owner (concat "table:" (car declaration)) handle)
 	handle)))
 (define tsql_table_variable_handle (lambda (session name tx) (begin
@@ -2084,14 +2111,15 @@ autocommit and unproved dispositions retain ordinary failure unwinding. */
 			(if diagnostic (begin (diagnostic (tsql_profile_failure session (cadr outcome))) 0)
 				(error "independent mutation failure requires its statement diagnostic owner")))
 		(error (cadr outcome)))))
-(define tsql_run_independent_dml (lambda (target descriptor tx session body) (begin
-	/* A source module inside INSERT EXEC has a borrowed statement executor.
-	Its own CATCH must see a local failure immediately; only the enclosing
-	capture may defer a diagnostic past the actual public request boundary. */
-	(define explicit (if (session "__tsql_insert_exec") false (not (nil? (session "transaction")))))
-	(define outcome (with_independent_mutation_outcome (list target) descriptor tx session
-		(lambda (sink _source) (tsql_independent_mutation_producer_outcome (lambda () (body sink))))))
-	(tsql_independent_mutation_result outcome session explicit))))
+(define tsql_run_table_variable_dml (lambda (target descriptor tx session body)
+	(if ((session "__tsql_table_variables") "caller") (body tx) (begin
+		/* A source module inside INSERT EXEC has a borrowed statement executor.
+		Its own CATCH must see a local failure immediately; only the enclosing
+		capture may defer a diagnostic past the actual public request boundary. */
+		(define explicit (if (session "__tsql_insert_exec") false (not (nil? (session "transaction")))))
+		(define outcome (with_independent_mutation_outcome (list target) descriptor tx session
+			(lambda (sink _source) (tsql_independent_mutation_producer_outcome (lambda () (body sink))))))
+		(tsql_independent_mutation_result outcome session explicit)))))
 (define tsql_run_insert_exec (lambda (owner name explicit_columns invocation statement session) (begin
 	(if (session "__tsql_insert_exec") (error "INSERT EXEC cannot be nested") true)
 	(if (has? '("execute" "execute-dynamic") (car invocation)) true
@@ -2430,6 +2458,8 @@ native results: both module DDL and a zero-row DML may return numeric zero. */
 (define tsql_execute_command_batch (lambda (schema commands declarations supplied statement caller resultrow resultfields module_settings quoted finish) (begin
 	(define scoped (tsql_scope_session caller (tsql_batch_contracts commands declarations)
 		(if module_settings schema nil) module_settings))
+	(if (and (not module_settings) (tsql_batch_inputs? commands) (equal? (tsql_transaction_count caller) 0))
+		((scoped "__tsql_table_variables") "caller" true) true)
 	(scoped "__tsql_quoted_identifier" quoted)
 	(map supplied (lambda (item) (scoped (concat "__tsql_parameter:" (car item)) (cadr item))))
 	/* Completion and the declared INT return status are different contracts.

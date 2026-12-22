@@ -3105,11 +3105,10 @@ copy bound and retains its existing value semantics. Never pre-scan the source. 
 The statement binds one native handle before either its source or allocator;
 parallel SELECT sinks borrow it without session-setting probes per row. */
 (define tsql_insert_identity (lambda (database name planning_session tx) (if (local_relation_reference? name) nil (begin (define identity (find (get_schema database name tx) (lambda (column) (equal? (column "Extra") "auto_increment")) nil)) (if identity (tsql_target_column_declaration database name (identity "Field") planning_session tx) (begin (planner_record_guard_condition (list (quote nil?) (list (quote find) (list (quote get_schema) database name (quote tx)) (list (quote lambda) (list (quote column)) (list (quote equal?) (list (quote column) "Extra") "auto_increment")) nil)) planning_session "semantic") nil))))))
-/* Private DML retains its whole ordinary physical formula. The frontend
-completion owner supplies an actual independent sink invocation; existing inner
-with_table_mutation borrows that same owner rather than reopening its writer. */
-(define tsql_independent_dml_expr (lambda (target descriptor formula)
-	(list 'tsql_run_independent_dml target
+/* Keep the same physical mutation for both lifetimes. The executing batch
+owns the decision to supply an independent sink or the statement itself. */
+(define tsql_table_variable_dml_expr (lambda (target descriptor formula)
+	(list 'tsql_run_table_variable_dml target
 		(list 'list (car descriptor) (cons 'list (cadr descriptor))) 'tx 'session
 		(list 'lambda (list 'tx) formula))))
 (define tsql_identity_insert_statement (lambda (database name identity explicit_columns columns body) (begin
@@ -3125,7 +3124,7 @@ with_table_mutation borrows that same owner rather than reopening its writer. */
 				explicit_columns (if identity (has? columns (identity "Field")) false))
 			(quote __tsql_insert_copy_minimum) body))))
 	(if (local_relation_reference? name)
-		(tsql_independent_dml_expr target (list "insert" '()) formula) formula))))
+		(tsql_table_variable_dml_expr target (list "insert" '()) formula) formula))))
 /* The stream reducer owns a bounded batch of converted rows. Its emit
 callback serializes concurrent producers and preserves ordered delivery.
 Only reserve IDs for rows actually received, including the final short

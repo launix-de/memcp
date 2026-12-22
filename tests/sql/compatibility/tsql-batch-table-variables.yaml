@@ -475,6 +475,36 @@ test_cases:
     ROLLBACK TRANSACTION;
     SELECT id,@prefix AS source_before,(SELECT COUNT(*) FROM variable_calls WHERE kind='srccatch') AS source_after FROM @rows;
   expect: {rows: 1,data: [{id: 17,source_before: 1,source_after: 0}]}
+- name: Batch input and catalog handles supply the complete joined rows
+  critical: true
+  sql: |
+    DECLARE @rows TABLE(marker INT);
+    INSERT @rows VALUES(7),(9);
+    SELECT b.id,r.marker FROM variable_outcome_inputs b CROSS JOIN @rows r CROSS JOIN information_schema.tables t
+    WHERE b.id IN(1,2) AND t.table_catalog=DB_NAME() AND t.table_name=N'variable_outcome_inputs'
+    ORDER BY b.id,r.marker;
+  expect: {rows: 4,data: [{id: 1,marker: 7},{id: 1,marker: 9},{id: 2,marker: 7},{id: 2,marker: 9}]}
+- name: Separate batch inputs retain nullable values and fill from each other
+  critical: true
+  sql: |
+    DECLARE @src TABLE(id INT,label VARCHAR(8));
+    DECLARE @dst TABLE(id INT,label VARCHAR(8));
+    INSERT @src VALUES(1,'first'),(2,NULL);
+    INSERT @dst SELECT id,label FROM @src;
+    INSERT @dst VALUES(3,'last');
+    SELECT id,label FROM @dst ORDER BY id;
+  expect: {rows: 3,data: [{id: 1,label: first},{id: 2,label: null},{id: 3,label: last}]}
+- name: A later rollback in the same batch preserves the independent variable
+  critical: true
+  sql: |
+    DECLARE @rows TABLE(marker INT);
+    INSERT @rows VALUES(7);
+    BEGIN TRANSACTION;
+    INSERT @rows VALUES(9);
+    INSERT variable_outcome_inputs VALUES(301);
+    ROLLBACK TRANSACTION;
+    SELECT marker,(SELECT COUNT(*) FROM variable_outcome_inputs WHERE id=301) AS public_count FROM @rows ORDER BY marker;
+  expect: {rows: 2,data: [{marker: 7,public_count: 0},{marker: 9,public_count: 0}]}
 
 cleanup:
 - sql: DROP PROCEDURE IF EXISTS variable_capture
