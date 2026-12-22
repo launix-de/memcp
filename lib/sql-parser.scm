@@ -343,7 +343,8 @@ SQL name. Resolve an exact name before considering an unambiguous prefix. */
 			(map (show target "logical_indexes" tx) (lambda (entry) (entry "Id"))))))
 		(map (merge hints) (lambda (key)
 			(if (or (not (nil? (find indexes (lambda (id) (equal?? key id)) nil)))
-				(equal? 1 (count (filter indexes (lambda (id) (equal?? key (substr id 0 (strlen key))))))))
+				(equal? 1 (count (filter indexes (lambda (id)
+					(and (>= (strlen id) (strlen key)) (equal?? key (substr id 0 (strlen key)))))))))
 				true (error "Unknown or ambiguous index: " key))))
 		relation))))
 
