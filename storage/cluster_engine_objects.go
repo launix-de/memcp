@@ -420,7 +420,7 @@ func (st *storageShardTransaction) executeClusterRequest(ctx context.Context, r 
 			if len(view) != 5 {
 				return scm.NewNil(), fmt.Errorf("invalid native savepoint")
 			}
-			sp := Savepoint{Depth: uint32(view[0].Int()), shardLens: make(map[*storageShard]shardSavepoint), catalogCount: int(view[2].Int()), catalogDeclarationCount: int(view[3].Int()), relationSchemaCount: int(view[4].Int()), owner: tx.transactionState}
+			sp := Savepoint{Depth: uint32(view[0].Int()), catalogCount: int(view[2].Int()), catalogDeclarationCount: int(view[3].Int()), relationSchemaCount: int(view[4].Int()), owner: tx.transactionState}
 			tx.mu.Lock()
 			for _, row := range view[1].Slice() {
 				parts := row.Slice()
@@ -430,7 +430,8 @@ func (st *storageShardTransaction) executeClusterRequest(ctx context.Context, r 
 				}
 				for shard := range tx.shardTransactions() {
 					if shard.uuid.String() == parts[0].String() {
-						sp.shardLens[shard] = shardSavepoint{int(parts[1].Int()), int(parts[2].Int()), int(parts[3].Int()), int(parts[4].Int()), int(parts[5].Int())}
+						lens := shardSavepoint{int(parts[1].Int()), int(parts[2].Int()), int(parts[3].Int()), int(parts[4].Int()), int(parts[5].Int())}
+						sp.shardLens = append(sp.shardLens, savedShardJournal{shard, lens})
 						break
 					}
 				}

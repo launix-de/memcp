@@ -651,7 +651,19 @@ func (t *table) GetTriggers(timing TriggerTiming, retired map[nativeTriggerSlot]
 		}
 	}
 	t.mu.Lock()
-	result := make([]TriggerDescription, 0, len(t.Triggers))
+	// A table can have many cache callbacks but no trigger for this
+	// event. Size the snapshot for this timing under the same lock.
+	capacity := 0
+	for i := range t.Triggers {
+		if t.Triggers[i].Timing == timing {
+			capacity++
+		}
+	}
+	result := make([]TriggerDescription, 0, capacity)
+	if capacity == 0 {
+		t.mu.Unlock()
+		return result
+	}
 	type lazyTrigger struct {
 		triggerIndex   int
 		resultIndex    int
@@ -659,11 +671,12 @@ func (t *table) GetTriggers(timing TriggerTiming, retired map[nativeTriggerSlot]
 		orderedCleanup bool
 	}
 	lazy := make([]lazyTrigger, 0)
-	for i, tr := range t.Triggers {
-		if profile == nativeInternalTriggers && isUserTrigger(tr) {
+	for i := range t.Triggers {
+		if t.Triggers[i].Timing != timing {
 			continue
 		}
-		if tr.Timing != timing {
+		tr := t.Triggers[i]
+		if profile == nativeInternalTriggers && isUserTrigger(tr) {
 			continue
 		}
 		if _, removed := retired[nativeTriggerSlot{tr.Name, tr.Timing}]; removed {

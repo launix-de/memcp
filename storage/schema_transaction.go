@@ -1230,9 +1230,9 @@ func (tx *TxContext) captureSchemaCreationSource(db *database) *schemaCreationSo
 	// Real pre-construction row journals remain source history even after an
 	// earlier original-T DROP. Zero-length/read-only/catalog entries alone are
 	// not row authority: a genuine zero-row producer uses its typed lease below.
-	for shard, lens := range savepoint.shardLens {
+	for _, lens := range savepoint.shardLens {
 		if lens.InsertLen != 0 || lens.DeletedLen != 0 || lens.DeleteLen != 0 || lens.UndeleteLen != 0 || lens.RepartitionLen != 0 {
-			add(shard.t)
+			add(lens.shard.t)
 		}
 	}
 	resources := tx.resourceScope()
