@@ -683,6 +683,27 @@ test_cases:
       SELECT ERROR_NUMBER() AS code;
     END CATCH
   expect: {rows: 1, data: [{code: 50000}]}
+- name: A single INDEX equals request cannot name two indexes
+  sql: SELECT id FROM truthful_checkpoint_rows WITH (INDEX = (ix_one,ix_two))
+  expect: {error: true}
+- name: Two INDEX hints cannot replace a single index list
+  sql: SELECT id FROM truthful_checkpoint_rows WITH (INDEX(ix_one),INDEX(ix_two))
+  expect: {error: true, contains: duplicate INDEX hint}
+- name: A seek with columns has already chosen the index
+  sql: SELECT id FROM truthful_checkpoint_rows WITH (INDEX(ix_one),FORCESEEK(ix_two(id)))
+  expect: {error: true, contains: parameterized FORCESEEK cannot accompany}
+- name: A second seek cannot change a parameterized seek
+  sql: SELECT id FROM truthful_checkpoint_rows WITH (FORCESEEK(ix_one(id)),FORCESEEK)
+  expect: {error: true, contains: parameterized FORCESEEK cannot accompany}
+- name: A scan and a seek cannot be required together
+  sql: SELECT id FROM truthful_checkpoint_rows WITH (FORCESEEK,FORCESCAN)
+  expect: {error: true, contains: FORCESCAN conflicts with FORCESEEK}
+- name: Query level hints observe the same restriction on a single source
+  sql: SELECT h.id FROM truthful_checkpoint_rows h OPTION (TABLE HINT(h, FORCESCAN, FORCESEEK))
+  expect: {error: true, contains: FORCESCAN conflicts with FORCESEEK}
+- name: Rejected access requests leave all source rows intact
+  sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
+  expect: {rows: 3, data: *id001}
 cleanup:
 - sql: IF @@TRANCOUNT>0 ROLLBACK
 - sql: DROP TABLE IF EXISTS truthful_checkpoint_rows

@@ -2843,10 +2843,23 @@ https://learn.microsoft.com/sql/t-sql/queries/hints-transact-sql-table */
 	(if (or (conflict '("PAGLOCK" "NOLOCK" "READCOMMITTEDLOCK" "ROWLOCK" "TABLOCK" "TABLOCKX"))
 		(conflict '("HOLDLOCK" "NOLOCK" "READCOMMITTED" "REPEATABLEREAD" "SERIALIZABLE")))
 		(tsql_raise_error 4138 (concat "Conflicting locking hints: " names) 1) true)
+	/* INDEX lists are one request. A parameterized seek already
+	names its index, unlike a bare FORCESEEK paired with INDEX. */
+	(define access (filter hints list?))
+	(if (empty_list? access) true (begin
+		(define indexes (filter access (lambda (h) (equal? (car h) "INDEX"))))
+		(define seeks (filter access (lambda (h) (equal? (car h) "FORCESEEK"))))
+		(if (> (count indexes) 1) (tsql_raise_error 50000 "duplicate INDEX hint" 1)
+			(empty_list? seeks) true
+			(has? names "FORCESCAN") (tsql_raise_error 50000 "FORCESCAN conflicts with FORCESEEK" 1)
+			(and (> (count access) 1) (find seeks (lambda (h) (not (nil? (car (cadr h))))) nil))
+			(tsql_raise_error 50000 "parameterized FORCESEEK cannot accompany INDEX or FORCESEEK" 1)
+			true)))
 	(map names tsql_admit_simple_table_hint)
-	(filter hints list?))))
+	access)))
 (define tsql_table_hint (parser (or
-	(parser '(tsql_keyword_index (? "=") "(" (define names (+ tsql_hint_index ",")) ")") (list "INDEX" names))
+	(parser '(tsql_keyword_index "=" "(" (define name tsql_hint_index) ")") (list "INDEX" (list name)))
+	(parser '(tsql_keyword_index "(" (define names (+ tsql_hint_index ",")) ")") (list "INDEX" names))
 	(parser '(tsql_keyword_forceseek (? "(" (define name tsql_hint_index) "(" (+ tsql_identifier ",") ")" ")"))
 		(list "FORCESEEK" (list name)))
 	(parser (define name (regex "(?:NOEXPAND|FORCESCAN|HOLDLOCK|NOLOCK|NOWAIT|PAGLOCK|READCOMMITTEDLOCK|READCOMMITTED|READPAST|READUNCOMMITTED|REPEATABLEREAD|ROWLOCK|SERIALIZABLE|SNAPSHOT|TABLOCKX|TABLOCK|UPDLOCK|XLOCK)\\b" true))
