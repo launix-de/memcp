@@ -864,6 +864,7 @@ func rebuildDatabaseAndCompact(db *database, all bool, repartition bool, include
 }
 
 func UnloadDatabases() {
+	GlobalCache.sessionEvictions.Close()
 	fmt.Println("table compression done in ", rebuildDatabases(false, false, true))
 	for _, db := range databases.GetAll() {
 		db.closeTransactionLog()

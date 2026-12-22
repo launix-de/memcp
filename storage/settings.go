@@ -695,7 +695,7 @@ func InitCacheManager() {
 		GlobalCache.AddItemEx(
 			key, 512, TypeCacheEntry,
 			func(p any, _ *[numEvictableTypes]int64) bool {
-				return scm.EvictHTTPSession(p.(string))
+				return GlobalCache.sessionEvictions.Evict(p.(string), ss)
 			},
 			func(p any) time.Time {
 				return time.Unix(0, ss.LastUsedNano())

@@ -64,9 +64,11 @@ func TestEvictHTTPSessionReleasesLocksAndKillsQuery(t *testing.T) {
 	seq := ss.BeginQuery("Query", "SELECT 1")
 	ss.SetCancel(seq, func() { cancelled = true })
 
-	if !EvictHTTPSession(key) {
+	var evictions HTTPSessionEvictions
+	if !evictions.Evict(key, ss) {
 		t.Fatalf("expected eviction to succeed")
 	}
+	evictions.Close()
 	if unlocked != 1 {
 		t.Fatalf("expected one lock release, got %d", unlocked)
 	}
@@ -161,5 +163,50 @@ func TestSetQueryInfoRejectsStaleGeneration(t *testing.T) {
 	}
 	if info := strPtr(&ss.Info); info != "SELECT 2 FROM dual" {
 		t.Fatalf("expected updated query info, got %q", info)
+	}
+}
+
+func TestHTTPSessionEvictionCanCallBackIntoCacheOwner(t *testing.T) {
+	key := t.Name()
+	old := RegisterSession("u", "host", "db")
+	next := RegisterSession("u", "host", "db")
+	defer UnregisterSession(next.ID)
+	defer httpStates.Delete(key)
+	httpStates.Store(key, old)
+	// Model a synchronous cache deregistration. The eviction loop cannot
+	// service this request until Evict returns.
+	remove := make(chan struct{})
+	old.AddLock(func() { remove <- struct{}{} })
+	var evictions HTTPSessionEvictions
+	returned := make(chan bool, 1)
+	go func() { returned <- evictions.Evict(key, old) }()
+	select {
+	case ok := <-returned:
+		if !ok {
+			t.Fatal("did not evict the registered session")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("eviction loop did not return")
+	}
+	if _, loaded := httpStates.LoadOrStore(key, next); loaded {
+		t.Fatal("old session still reachable after eviction")
+	}
+	if evictions.Evict(key, old) {
+		t.Fatal("stale registration evicted the replacement")
+	}
+	select {
+	case <-remove:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not deregister its resource")
+	}
+	evictions.Close()
+	if _, ok := processList.Load(old.ID); ok {
+		t.Fatal("shutdown returned before cleanup completed")
+	}
+	if evictions.Evict(key, next) {
+		t.Fatal("shutdown still admits evictions")
+	}
+	if current, _ := httpStates.Load(key); current != next {
+		t.Fatal("replacement session lost")
 	}
 }
