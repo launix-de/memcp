@@ -11876,8 +11876,8 @@ Row and shard merges retain the caller's existing reducer algebra. */
 										marker can reach this callback. Shard and outer reductions
 										still combine the original partial states. */
 										(define count_row (and (not combines_state)
-											(expression_equal? result_mode '(reduce + 0 +))
-											(expression_equal? map_body '((lambda () 1)))
+											(expression_equal? result_mode (list 'reduce '+ 0 '+))
+											(expression_equal? map_body (list (list 'lambda '() 1)))
 											(not (scan_requires_record_reference? filtercols raw_mapcols))))
 										(define reduce_expr (if count_row '+ (join_scan_reduce_expr result_mode combines_state)))
 										/* At the terminal fold the generated tuple owns all map reads.
