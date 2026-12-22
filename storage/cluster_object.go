@@ -597,8 +597,21 @@ func (s *scanRPCSession) requestObject(ctx context.Context, payload []byte) (scm
 	ss := &scm.SessionState{}
 	seq := ss.BeginQuery("Cluster", "object request")
 	ss.SetQueryContext(seq, ctx)
-	tx := NewTxContext(TxCursorStability)
-	tx.autoCommit = true
+	var tx *TxContext
+	if state, ok := object.(*transactionState); ok && scm.ClusterRequestMethod(payload) == "private_reduce" {
+		// Resolve captured helpers and node_query_context against the same
+		// executor used by the private scan, including during procedure import.
+		release := state.retainDelegatedQuery(s.peer.objectPeer)
+		if release == nil {
+			return scm.NewNil(), fmt.Errorf("private scan has finished")
+		}
+		defer release()
+		tx = &TxContext{transactionState: state, invocationContext: ctx}
+		ss.ID = state.sourceSessionID
+	} else {
+		tx = NewTxContext(TxCursorStability)
+		tx.autoCommit = true
+	}
 	tx.beginQuery(ss, seq, "object request")
 	defer tx.endQuery(seq)
 	stop := context.AfterFunc(ctx, func() { ss.KillQuery(seq) })

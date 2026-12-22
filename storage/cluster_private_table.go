@@ -81,7 +81,8 @@ func (state *transactionState) privateDefinitionRequest(ctx context.Context, r s
 			lease.delegated.Unlock()
 		}
 	}()
-	if lease.lends == 0 {
+	session, _ := ctx.Value(clusterObjectSessionKey{}).(*scanRPCSession)
+	if session == nil || session.peer == nil || lease.lends[session.peer.objectPeer] == 0 {
 		return scm.NewNil(), fmt.Errorf("private scan has finished")
 	}
 	release := state.retainPrivateDataOrigin()
@@ -126,14 +127,11 @@ func (state *transactionState) privateDefinitionRequest(ctx context.Context, r s
 			defer finish()
 			locked = false
 			lease.delegated.Unlock()
-			ss := &scm.SessionState{ID: state.sourceSessionID}
-			seq := ss.BeginQuery("Cluster", "captured private reduction")
-			ss.SetQueryContext(seq, ctx)
-			tx.beginQuery(ss, seq, "captured private reduction")
-			defer tx.endQuery(seq)
-			stop := context.AfterFunc(ctx, func() { ss.KillQuery(seq) })
-			defer stop()
-			return t.scanWithBatchFrom(tx, nil, a[4], a[5].Slice(), scanAccess{}, filters, a[7], columns, a[9], a[10], a[11], a[12].Bool(), 0, nil), nil
+			executor, _ := ctx.Value(clusterObjectQueryKey{}).(*TxContext)
+			if executor == nil || executor.transactionState != state || !executor.queryActive.Load() {
+				return scm.NewNil(), fmt.Errorf("private reduction requires its active query")
+			}
+			return t.scanWithBatchFrom(executor, nil, a[4], a[5].Slice(), scanAccess{}, filters, a[7], columns, a[9], a[10], a[11], a[12].Bool(), 0, nil), nil
 		}
 	}
 	return scm.NewNil(), fmt.Errorf("invalid private table operation")
