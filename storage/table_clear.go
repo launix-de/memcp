@@ -7,7 +7,7 @@ import "github.com/launix-de/memcp/scm"
 
 // The schema statement owns one savepoint for both the allocator epoch and
 // row visibility. The mapper cannot escape to a caller or submit assignments.
-func (t *table) truncateRows(tx *TxContext, restartIdentity bool) scm.Scmer {
+func (t *table) truncateRows(tx *TxContext, restartIdentity, sessionChecks bool) scm.Scmer {
 	if tx == nil || tx.transactionState == nil || tx.mutationOperation != nil || tx.remoteInvocation ||
 		tx.remoteObject != nil || tx.coordinator != nil || t == nil || t.schema == nil || !localCatalogRowDatabase(t.schema) {
 		panic("table clear requires a local stored table and its original transaction")
@@ -22,7 +22,9 @@ func (t *table) truncateRows(tx *TxContext, restartIdentity bool) scm.Scmer {
 		if restartIdentity {
 			t.prepareAllocatorRecovery()
 		}
-		t.prepareClear(binding, restartIdentity)
+		// Only a caller that follows the session's foreign-key mode may
+		// use the existing import setting. Strict dialects always enforce.
+		t.prepareClear(binding, restartIdentity, !sessionChecks || foreignKeyChecksEnabled(binding))
 		operation := binding.mutationOperation
 		operation.admitStatementTable(t)
 		operation.declareEffect(t, nativeMutationDescriptor{event: nativeMutationClear}, nil)
@@ -43,7 +45,7 @@ func (t *table) truncateRows(tx *TxContext, restartIdentity bool) scm.Scmer {
 
 // Release construction admission before entering the native row phase.
 // Both phases retain the same transaction's definition and table writers.
-func (t *table) prepareClear(tx *TxContext, restartIdentity bool) {
+func (t *table) prepareClear(tx *TxContext, restartIdentity, enforceReferences bool) {
 	finish := tx.beginCatalogConstruction(catalogAllocatorResetConstruction, nil, t)
 	defer finish()
 	schemaMutation(tx, []*table{t}, schemaMutationClear, func(tx *TxContext) bool {
@@ -63,7 +65,7 @@ func (t *table) prepareClear(tx *TxContext, restartIdentity bool) {
 			panic("table clear requires a current local table generation")
 		}
 		for _, decl := range effectiveForeignDeclarations(db, history) {
-			if decl.ParentIdentity == t.RuntimeIdentity && decl.ChildIdentity != t.RuntimeIdentity {
+			if enforceReferences && decl.ParentIdentity == t.RuntimeIdentity && decl.ChildIdentity != t.RuntimeIdentity {
 				panic("cannot truncate a table referenced by foreign key " + decl.Foreign.Id)
 			}
 		}
@@ -78,9 +80,9 @@ func (t *table) prepareClear(tx *TxContext, restartIdentity bool) {
 
 func initTableClear(en *scm.Env) {
 	scm.Declare(en, &scm.Declaration{Name: "truncate_table", Fn: func(a ...scm.Scmer) scm.Scmer {
-		if len(a) != 3 || !a[2].IsBool() {
-			panic("table clear requires a table, transaction and identity restart choice")
+		if len(a) != 4 || !a[2].IsBool() || !a[3].IsBool() {
+			panic("table clear requires a table, transaction and identity restart and session reference modes")
 		}
-		return TableFromScmer(a[0]).truncateRows(scmerToTxContext(a[1]), scm.ToBool(a[2]))
-	}, Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true, Description: "Clear a local stored table in the caller transaction without DELETE events.", Params: []*scm.TypeDescriptor{{Kind: "table", Label: "target"}, {Kind: "any", Label: "tx"}, {Kind: "bool", Label: "restart_identity"}}, Return: &scm.TypeDescriptor{Kind: "int"}}})
+		return TableFromScmer(a[0]).truncateRows(scmerToTxContext(a[1]), scm.ToBool(a[2]), scm.ToBool(a[3]))
+	}, Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true, Description: "Clear a local stored table in the caller transaction without DELETE events.", Params: []*scm.TypeDescriptor{{Kind: "table", Label: "target"}, {Kind: "any", Label: "tx"}, {Kind: "bool", Label: "restart_identity"}, {Kind: "bool", Label: "session_foreign_checks"}}, Return: &scm.TypeDescriptor{Kind: "int"}}})
 }

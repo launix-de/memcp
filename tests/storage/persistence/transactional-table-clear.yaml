@@ -32,7 +32,7 @@ test_cases:
       (define t (table "memcp-tests" false "clear_data" false tx))
       (define total (lambda () (scan tx t '() '() '() (lambda () true) '("payload") (lambda (acc v) (+ acc v)) 0 +)))
       (define before_clear (total))
-      (define removed (truncate_table t tx true))
+      (define removed (truncate_table t tx true false))
       (define cleared (total))
       (tx_rollback s)
       (list before_clear removed cleared))
@@ -45,7 +45,7 @@ test_cases:
     (begin
       (define s (newsession)) (s "username" "root") (tx_begin_acid s)
       (define tx (s "__memcp_tx"))
-      (truncate_table (table "memcp-tests" false "clear_data" false tx) tx true)
+      (truncate_table (table "memcp-tests" false "clear_data" false tx) tx true false)
       (tx_commit s) true)
   expect: {result: true}
 - name: No ordinary delete program ran during either clear
@@ -84,7 +84,7 @@ test_cases:
       (define tx (s "__memcp_tx"))
       (define t (table "memcp-tests" false "clear_data" false tx))
       (define point (tx_savepoint tx))
-      (truncate_table t tx true)
+      (truncate_table t tx true false)
       (tx_rollback_to_savepoint tx point)
       (tx_commit s) true)
   expect: {result: true}
@@ -96,7 +96,7 @@ test_cases:
     (begin
       (define s (newsession)) (s "username" "root") (tx_begin_acid s)
       (define tx (s "__memcp_tx"))
-      (truncate_table (table "memcp-tests" false "clear_data" false tx) tx false)
+      (truncate_table (table "memcp-tests" false "clear_data" false tx) tx false false)
       (tx_commit s) true)
   expect: {result: true}
 - name: Insert in the retained epoch
@@ -112,18 +112,34 @@ test_cases:
       (define s (newsession)) (s "username" "root") (tx_begin_acid s)
       (define tx (s "__memcp_tx"))
       (define rejected (try (lambda () (begin
-        (truncate_table (table "memcp-tests" false "clear_data" false tx) tx true) false))
+        (truncate_table (table "memcp-tests" false "clear_data" false tx) tx true false) false))
         (lambda (e) (strlike (concat e) "%fk_clear_parent%"))))
       (tx_rollback s) rejected)
   expect: {result: true}
 - name: The parent can still be referenced
   sql: INSERT INTO clear_child VALUES(1,3)
+- name: Session import mode applies only to a caller following that session setting
+  scm: |
+    (begin
+      (define run (lambda (session_mode checks) (begin
+        (define s (newsession)) (s "username" "root") (s "foreign_key_checks" checks)
+        (tx_begin_acid s)
+        (define tx (s "__memcp_tx"))
+        (define outcome (try (lambda ()
+          (truncate_table (table "memcp-tests" false "clear_data" false tx) tx true session_mode))
+          (lambda (e) (if (strlike (concat e) "%fk_clear_parent%") "blocked" (error e)))))
+        (tx_rollback s) outcome)))
+      (list (run false 0) (run true 1) (run true 0) (run true 1)))
+  expect: {result: [blocked, blocked, 1, blocked]}
+- name: A rolled back import retains the referencing row
+  sql: SELECT id,parent_id FROM clear_child
+  expect: {rows: 1, data: [{id: 1, parent_id: 3}]}
 - name: An outgoing reference permits clearing the child
   scm: |
     (begin
       (define s (newsession)) (s "username" "root") (tx_begin_acid s)
       (define tx (s "__memcp_tx"))
-      (truncate_table (table "memcp-tests" false "clear_child" false tx) tx true)
+      (truncate_table (table "memcp-tests" false "clear_child" false tx) tx true false)
       (tx_commit s) true)
   expect: {result: true}
 - name: The child lost all rows

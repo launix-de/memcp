@@ -15,7 +15,7 @@ func TestTruncateAllocatorSavepointAndRecovery(t *testing.T) {
 	tx := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(tx)
 	point := tx.CreateSavepoint()
-	target.truncateRows(tx, true)
+	target.truncateRows(tx, true, false)
 	first := target.currentTableAllocator(tx)
 	if target.localTableAllocator() != before || first.Version != 2 || first.Epoch == "" ||
 		first.Current != 1 || first.Next != 1 || !first.HasNext || !first.IssuedKnown ||
@@ -29,7 +29,7 @@ func TestTruncateAllocatorSavepointAndRecovery(t *testing.T) {
 	if target.currentTableAllocator(tx) != before || target.localTableAllocator() != before {
 		t.Fatal("savepoint discarded the original allocator")
 	}
-	target.truncateRows(tx, true)
+	target.truncateRows(tx, true, false)
 	selected := target.currentTableAllocator(tx)
 	if selected.Epoch == first.Epoch || selected.Issued {
 		t.Fatal("repeated clear reused the discarded epoch")
@@ -76,7 +76,7 @@ func TestClearRejectsRetiredHandleBeforeCapturingUndo(t *testing.T) {
 	current.CreateColumn(nil, "id", "INT", nil, nil)
 	tx := statementAdmissionTransaction(false)
 	defer rollbackStatementAdmissionTransaction(tx)
-	requirePanic(t, func() { old.truncateRows(tx, true) })
+	requirePanic(t, func() { old.truncateRows(tx, true, false) })
 	rollbackStatementAdmissionTransaction(tx)
 	if db.tables.Get(name) != current || current.retired.Load() {
 		t.Fatal("an obsolete clear restored an earlier table generation")
