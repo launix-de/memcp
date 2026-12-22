@@ -220,7 +220,11 @@ func TestMySQLConnectionCloseReleasesSession(t *testing.T) {
 	httpKey := t.Name()
 	httpSession := RegisterSession("root", "http", "")
 	httpStates.Store(httpKey, httpSession)
-	t.Cleanup(func() { EvictHTTPSession(httpKey) })
+	t.Cleanup(func() {
+		var evictions HTTPSessionEvictions
+		evictions.Evict(httpKey, httpSession)
+		evictions.Close()
+	})
 
 	for _, mode := range []string{"quit", "disconnect", "auth failure"} {
 		t.Run(mode, func(t *testing.T) {

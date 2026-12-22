@@ -26,6 +26,7 @@ import "sync/atomic"
 import "container/heap"
 import units "github.com/docker/go-units"
 import "github.com/carli2/hybridsort"
+import "github.com/launix-de/memcp/scm"
 
 // EvictableType identifies the kind of cached object for factor lookup and stat reporting.
 type EvictableType uint8
@@ -269,6 +270,8 @@ type CacheManager struct {
 	opChan         chan cacheOp
 	runDone        chan struct{}
 	stopped        atomic.Bool
+
+	sessionEvictions scm.HTTPSessionEvictions
 }
 
 type cacheTableRetirement struct {
@@ -402,6 +405,7 @@ func (cm *CacheManager) Stop() {
 	if cm.opChan == nil {
 		return
 	}
+	cm.sessionEvictions.Close()
 	if cm.stopped.Swap(true) {
 		return // already stopped
 	}

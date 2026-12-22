@@ -377,18 +377,36 @@ func SetHTTPSessionAddHook(fn func(key string, ss *SessionState)) {
 	httpSessionAddHook = fn
 }
 
-// EvictHTTPSession removes a persistent HTTP session from the processlist.
-// Called by the cache manager's cleanup callback.
-func EvictHTTPSession(key string) bool {
-	v, ok := httpStates.LoadAndDelete(key)
-	if !ok {
+// HTTPSessionEvictions owns cleanup for sessions detached by one cache manager.
+// Session rollback and temporary table removal can synchronously call that
+// same manager. Only detach the registered incarnation on its eviction loop.
+type HTTPSessionEvictions struct {
+	mu       sync.Mutex
+	closed   bool
+	cleanups sync.WaitGroup
+}
+
+func (e *HTTPSessionEvictions) Evict(key string, ss *SessionState) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed || !httpStates.CompareAndDelete(key, ss) {
 		return false
 	}
-	ss := v.(*SessionState)
-	ss.Kill()
-	ss.ReleaseAllLocks()
-	UnregisterSession(ss.ID)
+	e.cleanups.Go(func() {
+		ss.Kill()
+		ss.ReleaseAllLocks()
+		UnregisterSession(ss.ID)
+	})
 	return true
+}
+
+// Close stops admission before waiting. Keep the cache loop and storage
+// available until every detached session has released its resources.
+func (e *HTTPSessionEvictions) Close() {
+	e.mu.Lock()
+	e.closed = true
+	e.mu.Unlock()
+	e.cleanups.Wait()
 }
 
 // LastUsedNano returns the unix nanosecond timestamp of the last command start.
