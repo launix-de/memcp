@@ -79,6 +79,69 @@ test_cases:
       UNION ALL SELECT 2000000002,CAST(N'virtual_two' AS NVARCHAR(48))
     ) n WHERE n.object_id=101) AS name
   expect: {rows: 1,data: [{name: renamed_relation}]}
+- name: TSQL paired object fields follow the current caller through UNION ALL
+  syntax: tsql
+  critical: true
+  sql: |
+    SELECT r.id,
+      (SELECT TOP(1) n.name FROM (
+        SELECT object_id,name FROM union_catalog_relations
+        UNION ALL SELECT object_id,name FROM union_catalog_modules
+      ) n WHERE n.object_id=CASE WHEN r.id=999 THEN NULL ELSE r.id END) AS label,
+      (SELECT TOP(1) n.object_id FROM (
+        SELECT object_id,name FROM union_catalog_relations
+        UNION ALL SELECT object_id,name FROM union_catalog_modules
+      ) n WHERE n.object_id=CASE WHEN r.id=999 THEN NULL ELSE r.id END) AS matched_id
+    FROM union_catalog_requests r ORDER BY r.id
+  expect:
+    rows: 4
+    data:
+    - {id: 101,label: renamed_relation,matched_id: 101}
+    - {id: 201,label: current_module,matched_id: 201}
+    - {id: 999,label: null,matched_id: null}
+    - {id: 2000000001,label: null,matched_id: null}
+- name: SQL paired object fields follow the current caller through UNION ALL
+  syntax: sql
+  critical: true
+  sql: |
+    SELECT r.id,
+      (SELECT n.name FROM (
+        SELECT object_id,name FROM union_catalog_relations
+        UNION ALL SELECT object_id,name FROM union_catalog_modules
+      ) n WHERE n.object_id=CASE WHEN r.id=999 THEN NULL ELSE r.id END LIMIT 1) AS label,
+      (SELECT n.object_id FROM (
+        SELECT object_id,name FROM union_catalog_relations
+        UNION ALL SELECT object_id,name FROM union_catalog_modules
+      ) n WHERE n.object_id=CASE WHEN r.id=999 THEN NULL ELSE r.id END LIMIT 1) AS matched_id
+    FROM union_catalog_requests r ORDER BY r.id
+  expect:
+    rows: 4
+    data:
+    - {id: 101,label: renamed_relation,matched_id: 101}
+    - {id: 201,label: current_module,matched_id: 201}
+    - {id: 999,label: null,matched_id: null}
+    - {id: 2000000001,label: null,matched_id: null}
+- name: PSQL paired object fields follow the current caller through UNION ALL
+  syntax: psql
+  critical: true
+  sql: |
+    SELECT r.id,
+      (SELECT n.name FROM (
+        SELECT object_id,name FROM union_catalog_relations
+        UNION ALL SELECT object_id,name FROM union_catalog_modules
+      ) n WHERE n.object_id=CASE WHEN r.id=999 THEN NULL ELSE r.id END LIMIT 1) AS label,
+      (SELECT n.object_id FROM (
+        SELECT object_id,name FROM union_catalog_relations
+        UNION ALL SELECT object_id,name FROM union_catalog_modules
+      ) n WHERE n.object_id=CASE WHEN r.id=999 THEN NULL ELSE r.id END LIMIT 1) AS matched_id
+    FROM union_catalog_requests r ORDER BY r.id
+  expect:
+    rows: 4
+    data:
+    - {id: 101,label: renamed_relation,matched_id: 101}
+    - {id: 201,label: current_module,matched_id: 201}
+    - {id: 999,label: null,matched_id: null}
+    - {id: 2000000001,label: null,matched_id: null}
 cleanup:
 - sql: DROP TABLE IF EXISTS union_catalog_requests
 - sql: DROP TABLE IF EXISTS union_catalog_modules

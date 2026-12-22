@@ -6556,7 +6556,7 @@ carrier selection remains a later, per-stage cost decision. */
 			(qb_offset target)
 			(qb_hidden target)
 			(qb_stages target)
-			(qb_facts target)))))
+			(qassoc_set (qb_facts target) 'scalar_bundle true)))))
 
 (define btw2025_scalar_bundle_marker_index (lambda (markers marker index)
 	(match markers
@@ -9017,6 +9017,11 @@ query block. */
 		(empty_list? (qb_hidden block))
 		(not (query_block_has_local_aggregates? block))
 		(not (fields_contains_subquery? (qb_fields block)))
+		/* A multi-output scalar reads one complete row per caller.
+		Its group producer runs before the caller scan, unlike a direct
+		scalar probe. Keep the predicate above UNION so decorrelation
+		can bind the caller keys before the row is selected. */
+		(not (qassoc_get (qb_facts block) 'scalar_bundle false))
 		(union_input_distribution_allowed? block src))))
 
 (define union_count_projection_title (lambda (fields)
