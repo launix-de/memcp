@@ -1,0 +1,119 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Original transaction row ownership across independent local sessions
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS reserve_rows
+- sql: CREATE TABLE reserve_rows(id INT PRIMARY KEY, label INT)
+- sql: INSERT INTO reserve_rows VALUES(1,10),(2,20)
+test_cases:
+- name: Different rows can be locked and a conflicting NOWAIT sees the original owner until rollback
+  scm: |
+    (begin
+      (define a (newsession)) (a "username" "root") (tx_begin a)
+      (define b (newsession)) (b "username" "root") (tx_begin_acid b)
+      (define t (table "memcp-tests" false "reserve_rows" false nil))
+      (define reserve (lambda (tx key)
+        (scan tx t '() '() '("id") (lambda (id) (equal? id key)) '("$record_ref" "label")
+          (lambda (acc r v) (begin (row_lock tx r true) (+ acc v))) 0 +)))
+      (define first (reserve (a "__memcp_tx") 1))
+      (define second (reserve (b "__memcp_tx") 2))
+      (define denied (try (lambda () (begin (reserve (b "__memcp_tx") 1) false))
+        (lambda (e) (strlike (concat e) "%Lock wait timeout%"))))
+      (tx_rollback a)
+      (define after (reserve (b "__memcp_tx") 1))
+      (tx_commit b)
+      (list first second denied after))
+  expect: {result: [10, 20, true, 10]}
+- name: Reservation alone leaves every original value visible
+  sql: SELECT id,label FROM reserve_rows ORDER BY id
+  expect: {rows: 2, data: [{id: 1, label: 10}, {id: 2, label: 20}]}
+- name: ROLLBACK starts the locking transaction
+  session_id: reserve_a
+  scm: |
+    (begin (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner) (globalvars "__test_row_reserve_owner" owner) true)
+  expect: {result: true}
+- name: ROLLBACK reserves only the first row in the owning connection
+  session_id: reserve_a
+  scm: |
+    (begin
+      (define owner (globalvars "__test_row_reserve_owner"))
+      (define tx (owner "__memcp_tx"))
+      (define t (table "memcp-tests" false "reserve_rows" false tx))
+      (scan tx t '() '() '("id") (lambda (id) (equal? id 1)) '("$record_ref" "label")
+        (lambda (acc r v) (begin (row_lock tx r true) (+ acc v))) 0 +))
+  expect: {result: 10}
+- name: ROLLBACK permits writing another row
+  session_id: reserve_b
+  sql: UPDATE reserve_rows SET label=label+1 WHERE id=2
+  expect: {affected_rows: 1}
+- name: ROLLBACK excludes competing updates
+  session_id: reserve_b
+  sql: UPDATE reserve_rows SET label=99 WHERE id=1
+  expect: {error: true, contains: Lock wait timeout}
+- name: ROLLBACK excludes competing deletes
+  session_id: reserve_b
+  sql: DELETE FROM reserve_rows WHERE id=1
+  expect: {error: true, contains: Lock wait timeout}
+- name: ROLLBACK leaves ordinary reads available
+  session_id: reserve_b
+  sql: SELECT id,label FROM reserve_rows ORDER BY id
+  expect: {rows: 2, data: [{id: 1, label: 10}, {id: 2, label: 21}]}
+- name: ROLLBACK releases the reservation
+  session_id: reserve_a
+  scm: (begin (tx_rollback (globalvars "__test_row_reserve_owner")) (globalvars "__test_row_reserve_owner" nil) true)
+  expect: {result: true}
+- name: ROLLBACK allows the other session to write the first row
+  session_id: reserve_b
+  sql: UPDATE reserve_rows SET label=label+1 WHERE id=1
+  expect: {affected_rows: 1}
+- name: ROLLBACK preserves both committed updates exactly once
+  session_id: reserve_b
+  sql: SELECT id,label FROM reserve_rows ORDER BY id
+  expect: {rows: 2, data: [{id: 1, label: 11}, {id: 2, label: 21}]}
+- name: COMMIT starts the locking transaction
+  session_id: reserve_a
+  scm: |
+    (begin (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner) (globalvars "__test_row_reserve_owner" owner) true)
+  expect: {result: true}
+- name: COMMIT reserves only the first row in the owning connection
+  session_id: reserve_a
+  scm: |
+    (begin
+      (define owner (globalvars "__test_row_reserve_owner"))
+      (define tx (owner "__memcp_tx"))
+      (define t (table "memcp-tests" false "reserve_rows" false tx))
+      (scan tx t '() '() '("id") (lambda (id) (equal? id 1)) '("$record_ref" "label")
+        (lambda (acc r v) (begin (row_lock tx r true) (+ acc v))) 0 +))
+  expect: {result: 11}
+- name: COMMIT permits writing another row
+  session_id: reserve_b
+  sql: UPDATE reserve_rows SET label=label+1 WHERE id=2
+  expect: {affected_rows: 1}
+- name: COMMIT excludes competing updates
+  session_id: reserve_b
+  sql: UPDATE reserve_rows SET label=99 WHERE id=1
+  expect: {error: true, contains: Lock wait timeout}
+- name: COMMIT excludes competing deletes
+  session_id: reserve_b
+  sql: DELETE FROM reserve_rows WHERE id=1
+  expect: {error: true, contains: Lock wait timeout}
+- name: COMMIT leaves ordinary reads available
+  session_id: reserve_b
+  sql: SELECT id,label FROM reserve_rows ORDER BY id
+  expect: {rows: 2, data: [{id: 1, label: 11}, {id: 2, label: 22}]}
+- name: COMMIT releases the reservation
+  session_id: reserve_a
+  scm: (begin (tx_commit (globalvars "__test_row_reserve_owner")) (globalvars "__test_row_reserve_owner" nil) true)
+  expect: {result: true}
+- name: COMMIT allows the other session to write the first row
+  session_id: reserve_b
+  sql: UPDATE reserve_rows SET label=label+1 WHERE id=1
+  expect: {affected_rows: 1}
+- name: COMMIT preserves both committed updates exactly once
+  session_id: reserve_b
+  sql: SELECT id,label FROM reserve_rows ORDER BY id
+  expect: {rows: 2, data: [{id: 1, label: 12}, {id: 2, label: 22}]}
+cleanup:
+- sql: DROP TABLE IF EXISTS reserve_rows
