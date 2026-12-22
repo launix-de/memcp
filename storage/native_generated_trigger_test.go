@@ -641,3 +641,36 @@ func TestNestedSavepointsKeepIndependentShardJournals(t *testing.T) {
 		t.Fatal("outer rollback changed the original shard boundary")
 	}
 }
+
+func TestSavepointIncludesRepartitionOnlyShards(t *testing.T) {
+	source, target := cacheMutationFixture(t, false)
+	a, b := source.ActiveShards()[0], target.ActiveShards()[0]
+	tx := NewTxContext(TxACID)
+	defer tx.Rollback()
+	tx.AddToDeleteMask(a, 0)
+	tx.repartitionDeletes = []repartitionDeleteAction{{source, a, 0}, {target, b, 0}, {target, b, 1}}
+	before := tx.CreateSavepoint()
+	tx.AddToDeleteMask(b, 1)
+	tx.repartitionDeletes = append(tx.repartitionDeletes, repartitionDeleteAction{source, a, 1})
+	after := tx.CreateSavepoint()
+
+	// The distributed view must carry both the ordinary and repartition
+	// journals, including the shard that initially had no ordinary writes.
+	remote := Savepoint{remote: map[string]scm.Scmer{"participant": before.clusterView()}}
+	for _, sp := range []Savepoint{before, remote} {
+		saved := sp.physicalLens()
+		if len(saved) != 2 || saved[a.uuid] != (shardSavepoint{DeleteLen: 1, RepartitionLen: 1}) ||
+			saved[b.uuid] != (shardSavepoint{RepartitionLen: 2}) {
+			t.Fatalf("wrong initial journal lengths: %v", saved)
+		}
+	}
+	saved := after.physicalLens()
+	if len(saved) != 2 || saved[a.uuid] != (shardSavepoint{DeleteLen: 1, RepartitionLen: 2}) ||
+		saved[b.uuid] != (shardSavepoint{DeleteLen: 1, RepartitionLen: 2}) {
+		t.Fatalf("wrong later journal lengths: %v", saved)
+	}
+	tx.RollbackToSavepoint(before)
+	if len(tx.repartitionDeletes) != 3 || tx.repartitionDeletes[2].shard != b {
+		t.Fatal("rollback failed to restore the prior repartition journal")
+	}
+}

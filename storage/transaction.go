@@ -116,10 +116,17 @@ type shardSavepoint struct {
 	RepartitionLen int
 }
 
+// Capture is on the successful trigger path. Only rollback and handover
+// need a lookup by physical generation, built by physicalLens.
+type savedShardJournal struct {
+	shard *storageShard
+	shardSavepoint
+}
+
 // Savepoint captures the state of a transaction at a point in time.
 // Used for nested transactions (trigger recovery, savepoints).
 type Savepoint struct {
-	shardLens               map[*storageShard]shardSavepoint
+	shardLens               []savedShardJournal
 	remote                  map[string]scm.Scmer
 	Depth                   uint32
 	catalogCount            int
@@ -132,9 +139,9 @@ type Savepoint struct {
 // Savepoint boundaries follow physical generation identity when a native shard
 // moves between peers. The union contains no executable/physical planner data.
 func (sp Savepoint) physicalLens() map[uuid.UUID]shardSavepoint {
-	result := make(map[uuid.UUID]shardSavepoint)
-	for shard, lens := range sp.shardLens {
-		result[shard.uuid] = lens
+	result := make(map[uuid.UUID]shardSavepoint, len(sp.shardLens))
+	for _, entry := range sp.shardLens {
+		result[entry.shard.uuid] = entry.shardSavepoint
 	}
 	for _, view := range sp.remote {
 		for _, row := range view.Slice()[1].Slice() {
@@ -1137,10 +1144,17 @@ func (tx *TxContext) createSavepointLocked() Savepoint {
 		sp.catalogCount = len(*intents)
 	}
 	tx.Depth++
-	// Membership is stable under tx.mu. Capture journal lengths directly
-	// instead of building a second, temporary map of the same participants.
+	// Each boundary owns its own backing array. Repartition deletes can
+	// also refer to shards outside the ordinary transaction directory.
+	var pending map[*storageShard]int
+	if len(tx.repartitionDeletes) != 0 {
+		pending = make(map[*storageShard]int)
+		for _, action := range tx.repartitionDeletes {
+			pending[action.shard]++
+		}
+	}
 	if directory := tx.shards.Load(); directory != nil {
-		sp.shardLens = make(map[*storageShard]shardSavepoint, tx.savepointCapacity)
+		sp.shardLens = make([]savedShardJournal, 0, tx.savepointCapacity)
 		directory.Range(func(key, value any) bool {
 			st := value.(*storageShardTransaction)
 			st.mu.Lock()
@@ -1151,15 +1165,18 @@ func (tx *TxContext) createSavepointLocked() Savepoint {
 				UndeleteLen: len(st.UndeleteRecids),
 			}
 			st.mu.Unlock()
-			sp.shardLens[key.(*storageShard)] = lens
+			shard := key.(*storageShard)
+			if len(pending) != 0 {
+				lens.RepartitionLen = pending[shard]
+				delete(pending, shard)
+			}
+			sp.shardLens = append(sp.shardLens, savedShardJournal{shard, lens})
 			return true
 		})
 		tx.savepointCapacity = len(sp.shardLens)
 	}
-	for _, action := range tx.repartitionDeletes {
-		lens := sp.shardLens[action.shard]
-		lens.RepartitionLen++
-		sp.shardLens[action.shard] = lens
+	for shard, count := range pending {
+		sp.shardLens = append(sp.shardLens, savedShardJournal{shard, shardSavepoint{RepartitionLen: count}})
 	}
 	return sp
 }
