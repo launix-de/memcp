@@ -364,10 +364,14 @@ test_cases:
       (constraint_state h true false false tx owner) (constraint_state h true true true tx owner)
       (define repeated (memory)) (tx_rollback_to_savepoint tx first)
       (define rewound (memory)) (tx_rollback owner)
-      (and (> (car staged) (car base)) (> (cadr staged) (cadr base))
-        (> (cadr grown) (cadr staged)) (> (cadr grown) (cadr restored))
-        (> (car restored) (car base)) (equal? grown repeated)
-        (equal? restored rewound) (equal? (memory) base)))
+      (define released (memory))
+      (if (and (> (car staged) (car base)) (> (cadr staged) (cadr base))
+            (> (cadr grown) (cadr staged)) (> (cadr grown) (cadr restored))
+            (> (car restored) (car base)) (equal? grown repeated)
+            (equal? restored rewound) (equal? released base))
+        true
+        (error (concat "CHECK memory (table database) base/staged/grown/restored/repeated/rewound/released "
+          (string (list base staged grown restored repeated rewound released))))))
   expect:
     result: true
 - name: A dependent input cannot change its native comparison contract
