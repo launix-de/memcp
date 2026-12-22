@@ -1377,10 +1377,10 @@ relational SQL results are collected in Scheme or frozen into declarations. */
 /* sys.objects describes user objects. OBJECT_ID also recognizes these
 immutable virtual catalog declarations, so name lookup includes their current
 declared identities without changing the public user-object relation. */
-(define tsql_catalog_lookup_objects_query (lambda (database planning tx) (begin
-	(define columns (list (list "name" "NVARCHAR" '(128) false) (list "object_id" "INT" '() false)
-		(list "type" "CHAR" '(2) false) (list "is_ms_shipped" "BIT" '() false)))
-	(tsql_catalog_query database "lookup_objects" columns '() nil))))
+/* Name and classification use one typed projection. Identical bound
+ID predicates can then use the ordinary multi-output scalar stage. */
+(define tsql_catalog_lookup_objects_query (lambda (database)
+	(tsql_catalog_native_lookup_objects database '("name" "object_id" "type" "is_ms_shipped"))))
 /* These two intrinsic lookups have at most one matching declaration.
 Principal IDs 0/1 are disjoint from registry IDs >=10000; the account row always
 uses its registry ID, independently of the current admin predicate. Object IDs
@@ -1405,7 +1405,7 @@ A transformed ID or a runtime kind requires the full object namespace. */
 	(if (or principal (equal? kind "object")) true (error "unsupported catalog name intrinsic"))
 	(define query (if principal (tsql_security_catalog_query database "database_principals")
 		family (tsql_catalog_object_projection (tsql_catalog_native_constraint_objects database family) '("name" "object_id"))
-		(tsql_catalog_native_lookup_objects database '("name" "object_id"))))
+		(tsql_catalog_lookup_objects_query database)))
 	(define key (if principal "principal_id" "object_id"))
 	(define alias (binding_fresh_alias (binding_collect_string_catalog value '()) "__tsql_name_lookup"))
 	(list 'inner_select (make_query_block database
@@ -1592,7 +1592,7 @@ SQL Server 2022 reference: https://dbfiddle.uk/inz585N_ */
 				(has? pending property) (error "OBJECTPROPERTY metadata is not implemented for " property)
 				nil))))) tsql_object_property_classifications tsql_object_property_pending)))
 (define tsql_catalog_property_query (lambda (database object property planning tx) (begin
-	(define query (tsql_catalog_lookup_objects_query database planning tx))
+	(define query (tsql_catalog_lookup_objects_query database))
 	(define alias (binding_fresh_alias (binding_collect_string_catalog (list object property) '()) "__tsql_property_lookup"))
 	(define column (lambda (name) (list 'get_column alias false name false)))
 	(list 'inner_select (make_query_block database
@@ -1601,7 +1601,7 @@ SQL Server 2022 reference: https://dbfiddle.uk/inz585N_ */
 			(column "type") (column "is_ms_shipped") (tsql_implicit_cast_expr property "NVARCHAR" '(128))) "INT" nil))
 		(list 'sql_compile_expr (list 'tsql_comparison_compiler "eq")
 			(column "object_id") (tsql_implicit_cast_expr object "INT" '()))
-		nil nil nil nil nil '() '() '())))))
+		nil nil nil 1 nil '() '() '())))))
 (define tsql_catalog_property_from_row (lambda (database object property sources)
 	(match (tsql_catalog_object_row database object sources)
 		'(owner legacy)
@@ -1674,7 +1674,7 @@ SQL Server 2022 reference: https://dbfiddle.uk/ZelE9QQJ */
 						(column "name") (tsql_implicit_cast_expr (cadr arguments) "NVARCHAR" '(128))))
 				nil nil nil nil nil '() '() '())))
 		(begin
-			(define objects (tsql_catalog_lookup_objects_query database planning tx))
+			(define objects (tsql_catalog_lookup_objects_query database))
 			(define sources (list (list alias database objects false nil nil)))
 			(define condition (list 'sql_compile_expr (list 'tsql_comparison_compiler "eq")
 				(column "object_id") (tsql_implicit_cast_expr (car arguments) "INT" '())))

@@ -83,12 +83,34 @@ test_cases:
       OBJECT_NAME(CASE WHEN o.object_id IS NOT NULL THEN OBJECT_ID(N'intrinsic_binding_saved') ELSE o.object_id END) AS other_name
     FROM sys.objects o WHERE o.name=N'intrinsic_binding_probe'
   expect: {rows: 1,data: [{direct_name: intrinsic_binding_probe,other_name: intrinsic_binding_saved}]}
+- name: Saved identity supplies the name and classification with their declared types
+  critical: true
+  tds:
+    statements:
+    - sql: |
+        SELECT OBJECT_NAME(s.object_id) AS object_name,OBJECTPROPERTY(s.object_id,N'IsUserTable') AS is_table
+        FROM intrinsic_binding_saved s
+      expect:
+        rows: 1
+        data: [{object_name: intrinsic_binding_probe,is_table: 1}]
+        column_types: [{name: object_name,type: NVARCHAR,length: 128},{name: is_table,type: INT}]
 - name: A saved retired object identity remains absent after same named replacement
   setup:
   - sql: DROP TABLE intrinsic_binding_probe
   - sql: CREATE TABLE intrinsic_binding_probe(id INT)
   sql: SELECT OBJECT_NAME(object_id) AS name FROM intrinsic_binding_saved
   expect: {rows: 1,data: [{name: null}]}
+- name: The same paired lookup rejects the retired identity after replacement
+  critical: true
+  tds:
+    statements:
+    - sql: |
+        SELECT OBJECT_NAME(s.object_id) AS object_name,OBJECTPROPERTY(s.object_id,N'IsUserTable') AS is_table
+        FROM intrinsic_binding_saved s
+      expect:
+        rows: 1
+        data: [{object_name: null,is_table: null}]
+        column_types: [{name: object_name,type: NVARCHAR,length: 128},{name: is_table,type: INT}]
 cleanup:
 - sql: DROP TABLE IF EXISTS intrinsic_binding_probe
 - sql: DROP TABLE IF EXISTS intrinsic_binding_saved

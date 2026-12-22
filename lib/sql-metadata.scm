@@ -488,12 +488,17 @@ caller expressions, predicates and public authorization stay outside it. */
 	(if (and (string? (source_relation src)) (not (source_outer? src))
 		(nil? (source_join_expr src))) true
 		(error "completed catalog backing requires one plain physical source"))
-	(define alias (source_alias src))
+	/* The native leaf and its public projection occupy distinct scopes.
+	Reusing the exported name would force a fresh path-dependent alias
+	for every occurrence of the same scalar lookup. */
+	(define exported (source_alias src))
+	(define alias (concat "__catalog_leaf_" exported))
+	(define leaf (list alias (source_schema src) (source_relation src) false nil (source_declarations src)))
 	(define fields (if (nil? columns)
 		(list "*" (list 'get_column alias false "*" false))
 		(merge (map columns (lambda (name) (list name (list 'get_column alias false name false)))))))
-	(list alias (source_schema src)
-		(make_query_block (source_schema src) (list src) fields true
+	(list exported (source_schema src)
+		(make_query_block (source_schema src) (list leaf) fields true
 			nil nil nil nil nil '() '() (list (list 'expanded_table_catalog 'backing)))
 		false nil nil))))
 
