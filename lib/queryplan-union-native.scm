@@ -196,14 +196,39 @@ consume its result. Both choices run at the actual operand invocation. */
 			Bind the same ordinary callback once at this UNION invocation; APPLY keeps
 			its formal opaque during optimization and preserves the caller's lexical
 			bindings. No relation, result bag or transaction is cached here. */
+			(define titles (projection_titles fields))
+			(define branches (map (union_branches block) (lambda (branch)
+				(union_align_branch_fields branch titles (count fields)))))
+			/* A streaming ALL consumer can omit unreferenced direct column
+			reads and literals. Retain every computed expression even when the
+			mapper ignores it. Set comparison and branch preparation still see
+			the complete aligned fields. */
+			(define slots (match mapper
+				((symbol lambda) params body)
+				(if (equal? (count params) (count titles))
+					(begin
+						(define used (make_structural_index (queryplan_code_symbols body) '()))
+						(filter (produceN (count params)) (lambda (i)
+							(or (not (nil? (used (nth params i))))
+								(reduce branches (lambda (needed branch) (begin
+									(define value (nth (qb_fields branch) (+ 1 (* 2 i))))
+									(or needed (not (or (direct_column_ref? value) (string? value)
+										(number? value) (nil? value)))))) false)))))
+					'())
+				_ '()))
+			(define project (and (not (empty_list? slots)) (< (count slots) (count titles))))
+			(define mapper (if project
+				(list 'lambda (map slots (lambda (i) (nth (cadr mapper) i))) (nth mapper 2)) mapper))
 			(define mapper_parameter (queryplan_callable_parameter
 				(queryplan_code_symbols (list mapper reducer neutral shard_reducer)) 0))
-			(define branches (reduce (union_branches block) (lambda (acc branch)
+			(define branches (reduce branches (lambda (acc aligned)
 				(begin
-					(define aligned (union_align_branch_fields branch (projection_titles fields) (count fields)))
 					(define prepared (prepare_simple_query_block_physical_core aligned))
 					(define core (nth prepared 1))
-					(define result (lower_query_block_as_dataset_reduce core (qb_fields core) mapper_parameter reducer neutral shard_reducer))
+					(define outputs (if project (merge (map slots (lambda (i)
+						(list (nth (qb_fields core) (* 2 i)) (nth (qb_fields core) (+ 1 (* 2 i)))))))
+						(qb_fields core)))
+					(define result (lower_query_block_as_dataset_reduce core outputs mapper_parameter reducer neutral shard_reducer))
 					(define saved (quote __union_branch_reduced))
 					/* Only a postlude needs to retain the branch result across cleanup. */
 					(define result (if (empty_list? (nth prepared 2)) result
