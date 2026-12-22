@@ -1969,6 +1969,9 @@ func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessS
 		if partitionUpdate && !distributedUpdate && t.mayMovePartition(currentTx, executionAccess) {
 			executionAccess.ensureRuntime().partitionMoves = true
 		}
+		if hasMutationCallback && slices.Contains(callbackCols, "$update") {
+			executionAccess.collectDeleteTriggers(t, currentTx)
+		}
 		var values scanResultCollector
 		done := t.iterateShardsParallel(currentTx, executionAccess, values.prepare, func(s *storageShard, solo bool, acquisitionFailure any) {
 			defer func() {
@@ -2007,6 +2010,7 @@ func (t *table) scanWithBatchInput(currentTx *TxContext, source *recSet, accessS
 			values.send(solo, scanResult{res: res, outCount: shardOutCount, inputCount: inputCount, candidateCount: shardCandidateCount})
 		})
 		values.finish(done)
+		executionAccess.finishDeleteTriggers()
 
 		if !combine.IsNil() {
 			fn := scm.PrepareSerialProc(combine)
@@ -2821,7 +2825,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 			t.mu.RUnlock()
 			locked = false
 		}
-		mapper.FlushSideEffects()
+		access.flushScanEffects(mapper)
 		if feedbackCandidates <= feedbackPopulation {
 			t.filterFeedback.observe(access.feedback, feedbackPopulation, outCount, feedbackCandidates)
 		}
@@ -2868,7 +2872,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 		t.mu.Unlock()
 		writeLocked = false
 	}
-	mapper.FlushSideEffects()
+	access.flushScanEffects(mapper)
 	if feedbackCandidates <= feedbackPopulation {
 		t.filterFeedback.observe(access.feedback, feedbackPopulation, outCount, feedbackCandidates)
 	}
@@ -3138,7 +3142,7 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 		locked = false
 	}
 	if !hadValue {
-		mapper.FlushSideEffects()
+		access.flushScanEffects(mapper)
 		return scm.NewNil(), outCount, candidateCount
 	}
 	if hasMutationCallback && len(pendingRecids) > 0 {
@@ -3175,6 +3179,6 @@ func (t *storageShard) scanBatch(access scanAccess, conditionCols []string, cond
 		t.mu.Unlock()
 		writeLocked = false
 	}
-	mapper.FlushSideEffects()
+	access.flushScanEffects(mapper)
 	return akkumulator, outCount, candidateCount
 }
