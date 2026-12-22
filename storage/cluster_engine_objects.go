@@ -80,6 +80,9 @@ func (tx *transactionState) executeClusterRequest(ctx context.Context, r scm.Clu
 		(&TxContext{transactionState: tx, invocationContext: ctx}).retireCatalogSavepoint(int(r.Arguments[0].Int()), int(r.Arguments[1].Int()))
 		return scm.NewBool(true), nil
 	}
+	if r.Method == "private_table" || r.Method == "private_column" || r.Method == "private_reduce" || r.Method == "private_default" {
+		return tx.privateDefinitionRequest(ctx, r)
+	}
 	if r.Method == "catalog_column" {
 		if tx.coordinator != nil {
 			return tx.coordinator.Call(ctx, r)
@@ -724,6 +727,9 @@ func (origin *TxContext) BindClusterInvocation(value scm.Scmer) (scm.Scmer, erro
 		bound.retainRemoteInvocation()
 	}
 	ctx := scanQueryContext(target, context.Background())
+	if scope := definitionScope(ctx); scope != nil && scope.matches(bound) {
+		scope.captured = true
+	}
 	ss := &scm.SessionState{ID: origin.sourceSessionID}
 	seq := ss.BeginQuery("Cluster", "captured transaction")
 	ss.SetQueryContext(seq, ctx)

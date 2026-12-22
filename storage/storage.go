@@ -1252,6 +1252,9 @@ func Init(en scm.Env) {
 			if db == nil {
 				return scm.NewNil()
 			}
+			if private, handled := tx.privateTable(db, a[2], a[3].Bool()); handled {
+				return private
+			}
 			// Even a cache miss reads the installed table directory. Join the
 			// same cold-load barrier as GetTableForTx before probing by name
 			// or native address, without taking a user definition lease.
@@ -2413,8 +2416,6 @@ func Init(en scm.Env) {
 				return rs.scan(layout.tx, accessSchema, accessValues, filtercols, a[layout.filterFnIdx], mapcols, a[layout.mapReduceIdx], neutral, combine, isOuter, layout.producerInput)
 			}
 
-			t := TableFromScmer(tableArg)
-
 			neutral := scm.NewNil()
 			if len(a) > layout.neutralIdx {
 				neutral = a[layout.neutralIdx]
@@ -2423,6 +2424,15 @@ func Init(en scm.Env) {
 			if len(a) > layout.combineIdx {
 				combine = a[layout.combineIdx]
 			}
+			if !tableArg.IsCustom(TagTable) {
+				if target, ok := tableArg.Any().(*privateTableInput); ok {
+					if layout.producerInput != nil || !privateReductionColumns(filtercols, mapcols) {
+						panic("private reduction requires a read input")
+					}
+					return target.call(layout.tx, "private_reduce", accessSchema, a[3], a[4], a[5], a[6], a[7], neutral, combine, scm.NewBool(isOuter))
+				}
+			}
+			t := TableFromScmer(tableArg)
 			return t.scanWithBatchFrom(layout.tx, nil, accessSchema, accessValues, scanAccess{producerInput: layout.producerInput}, filtercols, a[layout.filterFnIdx], mapcols,
 				a[layout.mapReduceIdx], neutral, combine, isOuter, 0, nil)
 		},
@@ -3514,6 +3524,11 @@ func Init(en scm.Env) {
 		Name: "altercolumn",
 
 		Fn: func(a ...scm.Scmer) scm.Scmer {
+			if len(a) == 5 && !a[0].IsCustom(TagTable) {
+				if target, ok := a[0].Any().(*privateTableInput); ok {
+					return target.call(scmerToTxContext(a[4]), "private_default", a[1:4]...)
+				}
+			}
 			t := TableFromScmer(a[0])
 			var currentTx *TxContext
 			if len(a) > 4 {
@@ -4576,6 +4591,15 @@ func Init(en scm.Env) {
 					return db.ShowTables(tx)
 				}
 				return db.showTableMetadata(tx)
+			}
+			if (len(a) == 4 || len(a) == 5) && !a[0].IsCustom(TagTable) && a[1].IsString() && a[1].String() == "column" {
+				if target, ok := a[0].Any().(*privateTableInput); ok {
+					tx := target.tx
+					if len(a) == 5 {
+						tx = scmerToTxContext(a[4])
+					}
+					return target.call(tx, "private_column", a[2], a[3])
+				}
 			}
 			// table-based overloads: (show table) / (show recset) → columns,
 			// (show table "statistics") / (show recset "statistics") → index stats, etc.
