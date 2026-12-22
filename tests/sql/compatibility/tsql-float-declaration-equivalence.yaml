@@ -20,9 +20,15 @@ setup:
 - sql: CREATE TABLE float_fill_rows(id INT PRIMARY KEY,amount FLOAT(53) NULL DEFAULT (1.25))
 - sql: INSERT float_fill_rows VALUES(1,NULL),(2,-2.5)
 test_cases:
+# The TDS probe sends statements serially. Capture the old rows before BEGIN,
+# keep the observer's catalog read inside the DDL transaction, and check the
+# blocked row read separately with two live sessions below.
 - name: Replace default fill historical NULL and tighten the equivalent FLOAT in one transaction
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM float_decl_rows ORDER BY id
+      expect: {rows: 3,data: [{id: 1,value: null},{id: 2,value: 1.25},{id: 3,value: -2.5}]}
     - {connection: owner, sql: BEGIN TRANSACTION}
     - {connection: owner, sql: 'ALTER TABLE float_decl_rows DROP CONSTRAINT float_decl_default'}
     - {connection: owner, sql: 'ALTER TABLE float_decl_rows ALTER COLUMN value FLOAT NULL'}
@@ -38,9 +44,6 @@ test_cases:
     - connection: observer
       sql: SELECT precision,scale,max_length,CAST(is_nullable AS INT) AS nullable_flag FROM sys.columns WHERE object_id=OBJECT_ID(N'float_decl_rows') AND name=N'value'
       expect: {rows: 1, data: [{precision: 53, scale: 0, max_length: 8, nullable_flag: 1}]}
-    - connection: observer
-      sql: SELECT id,value FROM float_decl_rows ORDER BY id
-      expect: {rows: 3,data: [{id: 1,value: null},{id: 2,value: 1.25},{id: 3,value: -2.5}]}
     - connection: owner
       sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
       expect: {rows: 1,data: [{state: 1,depth: 1}]}
@@ -142,6 +145,48 @@ test_cases:
     - connection: observer
       sql: SELECT CAST(is_nullable AS INT) AS nullable_flag FROM sys.columns WHERE object_id=OBJECT_ID(N'float_fill_rows') AND name=N'amount'
       expect: {rows: 1,data: [{nullable_flag: 0}]}
+- name: A row reader waits through FLOAT relaxation and sees the original values on rollback
+  steps:
+  - &start_relaxation {session_id: float-owner, sql: BEGIN TRANSACTION}
+  - &relax {session_id: float-owner, sql: ALTER TABLE float_decl_rows ALTER COLUMN value FLOAT NULL}
+  - &clear {session_id: float-owner, sql: UPDATE float_decl_rows SET value=NULL WHERE id=1, expect: {affected_rows: 1}}
+  - session_id: float-reader
+    background: true
+    sql: &rows SELECT id,value FROM float_decl_rows ORDER BY id
+    expect: {rows: 3, data: [{id: 1,value: 0},{id: 2,value: 1.25},{id: 3,value: -2.5}]}
+  - &await_reader
+    scm: |
+      (begin
+        (define pending (lambda () (not (empty_list? (filter (show_processlist true) (lambda (row)
+          (and (equal? (get_assoc row "Command") "Query")
+            (equal? (get_assoc row "Info") "SELECT id,value FROM float_decl_rows ORDER BY id"))))))))
+        (define wait (lambda (n) (if (pending) true (<= n 0) false
+          (begin (sleep 0.01) (wait (- n 1))))))
+        (wait 500))
+    expect: {result: true}
+  - &owner_rows
+    session_id: float-owner
+    sql: *rows
+    expect: &cleared {rows: 3, data: [{id: 1,value: null},{id: 2,value: 1.25},{id: 3,value: -2.5}]}
+  - &still_pending
+    scm: |
+      (equal? (count (filter (show_processlist true) (lambda (row)
+        (and (equal? (get_assoc row "Command") "Query")
+          (equal? (get_assoc row "Info") "SELECT id,value FROM float_decl_rows ORDER BY id"))))) 1)
+    expect: {result: true}
+  - {session_id: float-owner, sql: ROLLBACK TRANSACTION}
+  - {wait_for_background: true}
+- name: A row reader waits through FLOAT relaxation and sees the private write only after commit
+  steps:
+  - *start_relaxation
+  - *relax
+  - *clear
+  - {session_id: float-reader, background: true, sql: *rows, expect: *cleared}
+  - *await_reader
+  - *owner_rows
+  - *still_pending
+  - {session_id: float-owner, sql: COMMIT TRANSACTION}
+  - {wait_for_background: true}
 cleanup:
 - sql: DROP TABLE IF EXISTS float_fill_progress
 - sql: DROP TABLE IF EXISTS float_fill_rows
