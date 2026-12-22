@@ -216,3 +216,40 @@ func TestRowIntentMapCallbackAndWaitingReader(t *testing.T) {
 	expectRowLockError(t, "Lock wait timeout", func() { rowIntentUpdate(s, nil, 0, "blocked") })
 	b.Rollback()
 }
+
+func TestRowIntentNoWaitSeparatesBookkeepingFromOwnership(t *testing.T) {
+	table, _ := createDurabilityTestTable(t, "intentparallel", 2)
+	s := table.ActiveShards()[0]
+	a, b := NewTxContext(TxACID), NewTxContext(TxACID)
+	defer a.Rollback()
+	defer b.Rollback()
+	read := s.GetRead(a, false)
+	defer read.Release()
+	row := recMapTarget{s, 0}
+	// A sibling holding the transaction directory has no claim on the row.
+	a.mu.Lock()
+	result := a.tryLockRow(row)
+	a.mu.Unlock()
+	if result != rowLockBusy {
+		t.Fatalf("directory contention reported as %v", result)
+	}
+	s.mu.Lock()
+	result = a.tryLockRow(row)
+	s.mu.Unlock()
+	if result != rowLockBusy {
+		t.Fatalf("shard contention reported as %v", result)
+	}
+	sibling := &storageShard{}
+	a.EnterShardWrite(sibling)
+	func() {
+		defer a.ExitShardWrite(sibling)
+		a.lockRow(row, true)
+	}()
+	if result := b.tryLockRow(row); result != rowLockOccupied {
+		t.Fatalf("competing row owner reported as %v", result)
+	}
+	expectRowLockError(t, "Lock wait timeout", func() { b.lockRow(row, true) })
+	a.EnterShardWrite(s)
+	defer a.ExitShardWrite(s)
+	expectRowLockError(t, "borrowed mutation writer", func() { a.lockRow(row, true) })
+}

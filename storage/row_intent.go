@@ -55,11 +55,13 @@ func (tx *TxContext) lockRow(row recMapTarget, nowait bool) {
 		if owner.visibilityClosed.Load() {
 			panic("row_lock lost its original transaction")
 		}
-		if bound.tryLockRow(row) {
+		switch bound.tryLockRow(row) {
+		case rowLockGranted:
 			return
-		}
-		if nowait {
-			rowLockConflict()
+		case rowLockOccupied:
+			if nowait {
+				rowLockConflict()
+			}
 		}
 		if deadline.IsZero() {
 			deadline = time.Now().Add(5 * time.Second)
@@ -82,18 +84,29 @@ func (tx *TxContext) lockRow(row recMapTarget, nowait bool) {
 	}
 }
 
+// NOWAIT rejects a competing row owner. A busy bookkeeping mutex can
+// also belong to a sibling worker of the very same scan. Retry acquisition
+// without holding either mutex and keep cancellation and the deadline active.
+type rowLockResult uint8
+
+const (
+	rowLockBusy rowLockResult = iota
+	rowLockOccupied
+	rowLockGranted
+)
+
 // Try-lock in native forward order, including the decision owner's directory.
 // There is no waiting edge against commit's UUID ordering. Private builders
 // receive the intent through the same snapshot and catch-up as visibility.
-func (tx *TxContext) tryLockRow(row recMapTarget) bool {
+func (tx *TxContext) tryLockRow(row recMapTarget) rowLockResult {
 	if !tx.mu.TryLock() {
-		return false
+		return rowLockBusy
 	}
 	defer tx.mu.Unlock()
 	if tx.mutationAdmissionClosed || tx.State != TxActive || tx.decisionStarted || tx.visibilityClosed.Load() || tx.rollbackOnly.Load() {
 		panic("row_lock requires an active transaction")
 	}
-	if len(tx.writeHeld) > 0 {
+	if tx.writeHeld[row.shard] != 0 {
 		panic("row_lock cannot run under a borrowed mutation writer")
 	}
 	var local [2]recMapTarget
@@ -106,14 +119,14 @@ func (tx *TxContext) tryLockRow(row recMapTarget) bool {
 	for {
 		s, id := row.shard, row.recid
 		if !s.mu.TryLock() {
-			return false
+			return rowLockBusy
 		}
 		chain = append(chain, row)
 		if s.t.retired.Load() || uint64(id) >= uint64(s.main_count)+uint64(len(s.deltaRows())) {
 			staleLockTarget()
 		}
 		if s.rowConflict(tx, id, true) || s.forwardInProgress(id) {
-			return false
+			return rowLockOccupied
 		}
 		if !tx.IsVisible(s, id) {
 			staleLockTarget()
@@ -137,7 +150,7 @@ func (tx *TxContext) tryLockRow(row recMapTarget) bool {
 	for _, target := range chain {
 		tx.reserveRowLocked(target.shard, target.recid)
 	}
-	return true
+	return rowLockGranted
 }
 
 func (tx *TxContext) reserveRowLocked(s *storageShard, id uint32) {
