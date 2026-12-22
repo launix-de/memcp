@@ -11774,7 +11774,6 @@ Row and shard merges retain the caller's existing reducer algebra. */
 										(define raw_mapcols (if (nil? column_recipe)
 											(join_cols_for_alias all_sources default_alias alias needed_exprs)
 											recipe_mapcols))
-										(define mapcols raw_mapcols)
 										/* OR memberships can restrict a driving join leaf before its display
 										joins. Reuse the same costed carriers and conservative candidate union
 										as the single-source consumer; retain the complete residual predicate. */
@@ -11857,6 +11856,16 @@ Row and shard merges retain the caller's existing reducer algebra. */
 												(join_scan_skip_expr result_mode))))
 										(define combines_state (not (empty_list? future_aliases)))
 										(define reduce_expr (join_scan_reduce_expr result_mode combines_state))
+										/* At the terminal fold the generated tuple owns all map reads.
+										Keep predicate columns in the filter without decoding them again
+										for the reducer. Preserve the full ABI for record references. */
+										(define mapcols (if (or combines_state (not (join_scan_reduce? result_mode))
+											(scan_requires_record_reference? filtercols raw_mapcols)) raw_mapcols
+											(match map_body
+												(cons (symbol list) _items)
+												(filter raw_mapcols (lambda (col)
+													(sql_queryplan_guard_references_symbol? map_body (scan_callback_symbol_for_alias alias col))))
+												_ raw_mapcols)))
 										(define mapreduce_expr (match
 											(list reduce_expr
 												(map mapcols (lambda (col) (scan_callback_symbol_for_alias alias col)))
