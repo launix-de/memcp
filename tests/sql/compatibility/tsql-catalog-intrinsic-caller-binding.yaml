@@ -94,6 +94,26 @@ test_cases:
         rows: 1
         data: [{object_name: intrinsic_binding_probe,is_table: 1}]
         column_types: [{name: object_name,type: NVARCHAR,length: 128},{name: is_table,type: INT}]
+- name: Inline system identities bind to each caller before paired catalog projections
+  critical: true
+  setup:
+  - sql: INSERT INTO intrinsic_binding_probe VALUES (1),(2),(3)
+  tds:
+    statements:
+    - sql: |
+        SELECT b.id,
+          OBJECT_NAME(CASE b.id WHEN 1 THEN OBJECT_ID(N'sys.objects')
+            WHEN 2 THEN OBJECT_ID(N'sys.database_permissions') END) AS catalog_name,
+          OBJECTPROPERTY(CASE b.id WHEN 1 THEN OBJECT_ID(N'sys.objects')
+            WHEN 2 THEN OBJECT_ID(N'sys.database_permissions') END,N'IsMSShipped') AS shipped
+        FROM intrinsic_binding_probe b ORDER BY b.id
+      expect:
+        rows: 3
+        data:
+        - {id: 1,catalog_name: objects,shipped: 1}
+        - {id: 2,catalog_name: database_permissions,shipped: 1}
+        - {id: 3,catalog_name: null,shipped: null}
+        column_types: [{name: id,type: INT},{name: catalog_name,type: NVARCHAR,length: 128},{name: shipped,type: INT}]
 - name: A saved retired object identity remains absent after same named replacement
   setup:
   - sql: DROP TABLE intrinsic_binding_probe

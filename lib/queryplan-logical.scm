@@ -6496,7 +6496,12 @@ carrier selection remains a later, per-stage cost decision. */
 								reads the caller needs its own bound scalar probe. */
 								(and (empty_list? (btw2025_expr_outer_column_refs (query_block_first_expr subquery)
 									(qb_sources subquery) (dep_subquery_outer_sources marker)))
-									(empty_list? (extract_aggregates (query_block_first_expr subquery)))))))))))))
+									(empty_list? (extract_aggregates (query_block_first_expr subquery)))
+									/* A fresh nested predicate introduces invocation inputs
+									before row selection. A merged FIRST projection cannot
+									bind those inputs. Keep the individual caller probes. */
+									(not (and (expr_contains_subquery? (qb_where subquery))
+										(query_requires_fresh_invocation? (qb_where subquery) nil false)))))))))))))
 
 (define btw2025_scalar_bundle_key (lambda (marker)
 	(concat "scalar-bundle:"
