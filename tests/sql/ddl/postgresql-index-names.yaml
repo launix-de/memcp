@@ -113,6 +113,43 @@ test_cases:
 - name: Failure preserved the existing table
   sql: SELECT id,label FROM pg_index_two ORDER BY id
   expect: {rows: 2, data: [{id: 3, label: 8}, {id: 4, label: 8}]}
+- name: PostgreSQL binds direction only on key columns
+  sql: CREATE INDEX pg_payload ON pg_index_one USING btree(label DESC, id ASC)
+  expect: {rows: 1, data: [{command_tag: CREATE INDEX}]}
+- name: Check both directions in the actual catalog
+  scm: |
+    (begin
+      (define entry (find (show (table "memcp-tests" false "pg_index_one" false nil) "logical_indexes" nil)
+        (lambda (d) (equal? (d "Id") "pg_payload")) nil))
+      (list (entry "Columns") (entry "Descending") (entry "Included")))
+  expect: {result: [[label, id], [true, false], []]}
+- name: A key cannot repeat in INCLUDE
+  sql: CREATE INDEX pg_cover ON pg_index_one(label) INCLUDE(label)
+  expect: {error: true, contains: duplicate index column}
+- name: A payload column must resolve on the table
+  sql: CREATE INDEX pg_cover ON pg_index_one(label) INCLUDE(absent)
+  expect: {error: true, contains: absent}
+- name: A payload column cannot specify a direction
+  sql: CREATE INDEX pg_cover ON pg_index_one(label) INCLUDE(id DESC)
+  expect: {error: true}
+- name: Included IDs cannot make two equal labels unique
+  sql: CREATE UNIQUE INDEX pg_cover ON pg_index_one(label DESC) INCLUDE(id)
+  expect: {error: true}
+- name: The key alone enforces uniqueness with the PostgreSQL null policy
+  sql: CREATE UNIQUE INDEX pg_cover ON pg_index_one(id DESC) INCLUDE(LABEL) NULLS NOT DISTINCT
+  expect: {rows: 1, data: [{command_tag: CREATE INDEX}]}
+- name: Key and payload are stored separately
+  scm: |
+    (begin
+      (define entry (find (show (table "memcp-tests" false "pg_index_one" false nil) "logical_indexes" nil)
+        (lambda (d) (equal? (d "Id") "pg_cover")) nil))
+      (list (entry "Columns") (entry "Descending") (entry "Included")))
+  expect: {result: [[id], [true], [label]]}
+- name: Dropping the new relation does not alter rows
+  sql: DROP INDEX pg_cover
+- name: Both duplicate labels survive all declaration attempts
+  sql: SELECT id,label FROM pg_index_one ORDER BY id
+  expect: {rows: 2, data: [{id: 1, label: 9}, {id: 2, label: 9}]}
 cleanup:
 - sql: DROP VIEW IF EXISTS pg_index_visible
 - sql: DROP TABLE IF EXISTS pg_index_one

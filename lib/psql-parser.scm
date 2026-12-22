@@ -302,7 +302,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 	(or (not (nil? (table database false name false tx)))
 		(not (nil? (sql_view_definition_identity tx database name))))))
 
-(define psql_create_index (lambda (database relation name columns unique nulls if_absent tx) (begin
+(define psql_create_index (lambda (database relation name columns unique options if_absent tx) (begin
 	(schema_read tx "system")
 	(schema_read tx database)
 	(define target (table database false relation false tx))
@@ -310,7 +310,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 	(if (or (psql_nonindex_relation? database name tx)
 		(not (nil? (psql_index_owner database name tx))))
 		(if if_absent true (error "relation already exists: " name))
-		(if (create_index target name columns unique tx (list "nulls_not_distinct" nulls))
+		(if (create_index target name columns unique tx options)
 			true (error "index already exists: " name)))
 	'("psql-command-complete" "CREATE INDEX"))))
 
@@ -1168,19 +1168,31 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 
 	(define psql_index_name (parser (or psql_identifier_quoted
 		(parser (define id psql_identifier_unquoted) (toLower id)))))
+	/* Only the key determines uniqueness. INCLUDE has its own declaration
+	list and does not participate in ordering or NULL comparison.
+	https://www.postgresql.org/docs/18/sql-createindex.html */
+	(define psql_index_key (parser '((define column psql_index_name)
+		(? (define direction (or (atom "ASC" true) (atom "DESC" true)))))
+		(list column (equal?? (coalesceNil direction "ASC") "DESC"))))
 	(define psql_create_index_statement (parser '(
 		(atom "CREATE" true) (define unique (? (atom "UNIQUE" true))) (atom "INDEX" true)
 		(define if_absent (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)))
 		(define id psql_index_name) (atom "ON" true)
 		(? (define namespace psql_index_name) ".") (define tbl psql_index_name)
 		(? (atom "USING" true) (atom "BTREE" true))
-		"(" (define cols (+ psql_index_name ",")) ")" (define equalnulls psql_unique_null_policy))
+		"(" (define keys (+ psql_index_key ",")) ")"
+		(? (atom "INCLUDE" true) "(" (define included (+ psql_index_name ",")) ")")
+		(define equalnulls psql_unique_null_policy))
 		(begin
 			(define database (if (or (nil? namespace) (equal? namespace "public")) schema namespace))
 			(if policy (policy database tbl true) true)
 			(if (and (nil? unique) equalnulls) (error "NULLS NOT DISTINCT requires a unique index") true)
-			(define bound (sql_storage_column_names (sql_write_column_declarations database tbl planning_session tx) cols false))
-			(list 'psql_create_index database tbl id (cons 'list bound) (not (nil? unique)) equalnulls
+			(define declarations (sql_write_column_declarations database tbl planning_session tx))
+			(define bound (sql_storage_column_names declarations (map keys car) false))
+			(define payload (sql_storage_column_names declarations (coalesceNil included '()) false))
+			(list 'psql_create_index database tbl id (cons 'list bound) (not (nil? unique))
+				(list 'list "nulls_not_distinct" equalnulls "descending" (cons 'list (map keys cadr))
+					"included" (cons 'list payload))
 				(not (nil? if_absent)) 'tx))))
 	(define psql_drop_index_statement (parser '(
 		(atom "DROP" true) (atom "INDEX" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true)))
