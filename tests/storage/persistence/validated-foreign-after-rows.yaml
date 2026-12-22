@@ -97,7 +97,7 @@ test_cases:
       expect: {rows: 1, data: [{n: 0}]}
     - connection: owner
       sql: COMMIT TRAN
-      pending_read: &released_0
+      pending_statement: &released_0
         connection: observer
         sql: SELECT id,parent_id FROM late_fk_child ORDER BY id
         expect: {rows: 3, data: [{id: 100, parent_id: 10}, {id: 101, parent_id: 11}, {id: 300, parent_id: null}]}
@@ -174,7 +174,7 @@ test_cases:
       expect: {rows: 1, data: [{value: 7, depth: 1}]}
     - connection: owner
       sql: ROLLBACK TRAN
-      pending_read: &released_6
+      pending_statement: &released_6
         connection: observer
         sql: SELECT id,parent_id FROM late_probe_child ORDER BY id
         expect: {rows: 1, data: [{id: 1, parent_id: 1}]}

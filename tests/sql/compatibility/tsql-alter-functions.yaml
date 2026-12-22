@@ -91,18 +91,21 @@ test_cases:
 - name: A pending scalar alteration is private and whole rollback restores its source
   tds:
     statements:
+    - connection: observer
+      sql: SELECT dbo.alter_scalar(1,2,3,4) AS value
+      expect: {rows: 1,data: [{value: '20'}]}
     - {connection: owner,sql: BEGIN TRANSACTION}
     - {connection: owner,sql: "ALTER FUNCTION alter_scalar(@first INT,@second INT,@third INT,@fourth INT) RETURNS VARCHAR(8) AS BEGIN RETURN 'private'; END"}
     - connection: owner
       sql: SELECT dbo.alter_scalar(1,2,3,4) AS value
       expect: {rows: 1,data: [{value: private}]}
-    - connection: observer
-      sql: SELECT dbo.alter_scalar(1,2,3,4) AS value
-      expect: {rows: 1,data: [{value: '20'}]}
-    - {connection: owner,sql: ROLLBACK TRANSACTION}
-    - connection: observer
-      sql: SELECT dbo.alter_scalar(1,2,3,4) AS value
-      expect: {rows: 1,data: [{value: '20'}]}
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+      pending_statement: &released_22
+        connection: observer
+        sql: SELECT dbo.alter_scalar(1,2,3,4) AS value
+        expect: {rows: 1,data: [{value: '20'}]}
+    - *released_22
 - name: A scalar alteration commits through the existing source catalog owner
   tds:
     statements:
@@ -129,16 +132,19 @@ test_cases:
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: replacer
       sql: BEGIN TRANSACTION
-    - connection: replacer
-      sql: ALTER FUNCTION alter_scalar(@first INT,@second INT,@third INT,@fourth INT) RETURNS VARCHAR(8) AS BEGIN RETURN 'scoped'; END
+    - connection: view-owner
+      sql: ROLLBACK TRANSACTION
+      pending_info: scalar function definition
+      pending_statement:
+        connection: replacer
+        sql: ALTER FUNCTION alter_scalar(@first INT,@second INT,@third INT,@fourth INT) RETURNS VARCHAR(8) AS BEGIN RETURN 'scoped'; END
+        expect: {rows: 0}
     - connection: replacer
       sql: ALTER FUNCTION alter_rows(@value INT) RETURNS @result TABLE(item INT) AS BEGIN INSERT @result(item) SELECT @value+30; RETURN; END
     - connection: replacer
       sql: ALTER FUNCTION alter_inline(@value INT) RETURNS TABLE AS RETURN SELECT @value+40 AS item
     - connection: replacer
       sql: COMMIT TRANSACTION
-    - connection: view-owner
-      sql: ROLLBACK TRANSACTION
     - sql: SELECT dbo.alter_scalar(1,2,3,4) AS value
       expect:
         rows: 1

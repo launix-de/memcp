@@ -60,7 +60,7 @@ test_cases:
       expect: {rows: 2,data: [{row_key: 1,id: 0,parent_id: 99,amount: 0},{row_key: 2,id: 0,parent_id: 99,amount: 0}]}
     - connection: owner
       sql: ROLLBACK TRANSACTION
-      pending_read: &released_0
+      pending_statement: &released_0
         connection: observer
         sql: SELECT row_key,id,parent_id,amount FROM schema_update_rollback ORDER BY row_key
         expect: {rows: 2,data: [{row_key: 1,id: 10,parent_id: 1,amount: null},{row_key: 2,id: 20,parent_id: 1,amount: null}]}
@@ -103,7 +103,7 @@ test_cases:
       expect: {rows: 2,data: [{row_key: 1,id: 0,parent_id: 99,amount: 0},{row_key: 2,id: 0,parent_id: 99,amount: 0}]}
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read: &released_1
+      pending_statement: &released_1
         connection: observer
         sql: SELECT row_key,id,parent_id,amount FROM schema_update_commit ORDER BY row_key
         expect: {rows: 2,data: [{row_key: 1,id: 0,parent_id: 99,amount: 0},{row_key: 2,id: 0,parent_id: 99,amount: 0}]}
@@ -127,7 +127,7 @@ test_cases:
       expect: {rows: 1,data: [{id: 1,value: 11}]}
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read: &released_2
+      pending_statement: &released_2
         connection: observer
         sql: SELECT id,value FROM schema_update_prefix
         expect: {rows: 1,data: [{id: 1,value: 11}]}
@@ -154,7 +154,7 @@ test_cases:
       expect: {rows: 1,data: [{id: 1,value: 12}]}
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read:
+      pending_statement:
         connection: observer
         sql: SELECT id,value FROM schema_update_prefix
         expect:
@@ -201,7 +201,7 @@ test_cases:
       expect: {rows: 1,data: [{id: 1,parent_id: 99}]}
     - connection: owner
       sql: ROLLBACK TRANSACTION
-      pending_read: &released_10
+      pending_statement: &released_10
         connection: observer
         sql: SELECT id,parent_id FROM schema_update_recipe_child ORDER BY id
         expect: {rows: 1,data: [{id: 1,parent_id: 1}]}
@@ -224,7 +224,7 @@ test_cases:
       expect: {rows: 1,data: [{id: 1,parent_id: 99}]}
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read: &released_11
+      pending_statement: &released_11
         connection: observer
         sql: SELECT id,parent_id FROM schema_update_recipe_child ORDER BY id
         expect: {rows: 1,data: [{id: 1,parent_id: 99}]}
@@ -257,7 +257,7 @@ test_cases:
       expect: {rows: 1,data: [{id: 11,retired_parent: 99,retained_parent: 1}]}
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read:
+      pending_statement:
         connection: observer
         sql: SELECT id,retired_parent,retained_parent FROM schema_update_guarded ORDER BY id
         expect:

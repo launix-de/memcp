@@ -33,6 +33,17 @@ test_cases:
 - name: Cleanup and composite key replacement remain private and rollback restores rows and declarations
   tds:
     statements:
+    - connection: observer
+      sql: SELECT team,person,value FROM migration_entitlement ORDER BY person
+      expect:
+        rows: 2
+        data:
+        - team: 1
+          person: 11
+          value: 1
+        - team: 1
+          person: 33
+          value: 2
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -109,30 +120,21 @@ test_cases:
         rows: 1
         data:
         - is_nullable: false
-    - connection: observer
-      sql: SELECT team,person,value FROM migration_entitlement ORDER BY person
-      expect:
-        rows: 2
-        data:
-        - team: 1
-          person: 11
-          value: 1
-        - team: 1
-          person: 33
-          value: 2
     - connection: owner
       sql: ROLLBACK TRAN
-    - connection: observer
-      sql: SELECT team,person,value FROM migration_entitlement ORDER BY person
-      expect:
-        rows: 2
-        data:
-        - team: 1
-          person: 11
-          value: 1
-        - team: 1
-          person: 33
-          value: 2
+      pending_statement: &released_0
+        connection: observer
+        sql: SELECT team,person,value FROM migration_entitlement ORDER BY person
+        expect:
+          rows: 2
+          data:
+          - team: 1
+            person: 11
+            value: 1
+          - team: 1
+            person: 33
+            value: 2
+    - *released_0
     - connection: observer
       sql: SELECT team,person,value FROM migration_adjustment ORDER BY person
       expect:

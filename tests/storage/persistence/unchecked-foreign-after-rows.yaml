@@ -104,7 +104,7 @@ test_cases:
         data: []
     - connection: owner
       sql: COMMIT TRAN
-      pending_read: &released_0
+      pending_statement: &released_0
         connection: observer
         sql: SELECT id,parent_id,value FROM unchecked_row_child ORDER BY id
         expect:
@@ -303,7 +303,7 @@ test_cases:
           depth: 1
     - connection: owner
       sql: ROLLBACK TRAN
-      pending_read: &released_8
+      pending_statement: &released_8
         connection: observer
         sql: SELECT id,parent_id FROM unchecked_probe_child ORDER BY id
         expect:

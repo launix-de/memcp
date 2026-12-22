@@ -55,6 +55,11 @@ test_cases:
 - name: A trigger and view catalog row retain owner isolation and roll back together
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM enforcement_other
+      expect:
+        rows: 0
+        data: []
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -76,23 +81,20 @@ test_cases:
         data: []
     - connection: owner
       sql: INSERT enforcement_other VALUES(1,11)
-    - connection: observer
-      sql: SELECT id,value FROM enforcement_other
-      expect:
-        rows: 0
-        data: []
     - connection: owner
       sql: ROLLBACK TRANSACTION
+      pending_statement: &released_0
+        connection: observer
+        sql: SELECT id,value FROM enforcement_other
+        expect:
+          rows: 0
+          data: []
     - connection: observer
       sql: SELECT name FROM sys.objects WHERE type IN (N'V',N'TR') AND name IN (N'enforcement_view',N'enforcement_hook')
       expect:
         rows: 0
         data: []
-    - connection: observer
-      sql: SELECT id,value FROM enforcement_other
-      expect:
-        rows: 0
-        data: []
+    - *released_0
 - name: Unrelated original rows commit with a real trigger and view declaration
   tds:
     statements:
@@ -365,6 +367,11 @@ test_cases:
 - name: Late new trigger reuses both staged constraint endpoints after view and row work
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM late_endpoint_other WHERE id=101
+      expect:
+        rows: 0
+        data: []
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -384,13 +391,16 @@ test_cases:
       expect:
         rows: 0
         data: []
-    - connection: observer
-      sql: SELECT id,value FROM late_endpoint_other WHERE id=101
-      expect:
-        rows: 0
-        data: []
     - connection: owner
       sql: COMMIT TRANSACTION
+      pending_statement: &released_17
+        connection: observer
+        sql: SELECT id,value FROM late_endpoint_other WHERE id=101
+        expect:
+          rows: 1
+          data:
+          - id: 101
+            value: 11
     - connection: observer
       sql: INSERT late_endpoint_commit VALUES(101,1,2)
     - connection: observer
@@ -411,13 +421,7 @@ test_cases:
         - id: 101
           parent_id: 1
           value: 2
-    - connection: observer
-      sql: SELECT id,value FROM late_endpoint_other WHERE id=101
-      expect:
-        rows: 1
-        data:
-        - id: 101
-          value: 11
+    - *released_17
 - name: Full rollback restores the old trigger after a late protected replacement
   tds:
     statements:

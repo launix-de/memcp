@@ -169,6 +169,14 @@ test_cases:
 - name: A private PIVOT replacement retains owner observer and rollback versions
   tds:
     statements:
+    - connection: observer
+      sql: SELECT grp,[a],[b] FROM view_guard_pivot WHERE grp=1
+      expect:
+        rows: 1
+        data:
+        - grp: 1
+          a: 12
+          b: null
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -181,24 +189,18 @@ test_cases:
         - grp: 1
           a: 7
           b: null
-    - connection: observer
-      sql: SELECT grp,[a],[b] FROM view_guard_pivot WHERE grp=1
-      expect:
-        rows: 1
-        data:
-        - grp: 1
-          a: 12
-          b: null
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT grp,[a],[b] FROM view_guard_pivot WHERE grp=1
-      expect:
-        rows: 1
-        data:
-        - grp: 1
-          a: 12
-          b: null
+      pending_statement: &released_20
+        connection: observer
+        sql: SELECT grp,[a],[b] FROM view_guard_pivot WHERE grp=1
+        expect:
+          rows: 1
+          data:
+          - grp: 1
+            a: 12
+            b: null
+    - *released_20
 - name: Actual database member consumes current full PIVOT tuples
   username: view_guard_native_member
   password: pw

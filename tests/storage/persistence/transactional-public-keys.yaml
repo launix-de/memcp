@@ -463,6 +463,13 @@ test_cases:
 - name: SDK-shaped earlier heartbeat rows and a new target UNIQUE share the original TSQL decision
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM dbo.public_key_heartbeat
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 1
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -488,22 +495,17 @@ test_cases:
         data:
         - id: 1
           value: 13
-    - connection: observer
-      sql: SELECT id,value FROM dbo.public_key_heartbeat
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 1
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM dbo.public_key_heartbeat
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 13
+      pending_statement: &released_32
+        connection: observer
+        sql: SELECT id,value FROM dbo.public_key_heartbeat
+        expect:
+          rows: 1
+          data:
+          - id: 1
+            value: 13
+    - *released_32
     - connection: observer
       sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE name=N'public_key_late_code'
       expect:

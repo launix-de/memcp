@@ -187,7 +187,7 @@ test_cases:
         data: []
     - connection: owner
       sql: ROLLBACK TRANSACTION
-      pending_read: &released_0
+      pending_statement: &released_0
         connection: observer
         sql: SELECT id,value FROM private_delete_trigger_rows ORDER BY id
         expect:
@@ -310,7 +310,7 @@ test_cases:
         - n: 1
     - connection: owner
       sql: ROLLBACK TRANSACTION
-      pending_read: &released_1
+      pending_statement: &released_1
         connection: observer
         sql: SELECT id,value FROM private_delete_fk_parent ORDER BY id
         expect:
@@ -365,7 +365,7 @@ test_cases:
           stamp: 9
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read: &released_2
+      pending_statement: &released_2
         connection: observer
         sql: SELECT id,value,stamp FROM private_delete_durable ORDER BY id
         expect:

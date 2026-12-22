@@ -74,6 +74,15 @@ test_cases:
 - name: The original row transaction privately validates NULL after its own UPDATE
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM column_decl_values ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: null
+        - id: 2
+          value: 2.5
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -104,15 +113,6 @@ test_cases:
         - nullable_flag: 0
           max_length: 8
     - connection: observer
-      sql: SELECT id,value FROM column_decl_values ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          value: null
-        - id: 2
-          value: 2.5
-    - connection: observer
       sql: SELECT CAST(is_nullable AS INT) AS nullable_flag,max_length FROM sys.columns WHERE object_id=OBJECT_ID(N'column_decl_values')
         AND name=N'value'
       expect:
@@ -122,18 +122,27 @@ test_cases:
           max_length: 8
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM column_decl_values ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          value: null
-        - id: 2
-          value: 2.5
+      pending_statement: &released_0
+        connection: observer
+        sql: SELECT id,value FROM column_decl_values ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            value: null
+          - id: 2
+            value: 2.5
+    - *released_0
 - name: A private relaxation changes actual native INSERT and UPDATE contracts
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM column_decl_text ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: ab
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -152,13 +161,6 @@ test_cases:
         - id: 2
           value: null
     - connection: observer
-      sql: SELECT id,value FROM column_decl_text ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: ab
-    - connection: observer
       sql: SELECT CAST(is_nullable AS INT) AS nullable_flag,max_length FROM sys.columns WHERE object_id=OBJECT_ID(N'column_decl_text')
         AND name=N'value'
       expect:
@@ -168,13 +170,15 @@ test_cases:
           max_length: 3
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM column_decl_text ORDER BY id
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: ab
+      pending_statement: &released_1
+        connection: observer
+        sql: SELECT id,value FROM column_decl_text ORDER BY id
+        expect:
+          rows: 1
+          data:
+          - id: 1
+            value: ab
+    - *released_1
 - name: Private width and exact string payloads roll back with their original rows
   tds:
     statements:
@@ -492,6 +496,17 @@ test_cases:
     observer
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM cg_contract_add ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 30
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -508,17 +523,6 @@ test_cases:
           value: 20
           stamp: 7
     - connection: observer
-      sql: SELECT id,value FROM cg_contract_add ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-        - id: 3
-          value: 30
-    - connection: observer
       sql: SELECT name FROM sys.columns WHERE object_id=OBJECT_ID(N'cg_contract_add')
         AND name=N'stamp'
       expect:
@@ -526,17 +530,19 @@ test_cases:
         data: []
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM cg_contract_add ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-        - id: 3
-          value: 30
+      pending_statement: &released_20
+        connection: observer
+        sql: SELECT id,value FROM cg_contract_add ORDER BY id
+        expect:
+          rows: 3
+          data:
+          - id: 1
+            value: 10
+          - id: 2
+            value: 20
+          - id: 3
+            value: 30
+    - *released_20
     - connection: observer
       sql: SELECT name FROM sys.columns WHERE object_id=OBJECT_ID(N'cg_contract_add')
         AND name=N'stamp'
@@ -547,6 +553,17 @@ test_cases:
 - name: A pending widened character column contract uses its actual original transaction
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM cg_contract_type ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: a
+        - id: 2
+          value: b
+        - id: 3
+          value: c
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -577,30 +594,21 @@ test_cases:
           value: a
         - id: 2
           value: b
-    - connection: observer
-      sql: SELECT id,value FROM cg_contract_type ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          value: a
-        - id: 2
-          value: b
-        - id: 3
-          value: c
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM cg_contract_type ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          value: a
-        - id: 2
-          value: b
-        - id: 3
-          value: c
+      pending_statement: &released_21
+        connection: observer
+        sql: SELECT id,value FROM cg_contract_type ORDER BY id
+        expect:
+          rows: 3
+          data:
+          - id: 1
+            value: a
+          - id: 2
+            value: b
+          - id: 3
+            value: c
+    - *released_21
     - connection: observer
       sql: SELECT max_length FROM sys.columns WHERE object_id=OBJECT_ID(N'cg_contract_type')
         AND name=N'value'
@@ -682,6 +690,17 @@ test_cases:
     old SQL name
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM cg_contract_rename ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 30
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -700,17 +719,6 @@ test_cases:
           renamed: 10
         - id: 2
           renamed: 20
-    - connection: observer
-      sql: SELECT id,value FROM cg_contract_rename ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-        - id: 3
-          value: 30
     - connection: owner
       sql: ROLLBACK TRANSACTION before_rename
     - connection: owner
@@ -744,8 +752,26 @@ test_cases:
           value: 20
     - connection: owner
       sql: ROLLBACK TRANSACTION
+      pending_statement: &released_23
+        connection: observer
+        sql: SELECT id,value FROM cg_contract_rename ORDER BY id
+        expect:
+          rows: 3
+          data:
+          - id: 1
+            value: 10
+          - id: 2
+            value: 20
+          - id: 3
+            value: 30
+    - *released_23
+  timeout: 30
+- name: Pending default replacement is used for current rows and full rollback restores
+    the old default
+  tds:
+    statements:
     - connection: observer
-      sql: SELECT id,value FROM cg_contract_rename ORDER BY id
+      sql: SELECT id,value FROM cg_contract_default ORDER BY id
       expect:
         rows: 3
         data:
@@ -755,11 +781,6 @@ test_cases:
           value: 20
         - id: 3
           value: 30
-  timeout: 30
-- name: Pending default replacement is used for current rows and full rollback restores
-    the old default
-  tds:
-    statements:
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -781,30 +802,21 @@ test_cases:
           value: 20
         - id: 3
           value: 30
-    - connection: observer
-      sql: SELECT id,value FROM cg_contract_default ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-        - id: 3
-          value: 30
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM cg_contract_default ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-        - id: 3
-          value: 30
+      pending_statement: &released_24
+        connection: observer
+        sql: SELECT id,value FROM cg_contract_default ORDER BY id
+        expect:
+          rows: 3
+          data:
+          - id: 1
+            value: 10
+          - id: 2
+            value: 20
+          - id: 3
+            value: 30
+    - *released_24
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -840,6 +852,17 @@ test_cases:
     its private proof
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM cg_contract_keys ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 30
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -874,17 +897,6 @@ test_cases:
           value: 20
         - id: 3
           value: 130
-    - connection: observer
-      sql: SELECT id,value FROM cg_contract_keys ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-        - id: 3
-          value: 30
     - connection: owner
       sql: ROLLBACK TRANSACTION before_key
     - connection: owner
@@ -923,17 +935,19 @@ test_cases:
           value: 130
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM cg_contract_keys ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-        - id: 3
-          value: 30
+      pending_statement: &released_25
+        connection: observer
+        sql: SELECT id,value FROM cg_contract_keys ORDER BY id
+        expect:
+          rows: 3
+          data:
+          - id: 1
+            value: 10
+          - id: 2
+            value: 20
+          - id: 3
+            value: 30
+    - *released_25
     - connection: observer
       sql: SELECT name FROM sys.key_constraints WHERE parent_object_id=OBJECT_ID(N'cg_contract_key_driver')
         AND name=N'PK_cg_contract_key_driver'
@@ -1003,6 +1017,17 @@ test_cases:
     rewind
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM cg_contract_self ORDER BY id
+      expect:
+        rows: 3
+        data: &id001
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+        - id: 3
+          value: 30
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -1037,17 +1062,6 @@ test_cases:
           value: 20
         - id: 3
           value: 130
-    - connection: observer
-      sql: SELECT id,value FROM cg_contract_self ORDER BY id
-      expect:
-        rows: 3
-        data: &id001
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-        - id: 3
-          value: 30
     - connection: owner
       sql: ROLLBACK TRANSACTION self_suffix
     - connection: owner
@@ -1072,11 +1086,13 @@ test_cases:
         data: *id002
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM cg_contract_self ORDER BY id
-      expect:
-        rows: 3
-        data: *id001
+      pending_statement: &released_27
+        connection: observer
+        sql: SELECT id,value FROM cg_contract_self ORDER BY id
+        expect:
+          rows: 3
+          data: *id001
+    - *released_27
     - connection: observer
       sql: SELECT name FROM sys.key_constraints WHERE parent_object_id=OBJECT_ID(N'cg_contract_self')
         AND name=N'PK_cg_contract_self'
@@ -1088,6 +1104,17 @@ test_cases:
     and rollback
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,payload FROM rs_initialized_target ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          payload: 10
+        - id: 2
+          payload: 20
+        - id: 3
+          payload: 30
     - connection: owner
       sql: BEGIN TRANSACTION
     - connection: owner
@@ -1113,17 +1140,6 @@ test_cases:
         - id: 3
           payload: 30
           stamp: 8
-    - connection: observer
-      sql: SELECT id,payload FROM rs_initialized_target ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          payload: 10
-        - id: 2
-          payload: 20
-        - id: 3
-          payload: 30
     - connection: owner
       sql: ROLLBACK TRANSACTION before_changes
     - connection: owner
@@ -1153,17 +1169,19 @@ test_cases:
           stamp: 7
     - connection: owner
       sql: ROLLBACK TRANSACTION
-    - connection: observer
-      sql: SELECT id,payload FROM rs_initialized_target ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          payload: 10
-        - id: 2
-          payload: 20
-        - id: 3
-          payload: 30
+      pending_statement: &released_28
+        connection: observer
+        sql: SELECT id,payload FROM rs_initialized_target ORDER BY id
+        expect:
+          rows: 3
+          data:
+          - id: 1
+            payload: 10
+          - id: 2
+            payload: 20
+          - id: 3
+            payload: 30
+    - *released_28
     - connection: observer
       sql: SELECT value FROM rs_initialized_prior WHERE id=1
       expect:

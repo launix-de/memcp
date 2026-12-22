@@ -159,6 +159,27 @@ test_cases:
   - sql: DROP TABLE IF EXISTS replacement_late_audit
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,value FROM replacement_late_target ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: 20
+    - connection: observer
+      sql: SELECT id,value FROM replacement_late_audit ORDER BY id
+      expect:
+        rows: 0
+        data: []
+    - connection: observer
+      sql: SELECT id,value FROM replacement_late_prior
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 10
     - connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
     - connection: owner
@@ -193,38 +214,19 @@ test_cases:
         data:
         - id: 1
           value: 11
-    - connection: observer
-      sql: SELECT id,value FROM replacement_late_target ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
-    - connection: observer
-      sql: SELECT id,value FROM replacement_late_audit ORDER BY id
-      expect:
-        rows: 0
-        data: []
-    - connection: observer
-      sql: SELECT id,value FROM replacement_late_prior
-      expect:
-        rows: 1
-        data:
-        - id: 1
-          value: 10
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT id,value FROM replacement_late_target ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          value: 10
-        - id: 2
-          value: 20
+      pending_statement: &released_13
+        connection: observer
+        sql: SELECT id,value FROM replacement_late_target ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            value: 10
+          - id: 2
+            value: 20
+    - *released_13
     - connection: observer
       sql: SELECT id,value FROM replacement_late_audit ORDER BY id
       expect:

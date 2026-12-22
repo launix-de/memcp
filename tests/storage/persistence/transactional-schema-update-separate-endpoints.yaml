@@ -72,7 +72,7 @@ test_cases:
           amount: 0
     - connection: owner
       sql: ROLLBACK TRANSACTION
-      pending_read: &released_0
+      pending_statement: &released_0
         connection: observer
         sql: SELECT id,amount FROM schema_separate_values ORDER BY id
         expect:
@@ -113,7 +113,7 @@ test_cases:
     - *id009
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read: &released_1
+      pending_statement: &released_1
         connection: observer
         sql: SELECT id,amount FROM schema_separate_values ORDER BY id
         expect:

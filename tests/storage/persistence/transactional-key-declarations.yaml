@@ -232,6 +232,23 @@ test_cases:
   - sql: INSERT key_pipeline_marker VALUES(1,10)
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
+      expect:
+        rows: 2
+        data: &id001
+        - &id002
+          id: 1
+          payload: one
+        - &id003
+          id: 2
+          payload: two
+    - connection: observer
+      sql: SELECT value FROM key_pipeline_marker WHERE id=1
+      expect:
+        rows: 1
+        data:
+        - value: 10
     - &id006
       connection: owner
       sql: SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
@@ -270,24 +287,7 @@ test_cases:
       sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
       expect:
         rows: 2
-        data: &id001
-        - &id002
-          id: 1
-          payload: one
-        - &id003
-          id: 2
-          payload: two
-    - connection: observer
-      sql: SELECT id,payload FROM key_pipeline_old ORDER BY id
-      expect:
-        rows: 2
         data: *id001
-    - connection: observer
-      sql: SELECT value FROM key_pipeline_marker WHERE id=1
-      expect:
-        rows: 1
-        data:
-        - value: 10
     - connection: owner
       sql: ROLLBACK TRANSACTION before_key
     - connection: owner
@@ -304,12 +304,14 @@ test_cases:
       sql: ALTER TABLE key_pipeline_old ADD CONSTRAINT PK_key_pipeline_old PRIMARY KEY NONCLUSTERED(id)
     - connection: owner
       sql: COMMIT TRANSACTION
-    - connection: observer
-      sql: SELECT value FROM key_pipeline_marker WHERE id=1
-      expect:
-        rows: 1
-        data:
-        - value: 11
+      pending_statement: &released_12
+        connection: observer
+        sql: SELECT value FROM key_pipeline_marker WHERE id=1
+        expect:
+          rows: 1
+          data:
+          - value: 11
+    - *released_12
     - connection: observer
       sql: INSERT key_pipeline_old(payload) VALUES('third')
     - connection: observer

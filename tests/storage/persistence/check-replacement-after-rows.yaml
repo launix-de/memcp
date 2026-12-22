@@ -34,6 +34,34 @@ test_cases:
 - name: A full original CHECK retirement cleanup width change and same-ID replacement commits one decision
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,code FROM check_row_values ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          code: '1'
+        - id: 2
+          code: '2'
+        - id: 3
+          code: null
+    - connection: observer
+      sql: SELECT id,code FROM check_row_values ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          code: '1'
+        - id: 2
+          code: '2'
+        - id: 3
+          code: null
+    - connection: observer
+      sql: SELECT value FROM check_row_marker
+      expect:
+        rows: 1
+        data:
+        - value: 0
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -57,17 +85,6 @@ test_cases:
           code: '1'
         - id: 2
           code: bad
-        - id: 3
-          code: null
-    - connection: observer
-      sql: SELECT id,code FROM check_row_values ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          code: '1'
-        - id: 2
-          code: '2'
         - id: 3
           code: null
     - connection: owner
@@ -114,36 +131,21 @@ test_cases:
         - name: CK_check_row_id
           disabled: 0
           untrusted: 0
-    - connection: observer
-      sql: SELECT id,code FROM check_row_values ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          code: '1'
-        - id: 2
-          code: '2'
-        - id: 3
-          code: null
-    - connection: observer
-      sql: SELECT value FROM check_row_marker
-      expect:
-        rows: 1
-        data:
-        - value: 0
     - connection: owner
       sql: COMMIT TRAN
-    - connection: observer
-      sql: SELECT id,code FROM check_row_values ORDER BY id
-      expect:
-        rows: 3
-        data:
-        - id: 1
-          code: '1'
-        - id: 2
-          code: '1234'
-        - id: 3
-          code: null
+      pending_statement: &released_0
+        connection: observer
+        sql: SELECT id,code FROM check_row_values ORDER BY id
+        expect:
+          rows: 3
+          data:
+          - id: 1
+            code: '1'
+          - id: 2
+            code: '1234'
+          - id: 3
+            code: null
+    - *released_0
     - connection: observer
       sql: SELECT name,CAST(is_disabled AS INT) AS disabled,CAST(is_not_trusted AS INT) AS untrusted FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.check_row_values')
         ORDER BY name
@@ -239,6 +241,15 @@ test_cases:
 - name: Whole rollback restores the original CHECK and all row and heartbeat values
   tds:
     statements:
+    - connection: observer
+      sql: SELECT id,v FROM check_row_probe ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: 1
+        - id: 2
+          v: 2
     - connection: owner
       sql: BEGIN TRAN
     - connection: owner
@@ -256,26 +267,19 @@ test_cases:
           v: 1
         - id: 2
           v: -7
-    - connection: observer
-      sql: SELECT id,v FROM check_row_probe ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          v: 1
-        - id: 2
-          v: 2
     - connection: owner
       sql: ROLLBACK TRAN
-    - connection: observer
-      sql: SELECT id,v FROM check_row_probe ORDER BY id
-      expect:
-        rows: 2
-        data:
-        - id: 1
-          v: 1
-        - id: 2
-          v: 2
+      pending_statement: &released_8
+        connection: observer
+        sql: SELECT id,v FROM check_row_probe ORDER BY id
+        expect:
+          rows: 2
+          data:
+          - id: 1
+            v: 1
+          - id: 2
+            v: 2
+    - *released_8
     - connection: observer
       sql: SELECT name,CAST(is_not_trusted AS INT) AS untrusted FROM sys.check_constraints WHERE name='CK_check_row_probe'
       expect:

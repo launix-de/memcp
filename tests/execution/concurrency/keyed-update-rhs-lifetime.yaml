@@ -274,6 +274,9 @@ test_cases:
 - name: Actual checked UPDATE and INSERT retain a private initialized column through statement drain
   tds:
     statements:
+    - connection: rhs_initialized_observer
+      sql: SELECT id,source_id,value FROM rhs_guard_initialized ORDER BY id
+      expect: {data: [{id: 0, source_id: 1, value: 10}]}
     - connection: rhs_initialized_owner
       sql: BEGIN TRANSACTION; ALTER TABLE rhs_guard_initialized ADD introduced INT NOT NULL DEFAULT(7)
     - connection: rhs_initialized_owner
@@ -283,14 +286,13 @@ test_cases:
     - connection: rhs_initialized_owner
       sql: SELECT id,source_id,value,introduced FROM rhs_guard_initialized ORDER BY id
       expect: {data: [{id: 0, source_id: 1, value: 3000, introduced: 7}, {id: 3, source_id: 2, value: 11, introduced: 7}]}
-    - connection: rhs_initialized_observer
-      sql: SELECT id,source_id,value FROM rhs_guard_initialized ORDER BY id
-      expect: {data: [{id: 0, source_id: 1, value: 10}]}
     - connection: rhs_initialized_owner
       sql: ROLLBACK TRANSACTION
-    - connection: rhs_initialized_observer
-      sql: SELECT id,source_id,value FROM rhs_guard_initialized ORDER BY id
-      expect: {data: [{id: 0, source_id: 1, value: 10}]}
+      pending_statement: &released_33
+        connection: rhs_initialized_observer
+        sql: SELECT id,source_id,value FROM rhs_guard_initialized ORDER BY id
+        expect: {data: [{id: 0, source_id: 1, value: 10}]}
+    - *released_33
     - connection: rhs_initialized_observer
       sql: SELECT COUNT(*) AS introduced_columns FROM sys.columns WHERE object_id=OBJECT_ID(N'rhs_guard_initialized') AND name=N'introduced'
       expect: {data: [{introduced_columns: 0}]}

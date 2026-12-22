@@ -59,17 +59,18 @@ type rpcPacket struct {
 }
 
 type statement struct {
-	PendingRead  *statement   `json:"pending_read"`
-	Connection   string       `json:"connection"`
-	Reset        bool         `json:"reset"`
-	Close        bool         `json:"close"`
-	SQL          string       `json:"sql"`
-	Parameters   []parameter  `json:"parameters"`
-	Prepare      bool         `json:"prepare"`
-	PrepareOnly  bool         `json:"prepare_only"`
-	Declarations string       `json:"declarations"`
-	Bulk         *bulkRequest `json:"bulk"`
-	Expect       expectation  `json:"expect"`
+	PendingInfo      string       `json:"pending_info"`
+	PendingStatement *statement   `json:"pending_statement"`
+	Connection       string       `json:"connection"`
+	Reset            bool         `json:"reset"`
+	Close            bool         `json:"close"`
+	SQL              string       `json:"sql"`
+	Parameters       []parameter  `json:"parameters"`
+	Prepare          bool         `json:"prepare"`
+	PrepareOnly      bool         `json:"prepare_only"`
+	Declarations     string       `json:"declarations"`
+	Bulk             *bulkRequest `json:"bulk"`
+	Expect           expectation  `json:"expect"`
 }
 
 type bulkRequest struct {
@@ -318,8 +319,11 @@ func run() error {
 		}
 	}()
 	for i, stmt := range cfg.Statements {
-		if stmt.PendingRead != nil && (stmt.SQL == "" || stmt.Bulk != nil || stmt.Reset || stmt.Close || stmt.Prepare || stmt.PrepareOnly) {
-			return fmt.Errorf("statement %d: pending_read requires a direct release statement", i+1)
+		if stmt.PendingInfo != "" && stmt.PendingStatement == nil {
+			return fmt.Errorf("statement %d: pending_info requires pending_statement", i+1)
+		}
+		if stmt.PendingStatement != nil && (stmt.SQL == "" || stmt.Bulk != nil || stmt.Reset || stmt.Close || stmt.Prepare || stmt.PrepareOnly) {
+			return fmt.Errorf("statement %d: pending_statement requires a direct release statement", i+1)
 		}
 		conn := connections[stmt.Connection]
 		if stmt.Close {
@@ -357,8 +361,8 @@ func run() error {
 		if stmt.SQL == "" && stmt.Bulk == nil {
 			continue
 		}
-		if stmt.PendingRead != nil {
-			err = executeWithPendingRead(ctx, &cfg, conn, connections[stmt.PendingRead.Connection], stmt)
+		if stmt.PendingStatement != nil {
+			err = executeWithPendingStatement(ctx, &cfg, conn, connections[stmt.PendingStatement.Connection], stmt)
 		} else {
 			err = execute(ctx, conn, stmt)
 		}
@@ -369,19 +373,19 @@ func run() error {
 	return nil
 }
 
-// A row query can wait for the other connection's schema decision. Observe
+// A query or another writer can wait for the other connection's schema decision. Observe
 // the exact request on the isolated test server before issuing that decision.
 // Both statements still go through the ordinary TDS result validator.
-func executeWithPendingRead(ctx context.Context, cfg *config, owner, reader *sql.Conn, stmt statement) error {
-	read := *stmt.PendingRead
-	if reader == nil || reader == owner || read.SQL == "" || read.Close || read.Reset || read.PendingRead != nil || read.Bulk != nil || read.PrepareOnly || read.Prepare {
-		return errors.New("pending_read requires a separate open connection and one direct query")
+func executeWithPendingStatement(ctx context.Context, cfg *config, owner, waiter *sql.Conn, stmt statement) error {
+	pending := *stmt.PendingStatement
+	if waiter == nil || waiter == owner || pending.SQL == "" || pending.Close || pending.Reset || pending.PendingStatement != nil || pending.PendingInfo != "" || pending.Bulk != nil || pending.PrepareOnly || pending.Prepare {
+		return errors.New("pending_statement requires a separate open connection and one direct query")
 	}
-	if reflect.DeepEqual(read.Expect, expectation{}) {
-		return errors.New("pending_read requires an explicit result expectation")
+	if reflect.DeepEqual(pending.Expect, expectation{}) {
+		return errors.New("pending_statement requires an explicit result expectation")
 	}
 	if cfg.Host != "127.0.0.1" || cfg.Port <= 2000 {
-		return errors.New("pending_read requires the local test runner")
+		return errors.New("pending_statement requires the local test runner")
 	}
 	// The runner binds TDS at HTTP + 2000. Poll the session list through
 	// the same loopback fixture without taking another SQL schema lease.
@@ -390,6 +394,11 @@ func executeWithPendingRead(ctx context.Context, cfg *config, owner, reader *sql
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	wait, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
+	// DDL can report a statement kind instead of the original SQL text.
+	info := stmt.PendingInfo
+	if info == "" {
+		info = pending.SQL
+	}
 	observed := func() (bool, error) {
 		req, err := http.NewRequestWithContext(wait, http.MethodPost, address, strings.NewReader(active))
 		if err != nil {
@@ -408,13 +417,13 @@ func executeWithPendingRead(ctx context.Context, cfg *config, owner, reader *sql
 		if err := json.NewDecoder(resp.Body).Decode(&queries); err != nil {
 			return false, err
 		}
-		return slices.Contains(queries, read.SQL), nil
+		return slices.Contains(queries, info), nil
 	}
-	readCtx, cancel := context.WithCancel(ctx)
+	pendingCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
 		defer close(done)
-		done <- execute(readCtx, reader, read)
+		done <- execute(pendingCtx, waiter, pending)
 	}()
 	defer func() {
 		cancel()
@@ -424,9 +433,9 @@ func executeWithPendingRead(ctx context.Context, cfg *config, owner, reader *sql
 	for seen := 0; seen < 2; {
 		select {
 		case err := <-done:
-			return fmt.Errorf("reader completed before release (%v): %s", err, read.SQL)
+			return fmt.Errorf("waiter completed before release (%v): %s", err, pending.SQL)
 		case <-wait.Done():
-			return fmt.Errorf("reader never observed pending: %s", read.SQL)
+			return fmt.Errorf("waiter never observed pending: %s", pending.SQL)
 		case <-time.After(10 * time.Millisecond):
 		}
 		ok, err := observed()
@@ -441,14 +450,14 @@ func executeWithPendingRead(ctx context.Context, cfg *config, owner, reader *sql
 	}
 	select {
 	case err := <-done:
-		return fmt.Errorf("reader completed before release (%v): %s", err, read.SQL)
+		return fmt.Errorf("waiter completed before release (%v): %s", err, pending.SQL)
 	default:
 	}
 	if err := execute(ctx, owner, stmt); err != nil {
 		return err
 	}
 	if err := <-done; err != nil {
-		return fmt.Errorf("released reader: %w", err)
+		return fmt.Errorf("released waiter: %w", err)
 	}
 	return nil
 }

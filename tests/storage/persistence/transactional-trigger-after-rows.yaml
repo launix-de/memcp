@@ -215,7 +215,7 @@ test_cases:
           depth: 1
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read: &released_0
+      pending_statement: &released_0
         connection: observer
         sql: SELECT id,value FROM late_trigger_unrelated ORDER BY id
         expect:
@@ -277,7 +277,7 @@ test_cases:
           phase: 10
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read: &released_1
+      pending_statement: &released_1
         connection: observer
         sql: SELECT id,value FROM late_trigger_same ORDER BY id
         expect:
@@ -460,7 +460,7 @@ test_cases:
           phase: 20
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read: &released_4
+      pending_statement: &released_4
         connection: observer
         sql: SELECT id,old_value,new_value,phase FROM late_trigger_alter_audit ORDER BY old_value,phase
         expect:
@@ -708,7 +708,7 @@ test_cases:
           phase: 10
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read: &released_9
+      pending_statement: &released_9
         connection: observer
         sql: SELECT id,value FROM late_trigger_delete ORDER BY id
         expect:
@@ -766,7 +766,7 @@ test_cases:
           phase: 10
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read: &released_10
+      pending_statement: &released_10
         connection: observer
         sql: SELECT id,value FROM late_trigger_insert ORDER BY id
         expect:
@@ -834,7 +834,7 @@ test_cases:
           value: 42
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read: &released_11
+      pending_statement: &released_11
         connection: observer
         sql: SELECT id,value FROM late_trigger_cross_rewind
         expect:
@@ -913,7 +913,7 @@ test_cases:
           depth: 1
     - connection: owner
       sql: COMMIT TRANSACTION
-      pending_read: &released_12
+      pending_statement: &released_12
         connection: observer
         sql: SELECT id,value FROM late_trigger_read_committed ORDER BY id
         expect:
