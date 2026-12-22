@@ -2859,8 +2859,8 @@ https://learn.microsoft.com/sql/t-sql/queries/hints-transact-sql-table */
 	(parser '(tsql_keyword_optimize tsql_keyword_for (or
 		tsql_keyword_unknown
 		'("(" (+ '("@" tsql_identifier (or tsql_keyword_unknown '("=" tsql_literal))) ",") ")"))) true)
-	(parser '(tsql_keyword_table tsql_keyword_hint "(" tsql_identifier "," (define hints (+ tsql_table_hint ",")) ")")
-		(tsql_check_access_hints (filter hints list?) nil nil))
+	(parser '(tsql_keyword_table tsql_keyword_hint "(" (define alias tsql_identifier) "," (define hints (+ tsql_table_hint ",")) ")")
+		(list alias (filter hints list?)))
 )))
 /* Only an executable read owns a serial scan boundary. Keep the existing
 admission checks for nested queries, stored definitions and mutations. */
@@ -2868,12 +2868,20 @@ admission checks for nested queries, stored definitions and mutations. */
 	(begin
 		(define degrees (filter hints int?))
 		(if (> (count degrees) 1) (tsql_raise_error 50000 "duplicate MAXDOP hint" 1)
-			(empty_list? degrees) 0 (car degrees)))))
-(define tsql_query_hints (parser (define degree tsql_query_options)
-	(if (equal? degree 0) true (tsql_raise_error 50000 "positive MAXDOP requires an implemented query parallelism cap" 1))))
-(define tsql_read_hints (parser (define degree tsql_query_options)
-	(if (> degree 1) (tsql_raise_error 50000 "positive MAXDOP requires an implemented query parallelism cap" 1)
-		(equal? degree 1))))
+			(cons (if (empty_list? degrees) 0 (car degrees)) (filter hints list?))))))
+(define tsql_check_table_options (lambda (requests query tx)
+	(map requests (lambda (request)
+		(tsql_check_access_hints (cadr request)
+			(if (query_block? query)
+				(find (qb_sources query) (lambda (source) (equal?? (source_alias source) (car request))) nil)
+				nil) tx)))))
+(define tsql_query_hints (parser (define options tsql_query_options)
+	(begin
+		(tsql_check_table_options (cdr options) nil nil)
+		(if (equal? (car options) 0) true (tsql_raise_error 50000 "positive MAXDOP requires an implemented query parallelism cap" 1)))))
+(define tsql_read_hints (parser (define options tsql_query_options)
+	(if (> (car options) 1) (tsql_raise_error 50000 "positive MAXDOP requires an implemented query parallelism cap" 1)
+		(cons (equal? (car options) 1) (cdr options)))))
 (define tsql_read_formula (lambda (serial formula)
 	(if serial (list 'tx_serial_scans 'tx (list 'lambda '() formula)) formula)))
 /* Index layout options are compile-time spelling, not persistent metadata.
@@ -6610,8 +6618,8 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 	(define tsql_read_select (parser '(
 		(? (define definitions tsql_cte_definitions))
 		(define body tsql_select_body)
-		(? (define serial tsql_read_hints)))
-		(list (if definitions (list 'tsql_pending_with definitions body) body) (if serial true false))))
+		(? (define options tsql_read_hints)))
+		(cons (if definitions (list 'tsql_pending_with definitions body) body) (coalesceNil options (list false)))))
 
 	/* A mutation target may name a FROM alias. Resolve that alias before checking
 	write permission; the grammar never creates a fictitious table for it. */
@@ -7052,6 +7060,8 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		(if (and xml_mode targets) (error "SELECT assignment cannot use terminal XML formatting") true)
 		(define query (if targets (tsql_select_assignment_query query targets) query))
 		(define bound_query (tsql_finalize_sources query "query" '() '()))
+		(if (empty_list? (cdr (cdr read))) true (tsql_check_table_options (cdr (cdr read))
+			(if (or compile_only script_syntax (nil? access_policy)) nil bound_query) tx))
 		(if compile_only
 			(tsql_compile_query_binding bound_query policy planning_session tx)
 			(begin
@@ -7825,6 +7835,8 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 			(define read_spec tsql_read_select))
 			(lambda () (begin
 				(define query (tsql_finalize_sources (car read_spec) "query" '() '()))
+				(if (empty_list? (cdr (cdr read_spec))) true (tsql_check_table_options (cdr (cdr read_spec))
+					(if (or compile_only script_syntax (nil? access_policy)) nil query) tx))
 				(if compile_only (tsql_compile_query_binding query policy planning_session tx)
 					(begin
 						(define bound (tsql_bind_select_profile (tsql_prepare_query_relations query policy planning_session tx)))

@@ -530,6 +530,24 @@ test_cases:
       SELECT ERROR_NUMBER() AS code;
     END CATCH
   expect: {rows: 1, data: [{code: 50000}]}
+- name: A table option reports an absent index on its alias
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM truthful_checkpoint_rows AS h WHERE h.id=1 OPTION(TABLE HINT(h, FORCESEEK, INDEX(ix_absent)))';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: A table option binds its alias before testing access
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM truthful_checkpoint_rows AS h WHERE h.id=1 OPTION(TABLE HINT(h, FORCESEEK, INDEX(ix_amount)))';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 50000}]}
 - name: Remove the index without affecting its table
   sql: DROP INDEX ix_amount ON truthful_checkpoint_rows
   expect: {affected_rows: 0}
