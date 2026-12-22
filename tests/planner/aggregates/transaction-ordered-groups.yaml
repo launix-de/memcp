@@ -115,6 +115,50 @@ test_cases:
       data:
         - {g: 1, s: 4}
         - {g: 2, s: 7}
+  - name: Commit only null inputs to the maintained group
+    session_id: owner
+    sql: UPDATE txn_group_input SET v=NULL
+  - name: Global sum of null inputs has one null value
+    session_id: observer
+    sql: SELECT SUM(v) AS total FROM txn_group_input
+    expect:
+      rows: 1
+      data:
+        - {total: null}
+  - name: Remove the final source rows
+    session_id: owner
+    sql: DELETE FROM txn_group_input
+  - name: The empty source retains the global group
+    session_id: observer
+    sql: SELECT SUM(v) AS total FROM txn_group_input
+    expect:
+      rows: 1
+      data:
+        - {total: null}
+  - name: Distinct count initializes to zero on the empty source
+    session_id: observer
+    sql: SELECT COUNT(DISTINCT v) AS n FROM txn_group_input
+    expect:
+      rows: 1
+      data:
+        - {n: 0}
+  - name: Refill the source with repeated and null values
+    session_id: owner
+    sql: INSERT INTO txn_group_input VALUES (1,5),(2,5),(3,NULL),(4,-2)
+  - name: The global sum counts both occurrences after refill
+    session_id: observer
+    sql: SELECT SUM(v) AS total FROM txn_group_input
+    expect:
+      rows: 1
+      data:
+        - {total: 8}
+  - name: Distinct count excludes nulls and duplicates after refill
+    session_id: observer
+    sql: SELECT COUNT(DISTINCT v) AS n FROM txn_group_input
+    expect:
+      rows: 1
+      data:
+        - {n: 2}
 cleanup:
   - sql: DROP TABLE IF EXISTS txn_group_input
   - sql: DROP TABLE IF EXISTS txn_group_key
