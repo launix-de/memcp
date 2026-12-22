@@ -345,3 +345,32 @@ test_cases:
         (owned (scalar_aggregate_probe_catalog stages nil (list 'property-witness)))))
   expect:
     result: true
+- name: A nested COUNT reads updated middle keys and returns to the original result after rollback
+  steps:
+  - session_id: nsl_count
+    sql: &nsl_count |
+      SELECT COUNT(*) AS matched FROM nsl_driver d
+      WHERE d.id BETWEEN 0 AND 8 AND (
+        SELECT f.value FROM nsl_final f WHERE f.id = (
+          SELECT t.final_id FROM nsl_target t WHERE t.id = (
+            SELECT m.target_id FROM nsl_middle m
+            WHERE m.id = d.middle_id AND m.tenant_id = 1 LIMIT 1
+          ) LIMIT 1
+        ) LIMIT 1
+      ) = 4
+    expect: {rows: 1, data: [{matched: 4}]}
+  - session_id: nsl_count
+    sql: START TRANSACTION
+    expect: {rows: 0}
+  - session_id: nsl_count
+    sql: UPDATE nsl_middle SET target_id = 103 WHERE id = 10 AND tenant_id = 1
+    expect: {affected_rows: 1}
+  - session_id: nsl_count
+    sql: *nsl_count
+    expect: {rows: 1, data: [{matched: 0}]}
+  - session_id: nsl_count
+    sql: ROLLBACK
+    expect: {rows: 0}
+  - session_id: nsl_count
+    sql: *nsl_count
+    expect: {rows: 1, data: [{matched: 4}]}
