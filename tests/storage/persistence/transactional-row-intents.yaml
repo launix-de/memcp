@@ -115,5 +115,24 @@ test_cases:
   session_id: reserve_b
   sql: SELECT id,label FROM reserve_rows ORDER BY id
   expect: {rows: 2, data: [{id: 1, label: 12}, {id: 2, label: 22}]}
+- name: Implicit statement retains a reservation during execution and releases it on return
+  scm: |
+    (begin
+      (define a (newsession)) (a "username" "root")
+      (define b (newsession)) (b "username" "root") (tx_begin_acid b)
+      (define t (table "memcp-tests" false "reserve_rows" false nil))
+      (define reserve (lambda (tx)
+        (scan tx t '() '() '("id") (lambda (id) (equal? id 1)) '("$record_ref" "label")
+          (lambda (acc r v) (begin (row_lock tx r true) (+ acc v))) 0 +)))
+      (define during (with_query_request a nil 0 "implicit reserve" "acid" (lambda (statement)
+        (statement "implicit reserve" false (lambda (tx) (begin
+          (define first (reserve tx))
+          (define denied (try (lambda () (begin (reserve (b "__memcp_tx")) false))
+            (lambda (e) (strlike (concat e) "%Lock wait timeout%"))))
+          (list first denied)))))))
+      (define after (reserve (b "__memcp_tx")))
+      (tx_rollback b)
+      (list during after))
+  expect: {result: [[12, true], 12]}
 cleanup:
 - sql: DROP TABLE IF EXISTS reserve_rows

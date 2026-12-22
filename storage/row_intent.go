@@ -21,18 +21,18 @@ func staleLockTarget() {
 // the mapper values, so never follow a key to another version after waiting.
 func (tx *TxContext) lockRow(row recMapTarget, nowait bool) {
 	if tx == nil {
-		panic("row_lock requires an explicit transaction")
+		panic("row_lock requires an active transaction")
 	}
 	// Freeze the actual state and request while the reusable connection slot
 	// is bound. Never follow a waiter into a later BEGIN on the same connection.
 	tx.bindingMu.Lock()
 	owner := tx.transactionState
-	unsupported := tx.bindingAttempt != nil || owner == nil || owner.autoCommit || tx.postAbort != nil
+	unsupported := tx.bindingAttempt != nil || owner == nil || (owner.autoCommit && !tx.queryActive.Load()) || tx.postAbort != nil
 	ss, seq := tx.QuerySessionState()
 	ctx := scanQueryContext(tx, context.Background())
 	tx.bindingMu.Unlock()
 	if unsupported {
-		panic("row_lock requires an explicit transaction")
+		panic("row_lock requires an active transaction")
 	}
 	s := row.shard
 	if s == nil || s.t == nil || s.t.RuntimeOnly || s.t.mutationReadOnly || s.t.isEphemeralQueryTable() || s.t.callerRelationScope() != nil || nativeCatalogRelation(s.t) {

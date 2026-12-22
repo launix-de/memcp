@@ -2117,7 +2117,7 @@ func initTransaction(en scm.Env) {
 		tx := scmerToTxContext(a[0])
 		tx.lockRow(recordRefFromScmer(a[1]), a[2].Bool())
 		return scm.NewBool(true)
-	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "Exclusively reserve a local scan row until explicit transaction completion", HasSideEffects: true, Params: []*scm.TypeDescriptor{{Kind: "any", Label: "tx"}, {Kind: "any", Label: "record_ref"}, {Kind: "bool", Label: "nowait"}}, Return: &scm.TypeDescriptor{Kind: "bool"}}})
+	}, Type: &scm.TypeDescriptor{Kind: "func", Description: "Exclusively reserve a local scan row until its implicit or explicit transaction completes", HasSideEffects: true, Params: []*scm.TypeDescriptor{{Kind: "any", Label: "tx"}, {Kind: "any", Label: "record_ref"}, {Kind: "bool", Label: "nowait"}}, Return: &scm.TypeDescriptor{Kind: "bool"}}})
 	scm.Declare(&en, &scm.Declaration{Name: "tx_savepoint", Fn: func(a ...scm.Scmer) scm.Scmer {
 		tx := scmerToTxContext(a[0])
 		if tx == nil || tx.State != TxActive {
