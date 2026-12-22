@@ -277,6 +277,7 @@ class ClusterSQLTestRunner(SQLTestRunner):
         self.report_lock = threading.Lock()
         self.parallel_group = False
         self.observations = []
+        self.stack_capture_requested = False
 
     @property
     def base_url(self):
@@ -341,6 +342,24 @@ class ClusterSQLTestRunner(SQLTestRunner):
             current["rows"] = results
         return super().validate_expectation(case, response, results)
 
+    def capture_failure_stacks(self):
+        # A stalled request can outlive every subsequent cleanup request.
+        # Take one snapshot while the original wait is still observable.
+        with self.report_lock:
+            if self.stack_capture_requested:
+                return
+            self.stack_capture_requested = True
+        for node in self.nodes:
+            if not isinstance(node, Node) or node.executor or node.process is None:
+                continue
+            if not any(arg.startswith("--heap-profile=") for arg in node.node_args):
+                continue
+            try:
+                if node.process.poll() is None:
+                    node.process.send_signal(signal.SIGUSR1)
+            except OSError as error:
+                print(f"  {node.name}: stack capture failed: {error}", flush=True)
+
     def capture_failure_plans(self, case, database):
         """Retain post-failure compilations of an explicitly reviewed SELECT."""
         # The opt-in author supplies one SELECT, as in other diagnostic hooks.
@@ -404,6 +423,8 @@ class ClusterSQLTestRunner(SQLTestRunner):
                 raise DrillFailure("cluster restart/atomic-schema actions require a dedicated recovery scenario")
             ok = super().run_test_case(case, database)
             if not ok:
+                if self.status and "rows" not in current:
+                    self.capture_failure_stacks()
                 raise DrillFailure("ordinary testcase assertions failed")
             if self.status and not self.parallel_group:
                 if "cluster" in current:
@@ -2581,6 +2602,8 @@ def run_cluster_placement(args, artifacts, journal):
                               f"--cluster-join={seed}", f"--cluster-databases={DATABASE}"]
             if node is nodes[0]:
                 node.node_args.append("--cluster-bootstrap")
+            if args.cluster_operators_only and node is not wrong and not node.executor:
+                node.node_args.append(f"--heap-profile={node.artifact_dir / 'operator-failure.pprof'}")
             configure_cluster_io(node, config, shared)
         def status(node):
             value = node.client.scm("(cluster_status)").strip()

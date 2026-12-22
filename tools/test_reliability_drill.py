@@ -703,6 +703,26 @@ class ClusterFailurePlanTests(unittest.TestCase):
 		return replication.ClusterSQLTestRunner(nodes[0], nodes, directory, [],
 			directory / "report.json", snapshot if status else None)
 
+	def test_missing_cluster_response_captures_only_live_profiled_children_once(self):
+		with tempfile.TemporaryDirectory() as temp:
+			runner = self.runner(Path(temp))
+			def child(profile=True, wrapper=False, exited=False):
+				node = mock.Mock(spec=replication.Node)
+				node.node_args = ["--heap-profile=failure.pprof"] if profile else []
+				node.executor = ["wrapper"] if wrapper else []
+				node.process = mock.Mock()
+				node.process.poll.return_value = 0 if exited else None
+				return node
+			live, exited, wrapper, unarmed = child(), child(exited=True), child(wrapper=True), child(False)
+			runner.nodes = [live, exited, wrapper, unarmed]
+			with mock.patch.object(replication.SQLTestRunner, "run_test_case", return_value=False), mock.patch("builtins.print"):
+				for name in ("timeout", "cascade"):
+					self.assertFalse(runner.run_test_case({"name": name, "scm": "(+ 1 1)"}, "memcp-tests"))
+			self.assertEqual([r["status"] for r in runner.results], ["failed", "failed"])
+			live.process.send_signal.assert_called_once_with(replication.signal.SIGUSR1)
+			for other in (exited, wrapper, unarmed):
+				other.process.send_signal.assert_not_called()
+
 	def test_only_failed_cluster_cases_capture_bounded_same_context_plans(self):
 		from types import SimpleNamespace
 		for syntax in (None, "mysql", "psql"):
