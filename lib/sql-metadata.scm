@@ -668,7 +668,7 @@ native tables. This also keeps unused statistics out of the union rows. */
 						(catalog_equal_col "c" "kc" "schema_name") (catalog_equal_col "c" "kc" "table_name")
 						(list (quote equal?) (catalog_col "c" "storage_name") (catalog_col "kc" "column_name"))))))
 			/* The owning table supplies the display name for both projection and
-				visibility. Join by its stable key so renames do not change ownership. */
+			visibility. Join by its stable key so renames do not change ownership. */
 			(catalog_view_query (list (catalog_source "owner" "tables") (catalog_source "c" "columns"))
 				(list "table_catalog" "def" "table_schema" (catalog_col "owner" "schema_name")
 					"table_name" (catalog_col "owner" "visible_name")
@@ -723,19 +723,23 @@ native tables. This also keeps unused statistics out of the union rows. */
 		"statistics" (begin
 			/* Both key sources use physical table and column names. Resolve
 			their public names once, under the same catalog visibility rule. */
-			(define branch (lambda (indexes columns identity parent non_unique predicate)
+			(define branch (lambda (indexes columns identity parent non_unique direction predicate)
 				(catalog_view_query (list (catalog_source "k" indexes) (catalog_source "kc" columns))
 					(list "schema_name" (catalog_col "k" "schema_name") "table_name" (catalog_col "k" "table_name")
 						"non_unique" non_unique "index_name" (catalog_col "k" identity)
 						"seq_in_index" (list '+ (catalog_col "kc" "ordinal") 1)
 						"column_name" (catalog_col "kc" "column_name")
-						"collation" (if (equal? non_unique 1) (list 'if (catalog_col "kc" "descending") "D" "A") "A"))
+						"collation" direction)
 					(list 'and (catalog_equal_col "k" "kc" "schema_name") (catalog_equal_col "k" "kc" "table_name")
 						(list 'equal? (catalog_col "k" "ordinal") (catalog_col "kc" parent)) predicate))))
+			/* A standalone unique index owns an enforcing key as well. Use
+			the declaration for its direction and omit that duplicate key. */
 			(define rows (make_union_block 'all (list
-				(branch "keys" "key_columns" "id" "key_ordinal" 0 true)
-				(branch "logical_indexes" "logical_index_columns" "name" "index_ordinal" 1
-					(list 'and (list 'nil? (catalog_col "k" "key")) (list 'not (catalog_col "kc" "included")))))
+				(branch "keys" "key_columns" "id" "key_ordinal" 0 "A" (list 'not (sql_catalog_standalone_key "k")))
+				(branch "logical_indexes" "logical_index_columns" "name" "index_ordinal"
+					(list 'if (list 'nil? (catalog_col "k" "key")) 1 0)
+					(list 'if (catalog_col "kc" "descending") "D" "A")
+					(list 'not (catalog_col "kc" "included"))))
 				nil nil nil '()))
 			(catalog_view_query (list (list "r" "system_schema" rows false nil nil)
 				(catalog_source "t" "tables") (catalog_source "c" "columns"))

@@ -145,6 +145,20 @@ test_cases:
         (lambda (d) (equal? (d "Id") "pg_cover")) nil))
       (list (entry "Columns") (entry "Descending") (entry "Included")))
   expect: {result: [[id], [true], [label]]}
+- name: Statistics returns each key exactly once with its declared direction
+  syntax: sql
+  sql: >
+    SELECT index_name,seq_in_index,column_name,non_unique,collation
+    FROM information_schema.statistics
+    WHERE table_schema=DATABASE() AND table_name='pg_index_one'
+    ORDER BY LOWER(index_name),seq_in_index
+  expect:
+    rows: 4
+    data:
+    - {index_name: pg_cover, seq_in_index: 1, column_name: id, non_unique: 0, collation: D}
+    - {index_name: pg_payload, seq_in_index: 1, column_name: label, non_unique: 1, collation: D}
+    - {index_name: pg_payload, seq_in_index: 2, column_name: id, non_unique: 1, collation: A}
+    - {index_name: PRIMARY, seq_in_index: 1, column_name: id, non_unique: 0, collation: A}
 - name: Dropping the new relation does not alter rows
   sql: DROP INDEX pg_cover
 - name: Both duplicate labels survive all declaration attempts
