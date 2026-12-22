@@ -2166,11 +2166,21 @@ different frontend (for example RDF) is used. */
 
 (define sql_trigger_discard_result (lambda (_value) nil))
 
-(define sql_trigger_invoke (lambda (source context OLD NEW session tx) (begin
+(define sql_trigger_execute (lambda (source context OLD NEW session tx) (begin
 	(define formula (cached_parse sql_trigger_queryplan_cache "sql-trigger"
 		(list sql_parse_trigger_invocation (list "exact_guards" true)) (context "schema")
 		(json_encode (list source context)) (sql_trigger_source_policy context) "" session false tx))
 	(sql_execute_formula session tx formula sql_trigger_discard_result sql_trigger_discard_result (list OLD NEW)))))
+
+/* A native row callback can arrive without a statement transaction.
+In that case schema_read would retain no definitions between compilation
+and execution. Give that SQL invocation its own autocommit scope. Never
+enter another statement or finish a transaction supplied by the caller. */
+(define sql_trigger_invoke (lambda (source context OLD NEW session tx)
+	(if (nil? tx)
+		(with_autocommit (newsession) nil 0 "SQL row trigger" (lambda (implicit)
+			(sql_trigger_execute source context OLD NEW session implicit)))
+		(sql_trigger_execute source context OLD NEW session tx))))
 
 (define sql_trigger_source_compile (lambda (source context) (begin
 	(define semantic_context (sql_trigger_semantic_context context))
