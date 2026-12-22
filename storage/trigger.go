@@ -211,6 +211,7 @@ type TriggerDescription struct {
 	Release         func()                `json:"-"`                          // Releases a successful Acquire
 	// Guarded by table.mu after publication. Generated dependency code restored
 	// from a previous binary must be regenerated before its target is rebound.
+	cacheMembership        bool                           // registered keytable maintenance, never a user row program
 	cacheTarget            *table                         // runtime identity, protected by the source table mutex
 	nativeRecipe           *nativeGeneratedTriggerRecipe  // native producer metadata only
 	nativeGeneratedOwner   *transactionState              // selected input only, never a target grant
@@ -676,6 +677,9 @@ func (t *table) GetTriggers(timing TriggerTiming, retired map[nativeTriggerSlot]
 			continue
 		}
 		tr := t.Triggers[i]
+		if profile == nativeMembershipTriggers && (!tr.cacheMembership || tr.cacheTarget == nil || !tr.IsSystem) {
+			continue
+		}
 		if profile == nativeInternalTriggers && isUserTrigger(tr) {
 			continue
 		}
@@ -1304,7 +1308,6 @@ func (t *table) ExecuteTriggersBatch(timing TriggerTiming, rows []dataset, isOld
 	if len(rows) == 0 {
 		return
 	}
-	session := txSessionScmer(tx)
 	if len(rows) == 1 {
 		// Single row: use the normal path
 		if isOld {
@@ -1314,7 +1317,12 @@ func (t *table) ExecuteTriggersBatch(timing TriggerTiming, rows []dataset, isOld
 		}
 		return
 	}
-	triggers, release := nativeRowTriggerInvocations(tx, t.mutationTriggers(timing, input, tx), input != nil)
+	t.executeTriggerProgramsBatch(timing, rows, isOld, tx, input, t.mutationTriggers(timing, input, tx))
+}
+
+func (t *table) executeTriggerProgramsBatch(timing TriggerTiming, rows []dataset, isOld bool, tx *TxContext, input *nativeMutationInput, programs []TriggerDescription) {
+	session := txSessionScmer(tx)
+	triggers, release := nativeRowTriggerInvocations(tx, programs, input != nil)
 	defer release()
 	for _, tr := range triggers {
 		if tr.Func.IsNil() {

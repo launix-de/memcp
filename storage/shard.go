@@ -2482,7 +2482,8 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 
 			// Statement transitions need the complete OLD tuple independently of
 			// row programs. Read it under the same source owner before deletion.
-			if eventWriter != nil || withTrigger && hasDeleteTriggers {
+			maintainKeys := batch != nil && batch.membershipOnly
+			if eventWriter != nil || withTrigger && hasDeleteTriggers || maintainKeys {
 				readDeletedRow := func() dataset {
 					row := make(dataset, len(declarations))
 					for i, col := range declarations {
@@ -2535,12 +2536,12 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 						return readDeletedRow()
 					}()
 				}
-				if withTrigger && hasDeleteTriggers {
+				if maintainKeys || withTrigger && hasDeleteTriggers {
 					triggerDeletedRow = eventDeletedRow
 				}
 			}
 
-			if triggerDeletedRow != nil {
+			if withTrigger && triggerDeletedRow != nil {
 				// Execute BEFORE DELETE triggers (can abort delete by returning false)
 				beforeDeleteOk := true
 				if alreadyLocked {
@@ -2622,7 +2623,7 @@ func (t *storageShard) updateFunctionBatch(idx uint32, withTrigger bool, already
 					eventWriter.flush(eventChunk, uniqueGuard)
 				}
 			}
-			if withTrigger && triggerDeletedRow != nil {
+			if triggerDeletedRow != nil {
 				if batch != nil {
 					// Batch mode: collect row, trigger fires later via Flush()
 					batch.Add(triggerDeletedRow)
@@ -3407,6 +3408,13 @@ func (t *storageShard) initMapReducer(mr *ShardMapReducer, cols []string, mapRed
 		mr.eventWriter, event, mr.assignments = currentTx.mutationOperation.eventWriter(t)
 		mr.exactUpdate = event == nativeMutationUpdate
 		withRowPrograms = event != nativeMutationClear
+		if !withRowPrograms && mr.deleteBatch != nil {
+			if len(t.t.GetTriggers(AfterDelete, nil, nativeMembershipTriggers, nil)) == 0 {
+				mr.deleteBatch = nil
+			} else {
+				mr.deleteBatch.membershipOnly = true
+			}
+		}
 	}
 	if slices.Contains(cols, "$update") {
 		mr.mutationColumns = mutationColumns(t.t, currentTx, mr.mutationInput, mr.eventWriter)

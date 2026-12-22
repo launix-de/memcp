@@ -3969,14 +3969,15 @@ func Init(en scm.Env) {
 					continue
 				}
 				baseTable.AddTrigger(TriggerDescription{
-					Name:        triggerName,
-					Timing:      td.timing,
-					IsSystem:    true,
-					Priority:    90, // run before invalidatecolumn (100) so keys are current when values recompute
-					Func:        buildFKProc(td.body),
-					cacheTarget: ktTable,
-					Acquire:     ktTable.acquireCacheUseForTrigger,
-					Release:     ktTable.releaseCacheUse,
+					Name:            triggerName,
+					Timing:          td.timing,
+					IsSystem:        true,
+					Priority:        90, // run before invalidatecolumn (100) so keys are current when values recompute
+					cacheMembership: true,
+					Func:            buildFKProc(td.body),
+					cacheTarget:     ktTable,
+					Acquire:         ktTable.acquireCacheUseForTrigger,
+					Release:         ktTable.releaseCacheUse,
 				})
 			}
 			// Lifecycle cleanup: when the base table is dropped/shape-changed, the keytable
