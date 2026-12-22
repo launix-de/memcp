@@ -274,6 +274,28 @@ test_cases:
   sql: ROLLBACK
   session_id: serial_writer
   expect: {affected_rows: 0}
+- name: A failed serial write preserves earlier work and permits the next statement
+  sql: |
+    SET XACT_ABORT OFF;
+    BEGIN TRANSACTION;
+    UPDATE truthful_checkpoint_rows SET amount=13 WHERE id=1;
+    DECLARE @source NVARCHAR(10)=N'bad';
+    BEGIN TRY
+      UPDATE truthful_checkpoint_rows SET amount=CONVERT(INT,@source) WHERE id=2 OPTION(MAXDOP 1);
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth;
+    END CATCH;
+    UPDATE truthful_checkpoint_rows SET amount=31 WHERE id=3;
+    SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id;
+    ROLLBACK;
+  expect:
+    rows: 4
+    data:
+    - {number: 245, state: 1, depth: 1}
+    - {id: 1, amount: 13}
+    - {id: 2, amount: 20}
+    - {id: 3, amount: 31}
 - name: A joined mutation cannot ignore the parallelism cap
   sql: UPDATE a SET amount=b.amount FROM truthful_checkpoint_rows a JOIN truthful_checkpoint_rows b ON b.id=a.id+1 OPTION(MAXDOP 1)
   critical: true
