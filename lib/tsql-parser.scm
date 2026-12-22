@@ -2833,15 +2833,27 @@ https://learn.microsoft.com/sql/t-sql/queries/hints-transact-sql-table */
 						(tsql_raise_error 308 (concat "unsupported T-SQL table hint: " kind
 							". Index '" index "' on table '" name "' does not exist.") 1))))))) true)
 		(tsql_refuse_table_hint kind)))))
+/* A second granularity or isolation choice conflicts on the same
+source. Validate the complete list before checking execution support.
+https://learn.microsoft.com/sql/t-sql/queries/hints-transact-sql-table */
+(define tsql_table_access_requests (lambda (hints) (begin
+	(define names (merge_unique (list (filter hints string?))))
+	(define conflict (lambda (group)
+		(> (count (filter names (lambda (name) (has? group name)))) 1)))
+	(if (or (conflict '("PAGLOCK" "NOLOCK" "READCOMMITTEDLOCK" "ROWLOCK" "TABLOCK" "TABLOCKX"))
+		(conflict '("HOLDLOCK" "NOLOCK" "READCOMMITTED" "REPEATABLEREAD" "SERIALIZABLE")))
+		(tsql_raise_error 4138 (concat "Conflicting locking hints: " names) 1) true)
+	(map names tsql_admit_simple_table_hint)
+	(filter hints list?))))
 (define tsql_table_hint (parser (or
 	(parser '(tsql_keyword_index (? "=") "(" (define names (+ tsql_hint_index ",")) ")") (list "INDEX" names))
 	(parser '(tsql_keyword_forceseek (? "(" (define name tsql_hint_index) "(" (+ tsql_identifier ",") ")" ")"))
 		(list "FORCESEEK" (list name)))
 	(parser (define name (regex "(?:NOEXPAND|FORCESCAN|HOLDLOCK|NOLOCK|NOWAIT|PAGLOCK|READCOMMITTEDLOCK|READCOMMITTED|READPAST|READUNCOMMITTED|REPEATABLEREAD|ROWLOCK|SERIALIZABLE|SNAPSHOT|TABLOCKX|TABLOCK|UPDLOCK|XLOCK)\\b" true))
-		(tsql_admit_simple_table_hint name))
+		(toUpper name))
 )))
 (define tsql_table_hints (parser (or
-	(parser '(tsql_keyword_with "(" (define hints (+ tsql_table_hint (? ","))) ")") (filter hints list?))
+	(parser '(tsql_keyword_with "(" (define hints (+ tsql_table_hint (? ","))) ")") (tsql_table_access_requests hints))
 	/* The legacy parenthesized spelling permits a single simple hint. */
 	(parser '("(" (define name (regex "(?:NOLOCK|READUNCOMMITTED|READCOMMITTED|REPEATABLEREAD|SERIALIZABLE|HOLDLOCK|ROWLOCK|PAGLOCK|TABLOCKX|TABLOCK|UPDLOCK|XLOCK|NOWAIT)\\b" true)) ")")
 		(begin (tsql_admit_simple_table_hint name) (list)))
@@ -2860,7 +2872,7 @@ https://learn.microsoft.com/sql/t-sql/queries/hints-transact-sql-table */
 		tsql_keyword_unknown
 		'("(" (+ '("@" tsql_identifier (or tsql_keyword_unknown '("=" tsql_literal))) ",") ")"))) true)
 	(parser '(tsql_keyword_table tsql_keyword_hint "(" (define alias tsql_identifier) "," (define hints (+ tsql_table_hint ",")) ")")
-		(list alias (filter hints list?)))
+		(list alias (tsql_table_access_requests hints)))
 )))
 /* Only an executable read owns a serial scan boundary. Keep the existing
 admission checks for nested queries, stored definitions and mutations. */

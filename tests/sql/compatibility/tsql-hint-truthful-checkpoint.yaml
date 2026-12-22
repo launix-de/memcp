@@ -563,6 +563,51 @@ test_cases:
 - name: Hint binding and removal leave every source row intact
   sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
   expect: {rows: 3, data: *id001}
+- name: Space separated granularity hints conflict
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT id FROM truthful_checkpoint_rows WITH (NOLOCK ROWLOCK) ORDER BY id';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 4138}]}
+- name: Comma separated granularity hints conflict in reverse order
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT id FROM truthful_checkpoint_rows WITH (ROWLOCK, NOLOCK) ORDER BY id';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 4138}]}
+- name: Two isolation levels conflict even when supported separately
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT id FROM truthful_checkpoint_rows WITH (NOLOCK, READCOMMITTED) ORDER BY id';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 4138}]}
+- name: Two layout choices conflict independently of isolation
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT id FROM truthful_checkpoint_rows WITH (PAGLOCK, ROWLOCK) ORDER BY id';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 4138}]}
+- name: An update lock and a row lock are compatible but require native support
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT id FROM truthful_checkpoint_rows WITH (ROWLOCK, UPDLOCK) ORDER BY id';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 50000}]}
 cleanup:
 - sql: IF @@TRANCOUNT>0 ROLLBACK
 - sql: DROP TABLE IF EXISTS truthful_checkpoint_rows
