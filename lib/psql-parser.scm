@@ -963,7 +963,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(define trunc_schema (coalesce schema2 schema))
 			(cons '!begin (list
-				(list (quote sql_check_truncate_target) trunc_schema tbl (quote tx))
+				(list (quote sql_check_truncate_target) trunc_schema tbl (quote tx) true)
 				(build_dml_plan tbl nil
 					(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil nil)) nil true
 						nil nil nil nil nil nil nil nil) planning_session tx)))

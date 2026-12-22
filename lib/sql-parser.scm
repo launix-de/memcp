@@ -1742,7 +1742,7 @@ assignments. The conflict callback always uses the same physical names. */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(define trunc_schema (coalesce schema2 schema))
 			(cons '!begin (list
-				(list (quote sql_check_truncate_target) trunc_schema tbl (quote tx))
+				(list (quote sql_check_truncate_target) trunc_schema tbl (quote tx) (list (quote session_globalvar) "foreign_key_checks"))
 				(build_dml_plan tbl nil
 					(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil nil)) nil true
 						nil nil nil nil nil nil nil nil) planning_session tx)))

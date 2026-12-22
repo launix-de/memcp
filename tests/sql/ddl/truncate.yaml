@@ -153,6 +153,31 @@ test_cases:
   - name: Both endpoints survive the refused operations
     sql: SELECT p.id AS parent_id,c.id AS child_id FROM trunc_parent p JOIN trunc_child c ON p.id=c.parent_id
     expect: {rows: 1, data: [{parent_id: 3, child_id: 7}]}
+  - name: Disable MariaDB foreign key checks for one import session
+    session_id: trunc_import
+    sql: SET FOREIGN_KEY_CHECKS=0
+  - name: The ordinary session still sees the incoming reference
+    sql: TRUNCATE TABLE trunc_parent
+    expect: {error: true, contains: fk_trunc_parent}
+  - name: The import session may clear the parent without cascading
+    session_id: trunc_import
+    sql: TRUNCATE TABLE trunc_parent
+  - name: Check that the parent was emptied
+    sql: SELECT id FROM trunc_parent
+    expect: {rows: 0, data: []}
+  - name: The child data is unchanged by the import
+    sql: SELECT id,parent_id FROM trunc_child
+    expect: {rows: 1, data: [{id: 7, parent_id: 3}]}
+  - name: Restore the parent before enabling checks
+    sql: INSERT INTO trunc_parent VALUES (3)
+    expect: {affected_rows: 1}
+  - name: End the import exception
+    session_id: trunc_import
+    sql: SET FOREIGN_KEY_CHECKS=1
+  - name: The cached statement observes the restored session setting
+    session_id: trunc_import
+    sql: TRUNCATE TABLE trunc_parent
+    expect: {error: true, contains: fk_trunc_parent}
   - name: PostgreSQL permits clearing the referencing endpoint
     syntax: psql
     sql: TRUNCATE TABLE trunc_child

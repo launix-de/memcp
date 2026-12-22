@@ -79,13 +79,14 @@ the other table has no rows. Inspect the execution transaction's declarations
 on each invocation, before the row operation could trigger a cascade.
 https://www.postgresql.org/docs/current/sql-truncate.html
 https://mariadb.com/docs/server/reference/sql-statements/table-statements/truncate-table */
-(define sql_check_truncate_target (lambda (schema name tx) (begin
+(define sql_check_truncate_target (lambda (schema name tx checks) (begin
 	(checktablemaintenance schema name "truncate")
+	(schema_read tx schema)
 	(define target (table schema false name false tx))
 	(if (nil? target) (error "Unknown table: " name) true)
 	(define incoming (find ((show target "constraints" tx) "ForeignKeys")
 		(lambda (key) (equal? (key "Role") "referenced")) nil))
-	(if incoming (error "TRUNCATE TABLE " name " is blocked by foreign key " (incoming "Id")) true))))
+	(if (and (coalesceNil checks true) incoming) (error "TRUNCATE TABLE " name " is blocked by foreign key " (incoming "Id")) true))))
 
 (define sql_create_column (lambda (relation name typ dimensions attributes tx)
 	(createcolumn relation name typ dimensions
