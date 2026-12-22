@@ -5,8 +5,6 @@ package storage
 
 import (
 	"context"
-
-	"github.com/launix-de/memcp/scm"
 )
 
 // A delegated reduction can capture the transaction retaining M for the
