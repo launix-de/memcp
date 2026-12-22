@@ -464,6 +464,87 @@ test_cases:
 - name: Explaining serial reads leaves every row unchanged
   sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
   expect: {rows: 3, data: *id001}
+- name: A missing named index reports SQL Server error 308
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (INDEX(ix_amount)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: Declare the requested index
+  sql: CREATE INDEX ix_amount ON truthful_checkpoint_rows(amount)
+  expect: {affected_rows: 0}
+- name: The same request for a declared index reaches the physical access check
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (INDEX(ix_amount)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 50000}]}
+- name: A matching prefix does not identify a T-SQL index
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (INDEX(ix_am)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: An index list checks its last entry
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (INDEX(ix_amount, ix_missing)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: A parameterized seek binds the requested index
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (FORCESEEK(ix_missing(amount))) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: A combined seek and index checks the declaration
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (FORCESEEK, INDEX(ix_missing)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: A numeric access mode does not name a missing index
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (INDEX(0)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 50000}]}
+- name: Remove the index without affecting its table
+  sql: DROP INDEX ix_amount ON truthful_checkpoint_rows
+  expect: {affected_rows: 0}
+- name: The original request again reports 308 after removal
+  sql: |
+    BEGIN TRY
+      EXEC sp_executesql N'SELECT h.amount FROM dbo.truthful_checkpoint_rows AS h WITH (INDEX(ix_amount)) WHERE h.id=1';
+    END TRY
+    BEGIN CATCH
+      SELECT ERROR_NUMBER() AS code;
+    END CATCH
+  expect: {rows: 1, data: [{code: 308}]}
+- name: Hint binding and removal leave every source row intact
+  sql: SELECT id,amount FROM truthful_checkpoint_rows ORDER BY id
+  expect: {rows: 3, data: *id001}
 cleanup:
 - sql: IF @@TRANCOUNT>0 ROLLBACK
 - sql: DROP TABLE IF EXISTS truthful_checkpoint_rows
