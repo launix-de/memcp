@@ -8,11 +8,20 @@ import "github.com/launix-de/memcp/scm"
 // The schema statement owns one savepoint for both the allocator epoch and
 // row visibility. The mapper cannot escape to a caller or submit assignments.
 func (t *table) truncateRows(tx *TxContext, restartIdentity bool) {
-	if tx == nil || tx.transactionState == nil || tx.mutationOperation != nil || tx.remoteInvocation || tx.remoteObject != nil || tx.coordinator != nil || t == nil || t.RuntimeIdentity == "" || t.Ephemeral || t.ScopedSchema || t.RuntimeOnly || t.PersistencyMode == Cache || !localCatalogRowDatabase(t.schema) {
+	if tx == nil || tx.transactionState == nil || tx.mutationOperation != nil || tx.remoteInvocation ||
+		tx.remoteObject != nil || tx.coordinator != nil || t == nil || t.schema == nil || !localCatalogRowDatabase(t.schema) {
 		panic("table clear requires a local stored table and its original transaction")
 	}
-	t.prepareAllocatorRecovery()
 	withSchemaStatement(tx, []*database{t.schema}, schemaMutationClear, func(binding *TxContext) bool {
+		// Check the exact published generation before recording an undo
+		// image. Rewinding an obsolete handle must never restore its slot.
+		if !nativeLocalStoredTarget(t) || t.RuntimeIdentity == "" || !t.committedAt(t.schema.catalogView().version) {
+			panic("table clear requires a current local table generation")
+		}
+		binding.requireDeclarationEndpoint(t, maintenanceTruncate)
+		if restartIdentity {
+			t.prepareAllocatorRecovery()
+		}
 		t.prepareClear(binding, restartIdentity)
 		operation := binding.mutationOperation
 		operation.admitStatementTable(t)

@@ -1,0 +1,144 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Transactional native clear shares row and identity undo without ordinary delete events
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS clear_child
+- sql: DROP TABLE IF EXISTS clear_data
+- sql: DROP TABLE IF EXISTS clear_log
+- sql: CREATE TABLE clear_data(id INT AUTO_INCREMENT PRIMARY KEY, payload INT)
+- sql: CREATE TABLE clear_log(id INT PRIMARY KEY)
+- sql: INSERT INTO clear_data(payload) VALUES(11),(22),(33)
+- sql: CREATE TRIGGER clear_seen AFTER DELETE ON clear_data FOR EACH ROW BEGIN INSERT INTO clear_log(id) VALUES(OLD.id); END
+test_cases:
+- name: Delete a witness row
+  sql: DELETE FROM clear_data WHERE id=3
+- name: The DELETE program is active
+  sql: SELECT id FROM clear_log ORDER BY id
+  expect: {rows: 1, data: [{id: 3}]}
+- name: Pre-clear high keys belong to the old allocator epoch
+  sql: INSERT INTO clear_data(id,payload) VALUES(81,88)
+- name: Persist the old generation
+  sql: SHUTDOWN
+- name: Warm the grouped result before clearing
+  sql: SELECT payload,COUNT(*) AS n FROM clear_data GROUP BY payload ORDER BY payload
+  expect: {rows: 3, data: [{payload: 11, n: 1}, {payload: 22, n: 1}, {payload: 88, n: 1}]}
+- name: Native clear empties the owner's relation and rollback restores both rows
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+      (define tx (s "__memcp_tx"))
+      (define t (table "memcp-tests" false "clear_data" false tx))
+      (define total (lambda () (scan tx t '() '() '() (lambda () true) '("payload") (lambda (acc v) (+ acc v)) 0 +)))
+      (define before_clear (total))
+      (truncate_table t tx true)
+      (define cleared (total))
+      (tx_rollback s)
+      (list before_clear cleared))
+  expect: {result: [121, 0]}
+- name: Rolled back rows retain original keys and payloads
+  sql: SELECT id,payload FROM clear_data ORDER BY id
+  expect: {rows: 3, data: [{id: 1, payload: 11}, {id: 2, payload: 22}, {id: 81, payload: 88}]}
+- name: Restart commits together with row removal
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+      (define tx (s "__memcp_tx"))
+      (truncate_table (table "memcp-tests" false "clear_data" false tx) tx true)
+      (tx_commit s) true)
+  expect: {result: true}
+- name: No ordinary delete program ran during either clear
+  sql: SELECT id FROM clear_log ORDER BY id
+  expect: {rows: 1, data: [{id: 3}]}
+- name: Prior rows are gone
+  sql: SELECT id,payload FROM clear_data ORDER BY id
+  expect: {rows: 0, data: []}
+- name: The grouped result has no old membership
+  sql: SELECT payload,COUNT(*) AS n FROM clear_data GROUP BY payload ORDER BY payload
+  expect: {rows: 0, data: []}
+- name: Recover before the first reservation in the fresh epoch
+  sql: SHUTDOWN
+- name: No deleted data returned on recovery
+  sql: SELECT id,payload FROM clear_data ORDER BY id
+  expect: {rows: 0, data: []}
+- name: Generate the first key in the new epoch
+  sql: INSERT INTO clear_data(payload) VALUES(44)
+- name: The seed is reused despite earlier generation
+  sql: SELECT id,payload FROM clear_data ORDER BY id
+  expect: {rows: 1, data: [{id: 1, payload: 44}]}
+- name: Restart after committing the new epoch
+  sql: SHUTDOWN
+- name: The cleared rows do not return
+  sql: SELECT id,payload FROM clear_data ORDER BY id
+  expect: {rows: 1, data: [{id: 1, payload: 44}]}
+- name: Continue the allocator after recovery
+  sql: INSERT INTO clear_data(payload) VALUES(55)
+- name: Recovered cursor follows the new high watermark
+  sql: SELECT id,payload FROM clear_data ORDER BY id
+  expect: {rows: 2, data: [{id: 1, payload: 44}, {id: 2, payload: 55}]}
+- name: Savepoint rewinds only the clear and its identity reset
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+      (define tx (s "__memcp_tx"))
+      (define t (table "memcp-tests" false "clear_data" false tx))
+      (define point (tx_savepoint tx))
+      (truncate_table t tx true)
+      (tx_rollback_to_savepoint tx point)
+      (tx_commit s) true)
+  expect: {result: true}
+- name: Both committed rows survived the savepoint
+  sql: SELECT id,payload FROM clear_data ORDER BY id
+  expect: {rows: 2, data: [{id: 1, payload: 44}, {id: 2, payload: 55}]}
+- name: Clear while continuing the current allocator
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+      (define tx (s "__memcp_tx"))
+      (truncate_table (table "memcp-tests" false "clear_data" false tx) tx false)
+      (tx_commit s) true)
+  expect: {result: true}
+- name: Insert in the retained epoch
+  sql: INSERT INTO clear_data(payload) VALUES(66)
+- name: Allocator retained its next coordinate
+  sql: SELECT id,payload FROM clear_data ORDER BY id
+  expect: {rows: 1, data: [{id: 3, payload: 66}]}
+- name: Declare an external reference
+  sql: CREATE TABLE clear_child(id INT PRIMARY KEY, parent_id INT, CONSTRAINT fk_clear_parent FOREIGN KEY(parent_id) REFERENCES clear_data(id))
+- name: Even an empty referencing table prevents clearing the parent
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+      (define tx (s "__memcp_tx"))
+      (define rejected (try (lambda () (begin
+        (truncate_table (table "memcp-tests" false "clear_data" false tx) tx true) false))
+        (lambda (e) (strlike (concat e) "%fk_clear_parent%"))))
+      (tx_rollback s) rejected)
+  expect: {result: true}
+- name: The parent can still be referenced
+  sql: INSERT INTO clear_child VALUES(1,3)
+- name: An outgoing reference permits clearing the child
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+      (define tx (s "__memcp_tx"))
+      (truncate_table (table "memcp-tests" false "clear_child" false tx) tx true)
+      (tx_commit s) true)
+  expect: {result: true}
+- name: The child lost all rows
+  sql: SELECT id,parent_id FROM clear_child
+  expect: {rows: 0, data: []}
+- name: Parent state is intact
+  sql: SELECT id,payload FROM clear_data ORDER BY id
+  expect: {rows: 1, data: [{id: 3, payload: 66}]}
+- name: An ordinary delete still runs its program after recovery
+  sql: DELETE FROM clear_data WHERE id=3
+  expect: {error: true}
+- name: The repeated delete key in the audit table prevents the ordinary delete
+  sql: SELECT id,payload FROM clear_data ORDER BY id
+  expect: {rows: 1, data: [{id: 3, payload: 66}]}
+cleanup:
+- sql: DROP TABLE IF EXISTS clear_child
+- sql: DROP TABLE IF EXISTS clear_data
+- sql: DROP TABLE IF EXISTS clear_log

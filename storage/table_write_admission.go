@@ -445,7 +445,7 @@ func (owner *tableWriteAdmission) admit(ctx context.Context, transaction *transa
 		return nil, fmt.Errorf("retained mutation callbacks require their original transaction")
 	}
 	if headerOnly && (transaction == nil || !transaction.autoCommit ||
-		!nativeScalarAppendTarget(target) || (&TxContext{transactionState: transaction}).readySchemaLease(target.schema) == nil) {
+		!nativeLocalStoredTarget(target) || (&TxContext{transactionState: transaction}).readySchemaLease(target.schema) == nil) {
 		return nil, fmt.Errorf("scalar append admission requires its original implicit schema owner")
 	}
 	if kind == tableCompatibleHeaderAdmission && !target.committedAt(target.schema.catalogView().version) {
