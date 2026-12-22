@@ -2420,3 +2420,38 @@ test_cases:
       result:
         - [true, false, false, true, false, true]
         - [true, false, false, true, false, true]
+
+  - name: A fixed eligibility cut and a moving quantity cut preserve every caller category
+    sql: &fixed_and_moving_cuts |
+      SELECT d.x, p.category,
+        (SELECT SUM((SELECT h.quantity FROM grc_mixed_history h
+          WHERE h.entity_id=e.id AND h.coordinate<=d.x ORDER BY h.coordinate DESC LIMIT 1))
+         FROM grc_mixed_entity e WHERE (p.category IS NULL OR e.category=p.category)
+          AND (SELECT h.quantity FROM grc_mixed_history h
+            WHERE h.entity_id=e.id AND h.coordinate<=10 ORDER BY h.coordinate DESC LIMIT 1)<=30) AS total
+      FROM (SELECT 10 AS x UNION ALL SELECT 20) d
+      CROSS JOIN (SELECT NULL AS category UNION ALL SELECT 1 UNION ALL SELECT 2) p
+      ORDER BY d.x, p.category
+    expect:
+      rows: 6
+      data:
+        - {x: 10, category: null, total: 60}
+        - {x: 10, category: 1, total: 30}
+        - {x: 10, category: 2, total: 30}
+        - {x: 20, category: null, total: 100}
+        - {x: 20, category: 1, total: 70}
+        - {x: 20, category: 2, total: 30}
+
+  - name: Changing the row at the fixed cut excludes its later quantity on the next read
+    setup:
+      - sql: UPDATE grc_mixed_history SET quantity=31 WHERE id=2
+    sql: *fixed_and_moving_cuts
+    expect:
+      rows: 6
+      data:
+        - {x: 10, category: null, total: 40}
+        - {x: 10, category: 1, total: 10}
+        - {x: 10, category: 2, total: 30}
+        - {x: 20, category: null, total: 40}
+        - {x: 20, category: 1, total: 10}
+        - {x: 20, category: 2, total: 30}

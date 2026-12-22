@@ -5319,21 +5319,38 @@ value mapper. */
 						(list (quote lambda) '()
 							(cons (quote list) (map specs (lambda (_item) nil))))))
 				map_expr)))
+		/* A direct range read at a literal cut has the same source and
+		projection contract across the full snapshot's coordinates. The
+		existing scoped lookup also keys the physical recipe and versions.
+		A missing outer column alone does not prove a fixed cut. */
+		(define fixed_full (and (> (count candidate) 5) (equal? (nth candidate 4) 'full)
+			(reduce specs (lambda (valid spec) (and valid (equal? (count spec) 6)
+				(begin
+					(define domain (car (range_stage_domains (nth spec 2))))
+					(and (not (nil? (range_stage_base_source (nth spec 2))))
+						(number? (if (range_domain_unbounded_from? domain)
+							(range_domain_to domain) (range_domain_from domain))))))) true)))
+		/* The complete scan maps every driver row to the target before
+		the enclosing aggregate applies its group predicate. A literal cut
+		and direct base key cannot read that predicate's caller values. */
+		(define mapper_inputs (if (> (count candidate) 5)
+			(if fixed_full (cadr (nth candidate 5)) (nth candidate 5)) nil))
+		(define mapper_lookup (lambda (key) (list (physical_query_session_symbol)
+			"get_or_compute_scoped" (physical_query_scope_symbol)
+			(list (quote concat) (concat "__group_range_recmap_"
+				(fnv_hash (serialize (list (nth candidate 3) value_cols value_exprs))) ":")
+				(list (quote serialize) (if (> (count candidate) 5)
+					(list (quote list) key mapper_inputs) key)))
+			(physical_query_tx_symbol)
+			(list (quote lambda) (list (physical_query_tx_symbol))
+				value_mapper))))
 		(list (quote define) (group_range_recmap_var candidate)
-			(if (nil? outer_bound) value_mapper
+			(if (nil? outer_bound) (if fixed_full (mapper_lookup nil) value_mapper)
 				(if (and (> (count candidate) 4) (equal? (nth candidate 4) (quote delta)))
 					(list (list (quote lambda) (list map_var)
 						(list (quote lambda) (list bound_param ref_param) (list map_var ref_param))) value_mapper)
 					(begin
-						(define lookup (list (physical_query_session_symbol)
-							"get_or_compute_scoped" (physical_query_scope_symbol)
-							(list (quote concat) (concat "__group_range_recmap_"
-								(fnv_hash (serialize (list (nth candidate 3) value_cols value_exprs))) ":")
-								(list (quote serialize) (if (> (count candidate) 5)
-									(list (quote list) bound_param (nth candidate 5)) bound_param)))
-							(physical_query_tx_symbol)
-							(list (quote lambda) (list (physical_query_tx_symbol))
-								value_mapper)))
+						(define lookup (mapper_lookup bound_param))
 						/* Full contribution bindings are local to one invocation
 						of the outer coordinate. Resolve its versioned mapper
 						lazily once there. Ordinary mappings can span coordinates
