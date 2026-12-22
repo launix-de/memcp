@@ -89,11 +89,11 @@ test_cases:
           '("id") (lambda (id) (equal? (mod id 5000) 0)) '("id")
           (lambda (acc id) (begin
             (define input (table "{database}" false "cluster_default_aborted" false tx))
-            (define declared ((show input "column" "value" false) "Default"))
+            (define declared ((show input "column" "value" false tx) "Default"))
             (define actual (scan tx input '() '() '() (lambda () true)
               '("value") (lambda (sum value) (+ sum value)) 0 +))
             (if (and (equal? declared 17) (equal? actual 17))
-              (+ acc 1) (error "wrong private input on partition " id)))) 0 +))
+              (+ acc 1) (error "wrong private input on partition " id " declared=" declared " actual=" actual)))) 0 +))
         (tx_rollback s)
         (list checked (nil? (table "{database}" false "cluster_default_aborted" false nil)))))
         (lambda (failure) (begin (tx_rollback s) (error failure)))))
