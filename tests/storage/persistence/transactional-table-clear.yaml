@@ -24,7 +24,7 @@ test_cases:
 - name: Warm the grouped result before clearing
   sql: SELECT payload,COUNT(*) AS n FROM clear_data GROUP BY payload ORDER BY payload
   expect: {rows: 3, data: [{payload: 11, n: 1}, {payload: 22, n: 1}, {payload: 88, n: 1}]}
-- name: Native clear empties the owner's relation and rollback restores both rows
+- name: Native clear empties the owner's relation and rollback restores all rows
   scm: |
     (begin
       (define s (newsession)) (s "username" "root") (tx_begin_acid s)
@@ -32,11 +32,11 @@ test_cases:
       (define t (table "memcp-tests" false "clear_data" false tx))
       (define total (lambda () (scan tx t '() '() '() (lambda () true) '("payload") (lambda (acc v) (+ acc v)) 0 +)))
       (define before_clear (total))
-      (truncate_table t tx true)
+      (define removed (truncate_table t tx true))
       (define cleared (total))
       (tx_rollback s)
-      (list before_clear cleared))
-  expect: {result: [121, 0]}
+      (list before_clear removed cleared))
+  expect: {result: [121, 3, 0]}
 - name: Rolled back rows retain original keys and payloads
   sql: SELECT id,payload FROM clear_data ORDER BY id
   expect: {rows: 3, data: [{id: 1, payload: 11}, {id: 2, payload: 22}, {id: 81, payload: 88}]}
