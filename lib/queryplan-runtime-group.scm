@@ -46,20 +46,24 @@ GROUP scratch keeps nil; a checked UNION carrier must reuse the invocation
 already admitted by physical_mutation_producer, rather than a second writer. */
 (define runtime_group_insert_expr (lambda (target names values collision_columns collision null_keys mutation_input)
 	(begin
-		(define parameters (mapIndex names (lambda (index _name)
-			(symbol (concat "__group_cell_" index)))))
-		(define row_values (if (empty_list? null_keys) values parameters))
+		/* A producer callback already binds each tuple cell exactly once.
+		Only expression inputs need another frame to share the evaluated
+		key with its null discriminator. */
+		(define bind (and (not (empty_list? null_keys))
+			(not (reduce values (lambda (bound value) (and bound (symbol? value))) true))))
+		(define row_values (if bind (mapIndex names (lambda (index _name)
+			(symbol (concat "__group_cell_" index)))) values))
 		(define null_values (map null_keys (lambda (key)
 			(begin
 				(define position (find (produceN (count names)) (lambda (index)
 					(equal? key (nth names index))) nil))
 				(if (nil? position) (neumann_fail "build_queryplan" "native group null key is outside its row declaration")
-					(list (quote if) (list (quote nil?) (nth parameters position)) 1 0))))))
+					(list (quote if) (list (quote nil?) (nth row_values position)) 1 0))))))
 		(define insert (list 'insert target
 			(quoted_runtime_list (merge (list names (map null_keys runtime_group_null_column))))
 			(list 'list (runtime_cons_list_expr (merge (list row_values null_values))))
 			(quoted_runtime_list collision_columns) collision true nil mutation_input))
-		(if (empty_list? null_keys) insert (cons (list 'lambda parameters insert) values)))))
+		(if bind (cons (list 'lambda row_values insert) values) insert))))
 
 (define runtime_group_value_collation (lambda (src collations expr) (begin
 	(define alias (if (union_block? src) (qassoc_get (union_facts src) 'alias "__union") (source_alias src)))
