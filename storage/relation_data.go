@@ -106,7 +106,13 @@ func borrowRelationDataOrigin(tx *TxContext) func() {
 	if tx.bindingAttempt != nil {
 		panic(newNativeMutationBusyError(tx.transactionState, "private data origin"))
 	}
-	state := tx.transactionState
+	return tx.transactionState.retainPrivateDataOrigin()
+}
+
+// Private relation operations and delegated reads of an unpublished table
+// both retain the original state against public decisions. This is a data
+// borrow: the checked producer still owns its own statement savepoint.
+func (state *transactionState) retainPrivateDataOrigin() func() {
 	resources := state.resourceScope()
 	resources.mu.Lock()
 	defer resources.mu.Unlock()

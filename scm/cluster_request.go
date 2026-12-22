@@ -25,7 +25,7 @@ func (receive ClusterRequestHandlerFunc) HandleClusterRequest(ctx context.Contex
 // Append only: existing operation bytes retain their meaning. Catalog messages
 // are native transaction-construction operations, interpreted by their owner.
 var clusterOperations = [...]string{"", "view", "call", "batch", "enlist", "next", "ack", "finish", "prepare", "commit", "rollback", "savepoint", "rollback-savepoint", "receive",
-	"catalog_create", "catalog_position", "catalog_retire", "catalog_key", "catalog_column"}
+	"catalog_create", "catalog_position", "catalog_retire", "catalog_key", "catalog_column", "private_table", "private_column", "private_reduce", "private_default"}
 
 // EncodeClusterRequest writes fixed operation parameters in binary and at most
 // one serialized value for dynamic arguments. Local native invocations do not

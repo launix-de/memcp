@@ -49,6 +49,7 @@ type remoteScanDescribe struct {
 }
 
 type remoteScanTask struct {
+	Definition    *scanDefinition
 	bindings      *scm.SerializationContext
 	AcquireFrom   string                `json:"acquire_from,omitempty"` // owner not to route back to: it refused capacity or named this peer its successor
 	Order         *remoteScanOrder      `json:"order,omitempty"`
@@ -179,6 +180,12 @@ func (database *database) executeScanTask(ctx context.Context, s *scanRPCSession
 				return nil, fmt.Errorf("remote scan rejects query-local or mutation columns")
 			}
 		}
+	}
+	if request.Definition != nil {
+		if input != nil || request.Transaction != nil || request.Access.Mutation || request.Operator != shardReduce || !sharedClusterDatabase(request.Shard.Resource.Database) {
+			return nil, fmt.Errorf("invalid borrowed scan definition")
+		}
+		ctx = context.WithValue(ctx, scanDefinitionKey{}, &scanDefinitionScope{scanDefinition: request.Definition, database: request.Shard.Resource.Database, sender: s.peer.objectPeer.ID})
 	}
 	invocation, err := s.beginInvocation(ctx, request.Transaction, "remote shard reduction")
 	if err != nil {
@@ -360,16 +367,31 @@ func withRemoteScanShard(expected *remoteScanShard, tx *TxContext, mutation bool
 		return fmt.Errorf("partition admission requires shared write access")
 	}
 	ctx := scanQueryContext(tx, context.Background())
-	if shared {
-		acquireClusterRead(ctx, mosiResource{Database: expected.Resource.Database})
+	var db *database
+	var tbl, borrowed *table
+	if scope := definitionScope(ctx); scope != nil && scope.sender == sender && scope.database == expected.Resource.Database && tx != nil && tx.autoCommit {
+		db = GetDatabase(expected.Resource.Database)
+		if !shared || mutation || operator != shardReduce || db == nil || !db.definitionMu.TryRLock() {
+			return fmt.Errorf("cannot retain remote scan definition")
+		}
+		defer db.definitionMu.RUnlock()
+		borrowed = scope.input(db, *expected)
+		if borrowed == nil {
+			return fmt.Errorf("remote input does not match the retained definition")
+		}
+		tbl = borrowed
+	} else {
+		if shared {
+			acquireClusterRead(ctx, mosiResource{Database: expected.Resource.Database})
+		}
+		db = GetDatabase(expected.Resource.Database)
+		if db == nil {
+			return fmt.Errorf("remote schema disappeared")
+		}
+		schemaLease := db.GetRead(tx)
+		defer schemaLease.Release()
+		tbl = db.GetTableForTx(expected.Resource.Table, false, tx)
 	}
-	db := GetDatabase(expected.Resource.Database)
-	if db == nil {
-		return fmt.Errorf("remote schema disappeared")
-	}
-	schemaLease := db.GetRead(tx)
-	defer schemaLease.Release()
-	tbl := db.GetTableForTx(expected.Resource.Table, false, tx)
 	if tbl == nil {
 		return fmt.Errorf("remote table disappeared")
 	}
@@ -479,7 +501,7 @@ func withRemoteScanShard(expected *remoteScanShard, tx *TxContext, mutation bool
 						}
 						lease = ReadAccess{shard: write.shard, mutation: &write}
 					} else {
-						lease = selected.GetRead(tx, false)
+						lease = selected.getRead(tx, shardReadOptions{borrowedDefinition: borrowed})
 					}
 				}()
 				if busy {
@@ -545,7 +567,14 @@ func (origin *peerScanExecutor) ExecuteShardScan(resource mosiResource, invocati
 			executor.peer.scanService.cancelObjectOffers(executor.peer, offers)
 		}
 	}()
+	var captured *transactionState
 	bindings = bindings.WithExport(func(envelope *scm.SerializationContext, object scm.ClusterObject, view scm.Scmer) (scm.ClusterReference, error) {
+		if state, ok := object.(*transactionState); ok && invocation.tx == nil && state.coordinator == nil && (&TxContext{transactionState: state}).readySchemaLease(GetDatabase(resource.Database)) != nil {
+			if captured != nil && state != captured {
+				return scm.ClusterReference{}, fmt.Errorf("conflicting captured schema writers")
+			}
+			captured = state
+		}
 		ref, err := executor.peer.scanService.exportObject(executor.peer, object, view, envelope)
 		if err == nil {
 			offers = append(offers, ref)
@@ -614,6 +643,13 @@ func (origin *peerScanExecutor) ExecuteShardScan(resource mosiResource, invocati
 	}
 	if resource != task.Shard.Resource {
 		panic("remote scan resource mismatch")
+	}
+	if captured != nil {
+		var release func()
+		task.Definition, release = (&TxContext{transactionState: captured}).lendScanDefinition(task.Shard)
+		if release != nil {
+			defer release()
+		}
 	}
 	submitted = true
 	response := executor.dispatch(task, offers...)
@@ -1011,9 +1047,17 @@ func encodeScanTask(p remoteScanTask) []byte {
 	if p.Stride != 0 {
 		flags |= 32
 	}
+	if p.Definition != nil {
+		flags |= 64
+	}
 	w.data = append(w.data, flags, byte(p.Operator))
 	w.number(uint64(p.Version))
 	w.shard(p.Shard)
+	if flags&64 != 0 {
+		w.text(p.Definition.transaction)
+		w.text(p.Definition.incarnation)
+		w.text(p.Definition.table)
+	}
 	if flags&1 != 0 {
 		w.order(p.Order)
 	}
@@ -1042,10 +1086,13 @@ func encodeScanTask(p remoteScanTask) []byte {
 }
 func (r *nodeReader) scanTask() remoteScanTask {
 	flags := r.octet()
-	if flags&^63 != 0 {
+	if flags&^127 != 0 {
 		panic("invalid scan task flags")
 	}
 	p := remoteScanTask{Operator: shardScanOperator(r.octet()), Version: int(r.uint()), Shard: r.shard()}
+	if flags&64 != 0 {
+		p.Definition = &scanDefinition{string(r.blob()), string(r.blob()), string(r.blob())}
+	}
 	if flags&1 != 0 {
 		p.Order = r.order()
 	}

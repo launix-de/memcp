@@ -1,0 +1,97 @@
+/* Copyright (C) 2026 Carl-Philip Hänsch
+SPDX-License-Identifier: GPL-3.0-or-later */
+
+package storage
+
+import (
+	"context"
+
+	"github.com/launix-de/memcp/scm"
+)
+
+// A delegated reduction can capture the transaction retaining M for the
+// database containing its public input. Requesting S from that same writer
+// would wait for the reduction itself. The sender retains the writer through
+// the response and lends only the unchanged input definition to this task.
+// The shard still acquires its own current generation and MOSI read rights.
+type scanDefinition struct {
+	transaction, incarnation, table string
+}
+
+type scanDefinitionKey struct{}
+
+func (tx *TxContext) lendScanDefinition(input remoteScanShard) (*scanDefinition, func()) {
+	db := GetDatabase(input.Resource.Database)
+	lease := tx.readySchemaLease(db)
+	if lease == nil || !sharedClusterDatabase(db.Name) {
+		return nil, nil
+	}
+	lease.delegated.Lock()
+	defer lease.delegated.Unlock()
+	release := tx.retainPrivateDataOrigin()
+	ok := false
+	defer func() {
+		if !ok {
+			release()
+		}
+	}()
+	if tx.readySchemaLease(db) != lease || tx.schemaMutationMOSI(db) == nil {
+		panic("remote input lost its schema writer")
+	}
+	tx.requireSchemaMutationMOSIAdapter(db, effectiveSchemaReplication(db))
+	t := db.tables.Get(input.Resource.Table)
+	if t == nil || t.RuntimeIdentity == "" || db.incarnationID() == "" || !publicScanDefinition(db, t, input) {
+		panic("captured schema writer requires an unchanged public scan input")
+	}
+	tx.schemas.mu.Lock()
+	defer tx.schemas.mu.Unlock()
+	for _, before := range tx.schemas.undo {
+		if before.table == t {
+			panic("cannot lend an amended scan definition")
+		}
+	}
+	lease.lends++
+	ok = true
+	return &scanDefinition{tx.ClusterObjectID(), db.incarnationID(), t.RuntimeIdentity}, func() {
+		lease.delegated.Lock()
+		lease.lends--
+		lease.delegated.Unlock()
+		release()
+	}
+}
+
+func publicScanDefinition(db *database, t *table, input remoteScanShard) bool {
+	return t != nil && t.schema == db && t.Name == input.Resource.Table && db.Name == input.Resource.Database &&
+		!t.RuntimeOnly && !t.Ephemeral && !t.ScopedSchema && t.creator.Load() == nil && !t.retired.Load() &&
+		t.visibleIn(nil, db.catalogVersion) && input.Schema != 0 && t.filterSchemaFingerprint() == input.Schema
+}
+
+// Only the captured coordinator can resolve its unpublished names. The
+// anonymous driver's executor never receives this transaction's authority.
+type scanDefinitionScope struct {
+	*scanDefinition
+	database, sender string
+	captured         bool
+}
+
+func (scope *scanDefinitionScope) matches(tx *TxContext) bool {
+	return tx != nil && tx.coordinator != nil && tx.ClusterObjectID() == scope.transaction &&
+		tx.coordinator.Reference.Owner == scope.sender
+}
+
+func (scope *scanDefinitionScope) input(db *database, input remoteScanShard) *table {
+	if !scope.captured || db == nil || db.Name != scope.database || scope.incarnation == "" ||
+		db.incarnationID() != scope.incarnation || GetDatabase(db.Name) != db || db.schemaRecoveryRequired.Load() {
+		return nil
+	}
+	t := db.tables.Get(input.Resource.Table)
+	if !publicScanDefinition(db, t, input) || scope.table == "" || t.RuntimeIdentity != scope.table {
+		return nil
+	}
+	return t
+}
+
+func definitionScope(ctx context.Context) *scanDefinitionScope {
+	scope, _ := ctx.Value(scanDefinitionKey{}).(*scanDefinitionScope)
+	return scope
+}
