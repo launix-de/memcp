@@ -170,3 +170,39 @@ func TestLogicalIndexRetirementKeepsForeignSupport(t *testing.T) {
 		t.Fatal("retirement did not advance only the private existing projector")
 	}
 }
+
+func TestShowIndexRowsFollowDeclarationSnapshot(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "tshowindexrows", 2)
+	tx := NewTxContext(TxACID)
+	defer tx.Rollback()
+	sp := tx.CreateSavepoint()
+	unique := logicalIndexDeclaration{Name: "uq", Columns: []string{"id"}, Descending: []bool{true}, Key: &uniqueKey{Id: "uq", Cols: []string{"id"}}}
+	other := logicalIndexDeclaration{Name: "ix", Columns: []string{"payload"}, Included: []string{"id"}, Descending: []bool{true}}
+	if !mutateLogicalIndex(tbl, unique, "add", tx) || !mutateLogicalIndex(tbl, other, "add", tx) {
+		t.Fatal("index creation failed")
+	}
+	for _, mysql := range []bool{false, true} {
+		key, column := "index_name", "column_name"
+		nonUnique, order := "non_unique", "collation"
+		if mysql {
+			key, column = "Key_name", "Column_name"
+			nonUnique, order = "Non_unique", "Collation"
+		}
+		rows := showBuildIndexRows(tbl.schema, tbl, mysql, tx).Slice()
+		if len(rows) != 2 {
+			t.Fatalf("expected exactly two keys without INCLUDE columns, got %v", rows)
+		}
+		for i, row := range rows {
+			if foreignMetadataValue(row, key).String() != []string{"uq", "ix"}[i] ||
+				foreignMetadataValue(row, column).String() != []string{"id", "payload"}[i] ||
+				foreignMetadataValue(row, nonUnique).Int() != int64(i) ||
+				foreignMetadataValue(row, order).String() != "D" {
+				t.Fatalf("unexpected index row %v", row)
+			}
+		}
+	}
+	tx.RollbackToSavepoint(sp)
+	if rows := showBuildIndexRows(tbl.schema, tbl, true, tx).Slice(); len(rows) != 0 {
+		t.Fatalf("rewound indexes still visible: %v", rows)
+	}
+}
