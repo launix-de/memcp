@@ -5,6 +5,7 @@ package storage
 
 import (
 	"context"
+	"sync/atomic"
 )
 
 // A delegated reduction can capture the transaction retaining M for the
@@ -18,7 +19,7 @@ type scanDefinition struct {
 
 type scanDefinitionKey struct{}
 
-func (tx *TxContext) lendScanDefinition(input remoteScanShard) (*scanDefinition, func()) {
+func (tx *TxContext) lendScanDefinition(input remoteScanShard, peer clusterObjectPeer) (*scanDefinition, func()) {
 	db := GetDatabase(input.Resource.Database)
 	lease := tx.readySchemaLease(db)
 	if lease == nil || !sharedClusterDatabase(db.Name) {
@@ -48,11 +49,20 @@ func (tx *TxContext) lendScanDefinition(input remoteScanShard) (*scanDefinition,
 			panic("cannot lend an amended scan definition")
 		}
 	}
-	lease.lends++
+	if peer.ID == "" || peer.Boot == "" {
+		panic("missing scan peer identity")
+	}
+	if lease.lends == nil {
+		lease.lends = make(map[clusterObjectPeer]int)
+	}
+	lease.lends[peer]++
 	ok = true
 	return &scanDefinition{tx.ClusterObjectID(), db.incarnationID(), t.RuntimeIdentity}, func() {
 		lease.delegated.Lock()
-		lease.lends--
+		lease.lends[peer]--
+		if lease.lends[peer] == 0 {
+			delete(lease.lends, peer)
+		}
 		lease.delegated.Unlock()
 		release()
 	}
@@ -69,7 +79,7 @@ func publicScanDefinition(db *database, t *table, input remoteScanShard) bool {
 type scanDefinitionScope struct {
 	*scanDefinition
 	database, sender string
-	captured         bool
+	captured         atomic.Bool
 }
 
 func (scope *scanDefinitionScope) matches(tx *TxContext) bool {
@@ -78,7 +88,7 @@ func (scope *scanDefinitionScope) matches(tx *TxContext) bool {
 }
 
 func (scope *scanDefinitionScope) input(db *database, input remoteScanShard) *table {
-	if !scope.captured || db == nil || db.Name != scope.database || scope.incarnation == "" ||
+	if !scope.captured.Load() || db == nil || db.Name != scope.database || scope.incarnation == "" ||
 		db.incarnationID() != scope.incarnation || GetDatabase(db.Name) != db || db.schemaRecoveryRequired.Load() {
 		return nil
 	}
@@ -92,4 +102,27 @@ func (scope *scanDefinitionScope) input(db *database, input remoteScanShard) *ta
 func definitionScope(ctx context.Context) *scanDefinitionScope {
 	scope, _ := ctx.Value(scanDefinitionKey{}).(*scanDefinitionScope)
 	return scope
+}
+
+// A transaction root can outlive a reduction. Check the authenticated
+// participant before resolving a procedure and the exact database again
+// after decoding its arguments.
+func (state *transactionState) retainDelegatedQuery(peer clusterObjectPeer) func() {
+	if state.coordinator != nil {
+		return nil
+	}
+	if held := state.schemas.leases.Load(); held != nil {
+		for _, lease := range *held {
+			if !lease.write {
+				continue
+			}
+			lease.delegated.Lock()
+			if lease.lends[peer] > 0 {
+				defer lease.delegated.Unlock()
+				return state.retainPrivateDataOrigin()
+			}
+			lease.delegated.Unlock()
+		}
+	}
+	return nil
 }

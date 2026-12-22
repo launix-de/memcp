@@ -91,16 +91,26 @@ func EncodeClusterRequest(request ClusterRequest, bindings ...*SerializationCont
 	return append(payload, tail.Bytes()...), nil
 }
 
+// ClusterRequestMethod lets the receiver choose the invocation in which
+// callback arguments will be decoded, before decoding any executable value.
+func ClusterRequestMethod(payload []byte) string {
+	if len(payload) == 0 || int(payload[0]) >= len(clusterOperations) {
+		return ""
+	}
+	return clusterOperations[payload[0]]
+}
+
 func DecodeClusterRequest(payload []byte, decode ProcedureDecode) (request ClusterRequest, err error) {
 	defer func() {
 		if failure := recover(); failure != nil {
 			err = fmt.Errorf("cluster request decoding: %v", failure)
 		}
 	}()
-	if len(payload) == 0 || int(payload[0]) >= len(clusterOperations) || payload[0] == 0 {
+	request.Method = ClusterRequestMethod(payload)
+	if request.Method == "" {
 		return request, fmt.Errorf("invalid cluster operation")
 	}
-	request.Method, payload = clusterOperations[payload[0]], payload[1:]
+	payload = payload[1:]
 	switch request.Method {
 	case "ack":
 		if len(payload) != 16 {

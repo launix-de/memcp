@@ -728,7 +728,7 @@ func (origin *TxContext) BindClusterInvocation(value scm.Scmer) (scm.Scmer, erro
 	}
 	ctx := scanQueryContext(target, context.Background())
 	if scope := definitionScope(ctx); scope != nil && scope.matches(bound) {
-		scope.captured = true
+		scope.captured.Store(true)
 	}
 	ss := &scm.SessionState{ID: origin.sourceSessionID}
 	seq := ss.BeginQuery("Cluster", "captured transaction")

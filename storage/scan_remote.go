@@ -369,7 +369,10 @@ func withRemoteScanShard(expected *remoteScanShard, tx *TxContext, mutation bool
 	ctx := scanQueryContext(tx, context.Background())
 	var db *database
 	var tbl, borrowed *table
-	if scope := definitionScope(ctx); scope != nil && scope.sender == sender && scope.database == expected.Resource.Database && tx != nil && tx.autoCommit {
+	if scope := definitionScope(ctx); scope != nil {
+		if scope.sender != sender || scope.database != expected.Resource.Database || tx == nil || !tx.autoCommit {
+			return fmt.Errorf("remote scan definition belongs to a different invocation")
+		}
 		db = GetDatabase(expected.Resource.Database)
 		if !shared || mutation || operator != shardReduce || db == nil || !db.definitionMu.TryRLock() {
 			return fmt.Errorf("cannot retain remote scan definition")
@@ -646,7 +649,7 @@ func (origin *peerScanExecutor) ExecuteShardScan(resource mosiResource, invocati
 	}
 	if captured != nil {
 		var release func()
-		task.Definition, release = (&TxContext{transactionState: captured}).lendScanDefinition(task.Shard)
+		task.Definition, release = (&TxContext{transactionState: captured}).lendScanDefinition(task.Shard, executor.peer.objectPeer)
 		if release != nil {
 			defer release()
 		}
