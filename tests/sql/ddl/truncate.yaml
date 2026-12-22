@@ -159,6 +159,11 @@ test_cases:
   - name: The ordinary session still sees the incoming reference
     sql: TRUNCATE TABLE trunc_parent
     expect: {error: true, contains: fk_trunc_parent}
+  - name: PostgreSQL does not acquire a MariaDB import exception from the same session
+    syntax: psql
+    session_id: trunc_import
+    sql: TRUNCATE TABLE trunc_parent
+    expect: {error: true, contains: fk_trunc_parent}
   - name: The import session may clear the parent without cascading
     session_id: trunc_import
     sql: TRUNCATE TABLE trunc_parent
