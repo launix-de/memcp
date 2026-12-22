@@ -159,6 +159,124 @@ test_cases:
   expect:
     rows: 4
     data: [{id: 2,amount: 20},{id: 2,amount: 20},{id: 3,amount: null},{id: 13,amount: null}]
+- name: sql retained UNION ALL compares output position for group 1
+  syntax: sql
+  sql: |
+    SELECT COUNT(*) AS n,COUNT(d.amount) AS present_count
+    FROM (
+      SELECT grp AS group_id,v AS amount FROM union_aggregate_boundary
+      UNION ALL SELECT grp AS amount,v AS group_id FROM union_aggregate_boundary
+    ) d JOIN union_aggregate_boundary a ON a.id=d.group_id
+    WHERE d.group_id=1
+  expect:
+    rows: 1
+    data: [{n: 4, present_count: 4}]
+- name: sql retained UNION ALL compares output position for group 2
+  syntax: sql
+  sql: |
+    SELECT COUNT(*) AS n,COUNT(d.amount) AS present_count
+    FROM (
+      SELECT grp AS group_id,v AS amount FROM union_aggregate_boundary
+      UNION ALL SELECT grp AS amount,v AS group_id FROM union_aggregate_boundary
+    ) d JOIN union_aggregate_boundary a ON a.id=d.group_id
+    WHERE d.group_id=2
+  expect:
+    rows: 1
+    data: [{n: 2, present_count: 0}]
+- name: sql retained UNION ALL compares output position for group 3
+  syntax: sql
+  sql: |
+    SELECT COUNT(*) AS n,COUNT(d.amount) AS present_count
+    FROM (
+      SELECT grp AS group_id,v AS amount FROM union_aggregate_boundary
+      UNION ALL SELECT grp AS amount,v AS group_id FROM union_aggregate_boundary
+    ) d JOIN union_aggregate_boundary a ON a.id=d.group_id
+    WHERE d.group_id=3
+  expect:
+    rows: 1
+    data: [{n: 0, present_count: 0}]
+- name: psql retained UNION ALL compares output position for group 1
+  syntax: psql
+  sql: |
+    SELECT COUNT(*) AS n,COUNT(d.amount) AS present_count
+    FROM (
+      SELECT grp AS group_id,v AS amount FROM union_aggregate_boundary
+      UNION ALL SELECT grp AS amount,v AS group_id FROM union_aggregate_boundary
+    ) d JOIN union_aggregate_boundary a ON a.id=d.group_id
+    WHERE d.group_id=1
+  expect:
+    rows: 1
+    data: [{n: 4, present_count: 4}]
+- name: psql retained UNION ALL compares output position for group 2
+  syntax: psql
+  sql: |
+    SELECT COUNT(*) AS n,COUNT(d.amount) AS present_count
+    FROM (
+      SELECT grp AS group_id,v AS amount FROM union_aggregate_boundary
+      UNION ALL SELECT grp AS amount,v AS group_id FROM union_aggregate_boundary
+    ) d JOIN union_aggregate_boundary a ON a.id=d.group_id
+    WHERE d.group_id=2
+  expect:
+    rows: 1
+    data: [{n: 2, present_count: 0}]
+- name: psql retained UNION ALL compares output position for group 3
+  syntax: psql
+  sql: |
+    SELECT COUNT(*) AS n,COUNT(d.amount) AS present_count
+    FROM (
+      SELECT grp AS group_id,v AS amount FROM union_aggregate_boundary
+      UNION ALL SELECT grp AS amount,v AS group_id FROM union_aggregate_boundary
+    ) d JOIN union_aggregate_boundary a ON a.id=d.group_id
+    WHERE d.group_id=3
+  expect:
+    rows: 1
+    data: [{n: 0, present_count: 0}]
+- name: tsql retained UNION ALL compares output position for group 1
+  syntax: tsql
+  sql: |
+    SELECT COUNT(*) AS n,COUNT(d.amount) AS present_count
+    FROM (
+      SELECT grp AS group_id,v AS amount FROM union_aggregate_boundary
+      UNION ALL SELECT grp AS amount,v AS group_id FROM union_aggregate_boundary
+    ) d JOIN union_aggregate_boundary a ON a.id=d.group_id
+    WHERE d.group_id=1
+  expect:
+    rows: 1
+    data: [{n: 4, present_count: 4}]
+- name: tsql retained UNION ALL compares output position for group 2
+  syntax: tsql
+  sql: |
+    SELECT COUNT(*) AS n,COUNT(d.amount) AS present_count
+    FROM (
+      SELECT grp AS group_id,v AS amount FROM union_aggregate_boundary
+      UNION ALL SELECT grp AS amount,v AS group_id FROM union_aggregate_boundary
+    ) d JOIN union_aggregate_boundary a ON a.id=d.group_id
+    WHERE d.group_id=2
+  expect:
+    rows: 1
+    data: [{n: 2, present_count: 0}]
+- name: tsql retained UNION ALL compares output position for group 3
+  syntax: tsql
+  sql: |
+    SELECT COUNT(*) AS n,COUNT(d.amount) AS present_count
+    FROM (
+      SELECT grp AS group_id,v AS amount FROM union_aggregate_boundary
+      UNION ALL SELECT grp AS amount,v AS group_id FROM union_aggregate_boundary
+    ) d JOIN union_aggregate_boundary a ON a.id=d.group_id
+    WHERE d.group_id=3
+  expect:
+    rows: 1
+    data: [{n: 0, present_count: 0}]
+- name: A branch limit selects the first row before the outer equality
+  syntax: sql
+  sql: |
+    SELECT COUNT(*) AS n FROM (
+      (SELECT id FROM union_aggregate_boundary ORDER BY id LIMIT 1)
+      UNION ALL SELECT id FROM union_aggregate_boundary
+    ) d JOIN union_aggregate_boundary a ON a.id=d.id WHERE d.id=2
+  expect:
+    rows: 1
+    data: [{n: 1}]
 cleanup:
 - sql: DROP TABLE IF EXISTS union_aggregate_sink
 - sql: DROP TABLE IF EXISTS union_aggregate_boundary

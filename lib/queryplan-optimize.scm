@@ -6425,6 +6425,58 @@ embedded stage plans or prepare the rewrite machinery for unrelated queries. */
 				(qb_group block) (qb_having block) (qb_order block) (qb_limit block)
 				(qb_offset block) (qb_hidden block) (qb_stages block) (qb_facts block))))))
 
+/* Retain the consumer predicate. A bound equality on an unmodified
+UNION ALL export can also constrain the input scan. Match by ordinal,
+since only the first branch owns the public field names. Preserve the
+operator and positional parameter expression, never the current value. */
+(define union_literal_scan_branch (lambda (branch titles tests)
+	(if (and (query_block? branch) (equal? (count (qb_sources branch)) 1)
+		(string? (source_relation (car (qb_sources branch))))
+		(empty_list? (qb_group branch)) (nil? (qb_having branch))
+		(empty_list? (qb_order branch)) (nil? (qb_limit branch)) (nil? (qb_offset branch))
+		(empty_list? (qb_stages branch)) (empty_list? (qb_hidden branch))
+		(not (query_requires_fresh_invocation? branch nil nil))
+		(reduce (projection_exprs (qb_fields branch)) (lambda (plain expr)
+			(and plain (match expr
+				((symbol get_column) owner _ci _name _ic) (equal? owner (source_alias (car (qb_sources branch))))
+				_ (logical_literal_value? expr)))) true))
+		(begin
+			(define fields (logical_union_projection_with_titles titles (qb_fields branch)))
+			/* Use the resolved SQL comparison as a residual. An input
+			column's physical index can have a different order from the
+			export, including binary order under a case-insensitive test. */
+			(define filters (filter (map tests (lambda (test) (begin
+				(define value (get_assoc fields (car test) nil))
+				(match value
+					((symbol get_column) _owner _ci _name _ic) (list equal?? value (cadr test))
+					_ nil)))) (lambda (expr) (not (nil? expr)))))
+			(if (empty_list? filters) branch
+				(make_query_block (qb_schema branch) (qb_sources branch) (qb_fields branch)
+					(combine_where_terms filters (qb_where branch))
+					(qb_group branch) (qb_having branch) (qb_order branch) (qb_limit branch)
+					(qb_offset branch) (qb_hidden branch) (qb_stages branch) (qb_facts branch))))
+		branch)))
+
+(define union_literal_scan_inputs (lambda (src relation condition)
+	(if (and (not (source_outer? src)) (equal? (union_mode relation) 'all)
+		(empty_list? (union_order relation)) (nil? (union_limit relation)) (nil? (union_offset relation)))
+		(begin
+			(define tests (filter (map (split_and_terms condition) (lambda (term)
+				(match term
+					((symbol equal??) ((symbol get_column) alias _ci name _ic) value)
+					(if (and (equal? alias (source_alias src)) (constant_derived_projection_expr? value))
+						(list name value) nil)
+					_ nil))) (lambda (test) (not (nil? test)))))
+			(if (empty_list? tests) relation (begin
+				(define titles (union_canonical_fields relation))
+				(define names (binding_field_titles titles))
+				(if (not (equal? (count names) (count (merge_unique (list names))))) relation
+					(make_union_block (union_mode relation)
+						(map (union_branches relation) (lambda (branch)
+							(union_literal_scan_branch branch titles tests)))
+						(union_order relation) (union_limit relation) (union_offset relation) (union_facts relation))))))
+		relation)))
+
 /* A null-rejected composite presence join has two legal implementations:
 an indexed lookup over the bound outer domain, or a reusable tuple relation.
 Retain both searches only for blocks whose composite edge changes. The
@@ -6448,6 +6500,8 @@ ordinary binary-edge promotion and every original predicate stay intact. */
 				(map (qb_sources node) (lambda (src)
 					(begin
 						(define relation (source_relation src))
+						(define relation (if (union_block? relation)
+							(union_literal_scan_inputs src relation (qb_where node)) relation))
 						(if (or (query_block? relation) (union_block? relation))
 							(source_with_relation src
 								(join_reorder_node_using
