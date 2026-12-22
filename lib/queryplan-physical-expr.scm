@@ -8763,14 +8763,14 @@ every group row and its canonical identity stays independent of bound values. */
 				"filtercols" (quoted_runtime_list (car filter_parts))
 				"filter" (cadr filter_parts))))))
 
-(define build_group_constant_key_insert_plan (lambda (schema grouptbl)
+(define build_group_constant_key_insert_plan (lambda (schema grouptbl key_name write_tx)
 	(list (quote insert)
 		(list (quote table) schema false grouptbl false (quote tx))
-		(quoted_runtime_list (list "k0"))
+		(quoted_runtime_list (list key_name))
 		(list (quote list) (list (quote list) 1))
 		(quoted_runtime_list '())
 		(list (quote lambda) '() true)
-		true nil (physical_query_tx_symbol))))
+		true nil write_tx)))
 
 (define build_group_session_key_insert_plan (lambda (schema grouptbl key_names keys)
 	(list (quote insert)
@@ -9258,6 +9258,12 @@ query transaction; DML-trigger replacement plans pass it through explicitly. */
 									(map ags (lambda (ag) (group_stage_aggregate_column stage ag))) true nil))
 							(finalize_query_grouped_assoc_expr ags grouped_expr)))
 					grouped_scan))
+			/* A single global group exists even for an empty source. Its
+			registered computed column supplies the value on the first read
+			and after invalidation, without an eager copy before rebuild. */
+			(and (nil? membership_expr) (empty_list? (gs_domain stage))
+				(literal_true? effective_condition))
+			(build_group_constant_key_insert_plan schema grouptbl (car scalar_parts) nil)
 			(begin
 				(define key_name (car scalar_parts))
 				(define ag (cadr scalar_parts))
