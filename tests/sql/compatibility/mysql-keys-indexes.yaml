@@ -7,6 +7,7 @@ metadata:
   description: "MySQL v1: PK/UK creation and basic behavior"
 
 setup:
+  - sql: DROP TABLE IF EXISTS k_inline
   - sql: "DROP TABLE IF EXISTS k"
 
 test_cases:
@@ -81,5 +82,33 @@ test_cases:
     sql: SELECT id,email FROM k ORDER BY id
     expect: {rows: 1, data: [{id: 1, email: a@example.com}]}
 
+  - name: A failed inline definition publishes no partial table
+    sql: CREATE TABLE k_inline (id INT, v INT, KEY ix(v), KEY IX(id))
+    expect: {error: true}
+  - name: The same name is available with a composite secondary key
+    sql: CREATE TABLE k_inline (id INT, v INT, KEY ix(v,id))
+  - name: A guarded second creation cannot modify the first declaration
+    sql: CREATE TABLE IF NOT EXISTS k_inline (id INT, KEY other_key(id))
+  - name: ALTER adds a second named key
+    sql: ALTER TABLE k_inline ADD INDEX ix_added (id,v)
+  - name: Both named indexes are visible in declared column order
+    sql: >
+      SELECT index_name,seq_in_index,column_name,non_unique FROM information_schema.statistics
+      WHERE table_schema=DATABASE() AND table_name='k_inline' ORDER BY index_name,seq_in_index
+    expect:
+      rows: 4
+      data:
+        - {index_name: ix, seq_in_index: 1, column_name: v, non_unique: 1}
+        - {index_name: ix, seq_in_index: 2, column_name: id, non_unique: 1}
+        - {index_name: ix_added, seq_in_index: 1, column_name: id, non_unique: 1}
+        - {index_name: ix_added, seq_in_index: 2, column_name: v, non_unique: 1}
+  - name: Inline names take precedence over a longer matching key
+    sql: SELECT id FROM k_inline FORCE INDEX (ix)
+    expect: {rows: 0}
+  - name: ALTER names resolve in a hint
+    sql: SELECT id FROM k_inline USE INDEX (ix_added)
+    expect: {rows: 0}
+
 cleanup:
+  - sql: DROP TABLE IF EXISTS k_inline
   - sql: "DROP TABLE IF EXISTS k"
