@@ -341,12 +341,14 @@ SQL name. Resolve an exact name before considering an unambiguous prefix. */
 		(define indexes (merge_unique (list
 			(map ((show target "constraints" tx) "Unique") (lambda (entry) (entry "Id")))
 			(map (show target "logical_indexes" tx) (lambda (entry) (entry "Id"))))))
-		(map (merge hints) (lambda (key)
+		(map (merge (map hints cadr)) (lambda (key)
 			(if (or (not (nil? (find indexes (lambda (id) (equal?? key id)) nil)))
 				(equal? 1 (count (filter indexes (lambda (id)
 					(and (>= (strlen id) (strlen key)) (equal?? key (substr id 0 (strlen key)))))))))
 				true (error "Unknown or ambiguous index: " key))))
-		relation))))
+		(if (and (find hints (lambda (h) (equal?? (car h) "USE")) nil)
+			(find hints (lambda (h) (equal?? (car h) "FORCE")) nil))
+			(error "Incorrect usage of USE INDEX and FORCE INDEX") relation)))))
 
 (define mysql_create_index (lambda (target name columns tx)
 	(if (create_index target name columns false tx) true (error "index already exists: " name))))
@@ -1340,11 +1342,13 @@ assignments. The conflict callback always uses the same physical names. */
 	)))
 	/* Index hints name physical indexes; MemCP chooses automatic indexes. */
 	(define sql_index_hint (parser '(
-		(or (atom "FORCE" true) (atom "IGNORE" true) (atom "USE" true))
+		(define mode (or (atom "FORCE" true) (atom "IGNORE" true) (atom "USE" true)))
 		(or (atom "INDEX" true) (atom "KEY" true))
 		(? (atom "FOR" true) (or (atom "JOIN" true)
 			'((atom "ORDER" true) (atom "BY" true)) '((atom "GROUP" true) (atom "BY" true))))
-		"(" (define names (* sql_identifier ",")) ")") names))
+		"(" (define names (* sql_identifier ",")) ")")
+		(if (and (empty_list? names) (not (equal?? mode "USE")))
+			(error "Missing index name for " mode) (list mode names))))
 	(define tabledef (parser '((define relation (or
 		(parser '((atom "JSON_TABLE" true) "(" (define doc sql_expression) "," (define row_path sql_expression)
 			(atom "COLUMNS" true) "(" (define definitions (+ (parser (or

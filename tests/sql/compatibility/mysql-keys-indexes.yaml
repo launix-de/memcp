@@ -109,6 +109,22 @@ test_cases:
     sql: SELECT id FROM k_inline USE INDEX (ix_added)
     expect: {rows: 0}
 
+  - name: USE allows an empty list
+    sql: SELECT id FROM k USE INDEX () ORDER BY id
+    expect: {rows: 1, data: [{id: 1}]}
+  - name: FORCE requires a nonempty index list
+    sql: SELECT id FROM k FORCE INDEX ()
+    expect: {error: true}
+  - name: IGNORE requires a nonempty index list
+    sql: SELECT id FROM k IGNORE KEY ()
+    expect: {error: true}
+  - name: FORCE and USE conflict even across clauses on one source
+    sql: SELECT id FROM k USE INDEX FOR JOIN () FORCE INDEX FOR ORDER BY (PRIMARY)
+    expect: {error: true, contains: "USE INDEX and FORCE INDEX"}
+  - name: Different sources have separate sets of index hints
+    sql: SELECT a.id FROM k a USE INDEX (PRIMARY) JOIN k b FORCE INDEX (PRIMARY) ON b.id=a.id
+    expect: {rows: 1, data: [{id: 1}]}
+
 cleanup:
   - sql: DROP TABLE IF EXISTS k_inline
   - sql: "DROP TABLE IF EXISTS k"
