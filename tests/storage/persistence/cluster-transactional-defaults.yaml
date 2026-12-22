@@ -100,7 +100,7 @@ test_cases:
         (define checked (scan nil (table "{database}" false "big_items" false nil) '() '()
           '("id") (lambda (id) (< id 1)) '("id")
           (lambda (acc id) (begin
-            (define column (show (table "{database}" false "cluster_context_default" false tx) "column" "actor" false))
+            (define column (show (table "{database}" false "cluster_context_default" false tx) "column" "actor" false tx))
             (if (and (column "DefaultDeferred") (equal? (column "DefaultName") "DF_cluster_actor"))
               (+ acc 1) (error "remote private deferred declaration changed")))) 0 +))
         (if (equal? checked 1) true (error "remote declaration proof did not execute"))
@@ -201,7 +201,7 @@ test_cases:
   scm: |
     (begin
       (define access (newsession))
-      (define check (sql_compile_table_policy (lambda (schema name write) true) nil access true))
+      (define check (sql_compile_table_policy (lambda (schema name write) true) nil access true nil))
       (parallel_map '("{database}" "memcp-tests" "collector_other" "{database}")
         (lambda (schema) (check schema "cluster_intent_target" true)))
       (define calls (newsession))
