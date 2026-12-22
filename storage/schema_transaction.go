@@ -190,6 +190,10 @@ func (m *definitionMutex) releaseCatalogRead() {
 // reusable executor. Getters still read immutable metadata without locks; one
 // lease protects the definitions used by a complete transaction.
 type schemaLease struct {
+	// Serialize private header use with a delegated amendment's statement undo.
+	// Never held across network delivery or a reduction callback.
+	delegated sync.Mutex
+	lends     map[clusterObjectPeer]int
 	// First predecessors borrowed from recordProcedure's journal. After a
 	// rewind to before the first edit the restored slot itself owns the value.
 	// Name reservations survive a savepoint, never the writer lease.

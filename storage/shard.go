@@ -1211,7 +1211,11 @@ func (s *storageShard) getRead(currentTx *TxContext, options shardReadOptions) R
 	if options.sampling != nil && (!options.sampling.hasLocalSource(s.t) || s.state() == COLD) {
 		return ReadAccess{}
 	}
-	if s.t != nil && !s.t.RuntimeOnly {
+	if options.borrowedDefinition != nil {
+		if options.borrowedDefinition != s.t || options.mutation || options.snapshot || options.mayDelegate {
+			panic("invalid delegated definition input")
+		}
+	} else if s.t != nil && !s.t.RuntimeOnly {
 		currentTx.readSchema(s.t.schema, schemaReadDefinitions, nil, nil)
 	}
 	definitionWriter := s.t != nil && currentTx.hasSchemaWriter(s.authorityDatabase())
