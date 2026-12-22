@@ -485,11 +485,15 @@ test_cases:
     result: true
 - name: Qualified ALTER INDEX leaves physical choices with the shared planner
   sql: ALTER INDEX tsql_qualified_hint ON [memcp-tests]..[tsql_qualified] REBUILD
+- name: Qualified standalone index is present on the intended table before removal
+  sql: SELECT name FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.tsql_qualified') AND name=N'tsql_qualified_hint'
+  expect: {rows: 1, data: [{name: tsql_qualified_hint}]}
 - name: Qualified DROP INDEX retains native constraint safety checks
   sql: DROP INDEX tsql_qualified_hint ON [memcp-tests].[dbo].[tsql_qualified]
-  expect:
-    error: true
-    contains: native constraint-safe key removal
+  expect: {rows: 0, result_not_contains: '"affected_rows"'}
+- name: Qualified standalone index is absent after removal
+  sql: SELECT name FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.tsql_qualified') AND name=N'tsql_qualified_hint'
+  expect: {rows: 0, data: []}
 - name: Relative default owner references resolve against the CREATE target context
   setup:
   - sql: CREATE DATABASE other_catalog
