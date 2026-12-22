@@ -2814,17 +2814,37 @@ owner; no native failure is caught or relabelled. */
 		(if (equal? kind "MAXRECURSION") true
 			(equal? kind "MAXDOP") value
 			(tsql_raise_error 50000 "unsupported T-SQL query bound hint" 1)))))
+/* Keep named access requests until the statement resolves its source.
+A missing name is a binding error. A declared index still cannot authorize
+a physical seek on an unrelated adaptive index.
+https://learn.microsoft.com/sql/t-sql/queries/hints-transact-sql-table */
+(define tsql_check_access_hints (lambda (hints source tx)
+	(if (or (nil? hints) (empty_list? hints)) true (begin
+		(define kind (car (car hints)))
+		(define names (filter (merge (map hints cadr)) string?))
+		(if (and (not (empty_list? names)) (not (nil? source)) (string? (source_relation source))) (begin
+			(define name (source_relation source))
+			(define target (table (source_schema source) false name false tx))
+			(if (nil? target) true (begin
+				(define entries (merge (list ((show target "constraints" tx) "Unique")
+					(show target "logical_indexes" tx))))
+				(map names (lambda (index)
+					(if (find entries (lambda (entry) (equal?? (entry "Id") index)) nil) true
+						(tsql_raise_error 308 (concat "unsupported T-SQL table hint: " kind
+							". Index '" index "' on table '" name "' does not exist.") 1))))))) true)
+		(tsql_refuse_table_hint kind)))))
 (define tsql_table_hint (parser (or
-	(parser '(tsql_keyword_index (? "=") "(" (+ tsql_hint_index ",") ")") (tsql_refuse_table_hint "INDEX"))
-	(parser '(tsql_keyword_forceseek (? "(" tsql_hint_index "(" (+ tsql_identifier ",") ")" ")")) (tsql_refuse_table_hint "FORCESEEK"))
+	(parser '(tsql_keyword_index (? "=") "(" (define names (+ tsql_hint_index ",")) ")") (list "INDEX" names))
+	(parser '(tsql_keyword_forceseek (? "(" (define name tsql_hint_index) "(" (+ tsql_identifier ",") ")" ")"))
+		(list "FORCESEEK" (list name)))
 	(parser (define name (regex "(?:NOEXPAND|FORCESCAN|HOLDLOCK|NOLOCK|NOWAIT|PAGLOCK|READCOMMITTEDLOCK|READCOMMITTED|READPAST|READUNCOMMITTED|REPEATABLEREAD|ROWLOCK|SERIALIZABLE|SNAPSHOT|TABLOCKX|TABLOCK|UPDLOCK|XLOCK)\\b" true))
 		(tsql_admit_simple_table_hint name))
 )))
 (define tsql_table_hints (parser (or
-	(parser '(tsql_keyword_with "(" (+ tsql_table_hint (? ",")) ")") true)
+	(parser '(tsql_keyword_with "(" (define hints (+ tsql_table_hint (? ","))) ")") (filter hints list?))
 	/* The legacy parenthesized spelling permits a single simple hint. */
 	(parser '("(" (define name (regex "(?:NOLOCK|READUNCOMMITTED|READCOMMITTED|REPEATABLEREAD|SERIALIZABLE|HOLDLOCK|ROWLOCK|PAGLOCK|TABLOCKX|TABLOCK|UPDLOCK|XLOCK|NOWAIT)\\b" true)) ")")
-		(tsql_admit_simple_table_hint name))
+		(begin (tsql_admit_simple_table_hint name) (list)))
 )))
 (define tsql_query_hint (parser (or
 	(parser '((regex "(?:HASH|LOOP|MERGE)\\b" true) tsql_keyword_join) true)
@@ -2839,7 +2859,8 @@ owner; no native failure is caught or relabelled. */
 	(parser '(tsql_keyword_optimize tsql_keyword_for (or
 		tsql_keyword_unknown
 		'("(" (+ '("@" tsql_identifier (or tsql_keyword_unknown '("=" tsql_literal))) ",") ")"))) true)
-	(parser '(tsql_keyword_table tsql_keyword_hint "(" tsql_identifier "," (+ tsql_table_hint ",") ")") true)
+	(parser '(tsql_keyword_table tsql_keyword_hint "(" tsql_identifier "," (define hints (+ tsql_table_hint ",")) ")")
+		(tsql_check_access_hints (filter hints list?) nil nil))
 )))
 /* Only an executable read owns a serial scan boundary. Keep the existing
 admission checks for nested queries, stored definitions and mutations. */
@@ -5917,16 +5938,16 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		/* Both qualified and unqualified names are syntax until statement
 		compilation. CREATE PROCEDURE must not look up its future #temp tables.
 		Only an unqualified name can resolve to a lexical CTE definition. */
-		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) tsql_keyword_as (define id tsql_identifier) (? tsql_table_hints)) (list id (tsql_qualifier_database owner database frontend_options) (list (quote tsql_source_name) tbl false false) false nil nil))
-		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (define id tsql_implicit_alias) (? tsql_table_hints)) (list id (tsql_qualifier_database owner database frontend_options) (list (quote tsql_source_name) tbl false false) false nil nil))
-		(parser '((define prefix tsql_schema_prefix) (define tbl tsql_identifier) (? tsql_table_hints))
+		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) tsql_keyword_as (define id tsql_identifier) (? (define hints tsql_table_hints))) (list id (tsql_qualifier_database owner database frontend_options) (list (quote tsql_source_name) tbl false false hints) false nil nil))
+		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (define id tsql_implicit_alias) (? (define hints tsql_table_hints))) (list id (tsql_qualifier_database owner database frontend_options) (list (quote tsql_source_name) tbl false false hints) false nil nil))
+		(parser '((define prefix tsql_schema_prefix) (define tbl tsql_identifier) (? (define hints tsql_table_hints)))
 			(list tbl (tsql_qualifier_database (car prefix) database frontend_options)
-				(list 'tsql_source_name tbl true false) false nil
+				(list 'tsql_source_name tbl true false hints) false nil
 				(list "tsql_xml_auto_name" (apply concat (append
 					(map (cadr prefix) (lambda (part) (concat part "."))) tbl)))))
-		(parser '((define tbl tsql_identifier) tsql_keyword_as (define id tsql_identifier) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl false true) false nil nil))
-		(parser '((define tbl tsql_identifier) (define id tsql_implicit_alias) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl false true) false nil nil))
-		(parser '((define tbl tsql_identifier) (? tsql_table_hints)) (list tbl schema (list (quote tsql_source_name) tbl true true) false nil nil))
+		(parser '((define tbl tsql_identifier) tsql_keyword_as (define id tsql_identifier) (? (define hints tsql_table_hints))) (list id schema (list (quote tsql_source_name) tbl false true hints) false nil nil))
+		(parser '((define tbl tsql_identifier) (define id tsql_implicit_alias) (? (define hints tsql_table_hints))) (list id schema (list (quote tsql_source_name) tbl false true hints) false nil nil))
+		(parser '((define tbl tsql_identifier) (? (define hints tsql_table_hints))) (list tbl schema (list (quote tsql_source_name) tbl true true hints) false nil nil))
 	)))
 
 	(define from nil)
@@ -6240,9 +6261,9 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 					((symbol tsql_pending_source_order) _names inner)
 					(tsql_finalize_sources (list id database inner outer nil declarations)
 						source_kind bindings blocked)
-					((symbol tsql_source_name) name qualified_visible allow_local) (begin
+					((symbol tsql_source_name) name qualified_visible allow_local hints) (begin
 						(define local (if allow_local (find bindings (lambda (entry) (equal?? (car entry) name)) nil) nil))
-						(if local (list id database (cadr local) outer nil nil)
+						(if local (begin (tsql_check_access_hints hints nil nil) (list id database (cadr local) outer nil nil))
 							(and allow_local (find blocked (lambda (entry) (equal?? entry name)) nil))
 							(error "recursive or forward CTE reference is unsupported: " name)
 							(begin
@@ -6251,6 +6272,8 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 								(define native (tsql_named_source
 									(if (tsql_legacy_catalog_name? name) (tsql_catalog_source id database name)
 										(tsql_read_source id database name)) "dbo" name qualified_visible))
+								(if (nil? hints) true (tsql_check_access_hints hints
+									(if (or compile_only script_syntax (nil? access_policy)) nil native) tx))
 								(list id (source_schema native) (source_relation native) outer nil (source_declarations native)))))
 					((symbol tsql_pending_apply) inner)
 					(tsql_apply_source (tsql_finalize_sources (list id database inner outer nil nil)
@@ -6598,7 +6621,7 @@ callbacks have no equivalence guarantee under this internal admission contract. 
 		(parser '(
 			(? (define target_schema tsql_schema_identifier))
 			(define target_name tsql_identifier)
-			(? tsql_table_hints)
+			(? (parser (define hints tsql_table_hints) (tsql_check_access_hints hints nil nil)))
 		) (list (if (nil? target_schema) nil (tsql_qualifier_database target_schema schema frontend_options)) target_name)))))
 	/* A target declaration names the existing FROM occurrence when one is
 	available. Local relations use their lexical declaration identity; a derived
