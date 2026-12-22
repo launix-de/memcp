@@ -1524,7 +1524,12 @@ func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows, d
 	t.Unique = definition.Unique
 	t.Foreign = restoreScopedForeignDeclarations(definition.Foreign, t.Foreign)
 	t.LogicalIndexes, t.Checks = definition.LogicalIndexes, definition.Checks
-	t.publishedName.Store(definition.publishedName.Load())
+	// Decoding reconstructs the name even for a constraint-only edit.
+	// Keep the immutable string shared with the namespace when its exact
+	// spelling is unchanged. Case-only renames must still publish.
+	if t.rawVisibleName() != definition.rawVisibleName() {
+		t.publishedName.Store(definition.publishedName.Load())
+	}
 	t.Allocator = definition.Allocator
 	// Ordinary declaration projection never rewinds a nontransactional
 	// reservation cursor. Explicit epoch selection owns that atomic state.
