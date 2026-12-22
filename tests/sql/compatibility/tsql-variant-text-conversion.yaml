@@ -95,6 +95,18 @@ test_cases:
     \ (lambda (_failure) true)))"
   expect:
     result: true
+- name: Final validation inspects executable lambda bodies and preserves quoted type data
+  scm: |
+    (begin
+      (define info (sql_info 7 "INT" nil))
+      (define node (sql_info_formula (sql_typed_operation_info 7 (list info) "INT" nil)))
+      (define literal (list 'quote node))
+      (define call (list (list 'lambda (list 'arg) (list 'if 'arg node nil)) true))
+      (list (expression_equal? literal (require_physical_scan_relations literal))
+        (try (lambda () (begin (require_physical_scan_relations call) false))
+          (lambda (_failure) true))))
+  expect:
+    result: [true, true]
 - name: Completed conversions do not bypass existing persisted CHECK or computed-column safety
   scm: "(begin\n (define reference (list 'get_column \"caller\" false \"payload\" false))\n (define info (sql_typed_operation_info\
     \ reference (list (sql_info reference \"SQL_VARIANT\" nil))\n  (list \"NVARCHAR\" (list 7)) (list \"utf8mb4_general_ci\"\

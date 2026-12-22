@@ -14997,7 +14997,10 @@ build_queryplan contract. */
 		_ false)))
 
 (define require_physical_scan_relations (lambda (plan) (begin
-	(if (sql_typed_operation_present? plan)
+	/* Prove absence using the compiler's quote-aware traversal. A possible
+	match still goes through the precise typed operation check. */
+	(if (and (> (expression_call_depth plan (list 'sql-typed-operation) 1) 0)
+		(sql_typed_operation_present? plan))
 		(neumann_fail "build_queryplan" "typed scalar operation survived physical lowering") true)
 	(if (physical_relational_list_collector? plan)
 		(neumann_fail "build_queryplan" "relational results must remain in storage scans")
@@ -15233,7 +15236,9 @@ not at every nested scope, so deeply nested programs retain linear admission. */
 				(not (nil? (find expr emitted_prepare_binding? nil)))))
 		_ false)))
 (define deduplicate_lazy_prepare_recipes (lambda (plan)
-	(if (emitted_prepare_binding? plan)
+	/* A lazy binding always contains an executable once initializer. */
+	(if (and (> (expression_call_depth plan (list 'once) 1) 0)
+		(emitted_prepare_binding? plan))
 		(deduplicate_lazy_prepare_recipes_scoped plan)
 		plan)))
 
@@ -15565,17 +15570,23 @@ prepare bindings; no key enumeration or storage artifact enters logical IR. */
 					(append (slice source 0 (- (count source) 1)) replacement))) nil)
 		_ nil)))
 
-(define lower_ordered_keyset_scans (lambda (expr)
+/* The source recognizer only converts a projected RecSet, including
+one beneath a scope memo or a preparation prefix. */
+(define lower_ordered_keyset_scans (lambda (plan)
+	(if (equal? (expression_call_depth plan (list 'recset_project_join) 1) 0) plan
+		(rewrite_ordered_keyset_scans plan))))
+
+(define rewrite_ordered_keyset_scans (lambda (expr)
 	(match expr
 		(cons head tail) (if (expression_equal? head (quote quote)) expr
 			(begin
-				(define children (map tail lower_ordered_keyset_scans))
+				(define children (map tail rewrite_ordered_keyset_scans))
 				(define source (if (and (expression_equal? head (quote scan_order)) (>= (count children) 12))
 					(ordered_keyset_scan_source (nth children 1)) nil))
 				/* An immediately invoked lambda owns executable scans in the
 				operator position too. Quoted values remain opaque above. */
 				(if (nil? source)
-					(cons (if (list? head) (lower_ordered_keyset_scans head) head) children)
+					(cons (if (list? head) (rewrite_ordered_keyset_scans head) head) children)
 					(cons (quote scan_order_keys)
 						(map (produceN (count children)) (lambda (index)
 							(if (equal? index 1) source (nth children index))))))))
