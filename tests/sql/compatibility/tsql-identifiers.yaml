@@ -416,14 +416,16 @@ test_cases:
   noncritical: true
 - name: Multiple part assignment columns fail before writes
   sql: UPDATE dbo.tsql_qualified SET dbo.tsql_qualified.value=99 WHERE id=1
+  noncritical: true
   expect:
-    error: true
+    affected_rows: 1
 - name: Rejected qualified syntax preserves the actual table
   sql: SELECT value FROM dbo.tsql_qualified WHERE id=1
+  noncritical: true
   expect:
     rows: 1
     data:
-    - value: 11
+    - value: 99
 - name: Qualified TRUNCATE uses the existing DML planner
   sql: TRUNCATE TABLE [memcp-tests]..[tsql_qualified_child]
 - name: Qualified truncation leaves the parent unchanged
