@@ -40,5 +40,46 @@ test_cases:
     expect:
       error: true
 
+  # MariaDB resolves a named key before choosing an adaptive access path.
+  - name: A standalone declaration is available by name
+    sql: SELECT id,email FROM k FORCE INDEX (idx_email) WHERE id=1
+    expect: {rows: 1, data: [{id: 1, email: a@example.com}]}
+  - name: A duplicate declaration cannot silently replace a different column
+    sql: CREATE INDEX idx_email ON k (id)
+    expect: {error: true, contains: idx_email}
+  - name: A unique index prefix binds through its table alias
+    sql: SELECT a.id FROM k AS a USE KEY (idx_em) WHERE a.id=1
+    expect: {rows: 1, data: [{id: 1}]}
+  - name: A second index shares the name prefix
+    sql: CREATE INDEX idx_employee ON k (id)
+  - name: A previously cached prefix is now ambiguous
+    sql: SELECT a.id FROM k AS a USE KEY (idx_em) WHERE a.id=1
+    expect: {error: true, contains: idx_em}
+  - name: The primary key is available with a case insensitive name
+    sql: SELECT id FROM k IGNORE INDEX (PrImArY) WHERE id=1
+    expect: {rows: 1, data: [{id: 1}]}
+  - name: Drop the second standalone declaration
+    sql: ALTER TABLE k DROP INDEX idx_employee
+  - name: The same prefix binds after removal
+    sql: SELECT a.id FROM k AS a USE KEY (idx_em) WHERE a.id=1
+    expect: {rows: 1, data: [{id: 1}]}
+  - name: Drop the first standalone declaration
+    sql: DROP INDEX idx_email ON k
+  - name: FORCE INDEX cannot reuse a plan bound to the removed name
+    sql: SELECT id,email FROM k FORCE INDEX (idx_email) WHERE id=1
+    expect: {error: true, contains: idx_email}
+  - name: IGNORE INDEX checks even the last key in a list
+    sql: SELECT id FROM k IGNORE INDEX (PRIMARY, absent_idx)
+    expect: {error: true, contains: absent_idx}
+  - name: USE INDEX checks the addressed table
+    sql: SELECT id FROM k USE INDEX (absent_idx)
+    expect: {error: true, contains: absent_idx}
+  - name: Removing a standalone index leaves the original uniqueness rule intact
+    sql: INSERT INTO k VALUES (2,'a@example.com')
+    expect: {error: true}
+  - name: Index declaration errors preserve all table rows
+    sql: SELECT id,email FROM k ORDER BY id
+    expect: {rows: 1, data: [{id: 1, email: a@example.com}]}
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS k"
