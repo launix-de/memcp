@@ -8694,9 +8694,13 @@ stage interface used by its final block and source declarations. */
 		(define seen (if (and (> (count keys) 1) (empty_list? (gs_domain stage))
 			(source_is_native_table? (gs_input stage)))
 			(make_structural_catalog 'ast) nil))
+		/* The implicit global group has exactly one possible coordinate.
+		There is no per-row key comparison in its maintenance scan. */
+		(define global_key (and (empty_list? (gs_domain stage)) (equal? keys '(1))))
 		(define positions (filter (produceN (count keys)) (lambda (i) (begin
 			(define key (nth keys i))
-			(if (query_session_read? key) false
+			(if global_key false
+				(query_session_read? key) false
 				(nil? seen) true
 				(match key
 					((symbol get_column) _owner _ic _name _fc)
