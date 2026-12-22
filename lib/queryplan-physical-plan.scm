@@ -11461,17 +11461,18 @@ Row and shard merges retain the caller's existing reducer algebra. */
 		Only a real ON match sets the flag, regardless of the following WHERE. */
 		(define optional (or outer_scan (source_outer? src)))
 		(define emit (symbol (concat "__join_operand_emit:" alias)))
-		/* A required operand with a side-effect continuation has no
-		NULL extension or accumulated result. Emit each match once and
-		use the existing stateless fill reducer for rows and shards. */
-		(define emit_only (and (not optional) (not reduces)))
-		(define mapper (if emit_only (list 'lambda params (list 'if candidate consumer nil))
+		/* Only an optional operand needs a separate ON-match flag. For an
+		unconditional required operand every input reaches the continuation.
+		Its row and shard reducers already handle WHERE skips and real NULLs.
+		Keep the flag for conditional folds to distinguish an empty shard. */
+		(define direct (and (not optional) (or (not reduces) (logical_scalar_equal? candidate true))))
+		(define mapper (if direct (list 'lambda params (if reduces consumer (list 'if candidate consumer nil)))
 			(list 'lambda params
-			(list 'if candidate (list 'list true (if optional (cons emit params) consumer))
-				(list 'list false nil)))))
-		(define initial (if emit_only nil (list 'list false neutral)))
-		(define fold (if emit_only group_fill_reduce (join_operand_tuple_reduce_expr row_reduce reduces)))
-		(define combine (if emit_only group_fill_reduce (join_operand_tuple_reduce_expr shard_reduce reduces)))
+				(list 'if candidate (list 'list true (if optional (cons emit params) consumer))
+					(list 'list false nil)))))
+		(define initial (if direct neutral (list 'list false neutral)))
+		(define fold (if direct (if reduces row_reduce group_fill_reduce) (join_operand_tuple_reduce_expr row_reduce reduces)))
+		(define combine (if direct (if reduces shard_reduce group_fill_reduce) (join_operand_tuple_reduce_expr shard_reduce reduces)))
 		(define scan (if (and (query_block? core) (empty_list? (qb_sources core)))
 			/* This one implicit row executes inside the actual join caller.
 			Keep its scalar evaluation once, but lower free reads in that frame. */
@@ -11494,7 +11495,7 @@ Row and shard merges retain the caller's existing reducer algebra. */
 		(define result (list (list 'lambda (list state)
 			(list 'if (list 'car state) (list 'cadr state)
 				(if optional missing neutral))) scan))
-		(if emit_only scan optional (list '!begin (list 'define emit (list 'lambda params consumer)) result) result))))
+		(if direct scan optional (list '!begin (list 'define emit (list 'lambda params consumer)) result) result))))
 
 (define build_first_partition_join_leaf_using_recipe (lambda (all_sources src leaf future_aliases default_alias final_condition row_expr order_items stages result_mode probe_context continuation outer_scan stage)
 	(begin
