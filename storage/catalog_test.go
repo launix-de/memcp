@@ -4539,3 +4539,44 @@ func TestCatalogListPreservesSnapshotAndKeyBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogProjectionKeepsUnchangedNameStorage(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "catalog-name-rewind", 0)
+	db := tbl.schema
+	db.schemalock.Lock()
+	defer db.schemalock.Unlock()
+	rows := db.catalogRowsLocked(nil)
+	original := tbl.publishedName.Load()
+	if original == nil || *original != "items" {
+		t.Fatal("missing initial table name")
+	}
+	db.materializeCatalogTableLocked(tbl, &rows, scm.NewNil())
+	if tbl.publishedName.Load() != original {
+		t.Fatal("re-decoding an unchanged name detached it from its namespace")
+	}
+	// The catalog must still correct a runtime spelling that differs only in case.
+	other := "Items"
+	tbl.publishedName.Store(&other)
+	db.materializeCatalogTableLocked(tbl, &rows, scm.NewNil())
+	if tbl.rawVisibleName() != "items" {
+		t.Fatal("catalog spelling did not replace a different runtime name")
+	}
+}
+
+func TestSchemaRewindRetainsUnchangedColumnCapacity(t *testing.T) {
+	current := make([]*column, 3, 4)
+	for i, name := range []string{"id", "parent_id", "v"} {
+		current[i] = &column{Name: name}
+	}
+	previous := schemaLogicalColumns(current)
+	restored := schemaRestoreColumns(previous, current)
+	if len(restored) != len(current) || cap(restored) != cap(current) || &restored[0] != &current[0] {
+		t.Fatal("rewinding unchanged declarations replaced their backing storage")
+	}
+	runtime := &column{Name: "cached", RuntimeOnly: true}
+	changed := []*column{current[0], runtime, current[1], {Name: "v"}}
+	restored = schemaRestoreColumns(previous, changed)
+	if len(restored) != 4 || restored[0] != previous[0] || restored[1] != runtime || restored[2] != previous[1] || restored[3] != previous[2] {
+		t.Fatal("rewind lost a live runtime column or retained a replacement declaration")
+	}
+}
