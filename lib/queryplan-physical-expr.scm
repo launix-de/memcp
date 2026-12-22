@@ -803,7 +803,37 @@ so visibility and cancellation semantics remain unchanged. */
 			(quote tx)
 			(list (quote lambda) (list (quote tx)) lowered)))))
 
-(define lower_scalar_first_query_probe_expr (lambda (all_stages stage value_expr keys lookup_keys probe_work_rows fallback_probe_work_rows planning_session) (begin (define direct_stages (scalar_first_query_probe_direct_nested_stages all_stages stage stage_catalog_with_nested)) (define probe_catalog (stage_catalog_with_nested (merge_stage_catalogs (list all_stages direct_stages)))) (define dependency_graph (stage_dependency_graph probe_catalog)) (define closure_index (stage_dependency_closure_index_using_graph dependency_graph direct_stages)) (define nested_stages (scalar_first_query_probe_nested_stages_using_index direct_stages closure_index)) (define fallback_probe_literal (planner_literal_value fallback_probe_work_rows)) (define decision_probe_work_rows (if (number? (planner_literal_value probe_work_rows)) probe_work_rows (if (and (equal? (count (gs_aggregates stage)) 1) (and (> (count (stage_dependency_closure_using_graph dependency_graph stage)) 1) (and (number? fallback_probe_literal) (<= fallback_probe_literal 1)))) fallback_probe_work_rows probe_work_rows))) (define cost_selected_presence_stages (if (number? (planner_literal_value decision_probe_work_rows)) (bounded_scalar_query_probe_inline_presence_stages closure_index probe_catalog direct_stages decision_probe_work_rows planning_session) (list))) (define residual_presence_stages (filter nested_stages (lambda (nested_stage) (and (presence_probe_stage? nested_stage) (stage_has_residual_outer_refs? nested_stage))))) (define iteration_stages (filter direct_stages (lambda (nested_stage) (or (scoped_program_probe_stage? probe_catalog nested_stage) (and (or (scalar_or_presence_probe_stage? nested_stage) (scalar_aggregate_probe_supported? nested_stage)) (not (query_result_reusable_using_stages? probe_catalog nested_stage))))))) (define inline_presence_stages (if (qassoc_get (gs_facts stage) (quote contribution_probe) false) direct_stages (unique_stages_by_id (merge (list cost_selected_presence_stages residual_presence_stages iteration_stages))))) (define inline_owned_stages (scalar_first_query_probe_nested_stages_using_index inline_presence_stages closure_index)) (define inline_ids (stage_id_set inline_owned_stages)) (define prepare_stages (filter nested_stages (lambda (nested_stage) (not (has_assoc? inline_ids (gs_id nested_stage)))))) (define parameters (mapIndex lookup_keys (lambda (i _key) (symbol (concat "__scalar_query_domain_" i))))) (define logical_lookup (qassoc_get (gs_facts stage) (quote lookup-keys) (list))) (define parameter_index (scalar_query_probe_param_index logical_lookup (qassoc_get (gs_facts stage) (quote btw2025_lookup_keys) logical_lookup) parameters)) (define bind_domain (scalar_query_probe_param_projector parameter_index)) (define lowered_body (lower_scalar_first_query_probe_expr_using (bind_domain stage) (bind_domain value_expr) (map keys bind_domain) parameters (map nested_stages bind_domain) (map prepare_stages bind_domain) (map inline_presence_stages bind_domain) (stage_partition_limit stage))) (define lowered (if (qassoc_get (gs_facts stage) (quote contribution_probe) false) lowered_body (memoize_scalar_query_probe probe_catalog stage parameters lowered_body))) (cons (list (quote lambda) parameters lowered) lookup_keys))))
+(define lower_scalar_first_query_probe_expr (lambda (all_stages stage value_expr keys lookup_keys probe_work_rows fallback_probe_work_rows planning_session caller_parameters)
+	(begin
+		(define direct_stages (scalar_first_query_probe_direct_nested_stages all_stages stage stage_catalog_with_nested))
+		(define probe_catalog (stage_catalog_with_nested (merge_stage_catalogs (list all_stages direct_stages))))
+		(define dependency_graph (stage_dependency_graph probe_catalog))
+		(define closure_index (stage_dependency_closure_index_using_graph dependency_graph direct_stages))
+		(define nested_stages (scalar_first_query_probe_nested_stages_using_index direct_stages closure_index))
+		(define fallback_probe_literal (planner_literal_value fallback_probe_work_rows))
+		(define decision_probe_work_rows (if (number? (planner_literal_value probe_work_rows)) probe_work_rows (if (and (equal? (count (gs_aggregates stage)) 1) (and (> (count (stage_dependency_closure_using_graph dependency_graph stage)) 1) (and (number? fallback_probe_literal) (<= fallback_probe_literal 1)))) fallback_probe_work_rows probe_work_rows)))
+		(define cost_selected_presence_stages (if (number? (planner_literal_value decision_probe_work_rows)) (bounded_scalar_query_probe_inline_presence_stages closure_index probe_catalog direct_stages decision_probe_work_rows planning_session) (list)))
+		(define residual_presence_stages (filter nested_stages (lambda (nested_stage) (and (presence_probe_stage? nested_stage) (stage_has_residual_outer_refs? nested_stage)))))
+		(define iteration_stages (filter direct_stages (lambda (nested_stage) (or (scoped_program_probe_stage? probe_catalog nested_stage) (and (or (scalar_or_presence_probe_stage? nested_stage) (scalar_aggregate_probe_supported? nested_stage)) (not (query_result_reusable_using_stages? probe_catalog nested_stage)))))))
+		(define inline_presence_stages (if (qassoc_get (gs_facts stage) (quote contribution_probe) false) direct_stages (unique_stages_by_id (merge (list cost_selected_presence_stages residual_presence_stages iteration_stages)))))
+		(define inline_owned_stages (scalar_first_query_probe_nested_stages_using_index inline_presence_stages closure_index))
+		(define inline_ids (stage_id_set inline_owned_stages))
+		(define prepare_stages (filter nested_stages (lambda (nested_stage) (not (has_assoc? inline_ids (gs_id nested_stage))))))
+		/* The outer probe has already evaluated its caller expressions. Reuse
+		those lexical bindings only when each lowered key is exactly the
+		corresponding compiler-owned identity read. A computed key, a different
+		order or an independent cardinality probe keeps its own binding. */
+		(define inherited (and (not (empty_list? caller_parameters))
+			(expression_equal? lookup_keys (map caller_parameters (lambda (param)
+				(list relational_iteration_parameter param))))))
+		(define parameters (if inherited caller_parameters
+			(mapIndex lookup_keys (lambda (i _key) (symbol (concat "__scalar_query_domain_" i))))))
+		(define logical_lookup (qassoc_get (gs_facts stage) (quote lookup-keys) (list)))
+		(define parameter_index (scalar_query_probe_param_index logical_lookup (qassoc_get (gs_facts stage) (quote btw2025_lookup_keys) logical_lookup) parameters))
+		(define bind_domain (scalar_query_probe_param_projector parameter_index))
+		(define lowered_body (lower_scalar_first_query_probe_expr_using (bind_domain stage) (bind_domain value_expr) (map keys bind_domain) parameters (map nested_stages bind_domain) (map prepare_stages bind_domain) (map inline_presence_stages bind_domain) (stage_partition_limit stage)))
+		(define lowered (if (qassoc_get (gs_facts stage) (quote contribution_probe) false) lowered_body (memoize_scalar_query_probe probe_catalog stage parameters lowered_body)))
+		(if inherited lowered (cons (list (quote lambda) parameters lowered) lookup_keys)))))
 
 /* Keep the invariant property in its group keytable. Query-local RecSets
 project qualifying keys onto the entity scan; no duplicate Scheme relation is
@@ -2989,7 +3019,7 @@ columns. The inspection block is proof data and never a physical operator. */
 					keys
 					lowered_lookup_keys
 					(if (qassoc_get (gs_facts stage) (quote fixed_lookup_domain) false) 1 probe_work_rows)
-					effective_probe_work_rows planning_session)
+					effective_probe_work_rows planning_session parameters)
 				(symbol table-scan)
 				(if (and (presence_probe_stage? stage)
 					(not (literal_rows_relation? (source_relation src))))
@@ -4373,7 +4403,7 @@ probe. */
 				keys
 				(map lookup_keys (lambda (key)
 					(lower_column_expr_for_join sources default_alias key)))
-				(probe_context_row_count sources) nil planning_session)
+				(probe_context_row_count sources) nil planning_session (list))
 			(begin
 				(define condition_cols (extract_columns_for_alias src condition))
 				(define key_cols (merge_unique (map keys (lambda (expr) (extract_columns_for_alias src expr)))))
