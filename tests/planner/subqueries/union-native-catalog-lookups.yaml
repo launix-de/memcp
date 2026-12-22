@@ -142,6 +142,69 @@ test_cases:
     - {id: 201,label: current_module,matched_id: 201}
     - {id: 999,label: null,matched_id: null}
     - {id: 2000000001,label: null,matched_id: null}
+- name: TSQL a scalar projection also reads its caller alongside a row-only lookup
+  syntax: tsql
+  critical: true
+  sql: |
+    SELECT r.id,
+      (SELECT TOP(1) n.name FROM (
+        SELECT object_id,name FROM union_catalog_relations
+        UNION ALL SELECT object_id,name FROM union_catalog_modules
+      ) n WHERE n.object_id=CASE WHEN r.id=999 THEN NULL ELSE r.id END) AS label,
+      (SELECT TOP(1) n.object_id + r.id FROM (
+        SELECT object_id,name FROM union_catalog_relations
+        UNION ALL SELECT object_id,name FROM union_catalog_modules
+      ) n WHERE n.object_id=CASE WHEN r.id=999 THEN NULL ELSE r.id END) AS combined_id
+    FROM union_catalog_requests r ORDER BY r.id
+  expect:
+    rows: 4
+    data:
+    - {id: 101,label: renamed_relation,combined_id: 202}
+    - {id: 201,label: current_module,combined_id: 402}
+    - {id: 999,label: null,combined_id: null}
+    - {id: 2000000001,label: null,combined_id: null}
+- name: SQL a scalar projection also reads its caller alongside a row-only lookup
+  syntax: sql
+  critical: true
+  sql: |
+    SELECT r.id,
+      (SELECT n.name FROM (
+        SELECT object_id,name FROM union_catalog_relations
+        UNION ALL SELECT object_id,name FROM union_catalog_modules
+      ) n WHERE n.object_id=CASE WHEN r.id=999 THEN NULL ELSE r.id END LIMIT 1) AS label,
+      (SELECT n.object_id + r.id FROM (
+        SELECT object_id,name FROM union_catalog_relations
+        UNION ALL SELECT object_id,name FROM union_catalog_modules
+      ) n WHERE n.object_id=CASE WHEN r.id=999 THEN NULL ELSE r.id END LIMIT 1) AS combined_id
+    FROM union_catalog_requests r ORDER BY r.id
+  expect:
+    rows: 4
+    data:
+    - {id: 101,label: renamed_relation,combined_id: 202}
+    - {id: 201,label: current_module,combined_id: 402}
+    - {id: 999,label: null,combined_id: null}
+    - {id: 2000000001,label: null,combined_id: null}
+- name: PSQL a scalar projection also reads its caller alongside a row-only lookup
+  syntax: psql
+  critical: true
+  sql: |
+    SELECT r.id,
+      (SELECT n.name FROM (
+        SELECT object_id,name FROM union_catalog_relations
+        UNION ALL SELECT object_id,name FROM union_catalog_modules
+      ) n WHERE n.object_id=CASE WHEN r.id=999 THEN NULL ELSE r.id END LIMIT 1) AS label,
+      (SELECT n.object_id + r.id FROM (
+        SELECT object_id,name FROM union_catalog_relations
+        UNION ALL SELECT object_id,name FROM union_catalog_modules
+      ) n WHERE n.object_id=CASE WHEN r.id=999 THEN NULL ELSE r.id END LIMIT 1) AS combined_id
+    FROM union_catalog_requests r ORDER BY r.id
+  expect:
+    rows: 4
+    data:
+    - {id: 101,label: renamed_relation,combined_id: 202}
+    - {id: 201,label: current_module,combined_id: 402}
+    - {id: 999,label: null,combined_id: null}
+    - {id: 2000000001,label: null,combined_id: null}
 cleanup:
 - sql: DROP TABLE IF EXISTS union_catalog_requests
 - sql: DROP TABLE IF EXISTS union_catalog_modules
