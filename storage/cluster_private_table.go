@@ -81,6 +81,11 @@ func (state *transactionState) privateDefinitionRequest(ctx context.Context, r s
 			lease.delegated.Unlock()
 		}
 	}()
+	// Waiting behind another participant can outlive the requesting scan.
+	// An existing declaration lease need not enter another cancellable wait.
+	if err := ctx.Err(); err != nil {
+		return scm.NewNil(), err
+	}
 	session, _ := ctx.Value(clusterObjectSessionKey{}).(*scanRPCSession)
 	if session == nil || session.peer == nil || lease.lends[session.peer.objectPeer] == 0 {
 		return scm.NewNil(), fmt.Errorf("private scan has finished")

@@ -374,7 +374,13 @@ func withRemoteScanShard(expected *remoteScanShard, tx *TxContext, mutation bool
 			return fmt.Errorf("remote scan definition belongs to a different invocation")
 		}
 		db = GetDatabase(expected.Resource.Database)
-		if !shared || mutation || operator != shardReduce || db == nil || !db.definitionMu.TryRLock() {
+		if !shared || mutation || operator != shardReduce || db == nil || !scope.captured.Load() {
+			return fmt.Errorf("cannot retain remote scan definition")
+		}
+		// A registered peer may still be opening its local catalog. Join
+		// the same load barrier as findShard before taking definitionMu.
+		db.ensureLoaded()
+		if !db.definitionMu.TryRLock() {
 			return fmt.Errorf("cannot retain remote scan definition")
 		}
 		defer db.definitionMu.RUnlock()
