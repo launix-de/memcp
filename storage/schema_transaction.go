@@ -1870,7 +1870,7 @@ func (tx *TxContext) claimSchemaHeaderInput(t *table, kind tableAdmissionKind) {
 	if kind != tableScalarAppendAdmission && kind != tableCompatibleHeaderAdmission {
 		panic("unsupported native header declaration profile")
 	}
-	if tx == nil || !tx.autoCommit || tx.State != TxActive || !nativeScalarAppendTarget(t) || tx.readySchemaLease(t.schema) == nil {
+	if tx == nil || !tx.autoCommit || tx.State != TxActive || !nativeLocalStoredTarget(t) || tx.readySchemaLease(t.schema) == nil {
 		panic("scalar append requires its original implicit schema owner")
 	}
 	key := fmt.Sprintf("schema-append-input/%p", t)

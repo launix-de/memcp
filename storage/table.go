@@ -3928,7 +3928,7 @@ func (definition decodedColumnDefinition) scalarAppend() bool {
 		validateColumnInitialScalar(c.Default) == nil
 }
 
-func nativeScalarAppendTarget(t *table) bool {
+func nativeLocalStoredTarget(t *table) bool {
 	return t != nil && t.schema != nil && !t.RuntimeOnly && !t.Ephemeral && !t.ScopedSchema &&
 		t.dataOwner == nil && t.callerRelationScope() == nil && t.PersistencyMode != Cache && !nativeCatalogRelation(t) &&
 		!t.retired.Load() && GetDatabase(t.schema.Name) == t.schema && t.schema.tables.Get(t.Name) == t &&
@@ -4332,7 +4332,7 @@ func (t *table) CreateColumn(tx *TxContext, name string, typ string, typdimensio
 			t, access = t.schemaWrite(tx)
 			defer access.Release()
 		}
-		if effect == schemaMutationScalarAppend && (t != original || !nativeScalarAppendTarget(t) || t.DroppedColumns[name] ||
+		if effect == schemaMutationScalarAppend && (t != original || !nativeLocalStoredTarget(t) || t.DroppedColumns[name] ||
 			!decodeColumnDefinition(name, typ, typdimensions, extrainfo).scalarAppend()) {
 			panic("scalar append lost its original native declaration input")
 		}
@@ -4349,7 +4349,7 @@ func (t *table) CreateColumn(tx *TxContext, name string, typ string, typdimensio
 			result = withSchemaStatement(current, []*database{t.schema}, schemaMutationDefinitions, func(binding *TxContext) bool {
 				// Decide the native effect only after the original schema owner
 				// protects the actual header and physical retirement directory.
-				if nativeScalarAppendTarget(t) && !t.DroppedColumns[name] &&
+				if nativeLocalStoredTarget(t) && !t.DroppedColumns[name] &&
 					decodeColumnDefinition(name, typ, typdimensions, extrainfo).scalarAppend() {
 					effect = schemaMutationScalarAppend
 				}

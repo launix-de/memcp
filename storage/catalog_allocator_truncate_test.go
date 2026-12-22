@@ -67,3 +67,18 @@ func TestTruncateAllocatorColumnOrigin(t *testing.T) {
 		t.Fatalf("expected the appended column's seed, got %+v", got)
 	}
 }
+
+func TestClearRejectsRetiredHandleBeforeCapturingUndo(t *testing.T) {
+	old, _ := createDurabilityTestTable(t, "clear_generation", 1)
+	db, name := old.schema, old.Name
+	DropTable(nil, db.Name, name, false)
+	current, _ := CreateTable(nil, db.Name, name, Safe, false)
+	current.CreateColumn(nil, "id", "INT", nil, nil)
+	tx := statementAdmissionTransaction(false)
+	defer rollbackStatementAdmissionTransaction(tx)
+	requirePanic(t, func() { old.truncateRows(tx, true) })
+	rollbackStatementAdmissionTransaction(tx)
+	if db.tables.Get(name) != current || current.retired.Load() {
+		t.Fatal("an obsolete clear restored an earlier table generation")
+	}
+}
