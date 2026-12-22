@@ -483,8 +483,12 @@ complete nested probe inside every candidate-row callback. */
 						residual
 						(combine_where pushed residual)))
 					(define access_probes (scalar_access_probe_entries (query_block_stage_lookup input) src condition))
-					(define effective_condition (replace_scalar_access_probe_entries access_probes condition))
-					(define effective_value_expr (replace_scalar_access_probe_entries access_probes value_expr))
+					/* A nested probe can carry an entire stage catalog. With no
+					access parameters both expressions are already final. */
+					(define effective_condition (if (empty_list? access_probes) condition
+						(replace_scalar_access_probe_entries access_probes condition)))
+					(define effective_value_expr (if (empty_list? access_probes) value_expr
+						(replace_scalar_access_probe_entries access_probes value_expr)))
 					(define filtercols (extract_columns_for_alias src effective_condition))
 					(define mapcols (extract_columns_for_alias src effective_value_expr))
 					(define check_cardinality (equal? on_overflow (quote error)))
