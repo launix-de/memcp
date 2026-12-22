@@ -6491,7 +6491,12 @@ carrier selection remains a later, per-stage cost decision. */
 					(and (not (empty_list? (qb_sources subquery)))
 						(and (equal? (count (qb_fields subquery)) 2)
 							(and (equal? (logical_window_literal_value (qb_limit subquery)) 1)
-								(empty_list? (extract_aggregates (query_block_first_expr subquery))))))))))))
+								/* Bundled outputs are computed on the selected row before
+								joining it to the caller. A projection that additionally
+								reads the caller needs its own bound scalar probe. */
+								(and (empty_list? (btw2025_expr_outer_column_refs (query_block_first_expr subquery)
+									(qb_sources subquery) (dep_subquery_outer_sources marker)))
+									(empty_list? (extract_aggregates (query_block_first_expr subquery)))))))))))))
 
 (define btw2025_scalar_bundle_key (lambda (marker)
 	(concat "scalar-bundle:"
