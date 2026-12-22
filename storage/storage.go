@@ -6314,23 +6314,26 @@ func showPersistencyMode(mode PersistencyMode) string {
 // catalog than the SQL planner and insert path.
 func showBuildIndexRows(db *database, t *table, mysqlNames bool, tx *TxContext) scm.Scmer {
 	snapshot := t.descriptiveMetadataForTx(tx)
-	rows := snapshot.metadata.constraints.Slice()[1].Slice()
-	keys := make([]uniqueKey, 0, len(rows))
-	for _, row := range rows {
-		keys = append(keys, uniqueKey{Id: foreignMetadataValue(row, "Id").String(), Cols: scmerSliceToStrings(mustScmerSlice(foreignMetadataValue(row, "Cols"), "unique columns")), NullsNotDistinct: foreignMetadataValue(row, "nulls_not_distinct").Bool()})
+	keys := snapshot.metadata.constraints.Slice()[1].Slice()
+	var indexes []scm.Scmer
+	if rows := snapshot.metadata.indexRows; rows.IsSlice() {
+		indexes = rows.Slice()
 	}
-
-	result := make([]scm.Scmer, 0, len(keys))
-	for _, key := range keys {
-		for seq, col := range key.Cols {
+	result := make([]scm.Scmer, 0, len(keys)+len(indexes))
+	appendKey := func(name string, cols, descending []scm.Scmer, nonUnique int64) {
+		for seq, col := range cols {
+			order := "A"
+			if seq < len(descending) && descending[seq].Bool() {
+				order = "D"
+			}
 			if mysqlNames {
 				result = append(result, scm.NewSlice([]scm.Scmer{
 					scm.NewString("Table"), scm.NewString(t.Name),
-					scm.NewString("Non_unique"), scm.NewInt(0),
-					scm.NewString("Key_name"), scm.NewString(key.Id),
+					scm.NewString("Non_unique"), scm.NewInt(nonUnique),
+					scm.NewString("Key_name"), scm.NewString(name),
 					scm.NewString("Seq_in_index"), scm.NewInt(int64(seq + 1)),
-					scm.NewString("Column_name"), scm.NewString(col),
-					scm.NewString("Collation"), scm.NewString("A"),
+					scm.NewString("Column_name"), col,
+					scm.NewString("Collation"), scm.NewString(order),
 					scm.NewString("Cardinality"), scm.NewNil(),
 					scm.NewString("Sub_part"), scm.NewNil(),
 					scm.NewString("Packed"), scm.NewNil(),
@@ -6347,12 +6350,12 @@ func showBuildIndexRows(db *database, t *table, mysqlNames bool, tx *TxContext) 
 				scm.NewString("table_catalog"), scm.NewString("def"),
 				scm.NewString("table_schema"), scm.NewString(db.Name),
 				scm.NewString("table_name"), scm.NewString(t.Name),
-				scm.NewString("non_unique"), scm.NewInt(0),
+				scm.NewString("non_unique"), scm.NewInt(nonUnique),
 				scm.NewString("index_schema"), scm.NewString(db.Name),
-				scm.NewString("index_name"), scm.NewString(key.Id),
+				scm.NewString("index_name"), scm.NewString(name),
 				scm.NewString("seq_in_index"), scm.NewInt(int64(seq + 1)),
-				scm.NewString("column_name"), scm.NewString(col),
-				scm.NewString("collation"), scm.NewString("A"),
+				scm.NewString("column_name"), col,
+				scm.NewString("collation"), scm.NewString(order),
 				scm.NewString("cardinality"), scm.NewNil(),
 				scm.NewString("sub_part"), scm.NewNil(),
 				scm.NewString("packed"), scm.NewNil(),
@@ -6361,6 +6364,26 @@ func showBuildIndexRows(db *database, t *table, mysqlNames bool, tx *TxContext) 
 				scm.NewString("comment"), scm.NewString(""),
 				scm.NewString("index_comment"), scm.NewString(""),
 			}))
+		}
+	}
+	// Unique indexes already contribute a constraint. Keep constraint order
+	// and take only the missing direction from the same snapshot.
+	var directions map[string][]scm.Scmer
+	for _, row := range indexes {
+		if foreignMetadataValue(row, "Kind").String() == "unique" {
+			if directions == nil {
+				directions = make(map[string][]scm.Scmer)
+			}
+			directions[foreignMetadataValue(row, "Id").String()] = foreignMetadataValue(row, "Descending").Slice()
+		}
+	}
+	for _, row := range keys {
+		name := foreignMetadataValue(row, "Id").String()
+		appendKey(name, mustScmerSlice(foreignMetadataValue(row, "Cols"), "unique columns"), directions[name], 0)
+	}
+	for _, row := range indexes {
+		if foreignMetadataValue(row, "Kind").String() == "nonunique" {
+			appendKey(foreignMetadataValue(row, "Id").String(), foreignMetadataValue(row, "Columns").Slice(), foreignMetadataValue(row, "Descending").Slice(), 1)
 		}
 	}
 	return scm.NewSlice(result)
