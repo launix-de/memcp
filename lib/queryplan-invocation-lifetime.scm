@@ -158,6 +158,16 @@ AST equality preserves the distinction between symbols, strings and callables. *
 				((symbol local-relation) _symbol _columns) true
 				((symbol stage-output) id)
 				(resolver id (lambda (stage owner covered) (walk walk stage owner covered)))
+				/* A lowered probe carries its producer closure even after the
+				consumer has removed those stages from its prepare list. Resolve
+				stage-output in that scope and still check every operand. */
+				((symbol scalar_first_probe) stage column dependencies)
+				(begin
+					(define stages (coalesceNil dependencies '()))
+					(define local_resolver (if (empty_list? stages) resolver (fresh_invocation_scope_resolver stages resolver nil true)))
+					(or (walk walk stage local_resolver true)
+						(walk walk column local_resolver true)
+						(reduce stages (lambda (fresh child) (or fresh (walk walk child local_resolver true))) false)))
 				((symbol neumann-ir) _kind root stages _context _return)
 				(begin
 					(define local_resolver (if (empty_list? stages) resolver (fresh_invocation_scope_resolver stages resolver nil true)))
