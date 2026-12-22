@@ -71,3 +71,61 @@ func (b *triggerBatch) Len() int {
 	b.mu.Unlock()
 	return n
 }
+
+// A trigger savepoint belongs to the whole transaction. Opening it inside a
+// shard worker can race a sibling constructing a transaction resource, or
+// rewind that sibling's work. Keep each shard's original vector batch, but
+// run these callbacks on the scan owner after all workers have returned.
+type deleteTriggerDrain struct {
+	mu      sync.Mutex
+	batches []*triggerBatch
+}
+
+func (a *scanAccess) collectDeleteTriggers(t *table, tx *TxContext) {
+	if tx == nil || tx.mutationOperation != nil || sharedClusterSource(t) || activeReplication(t.schema) != nil || !t.needsAfterTriggerSavepoint(tx) {
+		return
+	}
+	var local scanAccessRuntime
+	if a.runtime != nil {
+		local = *a.runtime
+	}
+	local.deleteDrain = &deleteTriggerDrain{}
+	a.runtime = &local
+}
+
+func (a *scanAccess) flushScanEffects(m *ShardMapReducer) {
+	if m.deleteBatch == nil || a.runtime == nil || a.runtime.deleteDrain == nil {
+		m.FlushSideEffects()
+		return
+	}
+	batch := m.deleteBatch
+	m.deleteBatch = nil
+	m.FlushSideEffects()
+	if batch.Len() != 0 {
+		d := a.runtime.deleteDrain
+		d.mu.Lock()
+		d.batches = append(d.batches, batch)
+		d.mu.Unlock()
+	}
+}
+
+func (a *scanAccess) finishDeleteTriggers() {
+	if a.runtime == nil || a.runtime.deleteDrain == nil {
+		return
+	}
+	// A failed shard must not discard the other shards' maintenance events.
+	var failure any
+	for _, batch := range a.runtime.deleteDrain.batches {
+		func() {
+			defer func() {
+				if r := recover(); r != nil && failure == nil {
+					failure = r
+				}
+			}()
+			batch.Flush()
+		}()
+	}
+	if failure != nil {
+		panic(failure)
+	}
+}

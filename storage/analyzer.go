@@ -182,6 +182,7 @@ type scanAccessSegment struct {
 }
 
 type scanAccessRuntime struct {
+	deleteDrain    *deleteTriggerDrain      // local to one fanout, never part of a compiled or remote access
 	cursorExtent   scm.Scmer                // synchronous registration at first partition write admission
 	mutationExtent *partitionMutationExtent // pre-write extent of this partition, including earlier statements in this transaction
 	initializer    *nativeColumnInitializer // invocation-only original-T construction; no serialized schema authority

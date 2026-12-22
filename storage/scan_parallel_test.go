@@ -1610,3 +1610,54 @@ func TestScopedSerialScansRestoreOwnerBudget(t *testing.T) {
 		bound.releaseFanoutWorkers(got)
 	}
 }
+
+// A single worker makes the old interleaving deterministic: the first batch
+// would open a savepoint before even mapping the second shard. Also exercise
+// real fanout, and require later maintenance even if one callback fails.
+func TestDeleteTriggerSavepointsAfterShardDrain(t *testing.T) {
+	for _, workers := range []int32{1, 4} {
+		for _, fail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("workers_%d_fail_%v", workers, fail), func(t *testing.T) {
+				tbl := setupScanParallelTestTable(t, "tdeletetriggerdrain")
+				tbl.mu.Lock()
+				tbl.Shards = append(tbl.Shards, NewShard(tbl))
+				tbl.publishTopologyLocked()
+				tbl.mu.Unlock()
+				for i, shard := range tbl.ActiveShards() {
+					shard.Insert([]string{"id"}, [][]scm.Scmer{{scm.NewInt(int64(i + 1))}}, false, nil, nil, false, nil, nil)
+				}
+				tx := NewTxContext(TxCursorStability)
+				defer tx.Rollback()
+				tx.fanoutLimit.Store(workers)
+				var mapped, fired, early atomic.Int32
+				tbl.AddTrigger(TriggerDescription{Name: "observe_delete", Timing: AfterDelete, IsSystem: true,
+					Func: scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+						if mapped.Load() != 2 {
+							early.Add(1)
+						}
+						if fired.Add(1) == 1 && fail {
+							panic("first delete callback failed")
+						}
+						return scm.NewBool(true)
+					})})
+				var caught any
+				func() {
+					defer func() { caught = recover() }()
+					tbl.scan(tx, newScanAccessSchema(scanAccessConsumerScan, nil, -1), nil, nil,
+						scm.NewFunc(func(...scm.Scmer) scm.Scmer { return scm.NewBool(true) }), []string{"$update"},
+						scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+							scm.Apply(args[1])
+							mapped.Add(1)
+							return args[0]
+						}), scm.NewNil(), scm.NewNil(), false)
+				}()
+				if (caught != nil) != fail || fail && !strings.Contains(fmt.Sprint(caught), "first delete callback failed") {
+					t.Fatalf("delete failure = %v, want callback failure = %v", caught, fail)
+				}
+				if mapped.Load() != 2 || fired.Load() != 2 || early.Load() != 0 {
+					t.Fatalf("mapped %d, fired %d, premature %d", mapped.Load(), fired.Load(), early.Load())
+				}
+			})
+		}
+	}
+}

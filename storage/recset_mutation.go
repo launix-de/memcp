@@ -71,6 +71,9 @@ func (r *recSet) scanMutation(tx *TxContext, schema scm.Scmer, values []scm.Scme
 			panic("native RecSet mutation cannot reinterpret a record generation")
 		}
 	}
+	if len(shards) > 1 {
+		access.collectDeleteTriggers(r.table, tx)
+	}
 	var results scanResultCollector
 	results.prepare(len(shards))
 	done := runFanoutTasks(tx, len(shards), func(index int, _ bool) {
@@ -90,6 +93,7 @@ func (r *recSet) scanMutation(tx *TxContext, schema scm.Scmer, values []scm.Scme
 		})
 	})
 	results.finish(done)
+	access.finishDeleteTriggers()
 	hadValue := false
 	var failure scanError
 	for result, ok := results.next(); ok; result, ok = results.next() {
