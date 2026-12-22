@@ -27,3 +27,39 @@ test_cases:
       (list (step 9 join_scan_reduce_skip) (step 9 2)))
   expect:
     result: [9, 11]
+- name: Required UNION ALL join retains duplicates with unused exports and a nullable aggregate
+  setup:
+  - sql: CREATE TABLE jr_input(id INT PRIMARY KEY, extra INT, k INT, payload INT)
+  - sql: CREATE TABLE jr_lookup(k INT PRIMARY KEY, active INT)
+  - sql: INSERT INTO jr_input VALUES(1,10,1,7),(2,20,1,NULL),(3,30,2,5),(4,40,3,11)
+  - sql: INSERT INTO jr_lookup VALUES(1,1),(2,0),(3,1)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS jr_lookup
+  - sql: DROP TABLE IF EXISTS jr_input
+  sql: |
+    SELECT s.k, COUNT(*) AS hits, COUNT(s.payload) AS known_values, SUM(s.payload) AS total
+    FROM (SELECT extra, k, id, payload FROM jr_input
+          UNION ALL SELECT id, k, extra, payload FROM jr_input WHERE id <= 3) s
+    JOIN jr_lookup l ON l.k=s.k
+    WHERE l.active=1 GROUP BY s.k ORDER BY s.k
+  expect:
+    rows: 2
+    data:
+    - {k: 1, hits: 4, known_values: 2, total: 14}
+    - {k: 3, hits: 1, known_values: 1, total: 11}
+- name: Set comparison retains values outside the join projection
+  setup:
+  - sql: CREATE TABLE jr_set_input(id INT PRIMARY KEY, k INT)
+  - sql: INSERT INTO jr_set_input VALUES(1,10),(2,10),(3,20)
+  cleanup:
+  - sql: DROP TABLE IF EXISTS jr_set_input
+  sql: |
+    SELECT s.k, COUNT(*) AS hits FROM (
+      SELECT id,k FROM jr_set_input
+      UNION SELECT id,k FROM jr_set_input
+    ) s JOIN jr_set_input l ON l.id=1 GROUP BY s.k ORDER BY s.k
+  expect:
+    rows: 2
+    data:
+    - {k: 10, hits: 2}
+    - {k: 20, hits: 1}
