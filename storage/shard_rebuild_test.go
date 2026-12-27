@@ -468,6 +468,10 @@ func waitForRepartitionDualWrite(t *testing.T, tbl *table) {
 	}
 }
 
+// The declarations belong to the process-wide Scheme environment. Each
+// fixture still loads its own storage, creates its database and writes its rows.
+var initDurabilityBuiltins = sync.OnceFunc(func() { Init(scm.Globalenv) })
+
 func createDurabilityTestTable(t *testing.T, databaseName string, rows int) (*table, PersistenceEngine) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "memcp-durability-regression-*")
@@ -477,14 +481,21 @@ func createDurabilityTestTable(t *testing.T, databaseName string, rows int) (*ta
 	oldBasepath := Basepath
 	Basepath = dir
 	t.Cleanup(func() {
-		databases.Remove(databaseName)
 		Basepath = oldBasepath
 		os.RemoveAll(dir)
 	})
 
-	Init(scm.Globalenv)
+	initDurabilityBuiltins()
 	LoadDatabases()
 	CreateDatabase(databaseName, false)
+	t.Cleanup(func() {
+		// Directory removal alone leaves the tenant in every system table.
+		// Recovery tests can replace the original database during the test.
+		if db := databases.Remove(databaseName); db != nil {
+			db.closeTransactionLog()
+		}
+		publishCatalogShards(databaseName, nil)
+	})
 	tbl, _ := CreateTable(nil, databaseName, "items", Safe, false)
 	tbl.CreateColumn(nil, "id", "INT", nil, nil)
 	tbl.CreateColumn(nil, "payload", "TEXT", nil, nil)
@@ -494,6 +505,23 @@ func createDurabilityTestTable(t *testing.T, databaseName string, rows int) (*ta
 	}
 	tbl.Insert([]string{"id", "payload"}, values, nil, scm.NewNil(), false, nil)
 	return tbl, tbl.schema.persistence
+}
+
+func TestDurabilityFixtureReleasesCatalogPartitions(t *testing.T) {
+	const name = "durability-fixture-cleanup"
+	t.Cleanup(func() {
+		for _, relation := range systemSchemaTables {
+			for _, pivot := range relation.activeTopology().dimensions[0].Pivots {
+				if scm.String(pivot) == name {
+					t.Errorf("fixture left a partition in %s", relation.Name)
+				}
+			}
+		}
+	})
+	createDurabilityTestTable(t, name, 1)
+	for _, relation := range systemSchemaTables {
+		catalogPartitionIndex(relation.activeTopology().dimensions[0], scm.NewString(name))
+	}
 }
 
 func TestDeltaBatchPublicationAllowsLockFreeReaders(t *testing.T) {
