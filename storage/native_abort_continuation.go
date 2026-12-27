@@ -363,6 +363,7 @@ type nativeTriggerProfile uint8
 const (
 	nativeAllTriggers nativeTriggerProfile = iota
 	nativeInternalTriggers
+	nativeMembershipTriggers
 )
 
 func nativeTriggerProfileFor(tx *TxContext) nativeTriggerProfile {
