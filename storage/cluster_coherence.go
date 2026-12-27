@@ -471,10 +471,19 @@ func (cluster *nodeCluster) obtain(parent context.Context, resource mosiResource
 				r.mu.Lock()
 				current := c.resolved()
 				changed := current != c || *current.resource.Load() != resource
+				phase := current.ownstate.Phase()
 				r.mu.Unlock()
-				if changed && ctx.Err() == nil {
-					c, owner = current, ""
-					continue
+				if ctx.Err() == nil {
+					if changed {
+						c, owner = current, ""
+						continue
+					}
+					// A concurrent acquisition can finish on the same UUID
+					// during discovery. Require the actual grant and keep
+					// cold recovery on its WAL commit proof path.
+					if !restoreCommits && (phase == mosi.M || wanted != mosi.M && phase.Readable()) {
+						return current
+					}
 				}
 				fmt.Println("cluster owner lookup failed:", resource.key(), err)
 				panic(mosi.NetworkError)

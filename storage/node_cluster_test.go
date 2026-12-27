@@ -2427,7 +2427,7 @@ func TestClusterDelegationUsesKnownSuccessorAfterPeerRestart(t *testing.T) {
 }
 
 func TestClusterLocationFailureDuringShardForward(t *testing.T) {
-	for _, scenario := range []string{"unchanged", "new-uuid", "new-primary"} {
+	for _, scenario := range []string{"unchanged", "new-uuid", "new-primary", "concurrent-write", "concurrent-read", "read-only-grant"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -2449,6 +2449,10 @@ func TestClusterLocationFailureDuringShardForward(t *testing.T) {
 			to.Shard = uuid.NewString()
 			original := r.resourceCell(from)
 			original.ownstate.Initialize(mosi.IO)
+			wanted := mosi.M
+			if scenario == "concurrent-read" {
+				wanted = mosi.S
+			}
 			done := make(chan any, 1)
 			go func() {
 				defer func() {
@@ -2456,7 +2460,7 @@ func TestClusterLocationFailureDuringShardForward(t *testing.T) {
 						done <- failure
 					}
 				}()
-				done <- cluster.obtain(ctx, from, mosi.M)
+				done <- cluster.obtain(ctx, from, wanted)
 			}()
 			select {
 			case <-schema.outgoing.ready:
@@ -2477,7 +2481,25 @@ func TestClusterLocationFailureDuringShardForward(t *testing.T) {
 				target = r.resourceCell(to)
 				target.ownstate.Initialize(mosi.IO)
 			}
-			if scenario != "unchanged" {
+			concurrent := scenario == "concurrent-write" || scenario == "concurrent-read" || scenario == "read-only-grant"
+			if concurrent {
+				// Deliver an independent grant before releasing the stale
+				// location reply. The original cell and UUID stay fixed.
+				grant, source := mosi.S, "successor"
+				if scenario == "concurrent-write" {
+					grant, source = mosi.M, r.id
+				}
+				pending, action := original.ownstate.Request(grant)
+				if action != mosi.Send {
+					t.Fatal("expected independent acquisition", action)
+				}
+				if err := r.grantAcquired(original, mosiPacket{Resource: from, ID: pending.Flight().ID(), State: grant.String(), Owner: source, Epoch: 2}); err != nil {
+					t.Fatal(err)
+				}
+				if original.ownstate.Phase() != grant {
+					t.Fatal("grant did not install")
+				}
+			} else if scenario != "unchanged" {
 				r.updateRecord(to, func(record *replicaRecord) bool {
 					record.Owner, record.Epoch = "successor", 2
 					return true
@@ -2493,6 +2515,19 @@ func TestClusterLocationFailureDuringShardForward(t *testing.T) {
 			case <-schema.outgoing.ready:
 				t.Fatal("repeated failed schema lookup")
 			case result := <-done:
+				if concurrent {
+					if scenario == "read-only-grant" {
+						if result != mosi.NetworkError || original.ownstate.Phase() != mosi.S {
+							t.Fatal("read grant satisfied a write", result)
+						}
+					} else if result != original || original.ownstate.Phase() != wanted {
+						t.Fatal("lost installed grant", result)
+					}
+					if schema.outgoing.len() != 0 || owner.outgoing.len() != 0 {
+						t.Fatal("unexpected second request")
+					}
+					return
+				}
 				if scenario != "unchanged" || result != mosi.NetworkError || original.ownstate.Phase() != mosi.IO || owner.outgoing.len() != 0 {
 					t.Fatal("unexpected lookup outcome", result)
 				}
