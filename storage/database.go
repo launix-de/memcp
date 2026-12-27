@@ -94,6 +94,9 @@ type database struct {
 	// capability; cleanup and backend migration take the exclusive capability.
 	// Query and DML paths do not participate.
 	persistenceLifecycle sync.RWMutex `json:"-"`
+	// Durable ID reservations append to the database WAL. They must exclude
+	// backend replacement, but do not publish shard generations or blobs.
+	allocatorLifecycle sync.RWMutex `json:"-"`
 	// transactionLog is the database-wide commit authority for transactional
 	// shard WAL entries. Shard logs may contain prepared records after a crash;
 	// recovery exposes them only when this log contains their durable commit.
@@ -154,6 +157,19 @@ func newDatabase() *database {
 }
 
 const transactionLogName = ".transactions"
+
+// lockPersistenceReplacement excludes both generation publication and ID
+// reservations before MOVE, DROP or schema replacement can retire the WAL.
+// Blob inventory and orphan cleanup only need persistenceLifecycle: the
+// database log is neither a blob nor a UUID-named shard file.
+func (db *database) lockPersistenceReplacement() func() {
+	db.persistenceLifecycle.Lock()
+	db.allocatorLifecycle.Lock()
+	return func() {
+		db.allocatorLifecycle.Unlock()
+		db.persistenceLifecycle.Unlock()
+	}
+}
 
 // Cluster nodes own independent native commit streams in the shared backend.
 // Warm handover rebuilds drain native transactions. Cold references can still
@@ -2978,8 +2994,7 @@ func AlterDatabaseStorage(schema string, targetConfig json.RawMessage, currentTx
 		panic("database storage native adapter changed during admission")
 	}
 	defer schemaAccess.Release()
-	db.persistenceLifecycle.Lock()
-	defer db.persistenceLifecycle.Unlock()
+	defer db.lockPersistenceReplacement()()
 	if err := db.settleCatalogParticipantDecisions(true); err != nil {
 		panic(err)
 	}
@@ -3099,8 +3114,7 @@ func DropDatabase(schema string, ifexists bool) bool {
 	if databases.Get(schema) != db {
 		panic("database was replaced during removal")
 	}
-	db.persistenceLifecycle.Lock()
-	defer db.persistenceLifecycle.Unlock()
+	defer db.lockPersistenceReplacement()()
 	if operation == nil {
 		operation = db.admitLocalCatalog(true) // unchanged positive-M boundary
 	}

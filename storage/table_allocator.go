@@ -472,10 +472,10 @@ func (t *table) reserveLocalAutoIncrement(input tableIDExplicit, generated uint6
 	if t.PersistencyMode != Safe && t.PersistencyMode != Logged {
 		return t.reserveVolatileAutoIncrement(input, generated)
 	}
-	if !db.persistenceLifecycle.TryRLock() {
+	if !db.allocatorLifecycle.TryRLock() {
 		panic("database maintenance in progress; retry table ID reservation")
 	}
-	defer db.persistenceLifecycle.RUnlock()
+	defer db.allocatorLifecycle.RUnlock()
 	db.initializeTransactionLog()
 	db.transactionMu.Lock()
 	defer db.transactionMu.Unlock()

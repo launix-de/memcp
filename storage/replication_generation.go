@@ -1399,8 +1399,7 @@ func (r *replicationManager) installSchema(source, name string, engine Persisten
 				return fmt.Errorf("schema change conflicts with a retained transaction definition; retry transaction (definition lease)")
 			}
 		}
-		db.persistenceLifecycle.Lock()
-		defer db.persistenceLifecycle.Unlock()
+		defer db.lockPersistenceReplacement()()
 		if databases.Get(name) != db || db.persistence == nil || engine == nil || db.persistence.StorageIdentity() != engine.StorageIdentity() {
 			return fmt.Errorf("schema installation database or backend was replaced")
 		}
