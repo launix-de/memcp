@@ -38,14 +38,15 @@ func setOwnedVisibilityBit(mask *NonLockingReadMap.NonBlockingBitMap, recid uint
 	atomic.StoreUint64(word, previous)
 }
 
-// A rebuild projection supplies visibility only. Original native journals keep
+// A rebuild projection carries visibility and row ownership. Original native journals keep
 // every undo/decision obligation; these masks never become participants. Weak
 // targets let a live transaction discard obsolete compressed generations.
 type transactionVisibilityProjection struct {
-	target   weak.Pointer[storageShard]
-	visible  NonLockingReadMap.NonBlockingBitMap
-	hidden   NonLockingReadMap.NonBlockingBitMap
-	released NonLockingReadMap.NonBlockingBitMap
+	target             weak.Pointer[storageShard]
+	reserved, inserted NonLockingReadMap.NonBlockingBitMap
+	visible            NonLockingReadMap.NonBlockingBitMap
+	hidden             NonLockingReadMap.NonBlockingBitMap
+	released           NonLockingReadMap.NonBlockingBitMap
 }
 
 type pendingVisibilityChange struct {
@@ -199,6 +200,18 @@ func (tx *TxContext) projectVisibilityRow(source *storageShard, recid uint32, ta
 		return
 	}
 	visible, hidden, released := tx.projectedVisibility(source, recid)
+	if inherited := tx.visibilityProjection(source); inherited != nil {
+		if inherited.reserved.AtomicGet(uint(recid)) {
+			setOwnedVisibilityBit(&projection.reserved, uint(translated), true)
+			target.hasRowIntents.Store(true)
+		}
+		if inherited.inserted.AtomicGet(uint(recid)) {
+			setOwnedVisibilityBit(&projection.inserted, uint(translated), true)
+		}
+	}
+	if st := tx.getShardTx(source); st != nil && st.InsertMask.AtomicGet(uint(recid)) {
+		setOwnedVisibilityBit(&projection.inserted, uint(translated), true)
+	}
 	setOwnedVisibilityBit(&projection.visible, uint(translated), visible)
 	setOwnedVisibilityBit(&projection.hidden, uint(translated), hidden)
 	setOwnedVisibilityBit(&projection.released, uint(translated), released)
@@ -209,6 +222,7 @@ func (tx *TxContext) projectVisibilityRow(source *storageShard, recid uint32, ta
 // and merging are exclusively private builder work, never source.mu work.
 type transactionVisibilityCapture struct {
 	mode                                                           TxMode
+	reserved, inserted, csInserted                                 *[]uint64
 	visible, hidden, released, deleted, staged, history, csDeleted *[]uint64
 }
 
@@ -238,6 +252,8 @@ func (source *storageShard) captureVisibilityLocked(extra ...*storageShardTransa
 		}
 		capture := &transactionVisibilityCapture{mode: owner.Mode}
 		if inherited := owner.visibilityProjection(source); inherited != nil {
+			capture.reserved = inherited.reserved.DataPtr()
+			capture.inserted = inherited.inserted.DataPtr()
 			capture.visible = inherited.visible.DataPtr()
 			capture.hidden = inherited.hidden.DataPtr()
 			capture.released = inherited.released.DataPtr()
@@ -246,6 +262,7 @@ func (source *storageShard) captureVisibilityLocked(extra ...*storageShardTransa
 			capture.deleted = st.DeleteMask.DataPtr()
 			capture.staged = st.UndeleteMask.DataPtr()
 			capture.csDeleted = st.DeletedMask.DataPtr()
+			capture.csInserted = st.InsertMask.DataPtr()
 			if history := st.stagedHistory.Load(); history != nil {
 				capture.history = history.DataPtr()
 			}
@@ -263,7 +280,7 @@ func projectRebuildVisibility(target *storageShard, translation map[uint32]uint3
 		}
 		coordinates := make(map[uint32]bool)
 		for _, words := range []*[]uint64{source.visible, source.hidden, source.released,
-			source.deleted, source.staged, source.history, source.csDeleted} {
+			source.deleted, source.staged, source.history, source.csDeleted, source.reserved, source.inserted, source.csInserted} {
 			if words == nil {
 				continue
 			}
@@ -280,6 +297,13 @@ func projectRebuildVisibility(target *storageShard, translation map[uint32]uint3
 			translated, found := translation[recid]
 			if !found {
 				continue
+			}
+			if capturedVisibilityBit(source.reserved, recid) {
+				setOwnedVisibilityBit(&projection.reserved, uint(translated), true)
+				target.hasRowIntents.Store(true)
+			}
+			if capturedVisibilityBit(source.inserted, recid) || capturedVisibilityBit(source.csInserted, recid) {
+				setOwnedVisibilityBit(&projection.inserted, uint(translated), true)
 			}
 			visible := capturedVisibilityBit(source.visible, recid)
 			hidden := capturedVisibilityBit(source.hidden, recid)

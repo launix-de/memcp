@@ -1466,7 +1466,7 @@ func (t *table) repartitionDDLReadLocked(shardCandidates []shardDimension, maint
 				if shard == nil {
 					continue
 				}
-				if shard.activeTransactions.Load() > 0 {
+				if shard.hasRepartitionOwner() {
 					return false
 				}
 			}
@@ -1485,7 +1485,7 @@ func (t *table) repartitionDDLReadLocked(shardCandidates []shardDimension, maint
 			if shard == nil {
 				continue
 			}
-			if shard.activeTransactions.Load() > 0 {
+			if shard.hasRepartitionOwner() {
 				active = true
 				break
 			}
