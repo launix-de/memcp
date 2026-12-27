@@ -1100,7 +1100,12 @@ func TestDurableIDReservationDuringGenerationMaintenance(t *testing.T) {
 	}
 	func() {
 		defer db.lockPersistenceReplacement()()
-		requirePanic(t, func() { tbl.reserveLocalAutoIncrement(tableIDExplicit{}, 1) })
+		defer func() {
+			if got := recover(); got != "database maintenance in progress; retry table ID reservation" {
+				t.Fatalf("reservation during persistence replacement: %v", got)
+			}
+		}()
+		tbl.reserveLocalAutoIncrement(tableIDExplicit{}, 1)
 	}()
 	if r := tbl.reserveLocalAutoIncrement(tableIDExplicit{}, 1); r.First != last+1 {
 		t.Fatalf("rejected reservation consumed an ID after %d: %+v", last, r)
