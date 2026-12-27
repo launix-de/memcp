@@ -3736,10 +3736,14 @@ sys.exit(result.returncode)
                     (trials / "manifest.json").write_text('{"completed": true}')
                     (workspace / "bin").mkdir()
                     marker = workspace / "runner-pid"
+                    # The owner reads the PID as soon as the marker exists.
                     stub = workspace / "bin/python3"
                     stub.write_text(f"#!{sys.executable}\nimport os,sys,time\nfrom pathlib import Path\n"
                                     f"if sys.argv[1]=='-': os.execv({sys.executable!r},[{sys.executable!r}]+sys.argv[1:])\n"
-                                    f"Path({str(marker)!r}).write_text(str(os.getpid()))\ntime.sleep(60)\n")
+                                    f"ready = Path({str(marker)!r})\n"
+                                    "pending = ready.with_suffix('.tmp')\n"
+                                    "pending.write_text(str(os.getpid()))\n"
+                                    "pending.replace(ready)\ntime.sleep(60)\n")
                     stub.chmod(0o700)
                     owner = subprocess.Popen(["bash", "-e", "-c", step["run"]], cwd=workspace,
                         env=dict(os.environ, GITHUB_WORKSPACE=str(workspace), PATH=str(workspace / "bin") + ":" + os.environ["PATH"]),
