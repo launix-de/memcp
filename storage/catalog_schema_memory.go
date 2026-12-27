@@ -476,6 +476,12 @@ func schemaLogicalTriggers(headers []TriggerDescription) []TriggerDescription {
 	return result
 }
 func schemaRestoreColumns(previous, current []*column) []*column {
+	// A constraint-only rewind can leave every column in its original
+	// slot. Keep the table's vector rather than allocating space for both
+	// versions. Any independent runtime field still takes the merge below.
+	if slices.Equal(previous, current) {
+		return current
+	}
 	result := make([]*column, 0, len(previous)+len(current))
 	next := 0
 	for _, c := range current {
