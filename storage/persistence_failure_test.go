@@ -99,6 +99,38 @@ func TestFileColumnAbortPreservesConcurrentCompletedCopy(t *testing.T) {
 	}
 }
 
+func TestColumnCleanupReleasesStagingName(t *testing.T) {
+	for _, outcome := range []string{"publish", "abort"} {
+		t.Run(outcome, func(t *testing.T) {
+			store := &FileStorage{path: t.TempDir() + "/"}
+			writer := store.WriteColumn("generation", "value").(*fileObjectWriter)
+			name := writer.Name()
+			if _, err := writer.Write([]byte("first")); err != nil {
+				t.Fatal(err)
+			}
+			if outcome == "publish" {
+				finishColumnWrite(writer, true)
+			} else if err := writer.Abort(); err != nil {
+				t.Fatal(err)
+			}
+			// Reuse the old name before the outer copy's deferred cleanup.
+			next, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := next.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Abort(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(name); err != nil {
+				t.Fatal("late cleanup removed the next writer's staging file", err)
+			}
+		})
+	}
+}
+
 type failingPersistenceReader struct {
 	readErr  error
 	closeErr error
