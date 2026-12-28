@@ -25,6 +25,7 @@ import (
 )
 
 type scanLogEvent struct {
+	completed                                                  chan struct{}
 	schema, table, filter, order, indexCols                    string
 	ordered                                                    bool
 	inputCount, candidateCount, outputCount, analyzeNs, execNs int64
@@ -38,6 +39,10 @@ var scanLogQueue = make(chan scanLogEvent, 1024)
 func init() {
 	go func() {
 		for event := range scanLogQueue {
+			if event.completed != nil {
+				close(event.completed)
+				continue
+			}
 			if event.encodeCondition {
 				if proc, ok := event.condition.Any().(scm.Proc); ok {
 					var params []scm.Scmer
@@ -62,6 +67,25 @@ func enqueueScanLog(event scanLogEvent) {
 	select {
 	case scanLogQueue <- event:
 	default:
+	}
+}
+
+// Only an explicit diagnostic observer waits. A marker shares the FIFO with
+// accepted samples, so its acknowledgement includes the in-flight Insert.
+// Do not use best-effort enqueue for the marker or wait under table admission.
+func flushScanLog(queue chan<- scanLogEvent, timeout <-chan time.Time) bool {
+	done := make(chan struct{})
+	select {
+	case queue <- scanLogEvent{completed: done}:
+	case <-timeout:
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	case <-timeout:
+		// The worker can still close done without a waiting receiver.
+		return false
 	}
 }
 

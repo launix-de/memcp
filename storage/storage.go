@@ -5128,6 +5128,20 @@ func Init(en scm.Env) {
 		},
 	})
 	scm.Declare(&en, &scm.Declaration{
+		Name: "flush_scan_log",
+		Fn: func(...scm.Scmer) scm.Scmer {
+			timer := time.NewTimer(5 * time.Second)
+			defer timer.Stop()
+			if !flushScanLog(scanLogQueue, timer.C) {
+				panic("scan log flush timed out")
+			}
+			return scm.NewBool(true)
+		},
+		Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true,
+			Description: "Wait for earlier queued scan statistics to finish processing before an isolated reset or read. Dropped samples are not recovered.",
+			Return:      &scm.TypeDescriptor{Kind: "bool"}},
+	})
+	scm.Declare(&en, &scm.Declaration{
 		Name: "settings",
 
 		Fn: ChangeSettings,
