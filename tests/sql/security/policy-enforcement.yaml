@@ -102,114 +102,93 @@ test_cases:
     sql: "DELETE FROM policy_t WHERE id=2"
     expect: { affected_rows: 1 }
 
+  - name: Qualified CREATE hands the declared target to the write policy in each dialect
+    scm: |
+      (map (list parse_sql parse_psql) (lambda (parse)
+        (begin
+          (define calls (newsession))
+          (calls "targets" (list))
+          (parse "memcp-tests" "CREATE TABLE requested_scope.target_table(id INT)"
+            (lambda (database name write)
+              (begin (calls "targets" (append (calls "targets") (list database name write))) true))
+            nil nil)
+          (calls "targets"))))
+    expect:
+      result:
+        - [[requested_scope, target_table, true]]
+        - [[requested_scope, target_table, true]]
+
   - name: Prepare one visible row for warm permission checks
     sql: INSERT INTO policy_t(id,name) VALUES(7,'retained')
     expect: {affected_rows: 1}
 
   - name: mysql read the original declaration
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: &policy_mysql {syntax: mysql, username: alice, password: pw, session_id: policy-mysql}
     sql: SELECT id,name FROM policy_t WHERE id IN (7,8,9)
     expect: {rows: 1, data: [{id: 7, name: retained}]}
 
   - name: psql read the original declaration
-    syntax: psql
-    username: alice
-    password: pw
-    session_id: policy-psql
+    <<: &policy_psql {syntax: psql, username: alice, password: pw, session_id: policy-psql}
     sql: SELECT id,name FROM policy_t WHERE id IN (7,8,9)
     expect: {rows: 1, data: [{id: 7, name: retained}]}
 
   - name: mysql reuse the same read before revocation
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: *policy_mysql
     sql: SELECT id FROM policy_t ORDER BY id
     expect: {rows: 1, data: [{id: 7}]}
 
   - name: mysql reuse the same adaptive read before revocation
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: *policy_mysql
     sql: SELECT id FROM policy_t WHERE id IN (7,8)
     expect: {rows: 1, data: [{id: 7}]}
 
   - name: mysql reuse the same write before revocation
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: *policy_mysql
     sql: UPDATE policy_t SET id=id+1
     expect: {affected_rows: 1}
 
   - name: mysql reuse the same declaration before revocation
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: *policy_mysql
     sql: CREATE TABLE IF NOT EXISTS policy_t(id INT, name TEXT)
     expect: {}
 
   - name: psql reuse the same read before revocation
-    syntax: psql
-    username: alice
-    password: pw
-    session_id: policy-psql
+    <<: *policy_psql
     sql: SELECT id FROM policy_t ORDER BY id
     expect: {rows: 1, data: [{id: 8}]}
 
   - name: psql reuse the same adaptive read before revocation
-    syntax: psql
-    username: alice
-    password: pw
-    session_id: policy-psql
+    <<: *policy_psql
     sql: SELECT id FROM policy_t WHERE id IN (7,8)
     expect: {rows: 1, data: [{id: 8}]}
 
   - name: psql reuse the same write before revocation
-    syntax: psql
-    username: alice
-    password: pw
-    session_id: policy-psql
+    <<: *policy_psql
     sql: UPDATE policy_t SET id=id+1
     expect: {affected_rows: 1}
 
   - name: psql reuse the same declaration before revocation
-    syntax: psql
-    username: alice
-    password: pw
-    session_id: policy-psql
+    <<: *policy_psql
     sql: CREATE TABLE IF NOT EXISTS policy_t(id INT, name TEXT)
     expect: {}
 
   - name: Publish another definition before reusing the authorized query
+    setup:
+      - sql: DROP TABLE IF EXISTS policy_refresh
     sql: CREATE TABLE policy_refresh(id INT)
 
   - name: mysql reuse the text after a schema change
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: *policy_mysql
     sql: SELECT id,name FROM policy_t WHERE id IN (7,8,9)
     expect: {rows: 1, data: [{id: 9, name: retained}]}
 
   - name: mysql describe the authorized table
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: *policy_mysql
     sql: EXPLAIN SELECT id FROM policy_t
     expect: {rows: 1}
 
   - name: psql reuse the text after a schema change
-    syntax: psql
-    username: alice
-    password: pw
-    session_id: policy-psql
+    <<: *policy_psql
     sql: SELECT id,name FROM policy_t WHERE id IN (7,8,9)
     expect: {rows: 1, data: [{id: 9, name: retained}]}
 
@@ -218,90 +197,57 @@ test_cases:
     expect: {}
 
   - name: mysql reuse the same read after revocation
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: *policy_mysql
     sql: SELECT id FROM policy_t ORDER BY id
     expect: {error: true, contains: access denied}
 
   - name: mysql reuse the same adaptive read after revocation
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: *policy_mysql
     sql: SELECT id FROM policy_t WHERE id IN (7,8)
     expect: {error: true, contains: access denied}
 
   - name: mysql reuse the same write after revocation
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: *policy_mysql
     sql: UPDATE policy_t SET id=id+1
     expect: {error: true, contains: access denied}
 
   - name: mysql reuse the same declaration after revocation
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: *policy_mysql
     sql: CREATE TABLE IF NOT EXISTS policy_t(id INT, name TEXT)
     expect: {error: true, contains: access denied}
 
   - name: psql reuse the same read after revocation
-    syntax: psql
-    username: alice
-    password: pw
-    session_id: policy-psql
+    <<: *policy_psql
     sql: SELECT id FROM policy_t ORDER BY id
     expect: {error: true, contains: access denied}
 
   - name: psql reuse the same adaptive read after revocation
-    syntax: psql
-    username: alice
-    password: pw
-    session_id: policy-psql
+    <<: *policy_psql
     sql: SELECT id FROM policy_t WHERE id IN (7,8)
     expect: {error: true, contains: access denied}
 
   - name: psql reuse the same write after revocation
-    syntax: psql
-    username: alice
-    password: pw
-    session_id: policy-psql
+    <<: *policy_psql
     sql: UPDATE policy_t SET id=id+1
     expect: {error: true, contains: access denied}
 
   - name: psql reuse the same declaration after revocation
-    syntax: psql
-    username: alice
-    password: pw
-    session_id: policy-psql
+    <<: *policy_psql
     sql: CREATE TABLE IF NOT EXISTS policy_t(id INT, name TEXT)
     expect: {error: true, contains: access denied}
 
   - name: mysql recheck the replacement plan after revocation
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: *policy_mysql
     sql: SELECT id,name FROM policy_t WHERE id IN (7,8,9)
     expect: {error: true, contains: access denied}
 
   - name: mysql check authority before returning cached diagnostics
-    syntax: mysql
-    username: alice
-    password: pw
-    session_id: policy-mysql
+    <<: *policy_mysql
     sql: EXPLAIN SELECT id FROM policy_t
     expect: {error: true, contains: access denied}
 
   - name: psql recheck the replacement plan after revocation
-    syntax: psql
-    username: alice
-    password: pw
-    session_id: policy-psql
+    <<: *policy_psql
     sql: SELECT id,name FROM policy_t WHERE id IN (7,8,9)
     expect: {error: true, contains: access denied}
 
