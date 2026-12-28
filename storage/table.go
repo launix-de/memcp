@@ -2003,13 +2003,23 @@ func (t *table) CountEstimate() uint {
 	if rows != 0 {
 		return uint(rows)
 	}
+	topology := t.topology.Load()
+	if topology == nil {
+		return 0
+	}
+	// Each published catalog partition represents one database, even
+	// before a cold shard is loaded. Apply the same prior to fresh slots.
+	// Using this generation's slot count keeps replacements neutral and
+	// removes the prior for a dropped database without touching its data.
+	if len(topology.dimensions) == 1 && topology.dimensions[0].Method == catalogPartitionMethod {
+		return 256 * uint(len(topology.shards))
+	}
 	// A newly created table can be populated entirely through its one shard's
 	// delta before the first REBUILD publishes full statistics. Keep this common
 	// schema/import path useful to the planner even if a lower-level loader did
 	// not advance the table-wide estimate. The topology and both counters are
 	// atomically published; never inspect inserts or acquire a shard lock here.
-	topology := t.topology.Load()
-	if topology == nil || len(topology.shards) != 1 || topology.shards[0] == nil {
+	if len(topology.shards) != 1 || topology.shards[0] == nil {
 		return 0
 	}
 	shard := topology.shards[0]
