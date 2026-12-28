@@ -603,8 +603,10 @@ func (p *StorageComputeProxy) computeValue(idx uint32, values []scm.Scmer) scm.S
 	value := scm.Apply(p.computor, values...)
 	p.mu.Lock()
 	p.setDeltaValueLocked(idx, value)
-	p.mu.Unlock()
+	// Reset and bitmap growth must be mutually exclusive. Invalidation
+	// must also never see the delta without its corresponding validity bit.
 	p.validMask.AtomicSet(uint(idx), true)
+	p.mu.Unlock()
 	return value
 }
 
@@ -684,12 +686,7 @@ func (p *StorageComputeProxy) getValueRLocked(_ *TxContext, idx uint32) scm.Scme
 		}
 		values[i] = scm.NewNil()
 	}
-	value := scm.Apply(p.computor, values...)
-	p.mu.Lock()
-	p.setDeltaValueLocked(idx, value)
-	p.mu.Unlock()
-	p.validMask.AtomicSet(uint(idx), true)
-	return value
+	return p.computeValue(idx, values)
 }
 
 // GetValueRange and GetValueMulti take the fast path — one bulk call
