@@ -173,8 +173,9 @@ type orderedScanRun struct {
 
 func (s *storageShard) prepareOrderedRun(input shardScanInvocation) *orderedScanRun {
 	order := input.order
-	queue := s.scan_order(input.access, input.conditionCols, input.condition, order.acceptCols, order.accept, order.columns, order.directions, order.partitionCols, order.offset, order.limit, nil, input.tx, SessionStateFromTx(input.tx))
+	queue := new(shardqueue)
 	defer queue.closeReaders()
+	s.fillOrderedQueue(queue, input.access, input.conditionCols, input.condition, order.acceptCols, order.accept, order.columns, order.directions, order.partitionCols, order.offset, order.limit, nil, input.tx, SessionStateFromTx(input.tx))
 	run := &orderedScanRun{batchSize: order.batchSize, shard: s, columns: order.projected, keys: len(queue.scols), universe: queue.universe, candidates: queue.candidateCount, rows: make([]scm.Scmer, len(queue.items))}
 	if run.batchSize == 0 {
 		run.batchSize = orderedScanBatchSize(1, order.limit)

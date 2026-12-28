@@ -1149,6 +1149,8 @@ func prepareRegisteredOrderedRun(t *testing.T, owner *nodeScanService, peer *mos
 	run := func() *orderedScanRun {
 		_, columnInput, finishInput := old.t.readDataContext(nil, scanAccess{})
 		defer finishInput.release()
+		lease := old.acquireSnapshotRead(nil)
+		defer lease.Release()
 		return old.prepareOrderedRun(shardScanInvocation{access: scanAccess{columnInput: columnInput}, condition: scanJoinTrue(), order: &shardOrderInvocation{columns: []scm.Scmer{scm.NewString("id")}, directions: []func(...scm.Scmer) scm.Scmer{direction}, projected: []string{"id"}, limit: -1}})
 	}()
 	view, err := scm.ClusterObjectValue(run, context.Background(), scm.ClusterRequest{Method: "view"})

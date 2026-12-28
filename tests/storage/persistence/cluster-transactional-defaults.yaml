@@ -98,3 +98,50 @@ test_cases:
         (list checked (nil? (table "{database}" false "cluster_default_aborted" false nil)))))
         (lambda (failure) (begin (tx_rollback s) (error failure)))))
   expect: {result: [64, true],cluster: {min_remote_shards: 1}}
+- name: An explicit schema writer streams every public partition to its private target and can still roll back
+  timeout: 30
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define tx (s "__memcp_tx"))
+      (try (lambda () (begin
+        (createtable "{database}" "cluster_default_aborted"
+          (list (list "column" "id" "INT" '() '()) (list "column" "value" "INT" '() '()))
+          '("engine" "safe") false tx)
+        (define target (table "{database}" false "cluster_default_aborted" false tx))
+        (altercolumn target "value" "add_default" '(17 "" "DF_private_value") tx)
+        (with_relation_output tx
+          (lambda (id) (insert target '("id") (list (list id)) '() nil false nil tx))
+          (lambda (emit)
+            (scan tx (table "{database}" false "big_items" false tx) '() '()
+              '("id") (lambda (id) (equal? (mod id 5000) 0)) '("id")
+              (lambda (acc id) (begin (emit id) (+ acc 1))) 0 +)))
+        (define rows (scan tx target '() '() '() (lambda () true) '("id" "value")
+          (lambda (acc id value) (if (equal? value 17) (cons id acc) (error "wrong default"))) '() merge))
+        (tx_rollback s)
+        (list (sort rows <) (nil? (table "{database}" false "cluster_default_aborted" false nil)))))
+        (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect: {result: [[0, 5000, 10000, 15000, 20000, 25000, 30000, 35000, 40000, 45000, 50000, 55000, 60000, 65000, 70000, 75000, 80000, 85000, 90000, 95000, 100000, 105000, 110000, 115000, 120000, 125000, 130000, 135000, 140000, 145000, 150000, 155000, 160000, 165000, 170000, 175000, 180000, 185000, 190000, 195000, 200000, 205000, 210000, 215000, 220000, 225000, 230000, 235000, 240000, 245000, 250000, 255000, 260000, 265000, 270000, 275000, 280000, 285000, 290000, 295000, 300000, 305000, 310000, 315000], true],cluster: {min_remote_shards: 1}}
+- name: Ordered public pages feed the private writer and keep the original transaction open
+  timeout: 30
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define tx (s "__memcp_tx"))
+      (try (lambda () (begin
+        (createtable "{database}" "cluster_default_aborted"
+          (list (list "column" "id" "INT" '() '()) (list "column" "value" "INT" '() '()))
+          '("engine" "safe") false tx)
+        (define target (table "{database}" false "cluster_default_aborted" false tx))
+        (altercolumn target "value" "add_default" '(17 "" "DF_private_value") tx)
+        (define ids (scan_order tx (table "{database}" false "big_items" false tx) '() '()
+          '("id") (lambda (id) (equal? (mod id 5000) 0)) '("id") '(<) 0 0 -1 '("id")
+          (lambda (acc id) (begin
+            (insert target '("id") (list (list id)) '() nil false nil tx)
+            (append acc id))) '() false))
+        (define rows (scan tx target '() '() '() (lambda () true) '("id" "value")
+          (lambda (acc id value) (if (equal? value 17) (cons id acc) (error "wrong default"))) '() merge))
+        (tx_rollback s)
+        (list (equal? ids (sort rows <)) ids (nil? (table "{database}" false "cluster_default_aborted" false nil)))))
+        (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect: {result: [true, [0, 5000, 10000, 15000, 20000, 25000, 30000, 35000, 40000, 45000, 50000, 55000, 60000, 65000, 70000, 75000, 80000, 85000, 90000, 95000, 100000, 105000, 110000, 115000, 120000, 125000, 130000, 135000, 140000, 145000, 150000, 155000, 160000, 165000, 170000, 175000, 180000, 185000, 190000, 195000, 200000, 205000, 210000, 215000, 220000, 225000, 230000, 235000, 240000, 245000, 250000, 255000, 260000, 265000, 270000, 275000, 280000, 285000, 290000, 295000, 300000, 305000, 310000, 315000], true],cluster: {min_remote_shards: 1}}

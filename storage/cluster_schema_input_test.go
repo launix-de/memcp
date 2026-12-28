@@ -159,3 +159,35 @@ func TestCanceledPrivateDefaultRetainsOriginalDeclaration(t *testing.T) {
 		t.Fatal("original transaction could not continue after cancellation")
 	}
 }
+
+func TestExplicitScanDefinitionDriver(t *testing.T) {
+	public, _ := createDurabilityTestTable(t, "t_explicit_definition", 1)
+	db := public.schema
+	input := remoteScanShard{Schema: public.filterSchemaFingerprint(), Resource: mosiResource{Database: db.Name, Table: public.Name, Shard: "11111111-1111-4111-8111-111111111111"}}
+	task := makeRemoteScanTask(t, input)
+	task.Transaction = &scm.ClusterReference{Type: "transaction", Owner: "origin"}
+	task.Definition = &scanDefinition{"writer", db.incarnationID(), public.RuntimeIdentity}
+	reader := nodeReader{encodeScanTask(task)}
+	wire := reader.scanTask()
+	if wire.Transaction == nil || wire.Definition == nil || *wire.Definition != *task.Definition || wire.Transaction.Owner != "origin" {
+		t.Fatal("lost the explicit driver or its definition")
+	}
+	scope := &scanDefinitionScope{scanDefinition: wire.Definition, database: db.Name, sender: "origin"}
+	anonymous := &TxContext{transactionState: &transactionState{autoCommit: true}}
+	if !scope.bindDriver(anonymous, true) || scope.bindDriver(anonymous, false) || scope.captured.Load() {
+		t.Fatal("anonymous admission proved a writer capture")
+	}
+	driver := &TxContext{transactionState: &transactionState{clusterID: "other", coordinator: &scm.ClusterHandle{Reference: *wire.Transaction}}}
+	if scope.bindDriver(driver, false) || scope.captured.Load() {
+		t.Fatal("borrowed another transaction's writer")
+	}
+	driver.clusterID = "writer"
+	driver.coordinator.Reference.Owner = "other"
+	if scope.bindDriver(driver, false) || scope.captured.Load() {
+		t.Fatal("borrowed another coordinator's writer")
+	}
+	driver.coordinator.Reference.Owner = "origin"
+	if !scope.bindDriver(driver, false) || scope.input(db, wire.Shard) != public {
+		t.Fatal("explicit writer could not read its unchanged input")
+	}
+}

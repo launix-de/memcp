@@ -2164,7 +2164,6 @@ func streamOrBreak(mapper *ShardMapReducer, acc scm.Scmer, recids []uint32) (res
 }
 
 func (t *storageShard) scan_order(access scanAccess, conditionCols []string, condition scm.Scmer, acceptCols []string, accept scm.Scmer, sortcols []scm.Scmer, sortdirs []func(...scm.Scmer) scm.Scmer, limitPartitionCols int, offset int, limit int, callbackCols []string, currentTx *TxContext, ss *scm.SessionState) (result *shardqueue) {
-	initializedColumns := t.initializedColumnInput(access.columnInput)
 	result = new(shardqueue)
 	complete := false
 	defer func() {
@@ -2182,6 +2181,16 @@ func (t *storageShard) scan_order(access scanAccess, conditionCols []string, con
 	// scans own historical physical IDs. Retain that generation without a second
 	// MOSI acquisition, including after this function returns its sorted queue.
 	result.readAccess = t.acquireSnapshotRead(currentTx)
+	t.fillOrderedQueue(result, access, conditionCols, condition, acceptCols, accept, sortcols, sortdirs, limitPartitionCols, offset, limit, callbackCols, currentTx, ss)
+	complete = true
+	return
+}
+
+// The caller holds this generation until the last comparison and projection.
+// A queue escaping to a local merge owns its snapshot. A worker materializes
+// the complete run inside the existing remote read lease.
+func (t *storageShard) fillOrderedQueue(result *shardqueue, access scanAccess, conditionCols []string, condition scm.Scmer, acceptCols []string, accept scm.Scmer, sortcols []scm.Scmer, sortdirs []func(...scm.Scmer) scm.Scmer, limitPartitionCols int, offset int, limit int, callbackCols []string, currentTx *TxContext, ss *scm.SessionState) {
+	initializedColumns := t.initializedColumnInput(access.columnInput)
 	result.shard = t
 	t.ensureLoaded()
 	skipShardReadLock := t.hasWriteOwnerForTx(currentTx)
@@ -2662,6 +2671,4 @@ func (t *storageShard) scan_order(access scanAccess, conditionCols []string, con
 	if len(result.items) != 0 {
 		t.retainMutationSource(currentTx, access.producerInput, callbackCols)
 	}
-	complete = true
-	return
 }
