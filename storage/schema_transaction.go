@@ -216,6 +216,7 @@ type transactionSchemas struct {
 	undo                  []schemaProjection
 	creationSource        atomic.Pointer[schemaCreationSource] // derived pointer to the SAME surviving creation journal object
 	maintenance           map[*table]bool
+	compatibleHeaders     []*tableWriteLease // release ordering only, never native row authority
 	nativeInputs          atomic.Pointer[map[*table]*tableWriteLease]
 	allocators            atomic.Pointer[map[*table]*catalogAllocatorReset]
 	checkStates           map[*table]map[*checkDeclaration]schemaCheckState
@@ -408,7 +409,10 @@ func schemaMutation[T any](tx *TxContext, tables []*table, effect schemaMutation
 				if effect == schemaMutationScalarAppend {
 					tx.claimSchemaHeaderInput(t, tableScalarAppendAdmission)
 				} else if effect == schemaMutationCompatibleHeader {
-					tx.claimSchemaHeaderInput(t, tableCompatibleHeaderAdmission)
+					input := tx.claimSchemaHeaderInput(t, tableCompatibleHeaderAdmission)
+					tx.schemas.mu.Lock()
+					tx.schemas.compatibleHeaders = append(tx.schemas.compatibleHeaders, input)
+					tx.schemas.mu.Unlock()
 				} else {
 					tx.claimSchemaNativeInput(t)
 				}
@@ -1009,6 +1013,15 @@ func (tx *TxContext) releaseSchemaAuthority() {
 	defer scope.memoryMu.Unlock()
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
+	// A successor can enter as soon as definitionMu is released. Retire the
+	// predecessor header under that same writer after publication or undo.
+	// Resource cleanup still owns pending decisions and Close is idempotent.
+	if !tx.decisionPending() {
+		for _, input := range scope.compatibleHeaders {
+			input.Close()
+		}
+	}
+	scope.compatibleHeaders = nil
 	// Definition admission precedes table maintenance acquisition. Release in
 	// reverse order: the next admitted DDL must not see our maintenance lock.
 	for t := range scope.maintenance {
@@ -1870,7 +1883,7 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 // Proven implicit append and compatible header amendments retain the SAME
 // native declaration owner without strong/checked-row/private-input authority.
 // Its separate resource never enters schemas.nativeInputs or the strong key.
-func (tx *TxContext) claimSchemaHeaderInput(t *table, kind tableAdmissionKind) {
+func (tx *TxContext) claimSchemaHeaderInput(t *table, kind tableAdmissionKind) *tableWriteLease {
 	if kind != tableScalarAppendAdmission && kind != tableCompatibleHeaderAdmission {
 		panic("unsupported native header declaration profile")
 	}
@@ -1900,6 +1913,7 @@ func (tx *TxContext) claimSchemaHeaderInput(t *table, kind tableAdmissionKind) {
 	if !valid {
 		panic("scalar append resource belongs to another native input")
 	}
+	return lease
 }
 
 // The schema journal owns declarations; native input admission still belongs to
