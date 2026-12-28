@@ -102,9 +102,145 @@ test_cases:
     sql: "DELETE FROM policy_t WHERE id=2"
     expect: { affected_rows: 1 }
 
+  - name: Prepare one visible row for warm permission checks
+    sql: INSERT INTO policy_t(id,name) VALUES(7,'retained')
+    expect: {affected_rows: 1}
+
+  - name: mysql reuse the same read before revocation
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: SELECT id FROM policy_t ORDER BY id
+    expect: {rows: 1, data: [{id: 7}]}
+
+  - name: mysql reuse the same adaptive read before revocation
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: SELECT id FROM policy_t WHERE id IN (7,8)
+    expect: {rows: 1, data: [{id: 7}]}
+
+  - name: mysql reuse the same write before revocation
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: UPDATE policy_t SET id=id+1
+    expect: {affected_rows: 1}
+
+  - name: mysql reuse the same declaration before revocation
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: CREATE TABLE IF NOT EXISTS policy_t(id INT, name TEXT)
+    expect: {}
+
+  - name: psql reuse the same read before revocation
+    syntax: psql
+    username: alice
+    password: pw
+    session_id: policy-psql
+    sql: SELECT id FROM policy_t ORDER BY id
+    expect: {rows: 1, data: [{id: 8}]}
+
+  - name: psql reuse the same adaptive read before revocation
+    syntax: psql
+    username: alice
+    password: pw
+    session_id: policy-psql
+    sql: SELECT id FROM policy_t WHERE id IN (7,8)
+    expect: {rows: 1, data: [{id: 8}]}
+
+  - name: psql reuse the same write before revocation
+    syntax: psql
+    username: alice
+    password: pw
+    session_id: policy-psql
+    sql: UPDATE policy_t SET id=id+1
+    expect: {affected_rows: 1}
+
+  - name: psql reuse the same declaration before revocation
+    syntax: psql
+    username: alice
+    password: pw
+    session_id: policy-psql
+    sql: CREATE TABLE IF NOT EXISTS policy_t(id INT, name TEXT)
+    expect: {}
+
   - name: "revoke ALL on db from alice"
     sql: "REVOKE ALL ON `memcp-tests`.* FROM alice"
     expect: {}
+
+  - name: mysql reuse the same read after revocation
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: SELECT id FROM policy_t ORDER BY id
+    expect: {error: true, contains: access denied}
+
+  - name: mysql reuse the same adaptive read after revocation
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: SELECT id FROM policy_t WHERE id IN (7,8)
+    expect: {error: true, contains: access denied}
+
+  - name: mysql reuse the same write after revocation
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: UPDATE policy_t SET id=id+1
+    expect: {error: true, contains: access denied}
+
+  - name: mysql reuse the same declaration after revocation
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: CREATE TABLE IF NOT EXISTS policy_t(id INT, name TEXT)
+    expect: {error: true, contains: access denied}
+
+  - name: psql reuse the same read after revocation
+    syntax: psql
+    username: alice
+    password: pw
+    session_id: policy-psql
+    sql: SELECT id FROM policy_t ORDER BY id
+    expect: {error: true, contains: access denied}
+
+  - name: psql reuse the same adaptive read after revocation
+    syntax: psql
+    username: alice
+    password: pw
+    session_id: policy-psql
+    sql: SELECT id FROM policy_t WHERE id IN (7,8)
+    expect: {error: true, contains: access denied}
+
+  - name: psql reuse the same write after revocation
+    syntax: psql
+    username: alice
+    password: pw
+    session_id: policy-psql
+    sql: UPDATE policy_t SET id=id+1
+    expect: {error: true, contains: access denied}
+
+  - name: psql reuse the same declaration after revocation
+    syntax: psql
+    username: alice
+    password: pw
+    session_id: policy-psql
+    sql: CREATE TABLE IF NOT EXISTS policy_t(id INT, name TEXT)
+    expect: {error: true, contains: access denied}
+
+  - name: Only the two authorized updates reached storage
+    sql: SELECT id,name FROM policy_t ORDER BY id
+    expect: {rows: 1, data: [{id: 9, name: retained}]}
 
   - name: Reused catalog plans observe revoked database rights
     username: alice

@@ -1142,8 +1142,13 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(parser '((atom "COLLATE" true) (define collation (regex "[a-zA-Z0-9_]+"))) '("collation" collation))
 			(parser '((atom "AUTO_INCREMENT" true) "=" (define collation (regex "[0-9]+"))) '("auto_increment" collation))
 		)))
-	) (match target '(schema2 id)
-			(list '!begin '((quote psql_create_relation) (coalesce schema2 schema) id (cons (quote list) (sql_type_lower_annotations '() cols)) (cons (quote list) (merge options)) ifnotexists (quote tx)) (list 'quote '("psql-command-complete" "CREATE TABLE"))))))
+	) (match target '(schema2 id) (begin
+			(define database (coalesce schema2 schema))
+			(if policy (policy database id true) true)
+			(list '!begin '((quote psql_create_relation) database id
+				(cons (quote list) (sql_type_lower_annotations '() cols))
+				(cons (quote list) (merge options)) ifnotexists (quote tx))
+				(list 'quote '("psql-command-complete" "CREATE TABLE")))))))
 
 	(define psql_column_attributes (psql_make_column_attributes psql_expression))
 	(define psql_alter_table (parser '(
