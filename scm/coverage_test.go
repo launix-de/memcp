@@ -110,11 +110,28 @@ func TestSourceCoverageSharesOwnedLabelsAcrossCoordinates(t *testing.T) {
 	borrowed := request[:len(label)]
 	first := sourceCoveragePointFor(borrowed, 3, 5)
 	second := sourceCoveragePointFor(strings.Clone(label), 3, 6)
-	if first.source != label || unsafe.StringData(first.source) == unsafe.StringData(borrowed) {
+	var a, b *sourceCoverageEntry
+	for _, entry := range sourceCoverageSnapshot() {
+		switch entry.sourceCoveragePoint {
+		case first:
+			a = entry
+		case second:
+			b = entry
+		}
+	}
+	if a == nil || b == nil || a.source != label || b.source != label || a.line != 3 || a.col != 5 || b.line != 3 || b.col != 6 {
+		t.Fatal("snapshot lost source coordinates")
+	}
+	if unsafe.StringData(a.source) == unsafe.StringData(borrowed) {
 		t.Fatal("coverage must own the source name independently of the request")
 	}
-	if unsafe.StringData(first.source) != unsafe.StringData(second.source) {
+	if unsafe.StringData(a.source) != unsafe.StringData(b.source) {
 		t.Fatal("positions in the same source retained separate copies of the name")
+	}
+	info := SourceInfo{coverage: first}
+	info.markInterpreted()
+	if !a.wasInterpreted() || b.wasInterpreted() {
+		t.Fatal("snapshot must retain independent live execution flags")
 	}
 	if first == second || first != sourceCoveragePointFor(label, 3, 5) ||
 		first == sourceCoveragePointFor(label, 4, 5) || first == sourceCoveragePointFor("other-"+label, 3, 5) {
