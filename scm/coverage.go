@@ -22,10 +22,14 @@ import (
 	"sync/atomic"
 )
 
-type sourceCoverageLocation struct {
+type sourceCoverageFile struct {
 	source string
-	line   int
-	col    int
+}
+
+type sourceCoverageLocation struct {
+	*sourceCoverageFile
+	line int
+	col  int
 }
 
 // Permanent coverage facts own coordinates and an execution flag only. They
@@ -41,25 +45,24 @@ func (point *sourceCoveragePoint) wasInterpreted() bool {
 
 var (
 	sourceCoverageMu     sync.RWMutex
-	sourceCoverageLabels = make(map[string]string)
+	sourceCoverageFiles  = make(map[string]*sourceCoverageFile)
 	sourceCoveragePoints = make(map[sourceCoverageLocation]*sourceCoveragePoint)
 )
 
 func sourceCoveragePointFor(source string, line, col int) *sourceCoveragePoint {
-	location := sourceCoverageLocation{source: source, line: line, col: col}
 	sourceCoverageMu.Lock()
 	defer sourceCoverageMu.Unlock()
+	// Intern the owned label before looking up coordinates. The coordinate
+	// index hashes a pointer and two integers, and points share that key.
+	file := sourceCoverageFiles[source]
+	if file == nil {
+		file = &sourceCoverageFile{source: strings.Clone(source)}
+		sourceCoverageFiles[file.source] = file
+	}
+	location := sourceCoverageLocation{file, line, col}
 	if point := sourceCoveragePoints[location]; point != nil {
 		return point
 	}
-	// Own one copy per source, even when the caller supplied a substring
-	// of a request buffer. Both the registry key and the point must use it.
-	label, ok := sourceCoverageLabels[source]
-	if !ok {
-		label = strings.Clone(source)
-		sourceCoverageLabels[label] = label
-	}
-	location.source = label
 	point := &sourceCoveragePoint{sourceCoverageLocation: location}
 	sourceCoveragePoints[location] = point
 	return point
