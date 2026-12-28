@@ -1,0 +1,116 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: "1.0"
+  syntax: sql
+  isolated: true
+  description: Catalog estimates follow database partitions across attachment, rollback, removal and restart
+setup:
+  - sql: DROP TABLE IF EXISTS catalog_observations
+  - sql: |
+      CREATE TABLE catalog_observations (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tslots INT, cslots INT, trows BIGINT, crows BIGINT
+      ) ENGINE=SAFE
+test_cases:
+  - name: Observe the original catalog partitions
+    scm: &observe |
+      (begin
+        (define t (table "system_schema" false "tables" false nil))
+        (define c (table "system_schema" false "columns" false nil))
+        (insert (table "memcp-tests" false "catalog_observations" false nil)
+          (list "tslots" "cslots" "trows" "crows")
+          (list (list (table_shard_count t) (table_shard_count c)
+            (scan_estimate t) (scan_estimate c))))
+        true)
+    expect: {result: true}
+  - name: Attach another database
+    sql: CREATE DATABASE catalog_slot_lifecycle
+  - name: Publish two columns there
+    sql: CREATE TABLE catalog_slot_lifecycle.verified(id INT PRIMARY KEY, payload TEXT) ENGINE=SAFE
+  - name: Both columns are visible before restart
+    sql: &columns |
+      SELECT COUNT(*) AS n FROM information_schema.columns
+      WHERE table_schema='catalog_slot_lifecycle' AND table_name='verified'
+    expect: {rows: 1, data: [{n: 2}]}
+  - name: Observe the added partition
+    scm: *observe
+    expect: {result: true}
+  - name: Restart with both databases present
+    sql: SHUTDOWN
+  - name: The new declaration survives recovery
+    sql: *columns
+    expect: {rows: 1, data: [{n: 2}]}
+  - name: Observe the recovered partition
+    scm: *observe
+    expect: {result: true}
+  - name: Open a schema transaction
+    syntax: tsql
+    session_id: catalog_observer
+    sql: BEGIN TRANSACTION
+  - name: Create a private declaration
+    syntax: tsql
+    session_id: catalog_observer
+    sql: CREATE TABLE private_slot_control(id INT, payload INT)
+  - name: Both estimates stay available while the writer owns the declaration
+    scm: |
+      (map (list "tables" "columns") (lambda (name)
+        (> (scan_estimate (table "system_schema" false name false nil)) 0)))
+    expect: {result: [true, true]}
+  - name: Roll back the declaration
+    syntax: tsql
+    session_id: catalog_observer
+    sql: ROLLBACK
+  - name: The private columns are absent after rollback
+    sql: |
+      SELECT COUNT(*) AS n FROM information_schema.columns
+      WHERE table_schema='memcp-tests' AND table_name='private_slot_control'
+    expect: {rows: 1, data: [{n: 0}]}
+  - name: Observe the unchanged database set after rollback
+    scm: *observe
+    expect: {result: true}
+  - name: Detach the additional database
+    sql: DROP DATABASE catalog_slot_lifecycle
+  - name: The removed columns disappear immediately
+    sql: *columns
+    expect: {rows: 1, data: [{n: 0}]}
+  - name: Observe the reduced partition set
+    scm: *observe
+    expect: {result: true}
+  - name: Restart after removal
+    sql: SHUTDOWN
+  - name: The removed columns remain absent after recovery
+    sql: *columns
+    expect: {rows: 1, data: [{n: 0}]}
+  - name: Observe the recovered original partition set
+    scm: *observe
+    expect: {result: true}
+  # Observations 2, 3 and 4 have one more database than 1, 5 and 6.
+  - name: Each relation gains and loses exactly one routing slot
+    sql: |
+      SELECT COUNT(*) AS n, COUNT(DISTINCT id) AS ids,
+        SUM(CASE WHEN tslots=cslots THEN 1 ELSE 0 END) AS aligned,
+        MAX(tslots)-MIN(tslots) AS growth,
+        SUM(CASE WHEN id IN (2,3,4) THEN tslots ELSE -tslots END) AS excess
+      FROM catalog_observations
+    expect: {rows: 1, data: [{n: 6, ids: 6, aligned: 6, growth: 1, excess: 3}]}
+  - name: Nonempty catalogs have positive estimates throughout
+    sql: SELECT COUNT(*) AS n FROM catalog_observations WHERE trows>0 AND crows>0
+    expect: {rows: 1, data: [{n: 6}]}
+  - name: Reload and rollback preserve the estimates with the new database
+    sql: |
+      SELECT MAX(trows)-MIN(trows) AS tables_delta, MAX(crows)-MIN(crows) AS columns_delta
+      FROM catalog_observations WHERE id IN (2,3,4)
+    expect: {rows: 1, data: [{tables_delta: 0, columns_delta: 0}]}
+  - name: Dropping the database restores the initial estimates before and after restart
+    sql: |
+      SELECT MAX(trows)-MIN(trows) AS tables_delta, MAX(crows)-MIN(crows) AS columns_delta
+      FROM catalog_observations WHERE id IN (1,5,6)
+    expect: {rows: 1, data: [{tables_delta: 0, columns_delta: 0}]}
+  - name: Both estimates increase with the additional database
+    sql: |
+      SELECT COUNT(*) AS n FROM catalog_observations a JOIN catalog_observations b
+        ON a.id=1 AND b.id=2 AND b.trows>a.trows AND b.crows>a.crows
+    expect: {rows: 1, data: [{n: 1}]}
+cleanup:
+  - sql: DROP TABLE catalog_observations

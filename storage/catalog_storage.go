@@ -2003,8 +2003,6 @@ func publishCatalogDatabaseName(name string) {
 			shards[position] = nil
 			dimension.Pivots, dimension.NumPartitions = pivots, len(pivots)
 			t.PDimensions, t.PShards = []shardDimension{dimension}, shards
-			// Unknown cold cardinality is an estimate, never proof of emptiness.
-			t.PlannerRowEstimate.value.Store(max(t.PlannerRowEstimate.value.Load(), uint64(256*len(pivots))))
 			t.publishTopologyLocked()
 		}
 		t.mu.Unlock()
