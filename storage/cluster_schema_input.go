@@ -87,6 +87,19 @@ func (scope *scanDefinitionScope) matches(tx *TxContext) bool {
 		tx.coordinator.Reference.Owner == scope.sender
 }
 
+// A driver without an imported transaction must prove a separate capture
+// during decoding. An explicit driver must itself be the retaining writer.
+func (scope *scanDefinitionScope) bindDriver(tx *TxContext, anonymous bool) bool {
+	if anonymous {
+		return tx != nil && tx.autoCommit && tx.coordinator == nil
+	}
+	if !scope.matches(tx) {
+		return false
+	}
+	scope.captured.Store(true)
+	return true
+}
+
 func (scope *scanDefinitionScope) input(db *database, input remoteScanShard) *table {
 	if !scope.captured.Load() || db == nil || db.Name != scope.database || scope.incarnation == "" ||
 		input.Resource.Database != db.Name || input.Resource.Table == "" || input.Schema == 0 || scope.table == "" ||
