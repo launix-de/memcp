@@ -660,7 +660,8 @@ func (tx *TxContext) refreshSchemaMemory() {
 	if allocators != nil {
 		scope.memoryAllocatorHigh = max(scope.memoryAllocatorHigh, len(*allocators))
 	}
-	directoryBytes := procedureBytes + publicCatalogMapFootprint(scope.memoryLeaseHigh) + publicCatalogMapFootprint(scope.memoryMaintenanceHigh) + publicCatalogMapFootprint(scope.memoryCheckHigh) + publicCatalogMapFootprint(scope.memoryInputHigh) + publicCatalogMapFootprint(scope.memoryAllocatorHigh)
+	headerBytes := uint(cap(scope.compatibleHeaders)) * uint(unsafe.Sizeof((*tableWriteLease)(nil)))
+	directoryBytes := headerBytes + procedureBytes + publicCatalogMapFootprint(scope.memoryLeaseHigh) + publicCatalogMapFootprint(scope.memoryMaintenanceHigh) + publicCatalogMapFootprint(scope.memoryCheckHigh) + publicCatalogMapFootprint(scope.memoryInputHigh) + publicCatalogMapFootprint(scope.memoryAllocatorHigh)
 	for _, states := range scope.checkStates {
 		directoryBytes += max(uint(64), publicCatalogMapFootprint(len(states)))
 	}

@@ -480,3 +480,38 @@ func TestCompatibleHeaderNilMutatingCallbackAdmissionIsAtomicAndDrains(t *testin
 		t.Fatal("ordinary collision reads minted mutation capability")
 	}
 }
+
+// Session completion runs after the definition writer is released, before
+// ordinary resource cleanup. Exercise the successor in that precise interval.
+func TestCompatibleHeaderSuccessorBeforeResourceCleanup(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "tcompatiblehandoff", 1)
+	tbl.CreateColumn(nil, "label", "VARCHAR", []int{3}, nil)
+	raw, err := tbl.writeAdmission.admit(context.Background(), nil, tableRowWriteAdmission, false, tbl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+
+	completed := false
+	schemaAutocommit(func(tx *TxContext) {
+		schemaMutation(tx, []*table{tbl}, schemaMutationCompatibleHeader, func(binding *TxContext) bool {
+			if tbl.writeAdmission.declaration != binding.transactionState || tbl.writeAdmission.compatibleInput == nil {
+				t.Fatal("first writer did not retain the compatible input")
+			}
+			return true
+		})
+		tx.Session = scm.NewFunc(func(args ...scm.Scmer) scm.Scmer {
+			if len(args) == 2 && args[0].String() == "transaction" && args[1].IsNil() {
+				completed = true
+				tbl.AlterColumn(nil, "label", "comment", scm.NewString("successor"))
+			}
+			return scm.NewNil()
+		})
+	})
+	if !completed || showColumnProperty(tbl.ShowColumn("label", false, nil), "Comment").String() != "successor" {
+		t.Fatal("successor did not publish at session completion")
+	}
+	if tbl.writeAdmission.declaration != nil || tbl.writeAdmission.compatibleInput != nil || tbl.writeAdmission.writers[nil].leases != 1 {
+		t.Fatal("header handoff lost the raw writer or retained declaration ownership")
+	}
+}
