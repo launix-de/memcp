@@ -443,6 +443,7 @@ test_cases:
   - name: "outer count prunes unused derived and sorter lookups"
     max_time: 3
     setup:
+      - scm: '(flush_scan_log)'
       - sql: "TRUNCATE TABLE `system_statistic`.`scans`"
     sql: |
       SELECT COUNT(*) AS permitted_count, COUNT(counted._count) AS counted_count
@@ -492,6 +493,7 @@ test_cases:
 
   - name: "outer count performs no unused lookup scans"
     setup:
+      - scm: '(flush_scan_log)'
       - scm: '(sleep 0.1)'
     sql: |
       SELECT COUNT(*) AS unused_lookup_scans
@@ -1161,6 +1163,7 @@ test_cases:
   - name: "start tracing bounded projected ACL preparation"
     session_id: "bqm_projection_prepare"
     setup:
+      - scm: '(flush_scan_log)'
       - sql: "TRUNCATE TABLE `system_statistic`.`scans`"
     sql: "SET @bqm_projection_actor = 7"
 
@@ -1190,6 +1193,8 @@ test_cases:
         - {id: 39997, allowed: true}
 
   - name: "bounded projected ACL avoids repeated carrier preparation"
+    setup:
+      - scm: '(flush_scan_log)'
     sql: |
       SELECT COUNT(*) AS scans
       FROM `system_statistic`.`scans`
