@@ -41,6 +41,7 @@ func (point *sourceCoveragePoint) wasInterpreted() bool {
 
 var (
 	sourceCoverageMu     sync.RWMutex
+	sourceCoverageLabels = make(map[string]string)
 	sourceCoveragePoints = make(map[sourceCoverageLocation]*sourceCoveragePoint)
 )
 
@@ -51,9 +52,14 @@ func sourceCoveragePointFor(source string, line, col int) *sourceCoveragePoint {
 	if point := sourceCoveragePoints[location]; point != nil {
 		return point
 	}
-	// A caller may lend a substring of a request buffer as its source label.
-	// Retain the coordinate text itself, not that buffer's backing allocation.
-	location.source = strings.Clone(source)
+	// Own one copy per source, even when the caller supplied a substring
+	// of a request buffer. Both the registry key and the point must use it.
+	label, ok := sourceCoverageLabels[source]
+	if !ok {
+		label = strings.Clone(source)
+		sourceCoverageLabels[label] = label
+	}
+	location.source = label
 	point := &sourceCoveragePoint{sourceCoverageLocation: location}
 	sourceCoveragePoints[location] = point
 	return point

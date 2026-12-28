@@ -17,8 +17,10 @@ Copyright (C) 2026  Carl-Philip Haensch
 package scm
 
 import (
+	"strings"
 	"sync"
 	"testing"
+	"unsafe"
 )
 
 func sourceCoverageCounts(source string) (covered, total int) {
@@ -99,5 +101,23 @@ func TestSourceCoverageTracksInterpreterExecutionOnly(t *testing.T) {
 	Apply(proc, NewInt(2))
 	if covered, total := sourceCoverageCounts(preservedSource); total != 3 || covered != 2 {
 		t.Fatalf("optimized interpreter coverage = %d/%d, want lambda and body but not parameter syntax = 2/3", covered, total)
+	}
+}
+
+func TestSourceCoverageSharesOwnedLabelsAcrossCoordinates(t *testing.T) {
+	const label = "coverage-owned-source.scm"
+	request := label + strings.Repeat("x", 4096)
+	borrowed := request[:len(label)]
+	first := sourceCoveragePointFor(borrowed, 3, 5)
+	second := sourceCoveragePointFor(strings.Clone(label), 3, 6)
+	if first.source != label || unsafe.StringData(first.source) == unsafe.StringData(borrowed) {
+		t.Fatal("coverage must own the source name independently of the request")
+	}
+	if unsafe.StringData(first.source) != unsafe.StringData(second.source) {
+		t.Fatal("positions in the same source retained separate copies of the name")
+	}
+	if first == second || first != sourceCoveragePointFor(label, 3, 5) ||
+		first == sourceCoveragePointFor(label, 4, 5) || first == sourceCoveragePointFor("other-"+label, 3, 5) {
+		t.Fatal("coverage identity must include source, line and column")
 	}
 }
