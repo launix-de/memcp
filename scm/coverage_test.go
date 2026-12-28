@@ -110,9 +110,9 @@ func TestSourceCoverageSharesOwnedLabelsAcrossCoordinates(t *testing.T) {
 	borrowed := request[:len(label)]
 	first := sourceCoveragePointFor(borrowed, 3, 5)
 	second := sourceCoveragePointFor(strings.Clone(label), 3, 6)
-	var a, b *sourceCoverageEntry
+	var a, b *sourceCoveragePoint
 	for _, entry := range sourceCoverageSnapshot() {
-		switch entry.sourceCoveragePoint {
+		switch entry {
 		case first:
 			a = entry
 		case second:

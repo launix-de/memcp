@@ -20,16 +20,20 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unique"
 )
 
 type sourceCoverageLocation struct {
-	line int
-	col  int
+	source unique.Handle[string]
+	line   int
+	col    int
 }
 
-// The registry owns the label and coordinates. Compiled code needs only the
-// shared execution flag, which must never retain an AST or environment.
+// Permanent coverage facts own coordinates and an execution flag only. They
+// must never point back to a SourceInfo, its AST, or any runtime environment.
 type sourceCoveragePoint struct {
+	source      string
+	line, col   int
 	interpreted atomic.Uint32
 }
 
@@ -38,52 +42,32 @@ func (point *sourceCoveragePoint) wasInterpreted() bool {
 }
 
 var (
-	sourceCoverageMu    sync.RWMutex
-	sourceCoverageFiles = make(map[string]map[sourceCoverageLocation]*sourceCoveragePoint)
+	sourceCoverageMu     sync.RWMutex
+	sourceCoveragePoints = make(map[sourceCoverageLocation]*sourceCoveragePoint)
 )
 
 func sourceCoveragePointFor(source string, line, col int) *sourceCoveragePoint {
+	// The key keeps the canonical source name alive. The report can still
+	// read the shared string directly without consulting the registry.
+	location := sourceCoverageLocation{source: unique.Make(source), line: line, col: col}
 	sourceCoverageMu.Lock()
 	defer sourceCoverageMu.Unlock()
-	points := sourceCoverageFiles[source]
-	if points == nil {
-		points = make(map[sourceCoverageLocation]*sourceCoveragePoint)
-		sourceCoverageFiles[strings.Clone(source)] = points
-	}
-	location := sourceCoverageLocation{line, col}
-	if point := points[location]; point != nil {
+	if point := sourceCoveragePoints[location]; point != nil {
 		return point
 	}
-	point := new(sourceCoveragePoint)
-	points[location] = point
+	point := &sourceCoveragePoint{source: location.source.Value(), line: line, col: col}
+	sourceCoveragePoints[location] = point
 	return point
 }
 
-type sourceCoverageEntry struct {
-	source string
-	sourceCoverageLocation
-	*sourceCoveragePoint
-}
-
-// Materialize coordinates only for reporting. Keep the live flags shared
-// with the interpreter, including marks made after the snapshot.
-func sourceCoverageSnapshot() []*sourceCoverageEntry {
+func sourceCoverageSnapshot() []*sourceCoveragePoint {
 	sourceCoverageMu.RLock()
 	defer sourceCoverageMu.RUnlock()
-	count := 0
-	for _, points := range sourceCoverageFiles {
-		count += len(points)
+	points := make([]*sourceCoveragePoint, 0, len(sourceCoveragePoints))
+	for _, point := range sourceCoveragePoints {
+		points = append(points, point)
 	}
-	entries := make([]sourceCoverageEntry, count)
-	snapshot := make([]*sourceCoverageEntry, 0, count)
-	for source, points := range sourceCoverageFiles {
-		for location, point := range points {
-			entry := &entries[len(snapshot)]
-			*entry = sourceCoverageEntry{source, location, point}
-			snapshot = append(snapshot, entry)
-		}
-	}
-	return snapshot
+	return points
 }
 
 func sourceCoverageMatchesPrefix(source string, prefix string) bool {
