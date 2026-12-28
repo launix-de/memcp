@@ -106,6 +106,22 @@ test_cases:
     sql: INSERT INTO policy_t(id,name) VALUES(7,'retained')
     expect: {affected_rows: 1}
 
+  - name: mysql read the original declaration
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: SELECT id,name FROM policy_t WHERE id IN (7,8,9)
+    expect: {rows: 1, data: [{id: 7, name: retained}]}
+
+  - name: psql read the original declaration
+    syntax: psql
+    username: alice
+    password: pw
+    session_id: policy-psql
+    sql: SELECT id,name FROM policy_t WHERE id IN (7,8,9)
+    expect: {rows: 1, data: [{id: 7, name: retained}]}
+
   - name: mysql reuse the same read before revocation
     syntax: mysql
     username: alice
@@ -169,6 +185,33 @@ test_cases:
     session_id: policy-psql
     sql: CREATE TABLE IF NOT EXISTS policy_t(id INT, name TEXT)
     expect: {}
+
+  - name: Publish another definition before reusing the authorized query
+    sql: CREATE TABLE policy_refresh(id INT)
+
+  - name: mysql reuse the text after a schema change
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: SELECT id,name FROM policy_t WHERE id IN (7,8,9)
+    expect: {rows: 1, data: [{id: 9, name: retained}]}
+
+  - name: mysql describe the authorized table
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: EXPLAIN SELECT id FROM policy_t
+    expect: {rows: 1}
+
+  - name: psql reuse the text after a schema change
+    syntax: psql
+    username: alice
+    password: pw
+    session_id: policy-psql
+    sql: SELECT id,name FROM policy_t WHERE id IN (7,8,9)
+    expect: {rows: 1, data: [{id: 9, name: retained}]}
 
   - name: "revoke ALL on db from alice"
     sql: "REVOKE ALL ON `memcp-tests`.* FROM alice"
@@ -238,9 +281,40 @@ test_cases:
     sql: CREATE TABLE IF NOT EXISTS policy_t(id INT, name TEXT)
     expect: {error: true, contains: access denied}
 
+  - name: mysql recheck the replacement plan after revocation
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: SELECT id,name FROM policy_t WHERE id IN (7,8,9)
+    expect: {error: true, contains: access denied}
+
+  - name: mysql check authority before returning cached diagnostics
+    syntax: mysql
+    username: alice
+    password: pw
+    session_id: policy-mysql
+    sql: EXPLAIN SELECT id FROM policy_t
+    expect: {error: true, contains: access denied}
+
+  - name: psql recheck the replacement plan after revocation
+    syntax: psql
+    username: alice
+    password: pw
+    session_id: policy-psql
+    sql: SELECT id,name FROM policy_t WHERE id IN (7,8,9)
+    expect: {error: true, contains: access denied}
+
   - name: Only the two authorized updates reached storage
     sql: SELECT id,name FROM policy_t ORDER BY id
     expect: {rows: 1, data: [{id: 9, name: retained}]}
+
+  - name: Remove the extra definition and restore the empty fixture
+    sql: DROP TABLE policy_refresh
+
+  - name: Remove the test row before the remaining checks
+    sql: DELETE FROM policy_t WHERE id=9
+    expect: {affected_rows: 1}
 
   - name: Reused catalog plans observe revoked database rights
     username: alice
