@@ -401,3 +401,38 @@ func TestSchemaMetadataSparseOverlayConstructorsCarryHeaderWithoutPlannerGraph(t
 		}
 	}
 }
+
+func TestCatalogUnchangedKeyStorageAcrossSavepoint(t *testing.T) {
+	target, _ := createDurabilityTestTable(t, "metadata_key_reuse", 1)
+	first := uniqueKey{Id: "id_unique", Cols: []string{"id"}}
+	if !(*TxContext)(nil).createCatalogKey(target, first) {
+		t.Fatal("could not create fixture key")
+	}
+	column := &target.Unique[0].Cols[0]
+	check := func() {
+		t.Helper()
+		if len(target.Unique) != 1 || !sameUniqueKey(target.Unique[0], first) {
+			t.Fatal("unrelated column edit changed the declared key")
+		}
+		if &target.Unique[0].Cols[0] != column {
+			t.Fatal("unchanged key columns were copied during catalog projection")
+		}
+	}
+	tx := NewTxContext(TxACID)
+	defer tx.Rollback()
+	sp := tx.CreateSavepoint()
+	for i := 0; i < 2; i++ {
+		if !target.CreateColumn(tx, "label", "INT", nil, nil) {
+			t.Fatal("could not publish unrelated column")
+		}
+		check()
+		tx.RollbackToSavepoint(sp)
+		check()
+	}
+	second := uniqueKey{Id: "payload_unique", Cols: []string{"payload"}}
+	if !tx.createCatalogKey(target, second) || len(target.Unique) != 2 || !sameUniqueKey(target.Unique[1], second) {
+		t.Fatal("catalog projection missed an actual key addition")
+	}
+	tx.RollbackToSavepoint(sp)
+	check()
+}

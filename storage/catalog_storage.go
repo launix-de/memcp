@@ -1521,7 +1521,12 @@ func (db *database) materializeCatalogTableLocked(t *table, rows *catalogRows, d
 	}
 	t.Columns = definition.Columns
 	t.RuntimeIdentity = definition.RuntimeIdentity
-	t.Unique = definition.Unique
+	// A constraint-only publication decodes every key even when its
+	// declaration is unchanged. Keep those immutable headers shared with
+	// the original transaction's undo and SHOW data.
+	if (t.Unique == nil) != (definition.Unique == nil) || !sameUniqueKeys(t.Unique, definition.Unique) {
+		t.Unique = definition.Unique
+	}
 	t.Foreign = restoreScopedForeignDeclarations(definition.Foreign, t.Foreign)
 	t.LogicalIndexes, t.Checks = definition.LogicalIndexes, definition.Checks
 	// Decoding reconstructs the name even for a constraint-only edit.
