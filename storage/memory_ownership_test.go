@@ -539,6 +539,44 @@ func TestComputeProxyMemoryRestoresAndClones(t *testing.T) {
 	}
 }
 
+func TestComputeProxyMissPublicationDuringReset(t *testing.T) {
+	proxy := &StorageComputeProxy{
+		delta:    make(map[uint32]scm.Scmer),
+		computor: scm.NewFunc(func(args ...scm.Scmer) scm.Scmer { return args[0] }),
+	}
+	// A cold point read can grow the mask while another reader prepares a
+	// new generation. With no main column, each valid bit must have a delta.
+	var workers sync.WaitGroup
+	start := make(chan struct{})
+	for worker := uint32(0); worker < 4; worker++ {
+		workers.Add(1)
+		go func(row uint32) {
+			defer workers.Done()
+			<-start
+			for i := 0; i < 512; i++ {
+				proxy.computeValue(row, []scm.Scmer{scm.NewInt(int64(i))})
+				proxy.mu.RLock()
+				_, present := proxy.delta[row]
+				valid := proxy.validMask.AtomicGet(uint(row))
+				proxy.mu.RUnlock()
+				if valid != present {
+					t.Errorf("row %d: valid=%t, delta present=%t", row, valid, present)
+					return
+				}
+			}
+		}(worker * 128)
+	}
+	close(start)
+	for i := 0; i < 512; i++ {
+		proxy.InvalidateAll()
+		runtime.Gosched()
+	}
+	workers.Wait()
+	if got, want := proxy.ownedMemory(), proxy.ComputeSize(); got != want {
+		t.Fatalf("concurrent bytes = %d, want %d", got, want)
+	}
+}
+
 func TestComputeProxyMemoryConcurrentPublication(t *testing.T) {
 	proxy := &StorageComputeProxy{delta: make(map[uint32]scm.Scmer)}
 	var workers sync.WaitGroup
