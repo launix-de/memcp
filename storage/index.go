@@ -1751,6 +1751,15 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext, columnInput n
 	state.indexHookBytes.Store(indexHookBytes)
 	// (previously: else: Native index comment)
 
+	s.buildDeltaIndex(state, cols)
+
+	endRevisions := s.computedRevisionsRLocked(tx)
+	state.computedRevisions = endRevisions
+	state.active = sameComputedRevisions(startRevisions, endRevisions)
+	s.baseState = state
+}
+
+func (s *StorageIndex) buildDeltaIndex(state *storageIndexState, cols []colGetter) {
 	// Delta storage is inserted one row at a time. Cache Unicode collation keys
 	// on each B-tree item so its O(log N) insertion comparisons do not recreate
 	// an allocating x/text collator frame for the same value. Seek probes receive
@@ -1843,11 +1852,6 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext, columnInput n
 		pair = s.prepareCollationKeys(state, pair)
 		state.deltaBtree.ReplaceOrInsert(pair)
 	}
-
-	endRevisions := s.computedRevisionsRLocked(tx)
-	state.computedRevisions = endRevisions
-	state.active = sameComputedRevisions(startRevisions, endRevisions)
-	s.baseState = state
 }
 
 // CONTRACT: insertDelta maintains only keys derived from stored row values. The caller

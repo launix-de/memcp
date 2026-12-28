@@ -500,6 +500,20 @@ func sameUniqueKeys(a, b []uniqueKey) bool {
 }
 
 func initLogicalIndexes(en *scm.Env) {
+	scm.Declare(en, &scm.Declaration{Name: "maintain_indexes", Fn: func(a ...scm.Scmer) scm.Scmer {
+		if len(a) != 4 || (!a[1].IsNil() && !a[1].IsString()) || !a[2].IsBool() {
+			panic("maintain_indexes expects table, index name or nil, rebuild flag and transaction")
+		}
+		var name *string
+		if !a[1].IsNil() {
+			value := a[1].String()
+			name = &value
+		}
+		return scm.NewInt(int64(TableFromScmer(a[0]).maintainIndexes(scmerToTxContext(a[3]), name, a[2].Bool())))
+	}, Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true, Description: "Rebuild full sorted access paths or repack their delta trees. A nil name selects all declared keys. Returns the number of selected declarations.", Params: []*scm.TypeDescriptor{
+		{Kind: "table", Label: "table"}, {Kind: "any", Label: "name"}, {Kind: "bool", Label: "rebuild"}, {Kind: "any", Label: "tx"},
+	}, Return: &scm.TypeDescriptor{Kind: "int"}}})
+
 	scm.Declare(en, &scm.Declaration{Name: "create_index", Fn: func(a ...scm.Scmer) scm.Scmer {
 		t := TableFromScmer(a[0])
 		d := logicalIndexDeclaration{Name: a[1].String(), Columns: scmerSliceToStrings(mustScmerSlice(a[2], "index columns"))}

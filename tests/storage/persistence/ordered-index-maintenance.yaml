@@ -1,0 +1,86 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Ordered index maintenance preserves declarations, key enforcement and data
+setup:
+- sql: DROP TABLE IF EXISTS maintained_items
+- sql: CREATE TABLE maintained_items(id INT PRIMARY KEY, code INT NOT NULL, label VARCHAR(20))
+- sql: INSERT INTO maintained_items VALUES (1,11,'Beta'),(2,22,'Alpha'),(3,33,NULL)
+- scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin owner)
+      (define tx (owner "__memcp_tx"))
+      (define t (table "memcp-tests" false "maintained_items" false tx))
+      (create_index t "ix_label" (list "label" "id") false tx
+        (list "descending" (list true false) "included" (list "code")))
+      (create_index t "uq_code" (list "code") true tx)
+      (tx_commit owner))
+- scm: (rebuild (table "memcp-tests" false "maintained_items" false nil) true false nil true)
+- sql: INSERT INTO maintained_items VALUES (4,44,'Alpha')
+cleanup:
+- sql: DROP TABLE IF EXISTS maintained_items
+test_cases:
+- name: A named descending key and the unique declaration can be maintained separately
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin owner)
+      (define tx (owner "__memcp_tx"))
+      (define t (table "memcp-tests" false "maintained_items" false tx))
+      (define result (list (maintain_indexes t "IX_LABEL" true tx)
+        (maintain_indexes t "ix_label" false tx) (maintain_indexes t "uq_code" true tx)))
+      (tx_commit owner)
+      result)
+  expect: {result: [1, 1, 1]}
+- name: Main and delta rows retain their values and ties
+  sql: SELECT id,code,label FROM maintained_items ORDER BY label DESC,id
+  expect:
+    rows: 4
+    data:
+    - {id: 1, code: 11, label: Beta}
+    - {id: 2, code: 22, label: Alpha}
+    - {id: 4, code: 44, label: Alpha}
+    - {id: 3, code: 33, label: null}
+- name: A new delta row reaches the maintained keys
+  sql: INSERT INTO maintained_items VALUES (5,55,'Gamma')
+  expect: {affected_rows: 1}
+- name: All includes the primary key and counts the standalone enforcing key once
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin owner)
+      (define tx (owner "__memcp_tx"))
+      (define t (table "memcp-tests" false "maintained_items" false tx))
+      (define result (list (maintain_indexes t nil false tx) (maintain_indexes t nil true tx)))
+      (tx_rollback owner)
+      result)
+  expect: {result: [3, 3]}
+- name: Unknown names fail before any unrelated work
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin owner)
+      (define tx (owner "__memcp_tx"))
+      (define rejected (try (lambda () (maintain_indexes
+        (table "memcp-tests" false "maintained_items" false tx) "ix_missing" true tx))
+        (lambda (failure) (strlike (concat failure) "%unknown or ambiguous index%ix_missing%"))))
+      (tx_rollback owner)
+      rejected)
+  expect: {result: true}
+- name: Unique code still excludes a repeated delta value
+  sql: INSERT INTO maintained_items VALUES (6,55,'Duplicate')
+  expect: {error: true}
+- name: Primary key still excludes a repeated main value
+  sql: INSERT INTO maintained_items VALUES (1,66,'Duplicate')
+  expect: {error: true}
+- name: Unique lookup includes the latest row
+  sql: SELECT id,label FROM maintained_items WHERE code=55
+  expect: {rows: 1, data: [{id: 5, label: Gamma}]}
+- name: All five original and added rows survive
+  sql: SELECT id,code,label FROM maintained_items ORDER BY id
+  expect:
+    rows: 5
+    data:
+    - {id: 1, code: 11, label: Beta}
+    - {id: 2, code: 22, label: Alpha}
+    - {id: 3, code: 33, label: null}
+    - {id: 4, code: 44, label: Alpha}
+    - {id: 5, code: 55, label: Gamma}
