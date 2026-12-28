@@ -218,6 +218,35 @@ func TestCountEstimateIsLockFreeAndPersisted(t *testing.T) {
 	shard.mu.Unlock()
 }
 
+func TestCountEstimateUsesCatalogSlotsOnlyWithoutMeasuredRows(t *testing.T) {
+	// Reserved but unopened database slots have no shard to read.
+	tbl := new(table)
+	tbl.topology.Store(&tableShardTopology{
+		mode: ShardModePartition,
+		dimensions: []shardDimension{{Method: catalogPartitionMethod, NumPartitions: 2,
+			Pivots: []scm.Scmer{scm.NewString("a"), scm.NewString("b")}}},
+		shards: []*storageShard{nil, nil},
+	})
+	if got := tbl.CountEstimate(); got != 2*256 {
+		t.Fatalf("cold slots lost their catalog estimate: %d", got)
+	}
+	tbl.PlannerRowEstimate.value.Store(73)
+	if got := tbl.CountEstimate(); got != 73 {
+		t.Fatalf("catalog prior displaced measured cardinality: %d", got)
+	}
+
+	ordinary := new(table)
+	ordinary.topology.Store(&tableShardTopology{
+		mode: ShardModePartition,
+		dimensions: []shardDimension{{Column: "id", NumPartitions: 2,
+			Pivots: []scm.Scmer{scm.NewInt(10)}}},
+		shards: []*storageShard{{t: ordinary}, {t: ordinary}},
+	})
+	if got := ordinary.CountEstimate(); got != 0 {
+		t.Fatalf("ordinary partitions inherited a catalog estimate: %d", got)
+	}
+}
+
 func TestCountEstimateFallsBackToSingleShardDeltaWithoutLocking(t *testing.T) {
 	dbName := "test_count_estimate_delta_only"
 	databases.Remove(dbName)
