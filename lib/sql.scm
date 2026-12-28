@@ -78,6 +78,12 @@ snapshot through the stable handle for the rest of this compile only. */
 				(define schema_key (concat "schema:" schema))
 				(if (access schema_key) true (begin
 					(access schema_key true)
+					/* Resolve membership with the executing request before any
+					table-dependent work. All aliases share this database grant. */
+					(if (access "builtin_membership")
+						(planner_record_guard_condition
+							(list '__sql_runtime_policy schema tbl write)
+							planning_session "semantic") true)
 					(planner_record_guard_condition
 						(list (quote !begin) (list (quote schema_read) (quote tx) schema)
 							(list (quote equal?) (list (quote schema_version) schema) (schema_version schema)))
@@ -526,6 +532,9 @@ SQL value type or captured request object enters the resulting plan. */
 		(if statistics_diagnostic
 			(planning_session "__memcp_queryplan_diagnostic_guards" (newsession)) nil)
 		(define access (newsession))
+		(if (list? parse_fn)
+			(if (> (count parse_fn) 1)
+				(access "builtin_membership" ((cadr parse_fn) "builtin_membership")) true) true)
 		(define compile_policy (sql_compile_table_policy compile_account_policy tx access statistics_diagnostic planning_session))
 		(define raw_plan (with_session planning_session (lambda ()
 			(sql_invoke_parse_fn parse_fn schema parse_query compile_policy planning_session tx))))
@@ -853,6 +862,11 @@ user table merely to discard a newly constructed policy closure. */
 				compiled procedures. Their dispatchers still evaluate every guard. */
 				(if (list? cached_entry) (cadr cached_entry) cached_entry)
 				(begin
+					/* Variant misses receive a runtime callable. Carry the original
+					policy kind through the parser envelope, never a permission result. */
+					(define parse_fn (if (and (list? parse_fn) (list? policy) (equal? (car policy) 'sql-policy-for))
+						(list (car parse_fn) (set_assoc (if (> (count parse_fn) 1) (cadr parse_fn) '())
+							"builtin_membership" true)) parse_fn))
 					/* Only SELECT owns adaptive read-plan guards. Ordinary exact
 					misses do not need another lexical pass. Classify the statement
 					only when its text can enter the adaptive path; the token pass
@@ -872,7 +886,9 @@ user table merely to discard a newly constructed policy closure. */
 							(define exact_compile (lambda (compile_tx) (begin
 								(define original_policy policy)
 								(define variant (sql_compile_queryplan_variant parse_fn schema parse_query original_policy session compile_tx "specialized"))
-								(if (and (expression_equal? (car variant) true) (empty_list? (nth variant 2)))
+								(if (and (expression_equal? (car variant) true)
+									(expression_equal? (sql_queryplan_eligibility_kernel variant) true)
+									(empty_list? (nth variant 2)))
 									(cadr variant)
 									(sql_queryplan_new_entry queryplan_cache cache_key parse_fn schema parse_query original_policy session compile_tx variant owner_context)))))
 							(define compiled (if compile_diagnostic (exact_compile tx)
