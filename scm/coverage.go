@@ -20,10 +20,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unique"
 )
 
 type sourceCoverageLocation struct {
-	source string
+	source unique.Handle[string]
 	line   int
 	col    int
 }
@@ -31,7 +32,8 @@ type sourceCoverageLocation struct {
 // Permanent coverage facts own coordinates and an execution flag only. They
 // must never point back to a SourceInfo, its AST, or any runtime environment.
 type sourceCoveragePoint struct {
-	sourceCoverageLocation
+	source      string
+	line, col   int
 	interpreted atomic.Uint32
 }
 
@@ -45,16 +47,15 @@ var (
 )
 
 func sourceCoveragePointFor(source string, line, col int) *sourceCoveragePoint {
-	location := sourceCoverageLocation{source: source, line: line, col: col}
+	// The key keeps the canonical source name alive. The report can still
+	// read the shared string directly without consulting the registry.
+	location := sourceCoverageLocation{source: unique.Make(source), line: line, col: col}
 	sourceCoverageMu.Lock()
 	defer sourceCoverageMu.Unlock()
 	if point := sourceCoveragePoints[location]; point != nil {
 		return point
 	}
-	// A caller may lend a substring of a request buffer as its source label.
-	// Retain the coordinate text itself, not that buffer's backing allocation.
-	location.source = strings.Clone(source)
-	point := &sourceCoveragePoint{sourceCoverageLocation: location}
+	point := &sourceCoveragePoint{source: location.source.Value(), line: line, col: col}
 	sourceCoveragePoints[location] = point
 	return point
 }
