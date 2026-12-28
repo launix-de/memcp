@@ -25,7 +25,7 @@ func (receive ClusterRequestHandlerFunc) HandleClusterRequest(ctx context.Contex
 // Append only: existing operation bytes retain their meaning. Catalog messages
 // are native transaction-construction operations, interpreted by their owner.
 var clusterOperations = [...]string{"", "view", "call", "batch", "enlist", "next", "ack", "finish", "prepare", "commit", "rollback", "savepoint", "rollback-savepoint", "receive",
-	"catalog_create", "catalog_position", "catalog_retire", "catalog_key", "catalog_column"}
+	"catalog_create", "catalog_position", "catalog_retire", "catalog_key", "catalog_column", "private_table", "private_column", "private_reduce", "private_default"}
 
 // EncodeClusterRequest writes fixed operation parameters in binary and at most
 // one serialized value for dynamic arguments. Local native invocations do not
@@ -91,16 +91,26 @@ func EncodeClusterRequest(request ClusterRequest, bindings ...*SerializationCont
 	return append(payload, tail.Bytes()...), nil
 }
 
+// ClusterRequestMethod lets the receiver choose the invocation in which
+// callback arguments will be decoded, before decoding any executable value.
+func ClusterRequestMethod(payload []byte) string {
+	if len(payload) == 0 || int(payload[0]) >= len(clusterOperations) {
+		return ""
+	}
+	return clusterOperations[payload[0]]
+}
+
 func DecodeClusterRequest(payload []byte, decode ProcedureDecode) (request ClusterRequest, err error) {
 	defer func() {
 		if failure := recover(); failure != nil {
 			err = fmt.Errorf("cluster request decoding: %v", failure)
 		}
 	}()
-	if len(payload) == 0 || int(payload[0]) >= len(clusterOperations) || payload[0] == 0 {
+	request.Method = ClusterRequestMethod(payload)
+	if request.Method == "" {
 		return request, fmt.Errorf("invalid cluster operation")
 	}
-	request.Method, payload = clusterOperations[payload[0]], payload[1:]
+	payload = payload[1:]
 	switch request.Method {
 	case "ack":
 		if len(payload) != 16 {
