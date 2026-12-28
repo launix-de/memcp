@@ -2411,6 +2411,80 @@ class SuiteIsolationContractTest(unittest.TestCase):
         )
         self.assertIn('fail_fast_mode="${MEMCP_FAIL_FAST:-0}"', hook)
 
+class SuiteArtifactIdentityContractTest(unittest.TestCase):
+    @staticmethod
+    def hook_text():
+        return (Path(__file__).resolve().parents[1] / "git-pre-commit").read_text(encoding="utf-8")
+
+    def run_hook(self, paths, *, failure="", fail_fast=False, parallel=False):
+        hook = self.hook_text()
+        start = hook.index('if [ "$max_jobs" -gt 16 ]; then max_jobs=16; fi\n')
+        start = hook.index("\n", start) + 1
+        artifacts = hook[start:hook.index('\nlockfile=', start)]
+        start = hook.index('if [ "$fail_fast_mode" -eq 1 ]; then\n  for idx')
+        scheduling = hook[start:hook.index('\n  if [ $(( ${#debug_parallel_tests[@]}', start)] + "\nfi\n"
+        start = hook.index('\nfor tf in "${test_files_arr[@]}"; do', hook.index('\nstop_supervisor\n'))
+        results = hook[start:hook.index('\n# Generate coverage report', start)]
+        gate = hook[hook.rindex('\nif [ "$all_passed" = true ]; then'):]
+        # Run the actual artifact, scheduler and gate owners with a finite fake
+        # suite command. No build, server, readiness or test runner is started.
+        script = r'''
+tmpdir=$1; failing_path=$2; fail_fast_mode=$3; parallel=$4; shift 4
+test_files_arr=("$@")
+parallel_tests=(); sequential_tests=("${test_files_arr[@]}")
+if [ "$parallel" = true ]; then
+  parallel_tests=("${test_files_arr[@]}"); sequential_tests=()
+fi
+active_pids=(); max_jobs=2; all_passed=true; failed_files=""; test_port=0
+run_one() {
+  printf 'output:%s\n' "$1" > "$2"
+  if [ "$1" = "$failing_path" ]; then echo FAIL > "$3"; else echo OK > "$3"; fi
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="suite-artifact-contract-") as tmp:
+            result = subprocess.run(
+                ["bash", "-c", script + artifacts + scheduling + results + gate,
+                 "suite-artifact-contract", tmp, failure, str(int(fail_fast)),
+                 str(parallel).lower(), *paths], capture_output=True, text=True, timeout=5,
+            )
+            saved = {path.name: path.read_text(encoding="utf-8") for path in Path(tmp).iterdir()}
+        return result, saved
+
+    def test_later_same_basename_success_cannot_hide_an_earlier_failure(self):
+        paths = ["tests/first dir/shared.yaml", "tests/second dir/shared.yaml"]
+        result, saved = self.run_hook(paths, failure=paths[0])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Failed test files: " + paths[0], result.stdout)
+        self.assertNotIn("output:" + paths[1], result.stdout)
+        self.assertEqual(saved["suite-0.status"], "FAIL\n")
+        self.assertEqual(saved["suite-1.status"], "OK\n")
+        self.assertEqual(saved["suite-0.out"], "output:" + paths[0] + "\n")
+        self.assertEqual(saved["suite-1.out"], "output:" + paths[1] + "\n")
+        self.assertEqual(saved["suite-index.tsv"], "suite-0\t" + paths[0] + "\nsuite-1\t" + paths[1] + "\n")
+
+    def test_parallel_same_basename_suites_keep_independent_results(self):
+        paths = ["tests/one/shared.yaml", "tests/two/shared.yaml"]
+        result, saved = self.run_hook(paths, parallel=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(saved["suite-0.out"], "output:" + paths[0] + "\n")
+        self.assertEqual(saved["suite-1.out"], "output:" + paths[1] + "\n")
+        self.assertEqual(saved["suite-0.status"], "OK\n")
+        self.assertEqual(saved["suite-1.status"], "OK\n")
+
+    def test_fail_fast_skip_cannot_replace_the_failed_suite_status(self):
+        paths = ["tests/one/shared.yaml", "tests/two/shared.yaml"]
+        result, saved = self.run_hook(paths, failure=paths[0], fail_fast=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(saved["suite-0.status"], "FAIL\n")
+        self.assertEqual(saved["suite-1.status"], "SKIP\n")
+        self.assertNotIn("suite-1.out", saved)
+
+    def test_empty_selection_has_no_suite_artifact(self):
+        result, saved = self.run_hook([])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(saved, {"suite-index.tsv": ""})
+
+
 class ScanDebuggingClusterContractTest(unittest.TestCase):
     def test_parallel_suites_share_one_stable_flag_and_restore_it(self):
         with tempfile.TemporaryDirectory() as tmp:
