@@ -182,7 +182,7 @@ func (database *database) executeScanTask(ctx context.Context, s *scanRPCSession
 		}
 	}
 	if request.Definition != nil {
-		if input != nil || request.Access.Mutation || request.Operator != shardReduce || !sharedClusterDatabase(request.Shard.Resource.Database) {
+		if input != nil || request.Access.Mutation || !request.Operator.readsPublicDefinition() || !sharedClusterDatabase(request.Shard.Resource.Database) {
 			return nil, fmt.Errorf("invalid borrowed scan definition")
 		}
 		ctx = context.WithValue(ctx, scanDefinitionKey{}, &scanDefinitionScope{scanDefinition: request.Definition, database: request.Shard.Resource.Database, sender: s.peer.objectPeer.ID})
@@ -377,7 +377,7 @@ func withRemoteScanShard(expected *remoteScanShard, tx *TxContext, mutation bool
 			return fmt.Errorf("remote scan definition belongs to a different invocation")
 		}
 		db = GetDatabase(expected.Resource.Database)
-		if !shared || mutation || operator != shardReduce || db == nil || !scope.captured.Load() {
+		if !shared || mutation || !operator.readsPublicDefinition() || db == nil || !scope.captured.Load() {
 			return fmt.Errorf("cannot retain remote scan definition")
 		}
 		// A registered peer may still be opening its local catalog. Join
@@ -655,7 +655,7 @@ func (origin *peerScanExecutor) ExecuteShardScan(resource mosiResource, invocati
 		// A capacity refusal can delegate even when the caller holds the
 		// database writer. Keep its transaction for row visibility and lend
 		// only the unchanged public input, never a write or snapshot.
-		if task.Input == nil && !task.Access.Mutation && task.Operator == shardReduce && invocation.tx.readySchemaLease(GetDatabase(resource.Database)) != nil {
+		if task.Input == nil && !task.Access.Mutation && task.Operator.readsPublicDefinition() && invocation.tx.readySchemaLease(GetDatabase(resource.Database)) != nil {
 			captured = invocation.tx.transactionState
 		}
 	}

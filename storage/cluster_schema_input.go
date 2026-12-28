@@ -19,6 +19,12 @@ type scanDefinition struct {
 
 type scanDefinitionKey struct{}
 
+// Ordered scans finish projecting their rows before returning the run.
+// Neither operator can use the loan for a mutation or a retained snapshot.
+func (operator shardScanOperator) readsPublicDefinition() bool {
+	return operator == shardReduce || operator == shardOrdered
+}
+
 func (tx *TxContext) lendScanDefinition(input remoteScanShard, peer clusterObjectPeer) (*scanDefinition, func()) {
 	db := GetDatabase(input.Resource.Database)
 	lease := tx.readySchemaLease(db)
