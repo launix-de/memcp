@@ -280,9 +280,13 @@ type fileObjectWriter struct {
 	database  string
 	operation string
 	finalPath string // columns publish complete private bytes at Close
+	released  bool
 }
 
 func (w *fileObjectWriter) Abort() error {
+	if w.released {
+		return nil
+	}
 	closeErr := w.File.Close()
 	if errors.Is(closeErr, os.ErrClosed) {
 		closeErr = nil
@@ -294,6 +298,7 @@ func (w *fileObjectWriter) Abort() error {
 			removeErr = nil
 		}
 	}
+	w.released = removeErr == nil
 	return errors.Join(closeErr, removeErr)
 }
 
@@ -327,6 +332,9 @@ func (w *fileObjectWriter) Close() error {
 			raisePersistenceFailure("filesystem", w.database, w.operation+".publish", err)
 		}
 	}
+	// After publication the staging name may already belong to another
+	// writer. Deferred aborts must leave it alone, including during copies.
+	w.released = true
 	return nil
 }
 

@@ -130,8 +130,7 @@ func writeBlobContents(engine PersistenceEngine, hash, contents string) {
 // database is published or any new writer can access it. Runtime GC cannot
 // distinguish active tempfiles from writes abandoned by a previous process.
 func (db *database) recoverAbandonedBlobWrites() {
-	db.persistenceLifecycle.Lock()
-	defer db.persistenceLifecycle.Unlock()
+	defer db.lockPersistenceReplacement()()
 	if cleaner, ok := db.persistence.(interface{ CleanupAbandonedBlobWrites() }); ok {
 		cleaner.CleanupAbandonedBlobWrites()
 	}

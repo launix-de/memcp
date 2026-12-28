@@ -1061,3 +1061,53 @@ func TestBlobCleanupSCMFunction(t *testing.T) {
 		}
 	})
 }
+
+// Observe the precise interval in which the existing generation lock is
+// exclusive, without scheduling a race against startup cleanup.
+type allocatorWalkProbe struct {
+	PersistenceEngine
+	duringWalk func()
+}
+
+func (p allocatorWalkProbe) WalkBlobs(fn func(string)) {
+	p.duringWalk()
+	p.PersistenceEngine.WalkBlobs(fn)
+}
+
+func TestDurableIDReservationDuringGenerationMaintenance(t *testing.T) {
+	tbl, backend := createDurabilityTestTable(t, "allocatorwalk", 1)
+	db := tbl.schema
+	defer func() { db.persistence = backend }()
+	first := tbl.reserveLocalAutoIncrement(tableIDExplicit{}, 1)
+	last := first.Last
+	db.persistence = &allocatorWalkProbe{backend, func() {
+		if db.persistenceLifecycle.TryRLock() {
+			db.persistenceLifecycle.RUnlock()
+			t.Fatal("blob traversal lost exclusive generation ownership")
+		}
+		r := tbl.reserveLocalAutoIncrement(tableIDExplicit{}, 2)
+		if r.First != last+1 || r.Last != last+2 {
+			t.Fatalf("reservation after %d: %+v", last, r)
+		}
+		last = r.Last
+	}}
+	if _, _, complete := CleanDatabase(db); !complete {
+		t.Fatal("incomplete cleanup")
+	}
+	AuditBlobInventory(db)
+	if last != first.Last+4 {
+		t.Fatalf("expected both traversals, got highwater %d after %d", last, first.Last)
+	}
+	func() {
+		defer db.lockPersistenceReplacement()()
+		defer func() {
+			if got := recover(); got != "database maintenance in progress; retry table ID reservation" {
+				t.Fatalf("reservation during persistence replacement: %v", got)
+			}
+		}()
+		tbl.reserveLocalAutoIncrement(tableIDExplicit{}, 1)
+	}()
+	if r := tbl.reserveLocalAutoIncrement(tableIDExplicit{}, 1); r.First != last+1 {
+		t.Fatalf("rejected reservation consumed an ID after %d: %+v", last, r)
+	}
+}
