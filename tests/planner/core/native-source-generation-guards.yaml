@@ -62,20 +62,37 @@ test_cases:
     - true
     - true
 - name: Direct EXPLAIN statistics guards reject stale generations before statistic getters
-  scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\")\n  (define scope (new_relation_scope s))\n  (define name\
-    \ (concat \".\" (uuid) \"#statistics-address\"))\n  (define effects (newsession)) (effects \"statistics\" 0)\n  (s \"\
-    __statistics_address_effect\" (lambda ()\n    (effects \"statistics\" (+ (effects \"statistics\") 1))))\n  (try (lambda\
-    \ () (begin\n    (createtable \"memcp-tests\" name (list (list \"column\" \"value\" \"INT\" (list) (list)))\n      (list\
-    \ \"engine\" \"memory\" \"ephemeral\" true \"scope\" scope) false nil)\n    (define address (table_address (table \"memcp-tests\"\
-    \ false name false nil) nil))\n    (define planning (sql_queryplan_compile_session s nil))\n    (planning \"__memcp_queryplan_diagnostic_statistics\"\
-    \ true)\n    (sql_guard_source_declarations \"memcp-tests\" name\n      (sql_relation_declarations \"memcp-tests\" name nil) planning)\n    (planner_record_statistics_dependency\n\
-    \      (list 'begin (list (list 'session \"__statistics_address_effect\"))\n        (list 'table \"memcp-tests\" false\
-    \ (list 'quote address) false 'tx))\n      (list \"row_count\" 0) planning)\n    (define guard (sql_queryplan_compile_formula\
-    \ nil\n      (sql_queryplan_statistics_guard_from_session planning) (list 'session 'tx 'resultrow 'resultfields)))\n \
-    \   (close_relation_scope scope)\n    (define accepted (guard s nil (lambda (_row) (error \"guard emitted rows\")) (lambda\
-    \ args true)))\n    (list accepted (effects \"statistics\"))))\n    (lambda (failure) (begin\n      (try (lambda () (close_relation_scope\
-    \ scope)) (lambda (_cleanup) true))\n      (error failure)))))\n"
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root")
+      (define scope (new_relation_scope s))
+      (define name (concat "." (uuid) "#statistics-address"))
+      (define effects (newsession)) (effects "statistics" 0)
+      (s "__statistics_address_effect" (lambda ()
+        (effects "statistics" (+ (effects "statistics") 1))))
+      (try (lambda () (begin
+        (createtable "memcp-tests" name (list (list "column" "value" "INT" (list) (list)))
+          (list "engine" "memory" "ephemeral" true "scope" scope) false nil)
+        (define address (table_address (table "memcp-tests" false name false nil) nil))
+        (define planning (sql_queryplan_compile_session s nil))
+        (planning "__memcp_queryplan_diagnostic_statistics" true)
+        (sql_guard_source_declarations "memcp-tests" name
+          (sql_relation_declarations "memcp-tests" name nil) planning)
+        (planner_record_statistics_dependency
+          (list 'begin (list (list 'session "__statistics_address_effect"))
+            (list 'table "memcp-tests" false (list 'quote address) false 'tx))
+          (table_planner_statistics (table "memcp-tests" false address false nil)) planning)
+        (define guard (sql_queryplan_compile_formula nil
+          (sql_queryplan_statistics_guard_from_session planning) (list 'session 'tx 'resultrow 'resultfields)))
+        (define check (lambda () (guard s nil (lambda (_row) (error "guard emitted rows")) (lambda args true))))
+        (define admitted (check))
+        (define reads (effects "statistics"))
+        (close_relation_scope scope)
+        (effects "statistics" 0)
+        (define accepted (check))
+        (list admitted reads accepted (effects "statistics"))))
+        (lambda (failure) (begin
+          (try (lambda () (close_relation_scope scope)) (lambda (_cleanup) true))
+          (error failure)))))
   expect:
-    result:
-    - false
-    - 0
+    result: [true, 1, false, 0]
