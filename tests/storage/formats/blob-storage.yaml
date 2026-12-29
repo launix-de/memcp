@@ -289,12 +289,13 @@ test_cases:
       data: [{affected_rows: 0}]
       result_contains: '"affected_rows"'
 
+  # --- Blob refcount: shared blob across two tables ---
+
   - name: "MySQL declaration state after completion: Refcount: drop table releases blob"
     syntax: mysql
     sql: "SHOW CREATE TABLE blob_rc1"
     expect: {error: true}
 
-  # --- Blob refcount: shared blob across two tables ---
   - name: "Shared blob: create first table"
     sql: |
       CREATE TABLE blob_shared1 (
@@ -369,12 +370,13 @@ test_cases:
       data: [{affected_rows: 0}]
       result_contains: '"affected_rows"'
 
+  # --- Blob refcount persistence across restart ---
+
   - name: "MySQL declaration state after completion: Shared blob: drop second table"
     syntax: mysql
     sql: "SHOW CREATE TABLE blob_shared2"
     expect: {error: true}
 
-  # --- Blob refcount persistence across restart ---
   - name: "RC persist: create table"
     sql: |
       CREATE TABLE blob_rcpersist (
@@ -410,12 +412,13 @@ test_cases:
       data: [{affected_rows: 0}]
       result_contains: '"affected_rows"'
 
+  # --- External blobs above the 2 KiB inline boundary ---
+
   - name: "MySQL declaration state after completion: RC persist: drop table after restart"
     syntax: mysql
     sql: "SHOW CREATE TABLE blob_rcpersist"
     expect: {error: true}
 
-  # --- External blobs above the 2 KiB inline boundary ---
   - name: "Create external blob boundary table"
     sql: |
       CREATE TABLE blob_external (

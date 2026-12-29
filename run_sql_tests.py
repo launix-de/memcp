@@ -2639,7 +2639,10 @@ class SQLTestRunner:
     def run_test_spec(self, spec_file: str, setup_done: bool = False) -> bool:
         with open(spec_file, 'r') as f:
             spec = yaml.safe_load(f)
+        with suite_filesystem_fixture(spec.get("metadata", {}) or {}):
+            return self._run_test_spec(spec_file, spec, setup_done)
 
+    def _run_test_spec(self, spec_file: str, spec: Dict, setup_done: bool) -> bool:
         self.current_spec_file = spec_file
         self._scm_abi_sources = scm_abi_fixture_sources(spec_file, spec)
         metadata = spec.get('metadata', {})
@@ -2829,6 +2832,45 @@ class SQLTestRunner:
 
         # Suite success is determined solely by critical tests
         return failed_crit == 0
+
+@contextmanager
+def suite_filesystem_fixture(metadata: Dict):
+    """Own a bounded filesystem fixture across a suite, including server restarts."""
+    fixture = metadata.get("filesystem_fixture")
+    if fixture is None or metadata.get("disabled"):
+        yield
+        return
+    if fixture != "root_ancestors" or metadata.get("isolated") is not True:
+        raise ValueError("filesystem_fixture requires the root_ancestors preset and isolated: true")
+    configured = os.environ.get("MEMCP_TEST_DATA_DIR")
+    if not configured:
+        raise ValueError("filesystem_fixture requires a managed MEMCP_TEST_DATA_DIR")
+    data = Path(configured).resolve(strict=True)
+    if not data.is_dir():
+        raise ValueError("filesystem_fixture data path is not a directory")
+    # Names and targets are owned by this preset; YAML cannot select arbitrary
+    # files, shell commands, link destinations or preexisting directories.
+    link = data / "filesystem_ancestry_link"
+    info = data / "filesystem_ancestry_fixture.txt"
+    if link.exists() or link.is_symlink() or info.exists() or info.is_symlink():
+        raise ValueError("filesystem_fixture refuses to replace an existing fixture path")
+    linked = described = False
+    with tempfile.TemporaryDirectory(prefix="memcp-root-ancestors-") as temporary:
+        outside = Path(temporary)
+        (outside / "existing").mkdir()
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+            linked = True
+            with info.open("x", encoding="utf-8") as output:
+                described = True
+                json.dump({"outside": str(outside)}, output)
+            yield
+        finally:
+            if described:
+                info.unlink(missing_ok=True)
+            if linked:
+                link.unlink(missing_ok=True)
+
 
 def wait_for_sql_ready(base_url: str, username: str = "root", password: str = "admin", database: str = "memcp-tests", timeout: int = 30) -> bool:
     auth = b64encode(f"{username}:{password}".encode()).decode()
