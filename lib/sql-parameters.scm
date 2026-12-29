@@ -188,6 +188,11 @@ retain nil. Never inspect a later session or a native stored value here. */
 		(list (sql_type_of_literal terminal)
 			(if (string? terminal) (list "utf8mb4_general_ci" 4) nil)))))
 
+/* Keep the decoded value and its lexical declaration together. A hex
+literal is handled separately because decoding it does not declare text. */
+(define sql_parameter_scalar_candidate (lambda (position scope forced value)
+	(list position scope forced value (sql_parameter_literal_contract value))))
+
 /* Candidates retain their owning scope until all tokens have been visited:
 a later GROUP/HAVING may disqualify an earlier literal in that scope. The
 sessions and token buffers belong to this one lexical compilation only. */
@@ -241,7 +246,7 @@ sessions and token buffers belong to this one lexical compilation only. */
 												(begin
 													(define forced (and (not (nil? scope)) (> (scope "depth") 0) (has? '("LIKE" "AGAINST") previous_word)))
 													(if (and (not (has? '("AS" "DATE") previous_word)) (or forced (sql_parameter_scope_allows scope)))
-														(begin (candidates candidate_count (list piece_count scope forced (regexp_replace (substr token 1 (- (strlen token) 2)) "\\\\[\\\\'\"nr0Zbt]" sql_string_unescape) (sql_parameter_literal_contract (sql_string token)))) (begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false (+ candidate_count 1) (+ piece_count 1))))
+														(begin (candidates candidate_count (sql_parameter_scalar_candidate piece_count scope forced (regexp_replace (substr token 1 (- (strlen token) 2)) "\\\\[\\\\'\"nr0Zbt]" sql_string_unescape))) (begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false (+ candidate_count 1) (+ piece_count 1))))
 														(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false candidate_count (+ piece_count 1))))))
 											(if (regexp_test token "^`")
 												(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "identifier" scopes (equal? (strlen token) 1) candidate_count (+ piece_count 1)))
@@ -251,8 +256,7 @@ sessions and token buffers belong to this one lexical compilation only. */
 													(begin
 														(define number (nth tokens (+ idx 1)))
 														(if (and (< (+ idx 2) (count tokens)) (regexp_test (nth tokens (+ idx 2)) "^[a-zA-Z0-9_$]"))
-															(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word token scopes false candidate_count (+ piece_count 1))) (begin (candidates candidate_count (list piece_count scope false (simplify (concat "-" number))
-																(sql_parameter_literal_contract (simplify (concat "-" number))))) (begin (pieces piece_count (concat "-" number)) (list (+ idx 2) depth type_depth previous_word "literal" scopes false (+ candidate_count 1) (+ piece_count 1))))))
+															(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word token scopes false candidate_count (+ piece_count 1))) (begin (candidates candidate_count (sql_parameter_scalar_candidate piece_count scope false (simplify (concat "-" number)))) (begin (pieces piece_count (concat "-" number)) (list (+ idx 2) depth type_depth previous_word "literal" scopes false (+ candidate_count 1) (+ piece_count 1))))))
 													(if (regexp_test token "^[0-9]")
 														(if (or (>= type_depth 0)
 															(and (regexp_test token "^0[xX]") (not (regexp_test token "^0[xX](?:[0-9A-Fa-f]{2})+$")))
@@ -260,8 +264,11 @@ sessions and token buffers belong to this one lexical compilation only. */
 															(and (not (sql_parameter_scope_allows scope)) (not (sql_parameter_select_const_item const_row_ok scope depth previous_token idx tokens)))
 															(and (not (nil? scope)) (equal? (scope "order_depth") depth) (or (equal? previous_word "BY") (equal? previous_token ",")))
 															(and (< (+ idx 1) (count tokens)) (regexp_test (nth tokens (+ idx 1)) "^[a-zA-Z0-9_$]")))
-															(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false candidate_count (+ piece_count 1))) (begin (candidates candidate_count (list piece_count scope (sql_parameter_select_const_item const_row_ok scope depth previous_token idx tokens) (if (regexp_test token "^0[xX]") (hex2bin (substr token 2)) (simplify token))
-																(if (regexp_test token "^0[xX]") nil (sql_parameter_literal_contract (simplify token))))) (begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false (+ candidate_count 1) (+ piece_count 1)))))
+															(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false candidate_count (+ piece_count 1))) (begin (candidates candidate_count (begin
+																(define forced (sql_parameter_select_const_item const_row_ok scope depth previous_token idx tokens))
+																(if (regexp_test token "^0[xX]")
+																	(list piece_count scope forced (hex2bin (substr token 2)) nil)
+																	(sql_parameter_scalar_candidate piece_count scope forced (simplify token))))) (begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word "literal" scopes false (+ candidate_count 1) (+ piece_count 1)))))
 														(begin (pieces piece_count token) (list (+ idx 1) depth type_depth previous_word token scopes (or (equal? token "?") (and (equal? token "/") (< (+ idx 1) (count tokens)) (equal? (nth tokens (+ idx 1)) "*"))) candidate_count (+ piece_count 1)))))))))))))))
 			(match result '(_idx _depth _type _word _token scopes invalid candidate_count piece_count)
 				/* Unchanged from the pre-existing master logic: an unsafe OUTER query
