@@ -2584,6 +2584,8 @@ No character list, decoder, relation or runtime SQL type is constructed here. */
 		(has? '("UPPER" "LOWER" "LTRIM" "RTRIM" "TRIM") name) (tsql_compile_string_normalization name infos)
 		(sql_call_info (coalesce (tsql_builtins name) (error "unknown function " name)) infos)))))
 
+(import "tsql-checksum.scm")
+
 /* Runtime operator factories capture every frontend helper as an actual
 procedure value. Workers execute the emitted SCM without resolving dialect
 helper names in their global environment.
@@ -2757,7 +2759,9 @@ frontend. Runtime operators receive plain strings and explicit coordinates. */
 	(sql_info call (if (equal? (sql_info_dimensions original) '(-1)) "BIGINT" "INT") nil)))))
 
 (define tsql_builtin_expr (lambda (name arguments) (begin
-	(if (has? '("STUFF" "REPLICATE") name)
+	(if (equal? name "CHECKSUM")
+		(cons 'sql_compile_expr (cons tsql_compile_checksum arguments))
+		(has? '("STUFF" "REPLICATE") name)
 		(cons (quote sql_compile_expr) (cons (if (equal? name "STUFF") tsql_compile_stuff tsql_compile_replicate) arguments))
 		(has? '("CHARINDEX" "PATINDEX") name)
 		(cons (quote sql_compile_expr) (cons (list (quote tsql_compile_search) name) arguments))
