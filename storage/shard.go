@@ -850,6 +850,10 @@ func (u *storageShard) needsRuntimeAttach(colName string, columnstorage ColumnSt
 // locks internally. Query read preflights pass currentTx for cancellable load
 // admission; mutation, recovery and maintenance loads pass nil.
 func (u *storageShard) ensureColumnLoaded(colName string, alreadyLocked bool, currentTx *TxContext) ColumnStorage {
+	return u.ensureColumnLoadedWithWait(nil, colName, alreadyLocked, currentTx)
+}
+
+func (u *storageShard) ensureColumnLoadedWithWait(wait *indexMaintenanceWait, colName string, alreadyLocked bool, currentTx *TxContext) ColumnStorage {
 	// New catalog fields have explicit historical sources. Resolve their old
 	// physical column before acquiring this loader's write owner; a fallback
 	// is used only after the requested file is proved absent below.
@@ -867,7 +871,7 @@ func (u *storageShard) ensureColumnLoaded(colName string, alreadyLocked bool, cu
 				// ordinary cold preflight; never release its lock for backend I/O.
 				legacyStorage = u.columns[anchor]
 			} else {
-				legacyStorage = u.ensureColumnLoaded(anchor, false, currentTx)
+				legacyStorage = u.ensureColumnLoadedWithWait(wait, anchor, false, currentTx)
 			}
 		}
 	}
@@ -883,7 +887,7 @@ func (u *storageShard) ensureColumnLoaded(colName string, alreadyLocked bool, cu
 			return cs
 		}
 		if u.catalogVersion > 0 && ((u.catalogVersion < 3 && ((u.t == systemSchemaTables[catalogTables] && colName == "runtime_identity") || (u.t == systemSchemaTables[catalogDatabases] && colName == "revision"))) || (u.catalogVersion < 5 && u.t == systemSchemaTables[catalogDatabases] && colName == "incarnation")) {
-			u.ensureColumnLoaded("schema_name", true, nil)
+			u.ensureColumnLoadedWithWait(wait, "schema_name", true, nil)
 			cs = &StorageConst{count: uint64(u.main_count), value: scm.NewNil()}
 			u.columns[colName] = cs
 			return cs
@@ -978,7 +982,7 @@ func (u *storageShard) ensureColumnLoaded(colName string, alreadyLocked bool, cu
 	}
 
 	// Fast path under RLock
-	u.mu.RLock()
+	wait.readLock(&u.mu)
 	cs, present := u.columns[colName]
 	u.mu.RUnlock()
 	if !present {
@@ -988,14 +992,14 @@ func (u *storageShard) ensureColumnLoaded(colName string, alreadyLocked bool, cu
 		if !u.needsRuntimeAttach(colName, cs) {
 			return cs
 		}
-		u.mu.Lock()
+		wait.writeLock(&u.mu)
 		defer u.mu.Unlock()
 		cs = u.attachColumnRuntime(colName, u.columns[colName])
 		u.columns[colName] = cs
 		return cs
 	}
 	// Acquire write lock and load
-	u.mu.Lock()
+	wait.writeLock(&u.mu)
 	defer u.mu.Unlock()
 	// Re-check after acquiring lock
 	if cs = u.columns[colName]; cs != nil {
@@ -1029,6 +1033,10 @@ func (u *storageShard) getColumnStorageRLocked(colName string, input *nativeColu
 // currentTx retains only the existing cold-load cancellation context. Callers state
 // whether they already hold u.mu; lock ownership is never inferred implicitly.
 func (u *storageShard) getColumnStorageInput(colName string, alreadyLocked bool, input *nativeColumnInitialInput, currentTx *TxContext) ColumnStorage {
+	return u.getColumnStorageInputWithWait(nil, colName, alreadyLocked, input, currentTx)
+}
+
+func (u *storageShard) getColumnStorageInputWithWait(wait *indexMaintenanceWait, colName string, alreadyLocked bool, input *nativeColumnInitialInput, currentTx *TxContext) ColumnStorage {
 	if input != nil {
 		if value, ok := input.fields[colName]; ok {
 			return value.main
@@ -1059,14 +1067,14 @@ func (u *storageShard) getColumnStorageInput(colName string, alreadyLocked bool,
 			u.columns[colName] = cs
 			return cs
 		}
-		return u.ensureColumnLoaded(colName, true, nil)
+		return u.ensureColumnLoadedWithWait(wait, colName, true, nil)
 	}
-	u.mu.RLock()
+	wait.readLock(&u.mu)
 	cs, present := u.columns[colName]
 	u.mu.RUnlock()
 	if !present {
 		if col := u.schemaColumn(colName); col != nil {
-			u.mu.Lock()
+			wait.writeLock(&u.mu)
 			if _, present2 := u.columns[colName]; !present2 {
 				if proxy := u.makeComputedColumnProxy(colName, col); proxy != nil {
 					u.columns[colName] = proxy
@@ -1084,13 +1092,13 @@ func (u *storageShard) getColumnStorageInput(colName string, alreadyLocked bool,
 		if !u.needsRuntimeAttach(colName, cs) {
 			return cs
 		}
-		u.mu.Lock()
+		wait.writeLock(&u.mu)
 		defer u.mu.Unlock()
 		cs = u.attachColumnRuntime(colName, u.columns[colName])
 		u.columns[colName] = cs
 		return cs
 	}
-	return u.ensureColumnLoaded(colName, false, currentTx)
+	return u.ensureColumnLoadedWithWait(wait, colName, false, currentTx)
 }
 
 // ensureMainCount guarantees main_count is initialized by loading one column if needed.
@@ -1098,6 +1106,10 @@ func (u *storageShard) getColumnStorageInput(colName string, alreadyLocked bool,
 // mu, so readiness is checked through plannerMainRows, which every writer
 // publishes together with main_count.
 func (u *storageShard) ensureMainCount(alreadyLocked bool, currentTx *TxContext) {
+	u.ensureMainCountWithWait(nil, alreadyLocked, currentTx)
+}
+
+func (u *storageShard) ensureMainCountWithWait(wait *indexMaintenanceWait, alreadyLocked bool, currentTx *TxContext) {
 	if u.plannerMainRows.Load() != 0 {
 		return
 	}
@@ -1106,7 +1118,7 @@ func (u *storageShard) ensureMainCount(alreadyLocked bool, currentTx *TxContext)
 		for _, c := range u.t.columnDeclarations() {
 			cs, ok := u.columns[c.Name]
 			if ok && cs == nil {
-				u.ensureColumnLoaded(c.Name, true, nil)
+				u.ensureColumnLoadedWithWait(wait, c.Name, true, nil)
 				if u.main_count != 0 {
 					return
 				}
@@ -1115,11 +1127,11 @@ func (u *storageShard) ensureMainCount(alreadyLocked bool, currentTx *TxContext)
 		return
 	}
 	for _, c := range u.t.columnDeclarations() {
-		u.mu.RLock()
+		wait.readLock(&u.mu)
 		cs, ok := u.columns[c.Name]
 		u.mu.RUnlock()
 		if ok && cs == nil {
-			u.ensureColumnLoaded(c.Name, false, currentTx)
+			u.ensureColumnLoadedWithWait(wait, c.Name, false, currentTx)
 			if u.plannerMainRows.Load() != 0 {
 				return
 			}
@@ -1141,6 +1153,10 @@ func (s *storageShard) setState(state SharedState) { s.srState.Store(uint32(stat
 // wait for a table lock without a bounded deadline. Cleanup may detach columns
 // only after the last owner releases; that decision is checked under mu.
 func (s *storageShard) retainCacheRead() {
+	s.retainCacheReadWithWait(nil)
+}
+
+func (s *storageShard) retainCacheReadWithWait(wait *indexMaintenanceWait) {
 	for {
 		readers := s.cacheReaders.Load()
 		if readers > 0 {
@@ -1151,7 +1167,7 @@ func (s *storageShard) retainCacheRead() {
 		}
 		// A cleanup that already observed zero readers must finish before this
 		// lease is published. Once published, every full eviction must defer.
-		s.mu.RLock()
+		wait.readLock(&s.mu)
 		s.cacheReaders.Add(1)
 		s.mu.RUnlock()
 		return
@@ -1272,7 +1288,7 @@ func (s *storageShard) getRead(currentTx *TxContext, options shardReadOptions) R
 		}
 	}
 
-	s.retainCacheRead()
+	s.retainCacheReadWithWait(options.indexWait)
 	ready := false
 	defer func() {
 		if !ready {
@@ -1291,9 +1307,9 @@ func (s *storageShard) getRead(currentTx *TxContext, options shardReadOptions) R
 		relation = nil
 		return result
 	}
-	s.ensureLoaded()
+	s.ensureLoadedWithWait(options.indexWait)
 	// Ensure main_count is initialized by loading at least one column
-	s.ensureMainCount(false, currentTx)
+	s.ensureMainCountWithWait(options.indexWait, false, currentTx)
 	if s.state() == COLD {
 		s.setState(SHARED)
 	}
@@ -1395,6 +1411,10 @@ func (s *storageShard) getWrite(currentTx *TxContext, blocking bool, initializer
 }
 
 func (s *storageShard) ensureLoaded() {
+	s.ensureLoadedWithWait(nil)
+}
+
+func (s *storageShard) ensureLoadedWithWait(wait *indexMaintenanceWait) {
 	if s.state() != COLD {
 		return
 	}
@@ -1404,7 +1424,7 @@ func (s *storageShard) ensureLoaded() {
 		GlobalCache.CheckPressure(int64(len(s.t.columnDeclarations())) * int64(Settings.ShardSize) * 16)
 	}
 	// double-check under lock to prevent concurrent map writes in load()
-	s.mu.Lock()
+	wait.writeLock(&s.mu)
 	if s.state() != COLD {
 		s.mu.Unlock()
 		return

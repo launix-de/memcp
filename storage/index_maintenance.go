@@ -7,6 +7,7 @@ package storage
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/launix-de/memcp/scm"
@@ -20,7 +21,25 @@ type indexMaintenanceWait struct {
 	remaining time.Duration
 }
 
-func (w *indexMaintenanceWait) acquire(attempt func() bool) {
+func (w *indexMaintenanceWait) readLock(mu *sync.RWMutex) {
+	if w == nil {
+		mu.RLock()
+		return
+	}
+	w.acquire(mu.TryRLock, mu.RUnlock)
+}
+
+func (w *indexMaintenanceWait) writeLock(mu *sync.RWMutex) {
+	if w == nil {
+		mu.Lock()
+		return
+	}
+	w.acquire(mu.TryLock, mu.Unlock)
+}
+
+const indexWaitExpired = "index maintenance lock wait expired"
+
+func (w *indexMaintenanceWait) acquire(attempt func() bool, release func()) {
 	if err := w.ctx.Err(); err != nil {
 		panic(err)
 	}
@@ -28,12 +47,14 @@ func (w *indexMaintenanceWait) acquire(attempt func() bool) {
 		return
 	}
 	if w.remaining == 0 {
-		panic("index maintenance lock wait expired")
+		panic(indexWaitExpired)
 	}
 	start := time.Now()
-	// sync.Mutex has no wait channel. Back off outside all publication locks.
+	// A low-priority caller cannot join the mutex queue without delaying
+	// foreground writes. Retry outside all locks. Shorten the final delays to
+	// keep checking availability before the deadline, even for short budgets.
 	pause := time.Millisecond
-	timer := time.NewTimer(min(pause, w.remaining))
+	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
 		select {
@@ -44,16 +65,21 @@ func (w *indexMaintenanceWait) acquire(attempt func() bool) {
 		if err := w.ctx.Err(); err != nil {
 			panic(err)
 		}
-		elapsed := time.Since(start)
-		if elapsed >= w.remaining {
-			panic("index maintenance lock wait expired")
+		if time.Since(start) >= w.remaining {
+			panic(indexWaitExpired)
 		}
 		if attempt() {
+			elapsed := time.Since(start)
+			if elapsed >= w.remaining {
+				release()
+				panic(indexWaitExpired)
+			}
 			w.remaining -= elapsed
 			return
 		}
+		left := w.remaining - time.Since(start)
+		timer.Reset(min(pause, left, max(time.Microsecond, left/2)))
 		pause = min(20*time.Millisecond, 2*pause)
-		timer.Reset(min(pause, w.remaining-elapsed))
 	}
 }
 
@@ -101,7 +127,7 @@ func (t *table) maintainIndexes(tx *TxContext, name *string, rebuild bool, wait 
 			continue
 		}
 		func() {
-			access := shard.GetRead(read, false)
+			access := shard.getRead(read, shardReadOptions{indexWait: wait})
 			defer access.Release()
 			for _, d := range keys {
 				if err := ctx.Err(); err != nil {
@@ -123,7 +149,7 @@ func (s *storageShard) maintainIndex(tx *TxContext, input nativeTableInput, d lo
 	candidate := &StorageIndex{t: s, columnInput: initial, Cols: d.Columns,
 		ColOrder: make([]func(scm.Scmer, scm.Scmer) bool, n), ColOrderMeta: make([]string, n)}
 	for i, c := range d.Columns {
-		s.getColumnStorageInput(c, false, initial, tx)
+		s.getColumnStorageInputWithWait(wait, c, false, initial, tx)
 		order, meta := canonicalColumnOrder(input, c, len(d.Descending) > 0 && d.Descending[i])
 		candidate.ColOrder[i], candidate.ColOrderMeta[i] = scm.OrderRelationLess(order), meta
 	}
@@ -143,7 +169,7 @@ func (s *storageShard) maintainIndex(tx *TxContext, input nativeTableInput, d lo
 				}
 				s.mu.RUnlock()
 				return false
-			})
+			}, func() { s.indexMutex.Unlock(); s.mu.RUnlock() })
 		}
 		defer s.mu.RUnlock()
 		defer s.indexMutex.Unlock()
@@ -189,11 +215,7 @@ func (idx *StorageIndex) prepareMaintenance(tx *TxContext, input nativeTableInpu
 	}
 	if rebuild {
 		cols := func() []colGetter {
-			if wait == nil {
-				idx.t.mu.RLock()
-			} else {
-				wait.acquire(idx.t.mu.TryRLock)
-			}
+			wait.readLock(&idx.t.mu)
 			defer idx.t.mu.RUnlock()
 			return idx.buildGetters(tx, nil, input)
 		}()
@@ -209,11 +231,7 @@ func (idx *StorageIndex) prepareMaintenance(tx *TxContext, input nativeTableInpu
 func (idx *StorageIndex) catchUpMaintenance(next *storageIndexState, wait *indexMaintenanceWait) (*deltaStorage, uint) {
 	s := idx.t
 	slots := make(map[string]int, len(idx.Cols))
-	if wait == nil {
-		s.mu.RLock()
-	} else {
-		wait.acquire(s.mu.TryRLock)
-	}
+	wait.readLock(&s.mu)
 	extent := s.insertRows.Load()
 	for _, col := range idx.Cols {
 		if slot, ok := s.deltaColumns[col]; ok {
@@ -240,7 +258,7 @@ func (idx *StorageIndex) publishMaintenance(ctx context.Context, input nativeTab
 	if wait == nil {
 		idx.mu.Lock()
 	} else {
-		wait.acquire(idx.mu.TryLock)
+		wait.acquire(idx.mu.TryLock, idx.mu.Unlock)
 	}
 	var finish func()
 	defer func() {

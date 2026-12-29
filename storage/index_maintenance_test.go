@@ -6,6 +6,7 @@ package storage
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -82,6 +83,31 @@ func TestDeclaredIndexMaintenanceGenerations(t *testing.T) {
 	if up == nil || down == nil {
 		t.Fatal("opposite declared orders did not produce both indexes")
 	}
+	// A zero budget applies from the first cache-read acquisition, even
+	// when the key is resident. Release a stalled test rather than deadlocking.
+	func() {
+		before := current(down)
+		pins := shard.cacheReaders.Load()
+		shard.mu.Lock()
+		release := sync.OnceFunc(shard.mu.Unlock)
+		defer release()
+		watchdog := time.AfterFunc(5*time.Second, release)
+		defer watchdog.Stop()
+		name := "ix_down"
+		requireIndexWaitFailure(t, indexWaitExpired, func() {
+			tbl.maintainIndexes(tx, &name, true, &indexMaintenanceWait{ctx: context.Background()})
+		})
+		if !watchdog.Stop() {
+			t.Fatal("zero wait queued for the shard writer")
+		}
+		release()
+		if shard.cacheReaders.Load() != pins || current(down) != before {
+			t.Fatal("failed admission leaked a pin or published a replacement")
+		}
+		if tbl.maintainIndexes(tx, &name, true, &indexMaintenanceWait{ctx: context.Background()}) != 1 || current(down) == before {
+			t.Fatal("uncontended publication did not recover")
+		}
+	}()
 	untouched, first := current(up), current(down)
 	name := "IX_DOWN"
 	if got := tbl.maintainIndexes(tx, &name, false, nil); got != 1 {
@@ -145,6 +171,16 @@ func TestDeclaredIndexMaintenanceGenerations(t *testing.T) {
 	}
 }
 
+func requireIndexWaitFailure(t *testing.T, want any, run func()) {
+	t.Helper()
+	defer func() {
+		if got := recover(); got != want {
+			t.Fatalf("maintenance failure %v, want %v", got, want)
+		}
+	}()
+	run()
+}
+
 // Use a virtual clock. A stalled publication must not park a writer,
 // consume the successor or obtain the contested mutex after expiry.
 func TestIndexPublicationLowPriority(t *testing.T) {
@@ -158,7 +194,7 @@ func TestIndexPublicationLowPriority(t *testing.T) {
 		for _, limit := range []time.Duration{0, 7 * time.Millisecond} {
 			start := time.Now()
 			wait := &indexMaintenanceWait{ctx, limit}
-			requirePanic(t, func() { idx.publishMaintenance(ctx, nativeTableInput{}, next, nil, 0, wait) })
+			requireIndexWaitFailure(t, indexWaitExpired, func() { idx.publishMaintenance(ctx, nativeTableInput{}, next, nil, 0, wait) })
 			if time.Since(start) != limit || idx.baseState != serving || next.buildSlots["id"] != 0 || len(next.buildSlots) != 1 || idx.mu.TryLock() {
 				t.Fatal("failed publication changed generation or exceeded its wait")
 			}
@@ -167,7 +203,7 @@ func TestIndexPublicationLowPriority(t *testing.T) {
 		defer stop()
 		wait := &indexMaintenanceWait{cancelled, time.Minute}
 		start := time.Now()
-		requirePanic(t, func() { idx.publishMaintenance(cancelled, nativeTableInput{}, next, nil, 0, wait) })
+		requireIndexWaitFailure(t, context.DeadlineExceeded, func() { idx.publishMaintenance(cancelled, nativeTableInput{}, next, nil, 0, wait) })
 		if time.Since(start) != 2*time.Millisecond || idx.baseState != serving {
 			t.Fatal("cancellation did not interrupt publication")
 		}
@@ -178,14 +214,18 @@ func TestIndexWaitBudgetSharedAcrossShards(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		wait := &indexMaintenanceWait{context.Background(), 10 * time.Millisecond}
 		start := time.Now()
-		wait.acquire(func() bool { return time.Since(start) >= 3*time.Millisecond })
+		var lock sync.Mutex
+		lock.Lock()
+		time.AfterFunc(3*time.Millisecond, lock.Unlock)
+		wait.acquire(lock.TryLock, lock.Unlock)
+		defer lock.Unlock()
 		if wait.remaining != 7*time.Millisecond {
 			t.Fatal("first lock was not charged")
 		}
 		time.Sleep(time.Second)
-		wait.acquire(func() bool { return true })
+		wait.acquire(func() bool { return true }, func() {})
 		start = time.Now()
-		requirePanic(t, func() { wait.acquire(func() bool { return false }) })
+		requireIndexWaitFailure(t, indexWaitExpired, func() { wait.acquire(lock.TryLock, lock.Unlock) })
 		if time.Since(start) != 7*time.Millisecond {
 			t.Fatal("construction consumed or reset the remaining lock budget")
 		}
