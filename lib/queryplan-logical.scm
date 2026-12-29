@@ -6491,12 +6491,16 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 				(binding_fresh_alias ((nth all_strings 0))
 					(concat "__binding:" (concat (binding_path path "source" index) (concat ":" sql_alias))))
 				sql_alias))
-			(define internal_source (list
-				internal_alias
-				(source_schema src)
-				(source_relation src)
-				(source_outer? src)
-				(source_join_expr src) (source_declarations src)))
+			/* A runtime producer is one logical source invocation. Keep its pure
+			binding path through UNION distribution and repeated physical scans.
+			Rebinding a stored/view tree assigns the current instance path anew;
+			separate aliases/branches must not merge volatile function calls. */
+			(define declarations (source_declarations src))
+			(define declarations (if (table_function_relation? (source_relation src))
+				(set_assoc (coalesceNil declarations (list "columns" (source_columns src)
+					"constraints" '("Unique" () "ForeignKeys" ()))) "invocation_source_identity"
+					(binding_path path "source" index)) declarations))
+			(define internal_source (list internal_alias (source_schema src) (source_relation src) (source_outer? src) (source_join_expr src) declarations))
 			(cons
 				(begin
 					(define columns (binding_source_columns internal_source))

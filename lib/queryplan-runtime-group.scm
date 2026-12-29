@@ -2,15 +2,51 @@
 SPDX-License-Identifier: GPL-3.0-or-later */
 
 
+/* Generated relation inputs use the same scoped MEMORY owner and native
+indexes as other execution-local carriers. The source producer has already
+computed their immutable positional cells with its actual transaction; no SQL
+datatype is inferred here. Filling the source borrows the actual caller's
+native mutation owner, so a failed consuming statement restores its private
+rows together with its public effects. The native resource retains the scope
+until that caller's decision; a nil-transaction invocation closes it directly. */
+(define runtime_generated_source (lambda (database names collations rows session tx scopes) (begin
+	(tx_check tx)
+	(if (equal? (count names) (count collations)) true
+		(error "generated source names and collations must have the same length"))
+	(define name (concat "." (uuid) "#generated-source"))
+	(define scope (if (nil? tx) (new_relation_scope session)
+		(tx_get_or_compute_resource tx (concat "generated-source/" name)
+			(lambda () (new_relation_scope session)))))
+	(try (lambda () (begin
+		(createtable database name
+			(mapIndex names (lambda (index column)
+				(list "column" column "any" '()
+					(if (string? (nth collations index))
+						(list "collate" (nth collations index)) '()))))
+			(list "engine" "memory" "ephemeral" true "scope" scope) false tx)
+		(define source (table database false name false tx))
+		(if (empty_list? rows) true
+			(with_table_mutation (list source) (list "insert" names) tx session
+				(lambda (sink) (insert source names rows '() (lambda () true) false nil sink))))
+		(tx_check tx)
+		(if (nil? tx) (scopes name scope) true)
+		source))
+		(lambda (failure) (begin
+			(if (nil? tx) (close_relation_scope scope) true)
+			(error failure)))))))
+
 (define bind_invocation_group_lifetimes (lambda (plan)
 	(if (not (physical_plan_uses_invocation_groups? plan)) plan (begin
+		/* Generated handles belong to this invocation. Ordinary plans have
+		already returned above and retain their existing table binding pass. */
+		(define bound (bind_invocation_scan_sources plan))
 		/* A zero-argument session call returns its keys, never assoc pairs. */
 		(define cleanup (list 'map (list '__invocation_group_scopes)
 			(list 'lambda (list '_key)
 				(list 'close_relation_scope (list '__invocation_group_scopes '_key)))))
 		(list (list 'lambda (list '__invocation_group_scopes '__invocation_relation_initializers)
 			(list 'try (list 'lambda '()
-				(list (list 'lambda (list 'result) (list 'begin cleanup 'result)) plan))
+				(list (list 'lambda (list 'result) (list 'begin cleanup 'result)) bound))
 				(list 'lambda (list 'failure) (list 'begin cleanup (list 'error 'failure)))))
 			(list 'newsession) (list 'newsession))))))
 

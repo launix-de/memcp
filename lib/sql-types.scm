@@ -749,15 +749,19 @@ O(k) for the k declared keys and never reads shard data or automatic indexes. */
 	(if (nil? column) nil (list (column "RawType")
 		(coalesceNil (column "Dimensions") '()) (column "Null")
 		(coalesceNil (column "Collation") "")))))
-(define sql_mutation_column_refs (lambda (expr)
+(define sql_column_refs (lambda (expr)
 	(match expr
 		((symbol get_column) _alias _alias_ic _column _column_ic) (list expr)
 		((symbol quote) _datum) '()
 		((symbol inner_select) _query) '()
-		(cons _head args) (merge (map args sql_mutation_column_refs))
+		/* Child queries own their column namespace. An IN probe remains in
+		this scope, while its typed query child stops at this boundary. */
+		(cons (symbol query-block) _parts) '()
+		(cons (symbol union-block) _parts) '()
+		(cons _head args) (merge (map args sql_column_refs))
 		_ '())))
 (define sql_mutation_contract_declarations (lambda (sources expressions)
-	(map (merge_unique (map expressions sql_mutation_column_refs)) (lambda (reference) (begin
+	(map (merge_unique (map expressions sql_column_refs)) (lambda (reference) (begin
 		(define resolved (match reference
 			((symbol get_column) nil _alias_ic col col_ic)
 			(if (single_source? sources) reference
