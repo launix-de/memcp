@@ -863,6 +863,14 @@ prepare stage creates. */
 (define source_join_expr (lambda (src)
 	(match src '(_alias _schema _relation _outer join _declarations) join _ nil)))
 
+/* Native ANY declarations may contain opaque values. SQL metadata has a
+pure data contract: copy scalar/list values recursively and reject capabilities
+before a native declaration enters logical binding or a query-plan key. */
+(define sql_declaration_data (lambda (value)
+	(if (list? value) (map value sql_declaration_data)
+		(or (nil? value) (number? value) (string? value)
+			(identical? value true) (identical? value false)) value
+		(error "opaque native value cannot be bound as a SQL declaration"))))
 (define source_declarations (lambda (src)
 	(match src '(_alias _schema _relation _outer _join declarations) declarations _ nil)))
 

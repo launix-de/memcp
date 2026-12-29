@@ -8323,6 +8323,14 @@ filter-only aggregate dependencies do not require such a value carrier. */
 
 
 
+/* A typed placeholder still reads the current invocation. Peel only its
+declaration for eligibility, retaining the original expression in the row. */
+(define parameter_row_value? (lambda (expr)
+	(match expr
+		((symbol sql_type_expr) value _type _collation) (parameter_row_value? value)
+		((symbol session) key) (and (string? key) (regexp_test key "^v[0-9]+$"))
+		_ (or (plain_literal_expr? expr) (logical_sql_null_literal? expr)))))
+
 /* Only independent, unfiltered literal/placeholder branches can be a runtime
 VALUES domain. Aggregate/domain eligibility is checked by the pipeline before
 this alternative is selected; other UNION shapes retain normal decorrelation. */
@@ -8342,9 +8350,7 @@ this alternative is selected; other UNION shapes retain normal decorrelation. */
 						(empty_list? (qb_hidden branch)) (empty_list? (qb_stages branch))
 						(empty_list? (qb_order branch)) (nil? (qb_limit branch)) (nil? (qb_offset branch))
 						(reduce (union_branch_field_values (qb_fields branch)) (lambda (ok expr)
-							(and ok (or (plain_literal_expr? expr) (logical_sql_null_literal? expr)
-								(match expr ((symbol session) key)
-									(and (string? key) (regexp_test key "^v[0-9]+$")) _ false)))) true)))) true)))))
+							(and ok (parameter_row_value? expr))) true)))) true)))))
 
 (define parameter_row_union_relation (lambda (raw)
 	(begin
