@@ -343,16 +343,42 @@ and barrier ownership come from the pre-normalization query block. */
 /* Feedback keys describe the complete table-local logical predicate, before
 physical residual pruning. Compiling its access metadata here only canonicalizes
 bounded scalar metadata; this lookup never scans, loads columns or builds indexes. */
-(define planner_record_filter_feedback_guard (lambda (src columns callback planning_session)
+/* One compile owns source feedback consumption across its collector arms.
+Only the small claim/publication prefix runs under this mutex; native reads
+and any permitted first sample run outside it. No state survives compilation. */
+(define make_planner_filter_observation_owner (lambda ()
+	(list (make_structural_catalog 'ast) (make_structural_catalog 'ast) (mutex) (newsession))))
+
+(define planner_filter_observation_check (lambda (planning_session)
+	(begin
+		(define owner (if (nil? planning_session) nil (planning_session "__memcp_queryplan_filter_observations")))
+		(if (nil? owner) true
+			(if ((nth owner 3) "invalid")
+				(error "filter observation was reentered during compilation") true)))))
+
+/* The guard always reconstructs this metadata read for the EXECUTING binding.
+No compile-time table handle, tx, sampling callback or observation is emitted. */
+(define planner_filter_feedback_read_expr (lambda (src columns callback)
+	(begin
+		(define access (eval (compile_scan_access columns callback true false)))
+		(list 'scan_selectivity_estimate nil (list 'table (source_schema src) false (source_relation src) false 'tx)
+			(list 'quote (car access)) (cons 'list (cadr access))
+			(list 'quote '()) (list 'lambda '() true) 0))))
+
+(define planner_filter_feedback_projection (lambda (estimate)
+	(list (qassoc_get estimate 'value nil)
+		(qassoc_get estimate 'filter_input_selectivity nil)
+		(qassoc_get estimate 'source nil))))
+
+(define planner_record_filter_feedback_guard (lambda (src access callback planning_session)
 	(begin
 		(define planning_session (planner_effective_session planning_session))
 		(if (or (nil? planning_session)
 			(planner_symbolic_inputs? callback planning_session)
 			(nil? (planning_session "__memcp_queryplan_guard_conditions"))) nil
 			(begin
-				/* Keep the predicate unbound while generating metadata. Its slots must
-				read the executing session, not a literal/memo key from compilation. */
-				(define access (eval (compile_scan_access columns callback true false)))
+				/* The caller compiled this callback's unbound access for the
+				observation key. Keep its slots tied to the executing session. */
 				(if (or (empty_list? (car access))
 					(not (list? (car (car access))))) nil
 					(begin
@@ -386,6 +412,93 @@ bounded scalar metadata; this lookup never scans, loads columns or builds indexe
 								(string condition) condition) nil)
 						(planner_record_guard_condition condition planning_session "cost"))))))))
 
+/* Returns (sample-or-metadata-estimate metadata-estimate). A metadata-first
+record retains its exact prior/NIL; later positive budgets cannot mutate a
+sibling histogram after ANY record consumed this actual source's feedback.
+Collector/profile identity and actual tx isolate estimates; the actual source
+seal is shared by all arms to cover the one native feedback store. */
+(define planner_filter_feedback_observation (lambda (src handle tx columns callback budget planning_session producer)
+	(begin
+		/* A caller-supplied producer can refine shared feedback. Only the
+		native loaded-input reader can observe another predicate after sealing
+		the source. Construct that call here, never trust a callback to opt in.
+		The same key still reuses its first record, including metadata-only. */
+		(define loaded (expression_equal? producer 'compile_loaded_input))
+		(define read_estimate (if loaded
+			(lambda (permitted) (begin
+				(define filter_source (planner_bind_session_values callback planning_session))
+				(define access (planner_static_scan_access_value (compile_scan_access columns filter_source)))
+				(if (nil? access) nil
+					(scan_selectivity_estimate tx handle (nth access 0) (nth access 1)
+						columns (eval (optimize filter_source)) permitted 'compile_loaded_input))))
+			producer))
+		/* Managed records add their actual producer/metadata choice as slot2.
+		Owner-absent and unsupported paths retain their original two slots. */
+		(define owner (if (nil? planning_session) nil (planning_session "__memcp_queryplan_filter_observations")))
+		(if (nil? owner)
+			(begin (define estimate (read_estimate budget))
+				(list estimate (if (equal? budget 0) estimate nil)))
+			(begin
+				(planner_filter_observation_check planning_session)
+				(if (not (scan_plan_feedback_possible? columns callback "planner-session-values"))
+					(list nil nil)
+					(begin
+						(define unbound (eval (compile_scan_access columns callback true false)))
+						(define bound (eval (compile_scan_access columns
+							(planner_bind_session_values callback planning_session) true)))
+						/* Unsupported feedback syntax is unknown. Do not execute opaque
+						callbacks merely to obtain a cost observation for this compile. */
+						(define keyed (and (not (empty_list? (car bound)))
+							(list? (car (car bound))) (> (count (car (car bound))) 1)
+							(list? (nth (car (car bound)) 1))
+							(equal? (count (nth (car (car bound)) 1)) 5)))
+						(if (not keyed) (list nil nil)
+							(begin
+								(define records (car owner))
+								(define sources (cadr owner))
+								(define lock (nth owner 2))
+								(define status (nth owner 3))
+								(define key (list handle tx
+									(planning_session "__memcp_queryplan_filter_observation_profile")
+									(car unbound) (cadr unbound) (car bound) (cadr bound)))
+								(define claim (lock (lambda ()
+									(begin
+										(define current (records key))
+										(if current
+											(if (or (expression_equal? (car current) 'ready) (expression_equal? (car current) 'failed)) (list false 0 current)
+												(begin (status "invalid" true) (list false 0 nil)))
+											(if (expression_equal? (sources handle) 'producing)
+												(begin (status "invalid" true) (list false 0 nil))
+												(begin
+													(define permitted (if (or loaded (nil? (sources handle))) budget 0))
+													(records key (list 'producing))
+													(sources handle 'producing)
+													(list true permitted nil))))))))
+								(planner_filter_observation_check planning_session)
+								(define record (if (not (car claim)) (nth claim 2)
+									(begin
+										(define sample (if (> (cadr claim) 0)
+											(try (lambda () (read_estimate (cadr claim))) (lambda (_error) nil)) nil))
+										(define metadata_result (try (lambda ()
+											(list true (scan_selectivity_estimate nil handle (car bound) (cadr bound)
+												'() (lambda () true) 0))) (lambda (_error) (list false nil))))
+										(define metadata (cadr metadata_result))
+										/* A failed metadata read is not an observed unknown/NIL.
+										Keep the old non-fatal cost-estimate failure, with no fabricated guard. */
+										(define use_metadata (or (<= (cadr claim) 0) (nil? sample)))
+										(define result (list (if (car metadata_result) 'ready 'failed)
+											(if (not (car metadata_result)) nil
+												(if use_metadata metadata sample)) metadata
+											(if (not (car metadata_result)) 'unproved
+												(if use_metadata 'metadata 'producer))))
+										(lock (lambda () (begin (records key result) (sources handle 'ready))))
+										result)))
+								/* Reused records still guard THIS callback's parameter syntax;
+								v1 and v2 may have equal values now and differ next request. */
+								(if (expression_equal? (car record) 'ready)
+									(planner_record_filter_feedback_guard src unbound callback planning_session) nil)
+								(list (nth record 1) (nth record 2) (nth record 3)))))))))))
+
 (define planner_filter_feedback (lambda (sources default_alias expr planning_session)
 	(begin
 		(define aliases (join_hypergraph_expr_aliases default_alias (source_aliases sources) expr))
@@ -393,19 +506,21 @@ bounded scalar metadata; this lookup never scans, loads columns or builds indexe
 			(begin
 				(define src (join_optimizer_source_by_alias sources (car aliases)))
 				(if (not (source_is_native_table? src)) nil
-					(try (lambda ()
-						(begin
-							(define cols (extract_columns_for_alias src expr))
-							(define callback (list (quote lambda)
-								(map cols (lambda (col) (symbol (concat (source_alias src) "." col))))
-								(lower_column_expr_for_alias src expr)))
-							(define access (eval (compile_scan_access cols
-								(planner_bind_session_values callback planning_session) true)))
-							(define values (nth access 1))
-							(planner_record_filter_feedback_guard src cols callback planning_session)
-							(scan_selectivity_estimate nil (table (source_schema src) false (source_relation src) false nil)
-								(nth access 0) values
-								cols (eval callback) 0)))
+					(try (lambda () (begin
+						(define cols (extract_columns_for_alias src expr))
+						(define callback (list (quote lambda)
+							(map cols (lambda (col) (symbol (concat (source_alias src) "." col))))
+							(lower_column_expr_for_alias src expr)))
+						(if (not (scan_plan_feedback_possible? cols callback "planner-session-values")) nil
+							(begin
+								(define handle (table (source_schema src) false (source_relation src) false nil))
+								/* Managed observations bind the metadata lookup themselves.
+								Compile the standalone lookup only when its producer is called. */
+								(nth (planner_filter_feedback_observation src handle nil cols callback 0 planning_session
+									(lambda (_budget) (begin
+										(define access (eval (compile_scan_access cols
+											(planner_bind_session_values callback planning_session) true)))
+										(scan_selectivity_estimate nil handle (nth access 0) (nth access 1) cols (eval callback) 0)))) 1)))))
 						(lambda (_e) nil))))))))
 
 (define join_optimizer_expr_selectivity_estimate (lambda (sources default_alias expr planning_session)
@@ -2594,19 +2709,18 @@ memo winner for a set of aliases would discard that physical property before
 the lowerer can cost it. */
 (define join_optimizer_ordered_source_rows (lambda (stage_catalog sources default_alias graph src planning_session tx)
 	(begin
-		(define fallback (join_optimizer_source_rows
-			stage_catalog sources default_alias graph src planning_session))
 		(define base_rows (planner_source_row_count src))
 		(define condition (join_optimizer_source_local_condition graph src))
-		/* max(1, matches) is constant when the entire population is <= 1.
-		This is dominance, not a selective-filter heuristic: do not sample or
-		bind a changing parameter for a choice it cannot influence. */
+		/* max(1, matches) is constant for a population of at most one. */
 		(if (and (number? base_rows) (<= base_rows 1)) 1
-			(if (or (not (number? base_rows)) (equal? condition true))
-				fallback
-				(begin
-					(define estimate (planner_source_filter_estimate src condition 512 tx planning_session))
-					(max 1 (planner_estimated_matching_rows estimate base_rows fallback))))))))
+			(begin
+				/* The first observation for a predicate is immutable during planning.
+				Request the bounded read before the fallback asks for metadata only. */
+				(define estimate (if (and (number? base_rows) (not (equal? condition true)))
+					(planner_source_filter_estimate src condition 512 tx planning_session) nil))
+				(define fallback (join_optimizer_source_rows
+					stage_catalog sources default_alias graph src planning_session))
+				(max 1 (planner_estimated_matching_rows estimate base_rows fallback)))))))
 
 (define join_optimizer_ordered_driver_work (lambda (sources base_row_catalog filtered_row_catalog planned target)
 	(begin
@@ -2731,9 +2845,28 @@ Both searches already register the same bounded statistics/parameter guards. */
 				(list "sort_ns" (qassoc_get sort_cost (quote execution_ns) 0))
 				(list "sort_rows" rows) (list "sort_work" sort_work)))))))
 
+(define text_access_candidate_size? (lambda (rows)
+	(and (number? rows) (>= rows 1024))))
+
+/* Join costing asks for metadata first and freezes that observation. For
+local text access alternatives request the resident input before that read.
+The physical choice then reuses the same observation. No arbitrary producer
+or new sample may refine an already consumed estimate. */
+(define observe_join_text_inputs (lambda (graph sources planning_session tx)
+	(if (or (nil? planning_session) (nil? (planning_session "__memcp_queryplan_filter_observations"))) nil
+		(map (qassoc_get graph 'locals '()) (lambda (entry) (begin
+			(define term (qassoc_get entry 'predicate true))
+			(if (expr_contains_text_match? term) (begin
+				(define src (join_optimizer_source_by_alias sources (car (qassoc_get entry 'aliases '()))))
+				(if (and (not (nil? src)) (source_is_native_table? src)
+					(not (and (source_outer? src) (equal? (qassoc_get entry 'origin nil) 'where)))
+					(text_access_candidate_size? (planner_source_row_count src)))
+					(planner_source_filter_estimate src term 512 tx planning_session) nil)) nil)))))))
+
 (define join_optimizer_reorder_sources (lambda (stage_catalog block graph planning_session tx)
 	(begin
 		(define sources (qb_sources block))
+		(observe_join_text_inputs graph sources planning_session tx)
 		(define segment sources)
 		(define default_alias (qassoc_get (qb_facts block) (quote default_alias)
 			(if (empty_list? sources) nil (source_alias (car sources)))))
@@ -3202,6 +3335,46 @@ floor avoids pretending that an unseen word is impossible. */
 		(define stats (planner_table_statistics schema relation))
 		(if (nil? stats) nil (stats "row_count")))))
 
+/* Consume only the exact existing access compiler's quoted-data program.
+Computed mapper/binding programs remain unknown; costing never evaluates them
+before the native effect-free input owner has admitted its actual readers. */
+(define planner_static_scan_access_value (lambda (program)
+	(if (and (list? program) (equal? (count program) 3)
+		(expression_equal? (car program) 'list)
+		(list? (nth program 1)) (equal? (count (nth program 1)) 2)
+		(expression_equal? (car (nth program 1)) 'quote))
+		(begin
+			(define values (nth program 2))
+			(if (empty_list? values) (list (cadr (nth program 1)) '())
+				(if (and (list? values) (equal? (count values) 2)
+					(expression_equal? (car values) 'quote) (list? (cadr values)))
+					(list (cadr (nth program 1)) (cadr values)) nil))) nil)))
+
+/* Scalar projection of an actual collector observation. These are canonical
+estimate fields, never handles, callbacks, mutable feedback maps or catalogs. */
+(define planner_filter_cost_observation (lambda (estimate profile)
+	(begin
+		(define numeric (lambda (key)
+			(begin (define value (qassoc_get estimate key nil))
+				(if (or (nil? value) (number? value)) value
+					(error "filter cost observation requires a scalar numeric field")))))
+		(define semantic (lambda (value)
+			(if (or (nil? value) (symbol? value)) value
+				(error "filter cost observation requires a scalar semantic field"))))
+		(list
+			(list 'filter_cost_input_profile (semantic profile))
+			(list 'rows (numeric 'rows)) (list 'input (numeric 'input))
+			(list 'sampled (numeric 'sampled))
+			(list 'capped (if (qassoc_get estimate 'capped false) true false))
+			(list 'population (semantic (planner_estimate_population estimate)))
+			(list 'coverage (semantic (planner_estimate_coverage estimate)))
+			(list 'fallback_selectivity (numeric 'fallback_selectivity))))))
+
+/* The same enrichment precedes the same row formula in costing and guards.
+Unknown observations keep a full-input fallback; an exact measured zero stays0. */
+(define planner_filter_estimate_with_prior (lambda (estimate prior)
+	(if (number? prior) (qassoc_set estimate 'fallback_selectivity prior) estimate)))
+
 (define planner_source_filter_estimate (lambda (src condition max_rows tx planning_session)
 	(if (or (not (source_is_native_table? src)) (planner_symbolic_inputs? condition planning_session))
 		nil
@@ -3210,40 +3383,37 @@ floor avoids pretending that an unseen word is impossible. */
 				(begin
 					(define alias (source_alias src))
 					(define filtercols (extract_columns_for_alias src condition))
-					/* This callback is evaluated during costing, before the enclosing
-					physical plan reaches its one recursive optimization pass. Compile it
-					here; callbacks emitted into the final plan must remain unwrapped. */
-					(define filter_source (list (quote lambda)
-						(map filtercols (lambda (col) (symbol (concat alias "." col))))
-						(planner_bind_session_values
-							(lower_column_expr_for_alias src condition) planning_session)))
-					(define access (eval (compile_scan_access filtercols filter_source)))
-					(define filter_expr (optimize filter_source))
-					(define values (nth access 1))
 					(planner_record_session_value_guards condition planning_session)
-					(planner_record_filter_feedback_guard src filtercols
-						(list (quote lambda)
-							(map filtercols (lambda (col) (symbol (concat alias "." col))))
-							(lower_column_expr_for_alias src condition)) planning_session)
-					(define estimate (scan_selectivity_estimate
-						tx
-						(table (source_schema src) false (source_relation src) false tx)
-						(nth access 0)
-						values
-						filtercols
-						(eval filter_expr)
-						max_rows))
+					(define handle (table (source_schema src) false (source_relation src) false tx))
+					(define callback (list 'lambda
+						(map filtercols (lambda (col) (symbol (concat alias "." col))))
+						(lower_column_expr_for_alias src condition)))
+					(define had_observation_owner (not (nil? (if (nil? planning_session) nil
+						(planning_session "__memcp_queryplan_filter_observations")))))
+					(define observation (planner_filter_feedback_observation src handle tx filtercols callback max_rows planning_session 'compile_loaded_input))
+					(define estimate (car observation))
+					(define metadata_input (if (> (count observation) 2)
+						(expression_equal? (nth observation 2) 'metadata) false))
 					(define text_prior (expr_text_selectivity_prior condition))
-					(define enriched (if (number? text_prior)
-						(qassoc_set estimate (quote fallback_selectivity) text_prior)
-						estimate))
+					(define enriched (planner_filter_estimate_with_prior estimate text_prior))
 					(define source_rows (planner_source_row_count src))
-					(if (number? source_rows)
+					(if (and metadata_input (number? source_rows))
+						(planner_record_source_row_count_guard src source_rows planning_session) nil)
+					(define result (if (number? source_rows)
 						(qassoc_set enriched (quote estimated_rows)
 							(planner_estimated_matching_rows enriched source_rows source_rows))
-						enriched)))
+						enriched))
+					/* Carry the actual producer decision, including a declined sample.
+					No cardinality value or later source state may infer this profile. */
+					(define result (if (and metadata_input (not (nil? result)))
+						(qassoc_set result 'filter_cost_input_profile 'metadata) result))
+					/* The absent-owner path really invoked its producer. Unsupported
+					managed paths never did; cardinality cannot infer that distinction. */
+					(define profile (if (> (count observation) 2) (nth observation 2)
+						(if had_observation_owner 'unproved 'producer)))
+					(if (nil? result) nil (qassoc_set result 'filter_cost_observation
+						(planner_filter_cost_observation enriched profile)))))
 			(lambda (_e) nil)))))
-
 (define planner_source_row_count (lambda (src)
 	(if (source_is_native_table? src)
 		(planner_table_row_count (source_schema src) (source_relation src))

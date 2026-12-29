@@ -115,6 +115,30 @@ __memcp_tx from the executing session, never retain the transaction which
 happened to compile a shared variant. The condition accumulator belongs to
 exactly one compile and substitutes for threading guard state through every
 functional planner return value. */
+(define sql_queryplan_initialize_collector (lambda (planning_session feedback_owner)
+	(begin
+		(planning_session "__memcp_queryplan_filter_observations"
+			(if (nil? feedback_owner) (make_planner_filter_observation_owner) feedback_owner))
+		(planning_session "__memcp_queryplan_filter_observation_profile" (newsession))
+		(planning_session "__memcp_queryplan_guard_conditions" (newsession))
+		(planning_session "__memcp_queryplan_guard_condition_catalog" (make_structural_catalog (quote ast)))
+		(planning_session "__memcp_queryplan_guard_bindings" (newsession))
+		(planning_session "__memcp_queryplan_guard_binding_catalog" (make_structural_catalog (quote ast)))
+		(planning_session "__memcp_queryplan_statistics_dependencies" (newsession))
+		(planning_session "__memcp_queryplan_statistics_dependency_catalog"
+			(make_structural_catalog (quote ast)))
+		(planning_session "__memcp_queryplan_guarded_session_keys" (make_structural_catalog (quote ast)))
+		(planning_session "__memcp_queryplan_observed_session_keys" (newsession))
+		(planning_session "__memcp_queryplan_preparations" (newsession))
+		planning_session)))
+
+(define sql_queryplan_fork_collector (lambda (parent)
+	(if (nil? parent) nil
+		(begin
+			(define branch (newsession))
+			(reduce (parent) (lambda (_ key) (branch key (parent key))) nil)
+			(sql_queryplan_initialize_collector branch (parent "__memcp_queryplan_filter_observations"))))))
+
 (define sql_queryplan_compile_session (lambda (source_session tx)
 	(begin
 		(define planning_session (newsession))
@@ -139,17 +163,7 @@ functional planner return value. */
 					(planning_session key (source_session key))))) nil)
 		(planning_session "__memcp_queryplan_compile_bindings" compile_bindings)
 		(planning_session "__memcp_queryplan_observation_scope" observation_scope)
-		(planning_session "__memcp_queryplan_guard_conditions" (newsession))
-		(planning_session "__memcp_queryplan_guard_condition_catalog" (make_structural_catalog (quote ast)))
-		(planning_session "__memcp_queryplan_guard_bindings" (newsession))
-		(planning_session "__memcp_queryplan_guard_binding_catalog" (make_structural_catalog (quote ast)))
-		(planning_session "__memcp_queryplan_statistics_dependencies" (newsession))
-		(planning_session "__memcp_queryplan_statistics_dependency_catalog"
-			(make_structural_catalog (quote ast)))
-		(planning_session "__memcp_queryplan_guarded_session_keys" (make_structural_catalog (quote ast)))
-		(planning_session "__memcp_queryplan_observed_session_keys" (newsession))
-		(planning_session "__memcp_queryplan_preparations" (newsession))
-		planning_session)))
+		(sql_queryplan_initialize_collector planning_session nil))))
 
 (define sql_queryplan_preparations_from_session (lambda (planning_session)
 	(begin
@@ -344,6 +358,7 @@ adding a raw value equality would needlessly partition the cache per user. */
 both execution phases share dependency coverage, never evaluated values. */
 (define sql_queryplan_guard_phases (lambda (planning_session)
 	(begin
+		(planner_filter_observation_check planning_session)
 		(define condition_accumulator (planning_session "__memcp_queryplan_guard_conditions"))
 		(define condition_catalog (planning_session "__memcp_queryplan_guard_condition_catalog"))
 		(define conditions (if (nil? condition_catalog)
