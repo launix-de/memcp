@@ -1,0 +1,83 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Lazy explicit operands preserve lexical input proofs without losing delayed or conditional captures
+test_cases:
+- name: Conjunction with native comparisons has no hidden execution input
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(and (equal?? 1 0) (equal_collate (regexp_replace \"D\"
+    \" +$\" \"\") \"L\" \"utf8mb4_general_ci\"))") (list (quote session) (quote tx))) (list))
+  expect:
+    result: true
+- name: Disjunction with native comparisons has no hidden execution input
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(or false (equal? 1 1))") (list (quote session) (quote
+    tx))) (list))
+  expect:
+    result: true
+- name: Boolean coalesce inspects only its explicit operands
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(coalesce false 3)") (list (quote session) (quote tx)))
+    (list))
+  expect:
+    result: true
+- name: NULL coalesce inspects only its explicit operands
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(coalesceNil nil 3)") (list (quote session) (quote tx)))
+    (list))
+  expect:
+    result: true
+- name: Explicit execution input remains visible through lazy operands
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(and true session)") (list (quote session) (quote tx)))
+    (list (quote session)))
+  expect:
+    result: true
+- name: A row parameter shadows an execution input value
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(lambda (session) (or session false))") (list (quote session)
+    (quote tx))) (list))
+  expect:
+    result: true
+- name: Delayed syntax retains the whole context even in a short-circuited operand
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(and false (eval (quote (session \"x\"))))") (list (quote
+    session) (quote tx))) (list (quote session) (quote tx)))
+  expect:
+    result: true
+- name: Unknown calls retain the whole context inside lazy operands
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(or true (unknown_predicate 1))") (list (quote session)
+    (quote tx))) (list (quote session) (quote tx)))
+  expect:
+    result: true
+- name: A callable row parameter does not certify its future invocation contract
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(lambda (predicate) (coalesceNil nil (predicate 1)))")
+    (list (quote session) (quote tx))) (list (quote session) (quote tx)))
+  expect:
+    result: true
+- name: A lexical alias wins over a same-spelled lazy native form
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(lambda (and) (and true))") (list (quote session) (quote
+    tx))) (list (quote session) (quote tx)))
+  expect:
+    result: true
+- name: Conditional publication cannot masquerade as an unconditional local binding
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(begin (and true (define session 1)) session)") (list (quote
+    session) (quote tx))) (list (quote session) (quote tx)))
+  expect:
+    result: true
+- name: An enclosing read cannot hide behind a same-spelled row parameter
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(lambda (session) (and true (outer 1 session)))") (list
+    (quote session) (quote tx))) (list (quote session) (quote tx)))
+  expect:
+    result: true
+- name: An enclosing expression retains its actual scope rather than the row parameter
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(lambda (session) (or false (outer 1 (if true session false))))")
+    (list (quote session) (quote tx))) (list (quote session) (quote tx)))
+  expect:
+    result: true
+- name: Quoted enclosing-scope syntax remains inert data
+  scm: (expression_equal? (expression_referenced_bindings (scheme "(quote (lambda (session) (and true (outer 1 session))))")
+    (list (quote session) (quote tx))) (list))
+  expect:
+    result: true
+- name: Explicit outer read survives a same-spelled row parameter
+  scm: "(begin\n (define session true)\n (define syntax (scheme \"(lambda (session) (and true (outer 1 session)))\"))\n (define\
+    \ run (eval syntax))\n (list (run false) (expression_referenced_bindings syntax (list (quote session) (quote tx)))))"
+  expect:
+    result:
+    - true
+    - - symbol: session
+      - symbol: tx
