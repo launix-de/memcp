@@ -361,3 +361,42 @@ test_cases:
     result:
     - true
     - true
+- name: Large distinct prefixes retain each nonnull key once across repeated batches
+  syntax: sql
+  setup:
+  - sql: DROP TABLE IF EXISTS distinct_prefix_rows
+  - sql: CREATE TABLE distinct_prefix_rows(id INT, v INT)
+  - scm: |
+      (begin
+        (define t (table "memcp-tests" false "distinct_prefix_rows" false nil))
+        (define rows (produceN 4096 (lambda (i) (list i i))))
+        (insert t '("id" "v") rows '() nil false)
+        (insert t '("id" "v") (list (list 4096 0) (list 4097 4095) (list 4098 nil)) '() nil false))
+  sql: |
+    SELECT COUNT(*) AS n, COUNT(DISTINCT v) AS unique_values,
+      MIN(v) AS lo, MAX(v) AS hi, SUM(v) AS total
+    FROM distinct_prefix_rows WHERE id BETWEEN 0 AND 4098
+  expect:
+    rows: 1
+    data: [{n: 4099, unique_values: 4096, lo: 0, hi: 4095, total: 8390655}]
+  cleanup:
+  - sql: DROP TABLE IF EXISTS distinct_prefix_rows
+- name: Local distinct accumulation keeps encounter order for incoming lists and scalars
+  scm: |
+    (begin
+      (define accumulate (eval (count_distinct_reduce)))
+      (define prefix (list 7 0 5))
+      (list (accumulate prefix (list 5 nil 3 0 3 1))
+        (accumulate 7 (list 7 2)) (accumulate prefix nil) prefix))
+  expect:
+    result: [[7, 0, 5, 3, 1], [7, 2], [7, 0, 5], [7, 0, 5]]
+- name: Only a distinct expression selects the distinct mapper and combiner
+  scm: |
+    (begin
+      (define reducer (count_distinct_reduce))
+      (define text (concat reducer))
+      (define classify (lambda (op)
+        (count_distinct_descriptor? (list 1 op (list (quote list))))))
+      (list (classify reducer) (classify text) (classify (symbol text))
+        (classify (quote +)) (classify (quote sql_sum_reduce))))
+  expect: {result: [true, false, false, false, false]}
