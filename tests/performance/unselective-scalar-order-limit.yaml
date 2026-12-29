@@ -198,6 +198,7 @@ test_cases:
     max_time: 1.5
     max_plan_size: 100000
     setup:
+      - scm: '(flush_scan_log)'
       - sql: "TRUNCATE TABLE `system_statistic`.`scans`"
       - scm: '(settings "ScanDebugging" true)'
     sql: |
@@ -272,6 +273,7 @@ test_cases:
 
   - name: "Ordered ACL preserves late projection results"
     setup:
+      - scm: '(flush_scan_log)'
       - sql: "TRUNCATE TABLE `system_statistic`.`scans`"
       - scm: '(settings "ScanDebugging" true)'
     sql: |
@@ -304,6 +306,8 @@ test_cases:
           uploaded_at: 9995
 
   - name: "Ordered ACL projection probes run only for the native window"
+    setup:
+      - scm: '(flush_scan_log)'
     sql: |
       SELECT COUNT(*) AS scans, SUM(outputCount) AS outputs
       FROM `system_statistic`.`scans`
@@ -318,6 +322,7 @@ test_cases:
 
   - name: "Nested direct outer correlation preserves scalar results"
     setup:
+      - scm: '(flush_scan_log)'
       - sql: "TRUNCATE TABLE `system_statistic`.`scans`"
       - scm: '(settings "ScanDebugging" true)'
     sql: |
@@ -343,6 +348,8 @@ test_cases:
           matched: 20
 
   - name: "Nested decorrelation carrier probes keep their key boundary"
+    setup:
+      - scm: '(flush_scan_log)'
     sql: |
       SELECT CASE WHEN COUNT(*) > 0 THEN 1 ELSE 0 END AS indexed
       FROM `system_statistic`.`scans`
