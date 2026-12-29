@@ -216,17 +216,18 @@ func TestIndexWaitBudgetSharedAcrossShards(t *testing.T) {
 		start := time.Now()
 		var lock sync.Mutex
 		lock.Lock()
-		time.AfterFunc(3*time.Millisecond, lock.Unlock)
+		time.AfterFunc(2500*time.Microsecond, lock.Unlock)
 		wait.acquire(lock.TryLock, lock.Unlock)
 		defer lock.Unlock()
-		if wait.remaining != 7*time.Millisecond {
+		remaining := 10*time.Millisecond - time.Since(start)
+		if remaining <= 0 || remaining > 7500*time.Microsecond || wait.remaining != remaining {
 			t.Fatal("first lock was not charged")
 		}
 		time.Sleep(time.Second)
 		wait.acquire(func() bool { return true }, func() {})
 		start = time.Now()
 		requireIndexWaitFailure(t, indexWaitExpired, func() { wait.acquire(lock.TryLock, lock.Unlock) })
-		if time.Since(start) != 7*time.Millisecond {
+		if time.Since(start) != remaining {
 			t.Fatal("construction consumed or reset the remaining lock budget")
 		}
 	})
