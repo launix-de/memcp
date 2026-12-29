@@ -1979,7 +1979,7 @@ assignments. The conflict callback always uses the same physical names. */
 	(define sql_create_table (parser '(
 		(atom "CREATE" true)
 		(atom "TABLE" true)
-		(define ifnotexists (parser (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)) true))
+		(define ifnotexists (? (parser '((atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)) true)))
 		(define target (or
 			(parser '((define schema2 sql_identifier) "." (define id sql_identifier)) (list schema2 id))
 			(parser (define id sql_identifier) (list nil id))))
