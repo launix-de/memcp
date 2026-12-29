@@ -328,8 +328,15 @@ heterogeneous branches require a frontend-assigned contract or casts. */
 			(define fields (projection_exprs (logical_relation_fields relation outer_sources)))
 			(if (>= index (count fields)) (sql_info nil "any" nil)
 				(expression_info (merge (list (qb_sources relation) outer_sources)) (nth fields index))))
-			(union_block? relation) (begin
-				(define infos (map (union_branches relation) (lambda (branch) (sql_projection_info_at_using branch index outer_sources expression_info))))
+			(or (union_block? relation) (parameter_rows_relation? relation)) (begin
+				/* Parameter rows retain the independent branch expressions in
+				title/expression pairs. Resolve their declared types by ordinal
+				just as for UNION, without reading any bound parameter values. */
+				(define infos (if (parameter_rows_relation? relation)
+					(map (row_domain_data relation) (lambda (row)
+						(expression_info '() (nth row (+ 1 (* 2 index))))))
+					(map (union_branches relation) (lambda (branch)
+						(sql_projection_info_at_using branch index outer_sources expression_info)))))
 				(define active (filter infos (lambda (info) (not (equal? (sql_info_type info) "NULL")))))
 				(define types (map active sql_info_type))
 				(define type (if (empty_list? types) "NULL" (car types)))
@@ -373,7 +380,8 @@ This resolves metadata only; the logical planner still owns projection rewrite. 
 				(if (nil? field) (sql_info nil "any" nil)
 					(expression_info (merge (list (qb_sources relation) outer_sources)) (cadr field))))
 			(begin
-				(define titles (binding_field_titles (logical_relation_fields relation outer_sources)))
+				(define titles (if (parameter_rows_relation? relation) (row_domain_columns relation)
+					(binding_field_titles (logical_relation_fields relation outer_sources))))
 				(define index (find (produceN (count titles)) (lambda (index)
 					(if col_ignorecase (equal?? (nth titles index) col) (equal? (nth titles index) col))) nil))
 				(if (nil? index) (sql_info nil "any" nil) (sql_projection_info_at_using relation index outer_sources expression_info)))))
