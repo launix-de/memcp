@@ -658,6 +658,12 @@ operand contract. Unknown registered reducers retain an explicit any contract. *
 /* Call contracts consume resolved SQL triples from their producing scope. */
 (define sql_call_info (lambda (head infos)
 	(begin
+		/* A SQL_VARIANT is an intrinsic tagged SQL scalar. Generic SCM list
+		comparison/stringification is not its SQL semantics. Until those typed
+		consumers exist, only NULL inspection may use the generic call path. */
+		(if (and (not (or (equal? head (quote nil?)) (equal? head nil?)))
+			(reduce infos (lambda (found info) (or found (equal? (sql_info_type info) "SQL_VARIANT"))) false))
+			(error "this SQL_VARIANT operation is not implemented") true)
 		(define forms (map infos sql_info_formula))
 		(if (equal? head (quote aggregate)) (sql_aggregate_info head infos)
 			(has? '(date_add date_sub) head) (sql_temporal_arithmetic_info head infos)
