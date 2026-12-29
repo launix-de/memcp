@@ -143,13 +143,29 @@ func (t *table) maintainIndexes(tx *TxContext, name *string, rebuild bool, wait 
 	return len(keys)
 }
 
+// The index builder captures its getters later under the shard read lock.
+// An initialized column already supplies its own main storage to that capture.
+func (s *storageShard) prepareMaintenanceColumn(name string, initial *nativeColumnInitialInput, tx *TxContext, wait *indexMaintenanceWait) {
+	if initial != nil {
+		if _, ok := initial.fields[name]; ok {
+			return
+		}
+	}
+	wait.readLock(&s.mu)
+	cs, present := s.columns[name]
+	s.mu.RUnlock()
+	if !present || cs == nil || s.needsRuntimeAttach(name, cs) {
+		s.resolveUnloadedColumn(name, cs, present, tx, wait)
+	}
+}
+
 func (s *storageShard) maintainIndex(tx *TxContext, input nativeTableInput, d logicalIndexDeclaration, rebuild bool, wait *indexMaintenanceWait) {
 	initial := s.initializedColumnInput(input)
 	n := len(d.Columns)
 	candidate := &StorageIndex{t: s, columnInput: initial, Cols: d.Columns,
 		ColOrder: make([]func(scm.Scmer, scm.Scmer) bool, n), ColOrderMeta: make([]string, n)}
 	for i, c := range d.Columns {
-		s.getColumnStorageInputWithWait(wait, c, false, initial, tx)
+		s.prepareMaintenanceColumn(c, initial, tx, wait)
 		order, meta := canonicalColumnOrder(input, c, len(d.Descending) > 0 && d.Descending[i])
 		candidate.ColOrder[i], candidate.ColOrderMeta[i] = scm.OrderRelationLess(order), meta
 	}

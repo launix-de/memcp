@@ -303,3 +303,25 @@ func TestStoredIndexInsertChargeMatchesRemeasurement(t *testing.T) {
 		t.Fatalf("insert charge %d differs from owned bytes %d", delta, got)
 	}
 }
+
+func TestMaintenanceColumnWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stored, initial := new(StorageConst), new(StorageConst)
+		shard := &storageShard{t: new(table), columns: map[string]ColumnStorage{"id": stored}}
+		input := &nativeColumnInitialInput{fields: map[string]nativeColumnInitialValue{"id": {main: initial}}}
+		wait := &indexMaintenanceWait{context.Background(), 3 * time.Millisecond}
+		shard.mu.Lock()
+		start := time.Now()
+		shard.prepareMaintenanceColumn("id", input, nil, wait)
+		if shard.getColumnStorageInput("id", true, input, nil) != initial || time.Since(start) != 0 {
+			t.Fatal("captured initial storage waited for an unrelated shard writer")
+		}
+		requireIndexWaitFailure(t, indexWaitExpired, func() {
+			shard.prepareMaintenanceColumn("id", nil, nil, wait)
+		})
+		shard.mu.Unlock()
+		if time.Since(start) != 3*time.Millisecond || shard.getColumnStorageInput("id", false, nil, nil) != stored {
+			t.Fatal("contended lookup exceeded its budget or replaced stored values")
+		}
+	})
+}

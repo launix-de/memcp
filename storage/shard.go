@@ -1033,10 +1033,6 @@ func (u *storageShard) getColumnStorageRLocked(colName string, input *nativeColu
 // currentTx retains only the existing cold-load cancellation context. Callers state
 // whether they already hold u.mu; lock ownership is never inferred implicitly.
 func (u *storageShard) getColumnStorageInput(colName string, alreadyLocked bool, input *nativeColumnInitialInput, currentTx *TxContext) ColumnStorage {
-	return u.getColumnStorageInputWithWait(nil, colName, alreadyLocked, input, currentTx)
-}
-
-func (u *storageShard) getColumnStorageInputWithWait(wait *indexMaintenanceWait, colName string, alreadyLocked bool, input *nativeColumnInitialInput, currentTx *TxContext) ColumnStorage {
 	if input != nil {
 		if value, ok := input.fields[colName]; ok {
 			return value.main
@@ -1067,11 +1063,20 @@ func (u *storageShard) getColumnStorageInputWithWait(wait *indexMaintenanceWait,
 			u.columns[colName] = cs
 			return cs
 		}
-		return u.ensureColumnLoadedWithWait(wait, colName, true, nil)
+		return u.ensureColumnLoaded(colName, true, nil)
 	}
-	wait.readLock(&u.mu)
+	u.mu.RLock()
 	cs, present := u.columns[colName]
 	u.mu.RUnlock()
+	if present && cs != nil && !u.needsRuntimeAttach(colName, cs) {
+		return cs
+	}
+	return u.resolveUnloadedColumn(colName, cs, present, currentTx, nil)
+}
+
+// Only missing, cold or detached inputs require this path. Ordinary loaded
+// reads acquire the shard lock directly, without consulting rebuild policy.
+func (u *storageShard) resolveUnloadedColumn(colName string, cs ColumnStorage, present bool, currentTx *TxContext, wait *indexMaintenanceWait) ColumnStorage {
 	if !present {
 		if col := u.schemaColumn(colName); col != nil {
 			wait.writeLock(&u.mu)
@@ -1089,9 +1094,6 @@ func (u *storageShard) getColumnStorageInputWithWait(wait *indexMaintenanceWait,
 		panic("Column does not exist: `" + u.t.schema.Name + "`.`" + u.t.Name + "`.`" + colName + "`")
 	}
 	if cs != nil {
-		if !u.needsRuntimeAttach(colName, cs) {
-			return cs
-		}
 		wait.writeLock(&u.mu)
 		defer u.mu.Unlock()
 		cs = u.attachColumnRuntime(colName, u.columns[colName])
