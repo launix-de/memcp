@@ -1,0 +1,120 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Complete scalar invocation coordinates retain typed expression identity
+test_cases:
+- name: Distinct NULL zero and text coordinates execute with their own bound values
+  scm: |
+    (begin
+      (define column (list 'get_column "caller" false "flag" false))
+      (define null_key (list 'if column nil 1))
+      (define zero_key (list 'if column 0 1))
+      (define text_key (list 'if column "0" 1))
+      (define coordinates (list null_key zero_key text_key))
+      (define parameters (list 'null_value 'zero_value 'text_value))
+      (define bindings (scalar_query_probe_param_index coordinates coordinates parameters))
+      (define program ((scalar_query_probe_param_projector bindings) (cons 'list coordinates)))
+      (eval (list (list 'lambda parameters program) nil 0 "0")))
+  expect: {data: [[null,0,"0"]]}
+- name: Binding complete coordinates never changes quoted user data
+  scm: |
+    (begin
+      (define column (list 'get_column "caller" false "flag" false))
+      (define null_key (list 'if column nil 1))
+      (define zero_key (list 'if column 0 1))
+      (define coordinates (list null_key zero_key))
+      (define bindings (scalar_query_probe_param_index coordinates coordinates (list 'null_value 'zero_value)))
+      (define datum (list 'quote coordinates))
+      (define preserved (eval ((scalar_query_probe_param_projector bindings) datum)))
+      (list (nth (nth preserved 0) 2) (nth (nth preserved 1) 2)))
+  expect: {data: [[null,0]]}
+- name: Binding an entire computed coordinate does not capture its constituent column
+  scm: |
+    (begin
+      (define column (list 'get_column "caller" false "id" false))
+      (define coordinate (list '+ column 1))
+      (define bindings (scalar_query_probe_param_index (list coordinate) (list coordinate) (list 'computed_value)))
+      (define read_column ((scalar_query_probe_param_projector bindings) column))
+      (define getter (list 'lambda (list '_alias '_alias_ic '_column '_column_ic) 7))
+      (eval (list (list 'lambda (list 'computed_value)
+        (list (list 'lambda (list 'get_column) read_column) getter)) 42)))
+  expect: {data: [7]}
+
+- name: Five-coordinate probe catalogs traverse metadata without hashing logical containers
+  scm: |
+    (begin
+      (define keys (map (produceN 5) (lambda (i)
+        (list 'get_column "caller" true (concat "k" i) true))))
+      (define params (map (produceN 5) (lambda (i) (symbol (concat "bound_" i)))))
+      (define index (scalar_query_probe_param_index keys keys params))
+      (define metadata (set_assoc (list) "purpose" "scalar"
+        "coordinate0" (nth keys 0) "coordinate1" (nth keys 1)
+        "coordinate2" (nth keys 2) "coordinate3" (nth keys 3)))
+      (define facts (list (list 'purpose 'scalar) (list 'btw2025_info metadata)))
+      (define stage (make_group_stage "coordinate_catalog" "unused_input"
+        keys keys (list) true (list) (list) nil nil facts))
+      (define rewritten ((scalar_query_probe_param_projector index) stage))
+      (define expected (map params (lambda (param) (list relational_iteration_parameter param))))
+      (and (expression_equal? (gs_domain rewritten) expected)
+        (expression_equal? (gs_keys rewritten) expected)
+        (expression_equal? (get_assoc (qassoc_get (gs_facts rewritten) 'btw2025_info nil)
+          "coordinate0") (car expected))))
+  expect: {result: true}
+- name: Source locations preserve a complete computed caller coordinate
+  scm: |
+    (begin
+      (define key (scheme "(+ (get_column \"caller\" true \"k0\" true) 1)"))
+      (define index (scalar_query_probe_param_index (list key) (list key) (list 'computed_value)))
+      (expression_equal? ((scalar_query_probe_param_projector index) key)
+        (list relational_iteration_parameter 'computed_value)))
+  expect: {result: true}
+- name: A single scalar coordinate keeps the complete serialized tuple key
+  scm: |
+    (begin
+      (define key (eval (list 'lambda (list 'value)
+        (scalar_probe_serialized_key "scope:" (list 'value)))))
+      (define inputs (list nil true false 0 -1 9007199254740993 1.25 "" "nil" "foo bar" "A)(B"
+        "Ä🐘" (hex2bin "00010200ff") (parse_date "2026-03-15 12:13:14.1234567")
+        (list 8 9) (list "a" 0 nil)))
+      (reduce inputs (lambda (ok value)
+        (and ok (equal? (bin2hex (key value))
+          (bin2hex (concat "scope:" (serialize (list value))))))) true))
+  expect: {result: true}
+- name: Composite scalar coordinates retain their order and boundaries
+  scm: |
+    (begin
+      (define key (eval (list 'lambda (list 'x 'y)
+        (scalar_probe_serialized_key "scope:" (list 'x 'y)))))
+      (and (equal? (bin2hex (key nil "x")) (bin2hex (concat "scope:" (serialize (list nil "x")))))
+        (not (equal? (key nil "x") (key "x" nil)))
+        (not (equal? (key "a" "bc") (key "ab" "c")))))
+  expect: {result: true}
+- name: Both names of a caller column bind inside a nested projection while quoted data stays intact
+  scm: |
+    (begin
+      (define original (list 'get_column "before" false "id" false))
+      (define current (list 'get_column "after" false "id" false))
+      (define project (scalar_query_probe_param_projector (scalar_query_probe_param_index (list current) (list original) (list 'arg))))
+      (define formula (project (list 'list (list '+ current 3) original
+        (list 'nth (list 'quote current) 1) (list '+ 2 4))))
+      (eval (list (list 'lambda (list 'arg) formula) 12)))
+  expect: {data: [[15,12,"after",6]]}
+- name: A session coordinate in the original lookup still binds alongside its exported column
+  scm: |
+    (begin
+      (define original (list 'session "projector_actor"))
+      (define current (list 'get_column "export" false "id" false))
+      (define project (scalar_query_probe_param_projector (scalar_query_probe_param_index (list current) (list original) (list 'arg))))
+      (define formula (project (list 'list original current)))
+      (eval (list (list 'lambda (list 'arg) formula) 27)))
+  expect: {data: [[27,27]]}
+- name: A computed caller coordinate replaces the complete expression including its arithmetic
+  scm: |
+    (begin
+      (define original (list 'get_column "input" false "id" false))
+      (define current (list '+ (list 'session "projector_actor") 1))
+      (define project (scalar_query_probe_param_projector (scalar_query_probe_param_index (list current) (list original) (list 'arg))))
+      (define formula (project (list 'list current original)))
+      (eval (list (list 'lambda (list 'arg) formula) 31)))
+  expect: {data: [[31,31]]}

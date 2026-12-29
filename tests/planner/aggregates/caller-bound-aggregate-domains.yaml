@@ -1,0 +1,331 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  syntax: tsql
+  isolated: true
+  description: Complete caller domains for residual global scalar aggregates
+setup:
+- sql: DROP TABLE IF EXISTS tsql_apply_keywords
+- sql: DROP TABLE IF EXISTS tsql_apply_inner
+- sql: DROP TABLE IF EXISTS tsql_apply_outer
+- sql: CREATE TABLE tsql_apply_outer (id INT PRIMARY KEY, lookup_key INT)
+- sql: CREATE TABLE tsql_apply_inner (id INT PRIMARY KEY, lookup_key INT, amount INT)
+- sql: CREATE TABLE tsql_apply_keywords (id INT PRIMARY KEY, apply INT)
+- sql: INSERT INTO tsql_apply_keywords VALUES (1,17)
+- sql: INSERT INTO tsql_apply_outer VALUES (1,7),(2,7),(3,NULL),(4,9),(5,12)
+- sql: INSERT INTO tsql_apply_inner VALUES (10,7,4),(11,7,NULL),(12,9,6),(13,NULL,8)
+- sql: CREATE VIEW tsql_apply_inner_view AS SELECT id,lookup_key,amount FROM tsql_apply_inner
+- sql: DROP TABLE IF EXISTS aggregate_bound_domain_callers
+- sql: DROP TABLE IF EXISTS aggregate_bound_domain_candidates
+- sql: CREATE TABLE aggregate_bound_domain_callers(id INT PRIMARY KEY,k INT,factor INT)
+- sql: CREATE TABLE aggregate_bound_domain_candidates(id INT PRIMARY KEY,k INT,amount INT)
+- sql: INSERT INTO aggregate_bound_domain_callers VALUES(1,10,2),(2,10,3),(3,NULL,4),(4,20,NULL),(5,30,5),(6,40,0),(7,10,2)
+- sql: INSERT INTO aggregate_bound_domain_candidates VALUES(1,10,4),(2,10,NULL),(3,20,6),(4,20,NULL),(5,NULL,99),(6,40,NULL)
+test_cases:
+- name: Unchanged existing APPLY 15 full result
+  sql: "SELECT p.id, q.total FROM tsql_apply_outer p CROSS APPLY (SELECT SUM(c.amount*p.id) AS total FROM tsql_apply_inner\
+    \ c\n             WHERE c.lookup_key=p.lookup_key) q ORDER BY p.id"
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      total: 4
+    - id: 2
+      total: 8
+    - id: 3
+      total: null
+    - id: 4
+      total: 24
+    - id: 5
+      total: null
+- name: Unchanged existing APPLY 42 full result
+  sql: SELECT p.id,q.label FROM tsql_apply_outer p OUTER APPLY (SELECT CAST(SUM(c.amount*p.id) AS NVARCHAR(6)) AS
+    label FROM tsql_apply_inner c WHERE c.lookup_key=p.lookup_key) q ORDER BY p.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      label: '4'
+    - id: 2
+      label: '8'
+    - id: 3
+      label: null
+    - id: 4
+      label: '24'
+    - id: 5
+      label: null
+- name: sql scalar SUM binds complete caller payload and preserves every row
+  syntax: sql
+  sql: SELECT p.id,(SELECT SUM(c.amount*p.factor) FROM aggregate_bound_domain_candidates c WHERE c.k=p.k) AS total
+    FROM aggregate_bound_domain_callers p ORDER BY p.id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      total: 8
+    - id: 2
+      total: 12
+    - id: 3
+      total: null
+    - id: 4
+      total: null
+    - id: 5
+      total: null
+    - id: 6
+      total: null
+    - id: 7
+      total: 8
+- name: psql scalar SUM binds complete caller payload and preserves every row
+  syntax: psql
+  sql: SELECT p.id,(SELECT SUM(c.amount*p.factor) FROM aggregate_bound_domain_candidates c WHERE c.k=p.k) AS total
+    FROM aggregate_bound_domain_callers p ORDER BY p.id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      total: 8
+    - id: 2
+      total: 12
+    - id: 3
+      total: null
+    - id: 4
+      total: null
+    - id: 5
+      total: null
+    - id: 6
+      total: null
+    - id: 7
+      total: 8
+- name: tsql scalar SUM binds complete caller payload and preserves every row
+  syntax: tsql
+  sql: SELECT p.id,(SELECT SUM(c.amount*p.factor) FROM aggregate_bound_domain_candidates c WHERE c.k=p.k) AS total
+    FROM aggregate_bound_domain_callers p ORDER BY p.id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      total: 8
+    - id: 2
+      total: 12
+    - id: 3
+      total: null
+    - id: 4
+      total: null
+    - id: 5
+      total: null
+    - id: 6
+      total: null
+    - id: 7
+      total: 8
+- name: CROSS APPLY binds multiple aggregate outputs to the same complete D
+  syntax: tsql
+  sql: SELECT p.id,q.n,q.populated,q.total,q.largest FROM aggregate_bound_domain_callers p CROSS APPLY (SELECT COUNT(*)
+    AS n,COUNT(c.amount*p.factor) AS populated,SUM(c.amount*p.factor) AS total,MAX(c.amount*p.factor) AS largest
+    FROM aggregate_bound_domain_candidates c WHERE c.k=p.k) q ORDER BY p.id
+  expect:
+    rows: 7
+    data: &id001
+    - id: 1
+      n: 2
+      populated: 1
+      total: 8
+      largest: 8
+    - id: 2
+      n: 2
+      populated: 1
+      total: 12
+      largest: 12
+    - id: 3
+      n: 0
+      populated: 0
+      total: null
+      largest: null
+    - id: 4
+      n: 2
+      populated: 0
+      total: null
+      largest: null
+    - id: 5
+      n: 0
+      populated: 0
+      total: null
+      largest: null
+    - id: 6
+      n: 1
+      populated: 0
+      total: null
+      largest: null
+    - id: 7
+      n: 2
+      populated: 1
+      total: 8
+      largest: 8
+- name: OUTER APPLY binds multiple aggregate outputs to the same complete D
+  syntax: tsql
+  sql: SELECT p.id,q.n,q.populated,q.total,q.largest FROM aggregate_bound_domain_callers p OUTER APPLY (SELECT COUNT(*)
+    AS n,COUNT(c.amount*p.factor) AS populated,SUM(c.amount*p.factor) AS total,MAX(c.amount*p.factor) AS largest
+    FROM aggregate_bound_domain_candidates c WHERE c.k=p.k) q ORDER BY p.id
+  expect:
+    rows: 7
+    data: *id001
+- name: Inner session coordinate 1 remains an independent bound input
+  syntax: tsql
+  sql: DECLARE @shift INT=1; SELECT p.id,q.n,q.total FROM aggregate_bound_domain_callers p CROSS APPLY (SELECT COUNT(*)
+    AS n,SUM(c.amount*p.factor+@shift) AS total FROM aggregate_bound_domain_candidates c WHERE c.k=p.k) q ORDER
+    BY p.id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      n: 2
+      total: 9
+    - id: 2
+      n: 2
+      total: 13
+    - id: 3
+      n: 0
+      total: null
+    - id: 4
+      n: 2
+      total: null
+    - id: 5
+      n: 0
+      total: null
+    - id: 6
+      n: 1
+      total: null
+    - id: 7
+      n: 2
+      total: 9
+- name: Inner session coordinate 2 remains an independent bound input
+  syntax: tsql
+  sql: DECLARE @shift INT=2; SELECT p.id,q.n,q.total FROM aggregate_bound_domain_callers p CROSS APPLY (SELECT COUNT(*)
+    AS n,SUM(c.amount*p.factor+@shift) AS total FROM aggregate_bound_domain_candidates c WHERE c.k=p.k) q ORDER
+    BY p.id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      n: 2
+      total: 10
+    - id: 2
+      n: 2
+      total: 14
+    - id: 3
+      n: 0
+      total: null
+    - id: 4
+      n: 2
+      total: null
+    - id: 5
+      n: 0
+      total: null
+    - id: 6
+      n: 1
+      total: null
+    - id: 7
+      n: 2
+      total: 10
+- name: Inner session coordinate NULL remains an independent bound input
+  syntax: tsql
+  sql: DECLARE @shift INT=NULL; SELECT p.id,q.n,q.total FROM aggregate_bound_domain_callers p CROSS APPLY (SELECT
+    COUNT(*) AS n,SUM(c.amount*p.factor+@shift) AS total FROM aggregate_bound_domain_candidates c WHERE c.k=p.k)
+    q ORDER BY p.id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      n: 2
+      total: null
+    - id: 2
+      n: 2
+      total: null
+    - id: 3
+      n: 0
+      total: null
+    - id: 4
+      n: 2
+      total: null
+    - id: 5
+      n: 0
+      total: null
+    - id: 6
+      n: 1
+      total: null
+    - id: 7
+      n: 2
+      total: null
+- name: Residual SQL OR retains SQL NULL behavior inside the caller bound reduction
+  syntax: tsql
+  sql: SELECT p.id,q.n,q.total FROM aggregate_bound_domain_callers p CROSS APPLY (SELECT COUNT(*) AS n,SUM(c.amount*p.factor)
+    AS total FROM aggregate_bound_domain_candidates c WHERE c.k=p.k OR p.k IS NULL) q ORDER BY p.id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      n: 2
+      total: 8
+    - id: 2
+      n: 2
+      total: 12
+    - id: 3
+      n: 6
+      total: 436
+    - id: 4
+      n: 2
+      total: null
+    - id: 5
+      n: 0
+      total: null
+    - id: 6
+      n: 1
+      total: null
+    - id: 7
+      n: 2
+      total: 8
+- name: Caller filtering and duplicate D bindings retain their original multiplicity
+  syntax: tsql
+  sql: SELECT p.id,q.n,q.total FROM aggregate_bound_domain_callers p CROSS APPLY (SELECT COUNT(*) AS n,SUM(c.amount*p.factor)
+    AS total FROM aggregate_bound_domain_candidates c WHERE c.k=p.k) q WHERE p.id IN(1,7) ORDER BY p.id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      n: 2
+      total: 8
+    - id: 7
+      n: 2
+      total: 8
+- name: Completed payload can feed a scalar typed conversion without losing its D
+  syntax: tsql
+  sql: SELECT p.id,CAST(q.total AS NVARCHAR(30)) AS total FROM aggregate_bound_domain_callers p CROSS APPLY (SELECT
+    SUM(c.amount*p.factor) AS total FROM aggregate_bound_domain_candidates c WHERE c.k=p.k) q ORDER BY p.id
+  expect:
+    rows: 7
+    data:
+    - id: 1
+      total: '8'
+    - id: 2
+      total: '12'
+    - id: 3
+      total: null
+    - id: 4
+      total: null
+    - id: 5
+      total: null
+    - id: 6
+      total: null
+    - id: 7
+      total: '8'
+cleanup:
+- sql: DROP TABLE IF EXISTS aggregate_bound_domain_candidates
+- sql: DROP TABLE IF EXISTS aggregate_bound_domain_callers
+- sql: DROP TABLE IF EXISTS tsql_apply_periods
+- sql: DROP TABLE IF EXISTS tsql_apply_terms
+- sql: DROP VIEW IF EXISTS tsql_apply_inner_view
+- sql: DROP TABLE IF EXISTS tsql_apply_keywords
+- sql: DROP TABLE IF EXISTS tsql_apply_inner
+- sql: DROP TABLE IF EXISTS tsql_apply_outer
+- sql: DROP TABLE IF EXISTS apply_partition_candidates
+- sql: DROP TABLE IF EXISTS apply_partition_callers
