@@ -920,6 +920,28 @@ test_cases:
   critical: true
   max_time: 5
   expect: {result: [[VARCHAR, [12]], [utf8mb4_general_ci, 4]]}
+- name: Typed range endpoints identify only direct parameters and preserve the predicate
+  scm: |
+    (begin
+      (define inner (list (list "e" "memcp-tests" "lp_num" false nil nil)))
+      (define outer (list (list "p" "memcp-tests" "lp_plain" false nil nil)))
+      (define col (list (quote get_column) "e" false "n" false))
+      (define param (list (quote session) "v3"))
+      (define typed (lambda (value) (list (quote sql_type_expr) value (list "BIGINT" (list)) nil)))
+      (define bound (lambda (term) (range_correlation_bound_using "e" inner outer term)))
+      (define endpoint (lambda (term)
+        (begin
+          (define b (bound term))
+          (list (expression_equal? (range_bound_outer b) param)
+            (expression_equal? (range_bound_term b) term)
+            (string (range_bound_kind b)) (range_bound_cut_kind b)))))
+      (list (endpoint (list (quote <=) col (typed param)))
+        (endpoint (list (quote >) (typed param) col))
+        (nil? (bound (list (quote <=) col (typed (list (quote session) "__memcp_tx")))))
+        (nil? (bound (list (quote <=) col (typed (list (quote +) param 1)))))))
+  critical: true
+  max_time: 5
+  expect: {result: [[true, true, to, 1], [true, true, to, 0], true, true]}
 cleanup:
 - sql: ROLLBACK
   session_id: lp-original-t
