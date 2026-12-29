@@ -159,3 +159,47 @@ func TestSharedSchemaRetirementDoesNotBroadenSerializableActivation(t *testing.T
 	acid.Rollback()
 	retirementAssertRows(t, target, nil, map[int64]string{1: "row-00000001"})
 }
+
+// A resource closer runs after definition admission reopens but before the
+// schema undo is freed. Observe that interval without a sleep or a test hook.
+type schemaReplacementObserver func() error
+
+func (observe schemaReplacementObserver) Close() error { return observe() }
+
+func TestCommittedReplacementVisibleBeforeSchemaCleanup(t *testing.T) {
+	for _, mode := range []TxMode{TxCursorStability, TxACID} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			old, _ := createDurabilityTestTable(t, "schema-replacement-publication", 1)
+			db, name := old.schema, old.Name
+			tx := schemaRetirementOriginal(t, mode)
+			DropTable(tx, db.Name, name, false)
+			replacement, created := CreateTable(tx, db.Name, name, Safe, false)
+			if !created || replacement == old || replacement.visibleIn(nil, db.catalogVersion) {
+				t.Fatal("replacement must be a private new generation before commit")
+			}
+			replacement.CreateColumn(tx, "id", "INT", nil, nil)
+			observed := false
+			tx.getOrCreateResource("replacement-observer", func() scm.Scmer {
+				return scm.NewAny(schemaReplacementObserver(func() error {
+					if !db.definitionMu.TryRLock() {
+						return fmt.Errorf("resource cleanup still holds the schema writer")
+					}
+					defer db.definitionMu.RUnlock()
+					for _, folded := range []bool{false, true} {
+						if db.loadedTableForTx(name, folded, nil) != replacement {
+							return fmt.Errorf("committed replacement missing during cleanup (folded=%v)", folded)
+						}
+					}
+					observed = true
+					return nil
+				}))
+			})
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if !observed {
+				t.Fatal("commit did not run the replacement observer")
+			}
+		})
+	}
+}
