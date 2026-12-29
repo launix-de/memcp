@@ -684,6 +684,10 @@ Only bounded scalar formatting remains in frontend helpers. */
 					(list (quote sql_catalog_visible_table) (catalog_col "owner" "visible_name"))
 					(list (quote not) (catalog_col "c" "is_temp")))))
 
+		"files" (catalog_view_query '() (merge (map (information_schema_column_catalog schema relation)
+			(lambda (column) (list (column "Field") nil)))) false)
+		"partitions" (catalog_view_query '() (merge (map (information_schema_column_catalog schema relation)
+			(lambda (column) (list (column "Field") nil)))) false)
 		"statistics" (catalog_view_query (list (catalog_source "k" "keys") (catalog_source "kc" "key_columns"))
 			(list "table_catalog" "def" "table_schema" (catalog_col "k" "schema_name")
 				"table_name" (sql_catalog_display_table (catalog_col "k" "schema_name") (catalog_col "k" "table_name")) "non_unique" 0
