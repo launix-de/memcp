@@ -3787,7 +3787,7 @@ probe. */
 						(list (quote if)
 							(list (quote equal?) (quote acc) unset)
 							(lower_column_expr_for_alias src value_expr)
-							(list (quote error) "scalar subselect returned more than one row")))
+							(list (quote error) (scalar_cardinality_failure_expr))))
 					unset
 					false
 					nil))
@@ -9889,7 +9889,7 @@ aggregate scan. Keep every ambiguous outer-join shape on the shared group cache.
 			(define entry (probe_stage_entry_for_alias_using_index index default_alias count_alias count_tbl_ic))
 			(if (or (nil? entry)
 				(or (not (equal?? count_alias value_alias))
-					(or (not (equal? message "scalar subselect returned more than one row"))
+					(or (not (scalar_cardinality_failure_expr? message))
 						(not (equal? count_col (aggregate_col_name aggregate_count_descriptor))))))
 				expr
 				(begin

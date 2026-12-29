@@ -2839,6 +2839,19 @@ Leave it exposed for canonical sharing of equivalent closed aggregates. */
 			(quote b)
 			(quote a)))))
 
+/* Scalar cardinality is a common relational fact. Frontends map its typed
+failure to their own diagnostics. Accept the finite old reducer spelling when
+reading persisted derived programs; runtime classification never guesses from
+message text. Both spellings preserve the same cardinality proof. */
+(define scalar_cardinality_failure_expr (lambda ()
+	(list 'quote (cardinality_failure "scalar subselect returned more than one row"))))
+(define scalar_cardinality_failure_expr? (lambda (expression)
+	(or (equal? expression "scalar subselect returned more than one row")
+		(match expression
+			((symbol quote) value) (expression_equal? (failure_value value)
+				(list "cardinality-error" "scalar subselect returned more than one row"))
+			_ false))))
+
 (define scalar_query_probe_reduce_cardinality (lambda ()
 	(begin
 		(define unset (list (quote quote) scalar_query_probe_empty))
@@ -2849,7 +2862,7 @@ Leave it exposed for canonical sharing of equivalent closed aggregates. */
 					(list (quote symbol?) (quote a))
 					(list (quote equal?) (quote a) unset))
 				(quote b)
-				(list (quote error) "scalar subselect returned more than one row"))))))
+				(list (quote error) (scalar_cardinality_failure_expr)))))))
 
 (define scalar_first_payload (lambda (order_key value)
 	(list order_key value)))
@@ -2880,7 +2893,7 @@ Leave it exposed for canonical sharing of equivalent closed aggregates. */
 		(define value_expr (list (quote get_column) stage_alias false (aggregate_col_name_using input value_ag) false))
 		(list (quote if)
 			(list (quote >) count_expr 1)
-			(list (quote error) "scalar subselect returned more than one row")
+			(list (quote error) (scalar_cardinality_failure_expr))
 			value_expr))))
 
 (define scalar_single_aggregates (lambda (value_expr)

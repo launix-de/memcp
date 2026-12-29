@@ -9035,10 +9035,49 @@ partition order columns as one fused physical operator. */
 
 (define join_scan_reduce_skip (quote __join_scan_reduce_skip))
 
+/* Physical scalar reducers share immutable operator values. Keep the logical
+recipe intact: only its exact current spelling selects this implementation;
+custom reducers and persisted older recipes keep their original expressions. */
+
+(define join_scalar_cardinality_recipe (scalar_query_probe_reduce_cardinality))
+
+(define join_scalar_cardinality_reduce (close_procedure
+	((lambda (empty skip failure)
+		(lambda (acc value)
+			(if (and (symbol? value) (equal? value skip)) acc
+				(if (and (symbol? acc) (equal? acc empty)) value
+					(error failure)))))
+		scalar_query_probe_empty join_scan_reduce_skip
+		(cardinality_failure "scalar subselect returned more than one row"))))
+
+(define join_matched_tuple_reducer (lambda (reduce_value)
+	(close_procedure (lambda (acc value)
+		(if (car value) (list true (reduce_value (cadr acc) (cadr value))) acc)))))
+(define join_scalar_cardinality_tuple_reduce (join_matched_tuple_reducer join_scalar_cardinality_reduce))
+(register_queryplan_callables
+	(list join_scalar_cardinality_reduce join_scalar_cardinality_tuple_reduce))
+
+/* Match state records ON matches independently from consumer acceptance. */
+(define join_operand_tuple_reduce_expr (lambda (reduce_expr reduces)
+	(if (and reduces (identical? reduce_expr join_scalar_cardinality_reduce))
+		join_scalar_cardinality_tuple_reduce
+		(list 'lambda (list 'acc 'value)
+			(list 'if (list 'car 'value)
+				(list 'list true (if reduces (list reduce_expr (list 'cadr 'acc) (list 'cadr 'value)) nil))
+				'acc)))))
+
 (define join_scan_skip_expr (lambda (result_mode)
 	(if (join_scan_reduce? result_mode)
 		(list (quote quote) join_scan_reduce_skip)
 		nil)))
+
+/* A binary lambda already owns exactly the two inputs of the fold.
+Keep its parameters and body in the same frame and guard that body directly.
+Opaque callables and compiled frames keep the ordinary application. */
+(define join_scan_guarded_reduce (lambda (acc value body)
+	(list 'lambda (list acc value)
+		(list 'if (list 'and (list 'symbol? value)
+			(list 'equal? value (list 'quote join_scan_reduce_skip))) acc body))))
 
 (define join_scan_reduce_expr (lambda (result_mode combines_state)
 	(if (join_scan_reduce? result_mode)
@@ -9046,13 +9085,16 @@ partition order columns as one fused physical operator. */
 			(define raw_reduce (if combines_state
 				(coalesceNil (nth result_mode 3) (nth result_mode 1))
 				(nth result_mode 1)))
-			(list (quote lambda) (list (quote acc) (quote value))
-				(list (quote if)
-					(list (quote and)
-						(list (quote symbol?) (quote value))
-						(list (quote equal?) (quote value) (list (quote quote) join_scan_reduce_skip)))
-					(quote acc)
-					(list raw_reduce (quote acc) (quote value)))))
+			(if (expression_equal? raw_reduce join_scalar_cardinality_recipe)
+				join_scalar_cardinality_reduce
+				(match raw_reduce
+					((symbol lambda) (list acc value) body)
+					(if (and (symbol? acc) (symbol? value) (not (equal? acc value))
+						(not (has? '(symbol? equal? if and quote) acc))
+						(not (has? '(symbol? equal? if and quote) value)))
+						(join_scan_guarded_reduce acc value body)
+						(join_scan_guarded_reduce 'acc 'value (list raw_reduce 'acc 'value)))
+					_ (join_scan_guarded_reduce 'acc 'value (list raw_reduce 'acc 'value)))))
 		nil)))
 
 (define join_scan_neutral_expr (lambda (result_mode)
@@ -10144,7 +10186,7 @@ its ordinary join continuation, including missing-row and NULL semantics. */
 			((symbol error) message)
 			((symbol get_column) value_alias value_ic value_col value_col_ic))
 		(if (and (equal? count_alias value_alias)
-			(and (equal? message "scalar subselect returned more than one row")
+			(and (scalar_cardinality_failure_expr? message)
 				(equal? count_col (aggregate_col_name aggregate_count_descriptor))))
 			(unique_scalar_filter_column stages sources
 				(list (quote get_column) value_alias value_ic value_col value_col_ic)) nil)
@@ -10519,14 +10561,6 @@ key lists as well as the optional-access workload that selects its producer. */
 						(quote __join_truth_carriers)
 						(list (quote cons) (candidate_recset_filter_source src input true)
 							(quote __join_truth_carriers)))))))))
-
-/* One bounded tuple separates ON-match state from the consumer reducer.
-No row bag is retained: row and shard merges use the caller's algebra. */
-(define join_operand_tuple_reduce_expr (lambda (reduce_expr reduces)
-	(list 'lambda (list 'acc 'value)
-		(list 'if (list 'car 'value)
-			(list 'list true (if reduces (list reduce_expr (list 'cadr 'acc) (list 'cadr 'value)) nil))
-			'acc))))
 
 /* A nonlateral, ungrouped query-block owns its complete producer stages and
 window before the enclosing join consumes rows. The existing dataset reducer
@@ -14533,6 +14567,7 @@ callback frame a second time. An absent edit retains the original subtree. */
 			and stage recipes can introduce nested probes. Inspect the emitted plan
 			before deciding whether invocation-local source bindings are needed. */
 			(define checked (bind_physical_table_handles checked))
+			(define checked (publish_queryplan_callables checked '()))
 			(if (and (not (nil? carrier)) (and (not (nth carrier 5))
 				(qassoc_get (qb_facts (ir_root ir)) (quote sql_calc_found_rows) false)))
 				(list (quote found_rows_result) checked) checked)))))
