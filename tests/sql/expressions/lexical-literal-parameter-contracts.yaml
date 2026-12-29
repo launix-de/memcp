@@ -942,6 +942,21 @@ test_cases:
   critical: true
   max_time: 5
   expect: {result: [[true, true, to, 1], [true, true, to, 0], true, true]}
+- name: Inclusive and exclusive range limits distinguish ties and omit NULL
+  sql: |
+    SELECT p.id,
+      (SELECT SUM(e.id) FROM lp_num e WHERE e.n <= 1 AND e.id <= p.id) AS through_one,
+      (SELECT SUM(e.id) FROM lp_num e WHERE 2 > e.n AND e.id <= p.id) AS before_two
+    FROM lp_plain p WHERE p.id <= 4 ORDER BY p.id
+  critical: true
+  max_time: 5
+  expect:
+    rows: 4
+    data:
+    - {id: 1, through_one: 1, before_two: 1}
+    - {id: 2, through_one: 3, before_two: 3}
+    - {id: 3, through_one: 3, before_two: 3}
+    - {id: 4, through_one: 3, before_two: 3}
 cleanup:
 - sql: ROLLBACK
   session_id: lp-original-t

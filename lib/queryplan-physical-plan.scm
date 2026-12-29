@@ -1270,6 +1270,9 @@ cache scan for every output row. */
 							"range_group_cache"))))))
 				nil
 				(begin
+					/* Match cache preparation. Only point coordinates belong in the
+					lookup key, even when the logical group has a global key. */
+					(define stage (range_stage_for_base_cache stage))
 					(define target (car sources))
 					(define lookup_keys (qassoc_get (gs_facts stage) (quote lookup-keys) '()))
 					(define input_exprs (merge (list lookup_keys (merge (map domains (lambda (domain)
