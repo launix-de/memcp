@@ -1,0 +1,91 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Native initialized declarations use the actual original standalone transaction and preserve its epochs
+setup:
+- sql: DROP TABLE IF EXISTS ica_rollback
+- sql: DROP TABLE IF EXISTS ica_commit
+- sql: CREATE TABLE ica_rollback(id INT,payload TEXT)
+- sql: INSERT INTO ica_rollback VALUES(1,'one'),(2,'two')
+- sql: CREATE TABLE ica_commit(id INT,payload TEXT)
+- sql: INSERT INTO ica_commit VALUES(1,'one'),(2,'two')
+test_cases:
+- name: Native ABI initialized ADD savepoint and rollback retain original generation
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+      (try (lambda () (begin
+        (define tx (s "__memcp_tx"))
+        (define target (table "memcp-tests" false "ica_rollback" false tx))
+        (schema_read tx "memcp-tests")
+        (define epoch (schema_identity tx "memcp-tests"))
+        (define address (table_address target tx))
+        (define before (tx_savepoint tx))
+        (define changed (createcolumns target
+          (list (list "filled" "INT" (list)
+            (list "null" false "default" 7 "fill_existing" true) nil)) tx))
+        (define access (eval (compile_scan_access (list) (list 'lambda (list) true))))
+        (define rows (scan tx target (car access) (cadr access) (list) (lambda () true)
+          (list "id" "payload" "filled")
+          (lambda (acc id payload filled) (append acc (list id payload filled)))
+          (list) (lambda (a b) (merge a b)) false))
+        (define complete (and
+          (reduce rows (lambda (valid row) (and valid (int? (car row))
+            (string? (cadr row)) (int? (nth row 2)))) true)
+          (equal? (json_encode (sort rows (lambda (a b) (< (car a) (car b)))))
+            (json_encode (list (list 1 "one" 7) (list 2 "two" 7))))))
+        (tx_rollback_to_savepoint tx before)
+        (define same (and (expression_equal? (schema_identity tx "memcp-tests") epoch)
+          (expression_equal? (table_address target tx) address)
+          (equal? (count (show target "columns" tx)) 2)))
+        (tx_rollback s)
+        (and changed complete same)))
+        (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Native ABI initialized ADD commits through the original decision
+  scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin_acid s)
+      (try (lambda () (begin
+        (define tx (s "__memcp_tx"))
+        (define target (table "memcp-tests" false "ica_commit" false tx))
+        (schema_read tx "memcp-tests")
+        (define epoch (schema_identity tx "memcp-tests"))
+        (define address (table_address target tx))
+        (define accepted (createcolumns target
+          (list (list "filled" "INT" (list)
+            (list "null" false "default" 7 "fill_existing" true) nil)) tx))
+        (define same (and (expression_equal? (schema_identity tx "memcp-tests") epoch)
+          (expression_equal? (table_address target tx) address)))
+        (tx_commit s)
+        (and accepted same)))
+        (lambda (failure) (begin (tx_rollback s) (error failure)))))
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Committed initialized values retain full ordinary SQL types and rows
+  sql: SELECT id,payload,filled FROM ica_commit ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - {id: 1, payload: one, filled: 7}
+    - {id: 2, payload: two, filled: 7}
+  critical: true
+  max_time: 5
+- name: Rolled back initialized declaration leaves the complete predecessor rows
+  sql: SELECT id,payload FROM ica_rollback ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - {id: 1, payload: one}
+    - {id: 2, payload: two}
+  critical: true
+  max_time: 5
+cleanup:
+- sql: DROP TABLE IF EXISTS ica_rollback
+- sql: DROP TABLE IF EXISTS ica_commit
