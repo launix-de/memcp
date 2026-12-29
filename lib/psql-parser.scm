@@ -944,19 +944,16 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 					nil nil order limit offset nil nil nil) planning_session tx)
 	)))
 
-	/* TRUNCATE [TABLE] tbl — alias for DELETE FROM tbl without WHERE */
 	(define psql_truncate (parser '(
 		(atom "TRUNCATE" true) (? (atom "TABLE" true))
 		/* schema-qualified */
 		(? (define schema2 psql_identifier) ".") (define tbl psql_identifier)
+		(? (define identity_mode (or (parser (atom "RESTART" true) "restart")
+			(parser (atom "CONTINUE" true) "continue"))) (atom "IDENTITY" true))
 	) (begin
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
 			(define trunc_schema (coalesce schema2 schema))
-			(cons '!begin (list
-				(list (quote checktablemaintenance) trunc_schema tbl "truncate")
-				(build_dml_plan tbl nil
-					(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil nil)) nil true
-						nil nil nil nil nil nil nil nil) planning_session tx)))
+			(list 'sql_truncate_relation trunc_schema tbl (quote tx) (equal? (coalesceNil identity_mode "continue") "restart") false false)
 	)))
 
 	(define psql_insert_into (parser '(

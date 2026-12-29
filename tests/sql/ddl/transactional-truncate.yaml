@@ -1,0 +1,198 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Truncate visibility and delete trigger controls for MySQL and PostgreSQL
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS clear_sql_src
+- sql: CREATE TABLE clear_sql_src(id INT PRIMARY KEY)
+- sql: DROP TABLE IF EXISTS clear_sql_log
+- sql: CREATE TABLE clear_sql_log(id INT PRIMARY KEY)
+- sql: DROP TABLE IF EXISTS clear_sql_prior
+- sql: CREATE TABLE clear_sql_prior(id INT PRIMARY KEY)
+- sql: INSERT INTO clear_sql_src VALUES(1),(2),(3)
+- sql: CREATE TRIGGER clear_sql_src_deleted AFTER DELETE ON clear_sql_src FOR EACH ROW BEGIN INSERT INTO clear_sql_log(id) VALUES(OLD.id);
+    END
+- sql: DROP TABLE IF EXISTS clear_psql_src
+- sql: CREATE TABLE clear_psql_src(id INT PRIMARY KEY)
+- sql: DROP TABLE IF EXISTS clear_psql_log
+- sql: CREATE TABLE clear_psql_log(id INT PRIMARY KEY)
+- sql: DROP TABLE IF EXISTS clear_psql_prior
+- sql: CREATE TABLE clear_psql_prior(id INT PRIMARY KEY)
+- sql: INSERT INTO clear_psql_src VALUES(1),(2),(3)
+- sql: CREATE TRIGGER clear_psql_src_deleted AFTER DELETE ON clear_psql_src FOR EACH ROW BEGIN INSERT INTO clear_psql_log(id) VALUES(OLD.id);
+    END
+- sql: DROP TABLE IF EXISTS clear_epoch_sql
+- sql: CREATE TABLE clear_epoch_sql(id INT AUTO_INCREMENT PRIMARY KEY, payload INT)
+- sql: INSERT INTO clear_epoch_sql(payload) VALUES(10),(20)
+- sql: DROP TABLE IF EXISTS clear_epoch_psql
+- sql: CREATE TABLE clear_epoch_psql(id INT AUTO_INCREMENT PRIMARY KEY, payload INT)
+- sql: INSERT INTO clear_epoch_psql(payload) VALUES(10),(20)
+test_cases:
+- name: sql ordinary delete
+  sql: DELETE FROM clear_sql_src WHERE id=3
+  syntax: sql
+  session_id: sqlA
+  expect: {}
+- name: sql ordinary trigger
+  sql: SELECT id FROM clear_sql_log ORDER BY id
+  syntax: sql
+  session_id: sqlA
+  expect: {rows: 1, data: [{id: 3}]}
+- name: sql begin
+  sql: START TRANSACTION
+  syntax: sql
+  session_id: sqlA
+  expect: {}
+- name: sql earlier private change
+  sql: INSERT INTO clear_sql_prior VALUES(4)
+  syntax: sql
+  session_id: sqlA
+  expect: {}
+- name: sql truncate
+  sql: TRUNCATE TABLE clear_sql_src
+  syntax: sql
+  session_id: sqlA
+  expect: {}
+- name: sql empty
+  sql: SELECT id FROM clear_sql_src ORDER BY id
+  syntax: sql
+  session_id: sqlA
+  expect: {rows: 0, data: []}
+- name: sql trigger did not run
+  sql: SELECT id FROM clear_sql_log ORDER BY id
+  syntax: sql
+  session_id: sqlA
+  expect: {rows: 1, data: [{id: 3}]}
+- name: sql rollback
+  sql: ROLLBACK
+  syntax: sql
+  session_id: sqlA
+  expect: {}
+- name: sql after rollback
+  sql: SELECT id FROM clear_sql_src ORDER BY id
+  syntax: sql
+  session_id: sqlA
+  expect: {rows: 0, data: []}
+- name: sql prior after rollback
+  sql: SELECT id FROM clear_sql_prior ORDER BY id
+  syntax: sql
+  session_id: sqlA
+  expect: {rows: 1, data: [{id: 4}]}
+- name: sql final trigger state
+  sql: SELECT id FROM clear_sql_log ORDER BY id
+  syntax: sql
+  session_id: sqlA
+  expect: {rows: 1, data: [{id: 3}]}
+- name: psql ordinary delete
+  sql: DELETE FROM clear_psql_src WHERE id=3
+  syntax: psql
+  session_id: psqlA
+  expect: {}
+- name: psql ordinary trigger
+  sql: SELECT id FROM clear_psql_log ORDER BY id
+  syntax: psql
+  session_id: psqlA
+  expect: {rows: 1, data: [{id: 3}]}
+- name: psql begin
+  sql: BEGIN
+  syntax: psql
+  session_id: psqlA
+  expect: {}
+- name: psql earlier private change
+  sql: INSERT INTO clear_psql_prior VALUES(4)
+  syntax: psql
+  session_id: psqlA
+  expect: {}
+- name: psql truncate
+  sql: TRUNCATE TABLE clear_psql_src
+  syntax: psql
+  session_id: psqlA
+  expect: {}
+- name: psql empty
+  sql: SELECT id FROM clear_psql_src ORDER BY id
+  syntax: psql
+  session_id: psqlA
+  expect: {rows: 0, data: []}
+- name: psql trigger did not run
+  sql: SELECT id FROM clear_psql_log ORDER BY id
+  syntax: psql
+  session_id: psqlA
+  expect: {rows: 1, data: [{id: 3}]}
+- name: psql rollback
+  sql: ROLLBACK
+  syntax: psql
+  session_id: psqlA
+  expect: {}
+- name: psql after rollback
+  sql: SELECT id FROM clear_psql_src ORDER BY id
+  syntax: psql
+  session_id: psqlA
+  expect: {rows: 2, data: [{id: 1}, {id: 2}]}
+- name: psql prior after rollback
+  sql: SELECT id FROM clear_psql_prior ORDER BY id
+  syntax: psql
+  session_id: psqlA
+  expect: {rows: 0, data: []}
+- name: psql final trigger state
+  sql: SELECT id FROM clear_psql_log ORDER BY id
+  syntax: psql
+  session_id: psqlA
+  expect: {rows: 1, data: [{id: 3}]}
+- name: sql default clears the generated column table
+  sql: TRUNCATE TABLE clear_epoch_sql
+  syntax: sql
+  expect: {}
+- name: sql default generates a key after removal
+  sql: INSERT INTO clear_epoch_sql(payload) VALUES(30)
+  syntax: sql
+  expect: {affected_rows: 1}
+- name: sql default uses the declared sequence policy
+  sql: SELECT id,payload FROM clear_epoch_sql
+  syntax: sql
+  expect: {rows: 1, data: [{id: 1, payload: 30}]}
+- name: psql default clears the generated column table
+  sql: TRUNCATE TABLE clear_epoch_psql
+  syntax: psql
+  expect: {}
+- name: psql default generates a key after removal
+  sql: INSERT INTO clear_epoch_psql(payload) VALUES(30)
+  syntax: psql
+  expect: {affected_rows: 1}
+- name: psql default uses the declared sequence policy
+  sql: SELECT id,payload FROM clear_epoch_psql
+  syntax: psql
+  expect: {rows: 1, data: [{id: 3, payload: 30}]}
+- name: psql CONTINUE IDENTITY clears the generated column table
+  sql: TRUNCATE TABLE clear_epoch_psql CONTINUE IDENTITY
+  syntax: psql
+  expect: {}
+- name: psql CONTINUE IDENTITY generates a key after removal
+  sql: INSERT INTO clear_epoch_psql(payload) VALUES(30)
+  syntax: psql
+  expect: {affected_rows: 1}
+- name: psql CONTINUE IDENTITY uses the declared sequence policy
+  sql: SELECT id,payload FROM clear_epoch_psql
+  syntax: psql
+  expect: {rows: 1, data: [{id: 4, payload: 30}]}
+- name: psql RESTART IDENTITY clears the generated column table
+  sql: TRUNCATE TABLE clear_epoch_psql RESTART IDENTITY
+  syntax: psql
+  expect: {}
+- name: psql RESTART IDENTITY generates a key after removal
+  sql: INSERT INTO clear_epoch_psql(payload) VALUES(30)
+  syntax: psql
+  expect: {affected_rows: 1}
+- name: psql RESTART IDENTITY uses the declared sequence policy
+  sql: SELECT id,payload FROM clear_epoch_psql
+  syntax: psql
+  expect: {rows: 1, data: [{id: 1, payload: 30}]}
+cleanup:
+- sql: DROP TABLE IF EXISTS clear_sql_src
+- sql: DROP TABLE IF EXISTS clear_sql_log
+- sql: DROP TABLE IF EXISTS clear_sql_prior
+- sql: DROP TABLE IF EXISTS clear_psql_src
+- sql: DROP TABLE IF EXISTS clear_psql_log
+- sql: DROP TABLE IF EXISTS clear_psql_prior
+- sql: DROP TABLE IF EXISTS clear_epoch_sql
+- sql: DROP TABLE IF EXISTS clear_epoch_psql

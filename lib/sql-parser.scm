@@ -213,6 +213,16 @@ Only a complete transaction rollback may execute after a statement abort. */
 	(parser '((atom "ROLLBACK" true) (? (atom "WORK" true)) (? ";") (regex "$")) true)
 	(parser (regex "(?s:.*)") false))) recovery "^(?:/\\*.*?\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+"))
 
+/* The request boundary and the SQL parser must recognize exactly the
+same target. No execution decision follows from a keyword prefix. */
+(define mysql_truncate_target (parser '(
+	(regex "TRUNCATE\\b" true) (? (regex "TABLE\\b" true))
+	(? (define database sql_identifier) ".") (define name sql_identifier))
+	(list database name)))
+(define mysql_truncate_statement? (parser (define complete (or
+	(parser '(mysql_truncate_target (regex "$")) true)
+	(parser (regex "(?s:.*)") false))) complete "^(?:/\\*.*?\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+"))
+
 (define sql_int (parser (define x (regex "-?[0-9]+")) (simplify x)))
 (define sql_number (parser (define x (regex "-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e-?[0-9]+)?" true)) (simplify x)))
 (define sql_interval_unit (parser '((define unit sql_identifier_unquoted) (? "(" (regex "[0-9]+") ")")) unit))
@@ -1720,19 +1730,11 @@ assignments. The conflict callback always uses the same physical names. */
 					nil nil order limit offset nil nil nil) planning_session tx)
 	)))
 
-	/* TRUNCATE [TABLE] tbl — alias for DELETE FROM tbl without WHERE */
-	(define sql_truncate (parser '(
-		(atom "TRUNCATE" true) (? (atom "TABLE" true))
-		/* schema-qualified */
-		(? (define schema2 sql_identifier) ".") (define tbl sql_identifier)
-	) (begin
-			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(define trunc_schema (coalesce schema2 schema))
-			(cons '!begin (list
-				(list (quote checktablemaintenance) trunc_schema tbl "truncate")
-				(build_dml_plan tbl nil
-					(make_query_block trunc_schema (list (list tbl trunc_schema tbl false nil nil)) nil true
-						nil nil nil nil nil nil nil nil) planning_session tx)))
+	(define sql_truncate (parser (define target mysql_truncate_target) (begin
+		(define trunc_schema (coalesce (car target) schema))
+		(define tbl (cadr target))
+		(if policy (policy trunc_schema tbl true) true)
+		(list 'sql_truncate_relation trunc_schema tbl (quote tx) true false true)
 	)))
 
 	/* Multi-table DELETE: retain every target alias through physical lowering. */

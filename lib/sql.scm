@@ -945,6 +945,16 @@ first, so rollback keeps its target and every earlier savepoint. */
 	(with_query_request session state sequence text "cursor-stability" (lambda (statement)
 		(statement text (sql_recovery_statement? text) body)))))
 
+/* MariaDB ends prior work before even a failed TRUNCATE. Keep both
+statements under the request owner, without granting recovery to DDL.
+https://mariadb.com/docs/server/reference/sql-statements/transactions/sql-statements-that-cause-an-implicit-commit */
+(define mysql_with_statement (lambda (session state sequence text body)
+	(with_query_request session state sequence text "cursor-stability" (lambda (statement)
+		(begin
+			(if (and (not (nil? (session "transaction"))) (mysql_truncate_statement? text))
+				(statement text false (lambda (_tx) (sql_transaction_end session true))) true)
+			(statement text (sql_recovery_statement? text) body))))))
+
 (define sql_execute_formula (lambda (session tx formula resultrow resultfields runtime_inputs)
 	(formula session tx resultrow resultfields runtime_inputs)))
 
@@ -1111,7 +1121,7 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 					(define resultrow (lambda (row) (begin
 						(set resultrow_called true)
 						(original_resultrow row))))
-					(set query_result (sql_with_statement session session_state query_seq query
+					(set query_result (mysql_with_statement session session_state query_seq query
 						(lambda (tx) (begin
 							(define formula (cached_parse sql_queryplan_cache "sql" (list parse_sql) schema query
 								(list (quote sql-policy-for) (req "username")) (req "username") session true tx))
@@ -1276,15 +1286,12 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 /* Top-level so the interpreter compiles this body once instead of rebuilding a
 large lambda Proc (and re-walking it via procCanUseNumberedOnly) on every
 statement inside the per-query transaction callback. */
-(define mysql_run_sql_statement (lambda (tx schema sql session resultrow resultfields_sql) (begin
-	(define sql_parse_input (strtrim sql))
-	/* tolerate an optional trailing ';' - input is already trimmed, so a
-	single last-character check replaces a backtracking regex on the hot path */
-	(define sql_parse_input_len (strlen sql_parse_input))
-	(if (and (> sql_parse_input_len 0)
-		(equal? (substr sql_parse_input (- sql_parse_input_len 1) 1) ";"))
-		(set sql_parse_input (substr sql_parse_input 0 (- sql_parse_input_len 1)))
-		nil)
+(define mysql_statement_input (lambda (sql) (begin
+	(define text (strtrim sql))
+	(define n (strlen text))
+	(if (and (> n 0) (equal? (substr text (- n 1) 1) ";")) (substr text 0 (- n 1)) text))))
+
+(define mysql_run_sql_statement (lambda (tx schema sql_parse_input session resultrow resultfields_sql) (begin
 	(define mysql_username (coalesce (session "username") "root"))
 	(define formula (if (equal? (session "syntax") "postgresql")
 		(cached_parse psql_queryplan_cache "psql" (list parse_psql) schema sql_parse_input
@@ -1307,8 +1314,11 @@ statement inside the per-query transaction callback. */
 				(error "Scheme execution requires administrator privileges"))
 			(set print (lambda args (resultrow '("result" (concat args)))))
 			(resultrow '("result" (eval (scheme sql))))
-		) (time (sql_with_statement session session_state query_seq sql
-				(lambda (tx) (mysql_run_sql_statement tx schema sql session resultrow resultfields_sql))) sql))
+		) (time (begin
+				(define input (mysql_statement_input sql))
+				(define dispatch (if (equal? (session "syntax") "postgresql") sql_with_statement mysql_with_statement))
+				(dispatch session session_state query_seq input
+					(lambda (tx) (mysql_run_sql_statement tx schema input session resultrow resultfields_sql)))) sql))
 	)) (lambda (e) (begin
 			(error_log (concat e) schema (coalesce (session "username") "root") sql)
 			(error e) /* re-throw so MySQL protocol sends proper error packet */
