@@ -309,7 +309,7 @@ semantics for multiple independent cache assumptions. */
 		(cons guard '()) guard
 		_ (cons (quote and) guards))))
 
-(define sql_queryplan_statistics_guard_from_session (lambda (planning_session)
+(define sql_queryplan_statistics_dependencies_guard (lambda (planning_session)
 	(begin
 		(define dependency_session
 			(planning_session "__memcp_queryplan_statistics_dependencies"))
@@ -327,6 +327,27 @@ semantics for multiple independent cache assumptions. */
 				(list (quote table_planner_statistics) (car dependency))
 				(list (quote quote) (cadr dependency))))))
 		(sql_queryplan_conjoin_guards (merge (list dependency_guards feedback_guards))))))
+
+(define sql_queryplan_guard_conditions_from_session (lambda (planning)
+	(begin
+		(define accumulator (planning "__memcp_queryplan_guard_conditions"))
+		(define catalog (planning "__memcp_queryplan_guard_condition_catalog"))
+		(if (nil? catalog)
+			(map (accumulator) (lambda (key) (accumulator key)))
+			(map (produceN (coalesceNil (accumulator "count") 0))
+				(lambda (idx) (accumulator (concat "condition:" idx))))))))
+
+/* EXPLAIN keeps statistics without running candidate preparations. Reuse
+the source identity checks captured by the binder before reading statistics
+from a retained table address. Ordinary plans already check these inputs. */
+(define sql_queryplan_statistics_guard_from_session (lambda (planning_session) (begin
+	(define identities (filter (sql_queryplan_guard_conditions_from_session planning_session)
+		(lambda (condition) (match condition
+			((symbol sql_relation_identity_matches?) _db _name (symbol tx) _generation _address) true
+			((symbol sql_schema_definition_matches?) (symbol tx) _db _revision) true
+			_ false))))
+	(sql_queryplan_conjoin_guards (merge (list identities
+		(list (sql_queryplan_statistics_dependencies_guard planning_session))))))))
 
 /* Bindings are registered producer-first. Walk backwards from surviving
 decision guards to retain their complete dependency closure, not unused cost
@@ -359,13 +380,9 @@ both execution phases share dependency coverage, never evaluated values. */
 (define sql_queryplan_guard_phases (lambda (planning_session)
 	(begin
 		(planner_filter_observation_check planning_session)
-		(define condition_accumulator (planning_session "__memcp_queryplan_guard_conditions"))
 		(define condition_catalog (planning_session "__memcp_queryplan_guard_condition_catalog"))
-		(define conditions (if (nil? condition_catalog)
-			(map (condition_accumulator) (lambda (key) (condition_accumulator key)))
-			(map (produceN (coalesceNil (condition_accumulator "count") 0))
-				(lambda (idx) (condition_accumulator (concat "condition:" idx))))))
-		(define statistics_guard (sql_queryplan_statistics_guard_from_session planning_session))
+		(define conditions (sql_queryplan_guard_conditions_from_session planning_session))
+		(define statistics_guard (sql_queryplan_statistics_dependencies_guard planning_session))
 		(define raw_guard (sql_queryplan_conjoin_guards
 			(merge (list conditions (list statistics_guard)))))
 		(define binding_session (planning_session "__memcp_queryplan_guard_bindings"))
