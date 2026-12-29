@@ -1,0 +1,554 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Explicit local GROUP ownership precedes passthrough keys; external domains and private aggregate/probe
+    scopes retain their contracts
+setup:
+- sql: DROP TABLE IF EXISTS group_owner_p
+- sql: DROP TABLE IF EXISTS group_owner_m
+- sql: DROP TABLE IF EXISTS group_owner_callers
+- sql: DROP TABLE IF EXISTS group_owner_policy
+- sql: DROP TABLE IF EXISTS group_owner_text_pk
+- sql: CREATE TABLE group_owner_p(id INT PRIMARY KEY,grp INT,amount INT)
+- sql: INSERT group_owner_p VALUES(1,1,10),(2,1,20),(3,2,NULL),(4,3,40)
+- sql: CREATE TABLE group_owner_m(id INT PRIMARY KEY,row_key INT,tag INT)
+- sql: INSERT group_owner_m VALUES(1,1,100),(2,1,101),(3,2,200),(4,3,NULL),(5,4,400)
+- sql: CREATE TABLE group_owner_callers(x INT)
+- sql: INSERT group_owner_callers VALUES(NULL),(1),(2),(3),(4)
+- sql: CREATE TABLE group_owner_policy(grp INT,tag INT)
+- sql: INSERT group_owner_policy VALUES(1,7),(1,7),(2,8),(3,9)
+- sql: CREATE TABLE group_owner_text_pk(id VARCHAR(8) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,v INT)
+- sql: INSERT group_owner_text_pk VALUES('A',10),('a',20)
+cleanup:
+- sql: DROP TABLE IF EXISTS group_owner_p
+- sql: DROP TABLE IF EXISTS group_owner_m
+- sql: DROP TABLE IF EXISTS group_owner_callers
+- sql: DROP TABLE IF EXISTS group_owner_policy
+- sql: DROP TABLE IF EXISTS group_owner_text_pk
+test_cases:
+- name: Every explicit local join operand requires grouping or aggregation
+  sql: SELECT p.grp,m.tag FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key GROUP BY p.grp
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: Completed DISTINCT cannot hide an ungrouped second local operand
+  sql: SELECT DISTINCT p.grp,m.tag FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key GROUP
+    BY p.grp
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: Computed second-operand expressions retain their local row ownership
+  sql: SELECT p.grp,m.tag+1 AS value FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key GROUP
+    BY p.grp
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: A mixed aggregate expression cannot promote the nongrouped second operand to a caller key
+  sql: SELECT p.grp,SUM(p.amount)+m.tag AS value FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key
+    GROUP BY p.grp
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: A composed first-local and second-local value is not a declared group key
+  sql: SELECT p.grp,p.grp+m.tag AS value FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key
+    GROUP BY p.grp
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: HAVING must not promote an ungrouped second local row to a caller coordinate
+  sql: SELECT p.grp,COUNT(*) AS n FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key GROUP
+    BY p.grp HAVING m.tag>0
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: Empty input still validates the exact grouped output declaration
+  sql: SELECT DISTINCT p.grp,m.tag FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key WHERE
+    p.id<0 GROUP BY p.grp
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: A second operand inside a derived lexical export remains a real row input
+  sql: SELECT d.grp,d.tag FROM (SELECT p.grp,m.tag FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key
+    GROUP BY p.grp) AS d
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: A local alias shadow is not a genuinely external caller coordinate
+  sql: SELECT m.x,(SELECT DISTINCT m.tag FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key
+    GROUP BY p.grp) AS bad FROM group_owner_callers AS m
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: Complete grouping keeps every different nullable second-operand value
+  sql: SELECT p.grp,m.tag FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key GROUP BY p.grp,m.tag
+    ORDER BY p.grp,m.tag
+  expect:
+    rows: 5
+    data:
+    - grp: 1
+      tag: 100
+    - grp: 1
+      tag: 101
+    - grp: 1
+      tag: 200
+    - grp: 2
+      tag: null
+    - grp: 3
+      tag: 400
+- name: Aggregate descriptors read the second operand inside their own reducer scope
+  sql: SELECT p.grp,SUM(m.tag) AS total,COUNT(m.tag) AS present,COUNT(*) AS n FROM group_owner_p AS p INNER JOIN
+    group_owner_m AS m ON p.id=m.row_key GROUP BY p.grp ORDER BY p.grp
+  expect:
+    rows: 3
+    data:
+    - grp: 1
+      total: 401
+      present: 3
+      n: 3
+    - grp: 2
+      total: null
+      present: 0
+      n: 1
+    - grp: 3
+      total: 400
+      present: 1
+      n: 1
+- name: COUNT DISTINCT retains its bounded aggregate representation
+  sql: SELECT p.grp,COUNT(DISTINCT m.tag) AS n FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key
+    GROUP BY p.grp ORDER BY p.grp
+  expect:
+    rows: 3
+    data:
+    - grp: 1
+      n: 3
+    - grp: 2
+      n: 0
+    - grp: 3
+      n: 1
+- name: Input ON predicates may read nongrouped rows before aggregation
+  sql: SELECT p.grp,SUM(p.amount) AS total,COUNT(*) AS n FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON
+    p.id=m.row_key AND m.tag>0 GROUP BY p.grp ORDER BY p.grp
+  expect:
+    rows: 2
+    data:
+    - grp: 1
+      total: 40
+      n: 3
+    - grp: 3
+      total: 40
+      n: 1
+- name: Grouped HAVING still filters its aggregate values
+  sql: SELECT p.grp,COUNT(*) AS n FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key GROUP
+    BY p.grp HAVING COUNT(*)>1 ORDER BY p.grp
+  expect:
+    rows: 1
+    data:
+    - grp: 1
+      n: 3
+- name: A complete second-operand PK retains its dependent value with an aggregate
+  sql: SELECT m.id,m.tag,COUNT(p.amount) AS n FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key
+    GROUP BY m.id ORDER BY m.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      tag: 100
+      n: 1
+    - id: 2
+      tag: 101
+      n: 1
+    - id: 3
+      tag: 200
+      n: 1
+    - id: 4
+      tag: null
+      n: 0
+    - id: 5
+      tag: 400
+      n: 1
+- name: A complete first-operand PK retains a computed dependent value
+  sql: SELECT p.id,p.amount+1 AS value,COUNT(m.tag) AS n FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON
+    p.id=m.row_key GROUP BY p.id ORDER BY p.id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      value: 11
+      n: 2
+    - id: 2
+      value: 21
+      n: 1
+    - id: 3
+      value: null
+      n: 0
+    - id: 4
+      value: 41
+      n: 1
+- name: Unordered complete groups retain their aggregate semantics through direct alternatives
+  sql: SELECT p.grp,MIN(m.tag) AS low FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key GROUP
+    BY p.grp ORDER BY p.grp
+  expect:
+    rows: 3
+    data:
+    - grp: 1
+      low: 100
+    - grp: 2
+      low: null
+    - grp: 3
+      low: 400
+- name: A genuine ancestor direct value remains constant across local groups
+  sql: SELECT q.x,(SELECT DISTINCT q.x FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key GROUP
+    BY p.grp) AS observed FROM group_owner_callers AS q ORDER BY q.x
+  expect:
+    rows: 5
+    data:
+    - x: null
+      observed: null
+    - x: 1
+      observed: 1
+    - x: 2
+      observed: 2
+    - x: 3
+      observed: 3
+    - x: 4
+      observed: 4
+- name: A genuine computed ancestor value remains outside every local operand scope
+  sql: SELECT q.x,(SELECT DISTINCT q.x+10 FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key
+    GROUP BY p.grp) AS observed FROM group_owner_callers AS q ORDER BY q.x
+  expect:
+    rows: 5
+    data:
+    - x: null
+      observed: null
+    - x: 1
+      observed: 11
+    - x: 2
+      observed: 12
+    - x: 3
+      observed: 13
+    - x: 4
+      observed: 14
+- name: Real NULL-sensitive equality is retained for correlated global COUNT
+  sql: SELECT q.x,(SELECT COUNT(*) FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key WHERE
+    p.grp=q.x) AS n FROM group_owner_callers AS q ORDER BY q.x
+  expect:
+    rows: 5
+    data:
+    - x: null
+      n: 0
+    - x: 1
+      n: 3
+    - x: 2
+      n: 1
+    - x: 3
+      n: 1
+    - x: 4
+      n: 0
+- name: An absent explicitly grouped correlated result stays NULL
+  sql: SELECT q.x,(SELECT DISTINCT q.x FROM group_owner_p AS p INNER JOIN group_owner_m AS m ON p.id=m.row_key WHERE
+    p.grp=q.x GROUP BY p.grp) AS observed FROM group_owner_callers AS q ORDER BY q.x
+  expect:
+    rows: 5
+    data:
+    - x: null
+      observed: null
+    - x: 1
+      observed: 1
+    - x: 2
+      observed: 2
+    - x: 3
+      observed: 3
+    - x: 4
+      observed: null
+- name: A scalar child aggregate uses its own m scope and a grouped parent lookup
+  sql: SELECT p.grp,(SELECT MAX(m.tag) FROM group_owner_m AS m WHERE m.row_key=p.grp) AS child FROM group_owner_p
+    AS p INNER JOIN group_owner_policy AS m ON p.grp=m.grp GROUP BY p.grp ORDER BY p.grp
+  expect:
+    rows: 3
+    data:
+    - grp: 1
+      child: 101
+    - grp: 2
+      child: 200
+    - grp: 3
+      child: null
+- name: A closed scalar child keeps its own aggregate and local alias scope
+  sql: SELECT p.grp,(SELECT MAX(m.tag) FROM group_owner_m AS m) AS child FROM group_owner_p AS p INNER JOIN group_owner_policy
+    AS m ON p.grp=m.grp GROUP BY p.grp ORDER BY p.grp
+  expect:
+    rows: 3
+    data:
+    - grp: 1
+      child: 400
+    - grp: 2
+      child: 400
+    - grp: 3
+      child: 400
+- name: SQL text resembling a column AST remains ordinary constant data
+  sql: SELECT p.grp,N'(get_column m false tag false)' AS literal,COUNT(*) AS n FROM group_owner_p AS p INNER JOIN
+    group_owner_m AS m ON p.id=m.row_key GROUP BY p.grp ORDER BY p.grp
+  expect:
+    rows: 3
+    data:
+    - grp: 1
+      literal: (get_column m false tag false)
+      n: 3
+    - grp: 2
+      literal: (get_column m false tag false)
+      n: 1
+    - grp: 3
+      literal: (get_column m false tag false)
+      n: 1
+- name: MySQL retains its existing explicit representative policy
+  sql: SELECT p.grp,m.tag,COUNT(*) AS n FROM group_owner_p AS p INNER JOIN group_owner_policy AS m ON p.grp=m.grp
+    GROUP BY p.grp ORDER BY p.grp
+  expect:
+    rows: 3
+    data:
+    - grp: 1
+      tag: 7
+      n: 4
+    - grp: 2
+      tag: 8
+      n: 1
+    - grp: 3
+      tag: 9
+      n: 1
+  syntax: sql
+- name: A same-policy text PK retains its declared dependent native value
+  sql: SELECT t.id,t.v,COUNT(*) AS n FROM group_owner_text_pk AS t INNER JOIN group_owner_policy AS m ON m.grp=1
+    GROUP BY t.id ORDER BY t.id
+  expect:
+    rows: 2
+    data:
+    - id: A
+      v: 10
+      n: 2
+    - id: a
+      v: 20
+      n: 2
+- name: Changing PK comparison policy cannot certify a dependent output
+  sql: SELECT t.id,t.v,COUNT(*) AS n FROM group_owner_text_pk AS t INNER JOIN group_owner_policy AS m ON m.grp=1
+    GROUP BY t.id COLLATE utf8mb4_general_ci
+  expect:
+    error: true
+    contains:
+    - non-aggregate output must be a GROUP BY key
+- name: Published caller binding outside all actual row inputs is accepted without reading its private body
+  scm: "(begin\n (define declaration (lambda (column) (list \"columns\"\n  (list (list \"Field\" column \"Type\"\
+    \ \"INT\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\"))\n  \"constraints\" (list \"\
+    Unique\" (list) \"ForeignKeys\" (list)))))\n (define p (list \"p\" \"memcp-tests\" \"unused_p\" false nil (declaration\
+    \ \"grp\")))\n (define m (list \"m\" \"memcp-tests\" \"unused_m\" false nil (declaration \"tag\")))\n (define\
+    \ private (list \"m\" \"memcp-tests\" \"unused_private\" false nil\n  (list \"columns\" (merge (list (get_assoc\
+    \ (declaration \"k\") \"columns\")\n   (get_assoc (declaration \"k2\") \"columns\")))\n   \"constraints\" (list\
+    \ \"Unique\" (list) \"ForeignKeys\" (list)))))\n (define outer (list 'get_column \"q\" false \"x\" false))\n\
+    \ (define local (list 'get_column \"m\" false \"tag\" false))\n (define inner (list 'get_column \"m\" false\
+    \ \"k\" false))\n (define stage (make_group_stage \"group-owner-unit\" private (list outer) (list inner)\n \
+    \ (list aggregate_count_descriptor) nil (list \"value\" (list 'aggregate 1 '+ 0)) (list) nil nil\n  (list (list\
+    \ 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n   (list 'lookup-keys (list outer)))))\n\
+    \ (define source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true (make_stage_binding_join_condition\
+    \ \"s\" (group_key_cols (gs_keys stage)) (gs_keys stage) (list outer)) nil))\n (define catalog (make_lowering_catalog\
+    \ (list stage)))\n (group_source_fixed? catalog (list p m source) source (list)))\n"
+  expect:
+    result: true
+- name: A published local row binding cannot become a caller label
+  scm: "(begin\n (define declaration (lambda (column) (list \"columns\"\n  (list (list \"Field\" column \"Type\"\
+    \ \"INT\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\"))\n  \"constraints\" (list \"\
+    Unique\" (list) \"ForeignKeys\" (list)))))\n (define p (list \"p\" \"memcp-tests\" \"unused_p\" false nil (declaration\
+    \ \"grp\")))\n (define m (list \"m\" \"memcp-tests\" \"unused_m\" false nil (declaration \"tag\")))\n (define\
+    \ private (list \"m\" \"memcp-tests\" \"unused_private\" false nil\n  (list \"columns\" (merge (list (get_assoc\
+    \ (declaration \"k\") \"columns\")\n   (get_assoc (declaration \"k2\") \"columns\")))\n   \"constraints\" (list\
+    \ \"Unique\" (list) \"ForeignKeys\" (list)))))\n (define outer (list 'get_column \"q\" false \"x\" false))\n\
+    \ (define local (list 'get_column \"m\" false \"tag\" false))\n (define inner (list 'get_column \"m\" false\
+    \ \"k\" false))\n (define stage (make_group_stage \"group-owner-unit\" private (list local) (list inner)\n \
+    \ (list aggregate_count_descriptor) nil (list \"value\" (list 'aggregate 1 '+ 0)) (list) nil nil\n  (list (list\
+    \ 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n   (list 'lookup-keys (list local)))))\n\
+    \ (define source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true (make_stage_binding_join_condition\
+    \ \"s\" (group_key_cols (gs_keys stage)) (gs_keys stage) (list local)) nil))\n (define catalog (make_lowering_catalog\
+    \ (list stage)))\n (group_source_fixed? catalog (list p m source) source (list)))\n"
+  expect:
+    result: false
+- name: A fully grouped live scalar binding is a functional dependency of that group
+  scm: "(begin\n (define declaration (lambda (column) (list \"columns\"\n  (list (list \"Field\" column \"Type\"\
+    \ \"INT\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\"))\n  \"constraints\" (list \"\
+    Unique\" (list) \"ForeignKeys\" (list)))))\n (define p (list \"p\" \"memcp-tests\" \"unused_p\" false nil (declaration\
+    \ \"grp\")))\n (define m (list \"m\" \"memcp-tests\" \"unused_m\" false nil (declaration \"tag\")))\n (define\
+    \ private (list \"m\" \"memcp-tests\" \"unused_private\" false nil\n  (list \"columns\" (merge (list (get_assoc\
+    \ (declaration \"k\") \"columns\")\n   (get_assoc (declaration \"k2\") \"columns\")))\n   \"constraints\" (list\
+    \ \"Unique\" (list) \"ForeignKeys\" (list)))))\n (define outer (list 'get_column \"q\" false \"x\" false))\n\
+    \ (define local (list 'get_column \"m\" false \"tag\" false))\n (define inner (list 'get_column \"m\" false\
+    \ \"k\" false))\n (define stage (make_group_stage \"group-owner-unit\" private (list local) (list inner)\n \
+    \ (list aggregate_count_descriptor) nil (list \"value\" (list 'aggregate 1 '+ 0)) (list) nil nil\n  (list (list\
+    \ 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n   (list 'lookup-keys (list local)))))\n\
+    \ (define source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true (make_stage_binding_join_condition\
+    \ \"s\" (group_key_cols (gs_keys stage)) (gs_keys stage) (list local)) nil))\n (define catalog (make_lowering_catalog\
+    \ (list stage)))\n (group_source_fixed? catalog (list p m source) source (list local)))\n"
+  expect:
+    result: true
+- name: A missing source join does not attest one partition of a scalar producer
+  scm: "(begin\n (define declaration (lambda (column) (list \"columns\"\n  (list (list \"Field\" column \"Type\"\
+    \ \"INT\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\"))\n  \"constraints\" (list \"\
+    Unique\" (list) \"ForeignKeys\" (list)))))\n (define p (list \"p\" \"memcp-tests\" \"unused_p\" false nil (declaration\
+    \ \"grp\")))\n (define m (list \"m\" \"memcp-tests\" \"unused_m\" false nil (declaration \"tag\")))\n (define\
+    \ private (list \"m\" \"memcp-tests\" \"unused_private\" false nil\n  (list \"columns\" (merge (list (get_assoc\
+    \ (declaration \"k\") \"columns\")\n   (get_assoc (declaration \"k2\") \"columns\")))\n   \"constraints\" (list\
+    \ \"Unique\" (list) \"ForeignKeys\" (list)))))\n (define outer (list 'get_column \"q\" false \"x\" false))\n\
+    \ (define local (list 'get_column \"m\" false \"tag\" false))\n (define inner (list 'get_column \"m\" false\
+    \ \"k\" false))\n (define stage (make_group_stage \"group-owner-unit\" private (list local) (list inner)\n \
+    \ (list aggregate_count_descriptor) nil (list \"value\" (list 'aggregate 1 '+ 0)) (list) nil nil\n  (list (list\
+    \ 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n   (list 'lookup-keys (list local)))))\n\
+    \ (define source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true true nil))\n (define\
+    \ catalog (make_lowering_catalog (list stage)))\n (group_source_fixed? catalog (list p m source) source (list\
+    \ local)))\n"
+  expect:
+    result: false
+- name: An OR source edge cannot attest a mandatory scalar partition binding
+  scm: "(begin\n (define declaration (lambda (column) (list \"columns\"\n  (list (list \"Field\" column \"Type\"\
+    \ \"INT\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\"))\n  \"constraints\" (list \"\
+    Unique\" (list) \"ForeignKeys\" (list)))))\n (define p (list \"p\" \"memcp-tests\" \"unused_p\" false nil (declaration\
+    \ \"grp\")))\n (define m (list \"m\" \"memcp-tests\" \"unused_m\" false nil (declaration \"tag\")))\n (define\
+    \ private (list \"m\" \"memcp-tests\" \"unused_private\" false nil\n  (list \"columns\" (merge (list (get_assoc\
+    \ (declaration \"k\") \"columns\")\n   (get_assoc (declaration \"k2\") \"columns\")))\n   \"constraints\" (list\
+    \ \"Unique\" (list) \"ForeignKeys\" (list)))))\n (define outer (list 'get_column \"q\" false \"x\" false))\n\
+    \ (define local (list 'get_column \"m\" false \"tag\" false))\n (define inner (list 'get_column \"m\" false\
+    \ \"k\" false))\n (define stage (make_group_stage \"group-owner-unit\" private (list local) (list inner)\n \
+    \ (list aggregate_count_descriptor) nil (list \"value\" (list 'aggregate 1 '+ 0)) (list) nil nil\n  (list (list\
+    \ 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n   (list 'lookup-keys (list local)))))\n\
+    \ (define source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true (list 'or (make_stage_binding_join_condition\
+    \ \"s\" (group_key_cols (gs_keys stage)) (gs_keys stage) (list local)) true) nil))\n (define catalog (make_lowering_catalog\
+    \ (list stage)))\n (group_source_fixed? catalog (list p m source) source (list local)))\n"
+  expect:
+    result: false
+- name: A physical probe reads its actual lookup rather than its private producer alias
+  scm: "(begin\n (define declaration (lambda (column) (list \"columns\"\n  (list (list \"Field\" column \"Type\"\
+    \ \"INT\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\"))\n  \"constraints\" (list \"\
+    Unique\" (list) \"ForeignKeys\" (list)))))\n (define p (list \"p\" \"memcp-tests\" \"unused_p\" false nil (declaration\
+    \ \"grp\")))\n (define m (list \"m\" \"memcp-tests\" \"unused_m\" false nil (declaration \"tag\")))\n (define\
+    \ private (list \"m\" \"memcp-tests\" \"unused_private\" false nil\n  (list \"columns\" (merge (list (get_assoc\
+    \ (declaration \"k\") \"columns\")\n   (get_assoc (declaration \"k2\") \"columns\")))\n   \"constraints\" (list\
+    \ \"Unique\" (list) \"ForeignKeys\" (list)))))\n (define outer (list 'get_column \"q\" false \"x\" false))\n\
+    \ (define local (list 'get_column \"m\" false \"tag\" false))\n (define inner (list 'get_column \"m\" false\
+    \ \"k\" false))\n (define stage (make_group_stage \"group-owner-unit\" private (list outer) (list inner)\n \
+    \ (list aggregate_count_descriptor) nil (list \"value\" (list 'aggregate 1 '+ 0)) (list) nil nil\n  (list (list\
+    \ 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n   (list 'lookup-keys (list outer)))))\n\
+    \ (define source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true (make_stage_binding_join_condition\
+    \ \"s\" (group_key_cols (gs_keys stage)) (gs_keys stage) (list outer)) nil))\n (define catalog (make_lowering_catalog\
+    \ (list stage)))\n (not (expr_refs_alias_after_group? \"p\" \"m\"\n  (list 'scalar_first_probe stage \"value\"\
+    \ (list)) nil)))\n"
+  expect:
+    result: true
+- name: Quoted column-shaped data remains data under the strict group projection reader
+  scm: "(begin\n (define declaration (lambda (column) (list \"columns\"\n  (list (list \"Field\" column \"Type\"\
+    \ \"INT\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\"))\n  \"constraints\" (list \"\
+    Unique\" (list) \"ForeignKeys\" (list)))))\n (define p (list \"p\" \"memcp-tests\" \"unused_p\" false nil (declaration\
+    \ \"grp\")))\n (define m (list \"m\" \"memcp-tests\" \"unused_m\" false nil (declaration \"tag\")))\n (define\
+    \ private (list \"m\" \"memcp-tests\" \"unused_private\" false nil\n  (list \"columns\" (merge (list (get_assoc\
+    \ (declaration \"k\") \"columns\")\n   (get_assoc (declaration \"k2\") \"columns\")))\n   \"constraints\" (list\
+    \ \"Unique\" (list) \"ForeignKeys\" (list)))))\n (define outer (list 'get_column \"q\" false \"x\" false))\n\
+    \ (define local (list 'get_column \"m\" false \"tag\" false))\n (define inner (list 'get_column \"m\" false\
+    \ \"k\" false))\n (define stage (make_group_stage \"group-owner-unit\" private (list outer) (list inner)\n \
+    \ (list aggregate_count_descriptor) nil (list \"value\" (list 'aggregate 1 '+ 0)) (list) nil nil\n  (list (list\
+    \ 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n   (list 'lookup-keys (list outer)))))\n\
+    \ (define source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true (make_stage_binding_join_condition\
+    \ \"s\" (group_key_cols (gs_keys stage)) (gs_keys stage) (list outer)) nil))\n (define catalog (make_lowering_catalog\
+    \ (list stage)))\n (begin\n  (define literal (list 'quote local))\n  (define input (make_query_block \"memcp-tests\"\
+    \ (list p m) (list) true (list) nil (list) nil nil (list) (list) (list)))\n  (expression_equal? (eval (replace_group_projection_expr\
+    \ input \"p\" \"unused-group\" (list outer)\n   (list \"k0\") stage literal)) local)))\n"
+  expect:
+    result: true
+- name: A small physical catalog reuses its captured carrier identity without deriving private bodies
+  scm: "(begin\n (define declaration (lambda (column) (list \"columns\"\n  (list (list \"Field\" column \"Type\"\
+    \ \"INT\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\"))\n  \"constraints\" (list \"\
+    Unique\" (list) \"ForeignKeys\" (list)))))\n (define p (list \"p\" \"memcp-tests\" \"unused_p\" false nil (declaration\
+    \ \"grp\")))\n (define m (list \"m\" \"memcp-tests\" \"unused_m\" false nil (declaration \"tag\")))\n (define\
+    \ private (list \"m\" \"memcp-tests\" \"unused_private\" false nil\n  (list \"columns\" (merge (list (get_assoc\
+    \ (declaration \"k\") \"columns\")\n   (get_assoc (declaration \"k2\") \"columns\")))\n   \"constraints\" (list\
+    \ \"Unique\" (list) \"ForeignKeys\" (list)))))\n (define outer (list 'get_column \"q\" false \"x\" false))\n\
+    \ (define local (list 'get_column \"m\" false \"tag\" false))\n (define inner (list 'get_column \"m\" false\
+    \ \"k\" false))\n (define stage (make_group_stage \"group-owner-unit\" private (list outer) (list inner)\n \
+    \ (list aggregate_count_descriptor) nil (list \"value\" (list 'aggregate 1 '+ 0)) (list) nil nil\n  (list (list\
+    \ 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n   (list 'lookup-keys (list outer)))))\n\
+    \ (define source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true (make_stage_binding_join_condition\
+    \ \"s\" (group_key_cols (gs_keys stage)) (gs_keys stage) (list outer)) nil))\n (define catalog (make_lowering_catalog\
+    \ (list stage)))\n (begin\n  (define descriptor (group_stage_default_cache stage (list)))\n  (define captured\
+    \ (group_stage_with_facts stage (qassoc_set (gs_facts stage) 'group_cache descriptor)))\n  (define carrier (source_with_schema_relation\
+    \ source (group_cache_schema descriptor) (group_cache_relation descriptor)))\n  (group_source_fixed? (list captured)\
+    \ (list p m carrier) carrier (list))))\n"
+  expect:
+    result: true
+- name: A scoped native carrier retains its exact published producer identity
+  scm: "(begin\n (define declaration (lambda (column) (list \"columns\"\n  (list (list \"Field\" column \"Type\"\
+    \ \"INT\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\"))\n  \"constraints\" (list \"\
+    Unique\" (list) \"ForeignKeys\" (list)))))\n (define p (list \"p\" \"memcp-tests\" \"unused_p\" false nil (declaration\
+    \ \"grp\")))\n (define m (list \"m\" \"memcp-tests\" \"unused_m\" false nil (declaration \"tag\")))\n (define\
+    \ private (list \"m\" \"memcp-tests\" \"unused_private\" false nil\n  (list \"columns\" (merge (list (get_assoc\
+    \ (declaration \"k\") \"columns\")\n   (get_assoc (declaration \"k2\") \"columns\")))\n   \"constraints\" (list\
+    \ \"Unique\" (list) \"ForeignKeys\" (list)))))\n (define outer (list 'get_column \"q\" false \"x\" false))\n\
+    \ (define local (list 'get_column \"m\" false \"tag\" false))\n (define inner (list 'get_column \"m\" false\
+    \ \"k\" false))\n (define stage (make_group_stage \"group-owner-unit\" private (list outer) (list inner)\n \
+    \ (list aggregate_count_descriptor) nil (list \"value\" (list 'aggregate 1 '+ 0)) (list) nil nil\n  (list (list\
+    \ 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n   (list 'lookup-keys (list outer)))))\n\
+    \ (define source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true (make_stage_binding_join_condition\
+    \ \"s\" (group_key_cols (gs_keys stage)) (gs_keys stage) (list outer)) nil))\n (define catalog (make_lowering_catalog\
+    \ (list stage)))\n (begin\n  (define carrier (source_with_relation source (list 'scoped-stage-table (gs_id stage))))\n\
+    \  (group_source_fixed? catalog (list p m carrier) carrier (list))))\n"
+  expect:
+    result: true
+- name: An uncaptured small physical catalog does not guess a producer by its alias
+  scm: "(begin\n (define declaration (lambda (column) (list \"columns\"\n  (list (list \"Field\" column \"Type\"\
+    \ \"INT\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\"))\n  \"constraints\" (list \"\
+    Unique\" (list) \"ForeignKeys\" (list)))))\n (define p (list \"p\" \"memcp-tests\" \"unused_p\" false nil (declaration\
+    \ \"grp\")))\n (define m (list \"m\" \"memcp-tests\" \"unused_m\" false nil (declaration \"tag\")))\n (define\
+    \ private (list \"m\" \"memcp-tests\" \"unused_private\" false nil\n  (list \"columns\" (merge (list (get_assoc\
+    \ (declaration \"k\") \"columns\")\n   (get_assoc (declaration \"k2\") \"columns\")))\n   \"constraints\" (list\
+    \ \"Unique\" (list) \"ForeignKeys\" (list)))))\n (define outer (list 'get_column \"q\" false \"x\" false))\n\
+    \ (define local (list 'get_column \"m\" false \"tag\" false))\n (define inner (list 'get_column \"m\" false\
+    \ \"k\" false))\n (define stage (make_group_stage \"group-owner-unit\" private (list outer) (list inner)\n \
+    \ (list aggregate_count_descriptor) nil (list \"value\" (list 'aggregate 1 '+ 0)) (list) nil nil\n  (list (list\
+    \ 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n   (list 'lookup-keys (list outer)))))\n\
+    \ (define source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true (make_stage_binding_join_condition\
+    \ \"s\" (group_key_cols (gs_keys stage)) (gs_keys stage) (list outer)) nil))\n (define catalog (make_lowering_catalog\
+    \ (list stage)))\n (begin\n  (define descriptor (group_stage_default_cache stage (list)))\n  (define carrier\
+    \ (source_with_schema_relation source (group_cache_schema descriptor) (group_cache_relation descriptor)))\n\
+    \  (group_source_fixed? (list stage) (list p m carrier) carrier (list))))\n"
+  expect:
+    result: false
+- name: A narrower live lookup cannot certify all scalar partition keys
+  scm: "(begin\n (define declaration (lambda (column) (list \"columns\"\n  (list (list \"Field\" column \"Type\"\
+    \ \"INT\" \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\"))\n  \"constraints\" (list \"\
+    Unique\" (list) \"ForeignKeys\" (list)))))\n (define p (list \"p\" \"memcp-tests\" \"unused_p\" false nil (declaration\
+    \ \"grp\")))\n (define m (list \"m\" \"memcp-tests\" \"unused_m\" false nil (declaration \"tag\")))\n (define\
+    \ private (list \"m\" \"memcp-tests\" \"unused_private\" false nil\n  (list \"columns\" (merge (list (get_assoc\
+    \ (declaration \"k\") \"columns\")\n   (get_assoc (declaration \"k2\") \"columns\")))\n   \"constraints\" (list\
+    \ \"Unique\" (list) \"ForeignKeys\" (list)))))\n (define outer (list 'get_column \"q\" false \"x\" false))\n\
+    \ (define local (list 'get_column \"m\" false \"tag\" false))\n (define inner (list 'get_column \"m\" false\
+    \ \"k\" false))\n (define stage (make_group_stage \"group-owner-unit\" private (list outer) (list inner)\n \
+    \ (list aggregate_count_descriptor) nil (list \"value\" (list 'aggregate 1 '+ 0)) (list) nil nil\n  (list (list\
+    \ 'null_semantics 'scalar) (list 'result_max_rows_per_partition 1)\n   (list 'lookup-keys (list outer)))))\n\
+    \ (define source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id stage)) true true nil))\n (define\
+    \ catalog (make_lowering_catalog (list stage)))\n (begin\n  (define wider (make_group_stage (gs_id stage) private\
+    \ (gs_domain stage)\n   (list inner (list 'get_column \"m\" false \"k2\" false)) (gs_aggregates stage)\n   (gs_having\
+    \ stage) (gs_output stage) (gs_order stage) nil nil (gs_facts stage)))\n  (define wider_source (list \"s\" \"\
+    memcp-tests\" (make_stage_output_relation (gs_id wider)) true true nil))\n  (group_source_fixed? (make_lowering_catalog\
+    \ (list wider)) (list p m wider_source) wider_source (list))))\n"
+  expect:
+    result: false
+- name: A bound exact-case ancestor is not a different-case current producer alias
+  scm: (not (expr_refs_alias_after_group? "p" "p" (list 'get_column "P" false "tag" false) nil))
+  expect:
+    result: true
+- name: An explicitly folded column qualifier retains its declared matching mode
+  scm: (expr_refs_alias_after_group? "p" "p" (list 'get_column "P" true "tag" false) nil)
+  expect:
+    result: true

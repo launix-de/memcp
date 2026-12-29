@@ -1,0 +1,216 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Rebuilt native correlation comparisons retain declared character collation and PAD SPACE without changing binding identities
+setup:
+- sql: DROP TABLE IF EXISTS tke_ci_child
+- sql: DROP TABLE IF EXISTS tke_ci_driver
+- sql: CREATE TABLE tke_ci_driver(id INT PRIMARY KEY,code VARCHAR(8) COLLATE utf8mb4_general_ci)
+- sql: CREATE TABLE tke_ci_child(code VARCHAR(8) COLLATE utf8mb4_general_ci,amount INT)
+- sql: INSERT INTO tke_ci_driver VALUES (1,'A'),(2,'b '),(3,NULL),(4,'missing'),(5,''),(6,'  ')
+- sql: INSERT INTO tke_ci_child VALUES ('a ',10),('A',20),('B',7),(NULL,99),('',3),('  ',5)
+- sql: DROP TABLE IF EXISTS tke_binchar_child
+- sql: DROP TABLE IF EXISTS tke_binchar_driver
+- sql: CREATE TABLE tke_binchar_driver(id INT PRIMARY KEY,code VARCHAR(8) COLLATE utf8mb4_bin)
+- sql: CREATE TABLE tke_binchar_child(code VARCHAR(8) COLLATE utf8mb4_bin,amount INT)
+- sql: INSERT INTO tke_binchar_driver VALUES (1,'A'),(2,'a '),(3,''),(4,NULL),(5,'missing')
+- sql: INSERT INTO tke_binchar_child VALUES ('A',10),('A ',20),('a',7),('',3),('  ',5),(NULL,99)
+- sql: DROP TABLE IF EXISTS tke_bytes_child
+- sql: DROP TABLE IF EXISTS tke_bytes_driver
+- sql: CREATE TABLE tke_bytes_driver(id INT PRIMARY KEY,code VARBINARY(8))
+- sql: CREATE TABLE tke_bytes_child(code VARBINARY(8),amount INT)
+- sql: INSERT INTO tke_bytes_driver VALUES (1,'a'),(2,'a '),(3,NULL)
+- sql: INSERT INTO tke_bytes_child VALUES ('a',2),('a ',3),(NULL,99)
+- sql: DROP TABLE IF EXISTS tke_upper_child
+- sql: DROP TABLE IF EXISTS tke_upper_driver
+- sql: CREATE TABLE tke_upper_driver(id INT PRIMARY KEY,code VARCHAR(8) COLLATE UTF8MB4_GENERAL_CI)
+- sql: CREATE TABLE tke_upper_child(code VARCHAR(8) COLLATE UTF8MB4_GENERAL_CI,amount INT)
+- sql: INSERT INTO tke_upper_driver VALUES(1,'A'),(2,'b '),(3,NULL),(4,'missing')
+- sql: INSERT INTO tke_upper_child VALUES('a ',10),('A',20),('B',7),(NULL,99)
+cleanup:
+- sql: DROP TABLE IF EXISTS tke_ci_child
+- sql: DROP TABLE IF EXISTS tke_ci_driver
+- sql: DROP TABLE IF EXISTS tke_binchar_child
+- sql: DROP TABLE IF EXISTS tke_binchar_driver
+- sql: DROP TABLE IF EXISTS tke_bytes_child
+- sql: DROP TABLE IF EXISTS tke_bytes_driver
+- sql: DROP TABLE IF EXISTS tke_upper_child
+- sql: DROP TABLE IF EXISTS tke_upper_driver
+test_cases:
+- name: Declared CI correlation folds case and pads ASCII spaces without matching NULL
+  sql: SELECT o.id,(SELECT SUM(i.amount) FROM tke_ci_child i WHERE i.code=o.code) AS total FROM tke_ci_driver o ORDER BY o.id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+      total: 30
+    - id: 2
+      total: 7
+    - id: 3
+      total: null
+    - id: 4
+      total: null
+    - id: 5
+      total: 8
+    - id: 6
+      total: 8
+- name: Binary character collation pads spaces while preserving case
+  sql: SELECT o.id,(SELECT SUM(i.amount) FROM tke_binchar_child i WHERE i.code=o.code) AS total FROM tke_binchar_driver o ORDER BY o.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      total: 30
+    - id: 2
+      total: 7
+    - id: 3
+      total: 8
+    - id: 4
+      total: null
+    - id: 5
+      total: null
+- name: Actual VARBINARY domains retain distinct trailing bytes
+  sql: SELECT o.id,(SELECT SUM(i.amount) FROM tke_bytes_child i WHERE i.code=o.code) AS total FROM tke_bytes_driver o ORDER BY o.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      total: 2
+    - id: 2
+      total: 3
+    - id: 3
+      total: null
+- name: Correlated COUNT retains duplicate matches and zero on empty input
+  sql: SELECT o.id,(SELECT COUNT(*) FROM tke_ci_child i WHERE i.code=o.code) AS total FROM tke_ci_driver o ORDER BY o.id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+      total: 2
+    - id: 2
+      total: 1
+    - id: 3
+      total: 0
+    - id: 4
+      total: 0
+    - id: 5
+      total: 2
+    - id: 6
+      total: 2
+- name: Presence probes use the same padded equality and SQL NULL semantics
+  sql: SELECT o.id,EXISTS(SELECT 1 FROM tke_ci_child i WHERE i.code=o.code) AS present FROM tke_ci_driver o ORDER BY o.id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+      present: true
+    - id: 2
+      present: true
+    - id: 3
+      present: false
+    - id: 4
+      present: false
+    - id: 5
+      present: true
+    - id: 6
+      present: true
+- name: Scalar single-row match includes the padded caller key
+  sql: SELECT o.id,(SELECT i.amount FROM tke_ci_child i WHERE i.code=o.code) AS value FROM tke_ci_driver o WHERE o.id=2 ORDER BY o.id
+  expect:
+    rows: 1
+    data:
+    - id: 2
+      value: 7
+- name: Scalar cardinality still rejects two rows made equal by the declared PAD contract
+  sql: SELECT (SELECT i.amount FROM tke_ci_child i WHERE i.code=o.code) AS value FROM tke_ci_driver o WHERE o.id=1
+  expect:
+    error: true
+    contains: scalar subselect returned more than one row
+- name: Ordered FIRST retains its ordinary row and tie owner
+  sql: SELECT o.id,(SELECT i.amount FROM tke_ci_child i WHERE i.code=o.code ORDER BY i.amount LIMIT 1) AS value FROM tke_ci_driver o ORDER BY o.id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+      value: 10
+    - id: 2
+      value: 7
+    - id: 3
+      value: null
+    - id: 4
+      value: null
+    - id: 5
+      value: 3
+    - id: 6
+      value: 3
+- name: Duplicate caller keys retain their complete bag and do not become identity labels
+  sql: SELECT o.id,(SELECT SUM(i.amount) FROM tke_ci_child i WHERE i.code=o.code) AS total FROM tke_ci_driver o WHERE o.id>=5 ORDER BY o.id
+  expect:
+    rows: 2
+    data:
+    - id: 5
+      total: 8
+    - id: 6
+      total: 8
+- name: Only real resolved native character declarations select the padded contract
+  scm: "(begin\n (define source (lambda (alias table_name)\n  (list alias \"memcp-tests\" table_name false true\n   (sql_relation_declarations \"memcp-tests\" table_name nil))))\n (define driver (source \"o\" \"tke_ci_driver\"))\n (define child (source \"i\" \"tke_ci_child\"))\n (define key (list 'get_column \"i\" false \"code\" false))\n (define lookup (list 'get_column \"o\" false \"code\" false))\n (define contract (scalar_probe_pad_key_contract (list driver) \"o\" child key lookup))\n (define bin_child (source \"i\" \"tke_binchar_child\"))\n (define bin_driver (source \"o\" \"tke_binchar_driver\"))\n (define byte_child (source \"i\" \"tke_bytes_child\"))\n (define byte_driver (source \"o\" \"tke_bytes_driver\"))\n (list\n  (expression_equal? (sql_collation_name (car contract)) \"utf8mb4_general_ci\")\n  (expression_equal? (sql_info_type (car contract)) \"VARCHAR\")\n  (not (nil? (scalar_probe_pad_key_contract (list bin_driver) \"o\" bin_child key lookup)))\n  (nil? (scalar_probe_pad_key_contract\
+    \ (list byte_driver) \"o\" byte_child key lookup))\n  (nil? (scalar_probe_pad_key_contract (list driver) \"o\" child (list '+ key 0) lookup))\n  (nil? (scalar_probe_pad_key_contract (list driver) \"o\" child key (list 'get_column \"absent\" false \"code\" false)))\n  (nil? (direct_exact_scan_lookup_parts (list driver) \"o\" child true (list key) (list lookup)))\n  (not (nil? (direct_exact_scan_lookup_parts (list byte_driver) \"o\" byte_child true (list key) (list lookup))))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: Caller identity and NULL-safe domain labels keep their existing byte-preserving owner
+  scm: "(begin\n (define source (lambda (alias table_name)\n  (list alias \"memcp-tests\" table_name false true (sql_relation_declarations \"memcp-tests\" table_name nil))))\n (define driver (source \"o\" \"tke_ci_driver\")) (define child (source \"i\" \"tke_ci_child\"))\n (define caller (list 'get_column \"o\" false \"code\" false))\n (define key (list 'get_column \"i\" false \"code\" false))\n (define session_key (list 'session \"caller_bytes\"))\n (define left (lower_column_expr_for_alias child key))\n (define right (mark_scalar_first_probe_outer_symbols (list driver) (lower_column_expr_for_join (list driver) \"o\" caller)))\n (list\n  (expression_equal? (scalar_first_probe_key_terms (list driver) \"o\" child (list caller) (list caller) false) (list true))\n  (expression_equal? (scalar_first_probe_key_terms (list driver) \"o\" child (list session_key) (list session_key) false) (list true))\n  (expression_equal? (scalar_first_probe_key_terms (list driver) \"o\" child (list key) (list caller)\
+    \ true)\n   (list (group_session_key_equal_expr left right)))\n  (expression_equal? (scalar_first_probe_key_terms (list driver) \"o\" child (list session_key) (list caller) false)\n   (list (group_session_key_equal_expr (lower_column_expr_for_alias child session_key) right)))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: Shared SQL normalizer preserves UNKNOWN and refuses binary NO PAD and unknown domains
+  scm: "(begin\n (define info (lambda (type name) (sql_info nil type (list name 2))))\n (define contract (sql_pad_space_equality_contract (info \"VARCHAR\" \"utf8mb4_general_ci\") (info \"VARCHAR\" \"utf8mb4_general_ci\")))\n (define formula (lambda (a b) (eval (sql_pad_space_equality_formula contract a b))))\n (list (expression_equal? (formula \"a  \" \"A\") true)\n  (expression_equal? (formula \"\" \"  \") true)\n  (nil? (formula nil \"\")) (nil? (formula nil nil))\n  (nil? (sql_pad_space_equality_contract (info \"VARBINARY\" \"utf8mb4_general_ci\") (info \"VARCHAR\" \"utf8mb4_general_ci\")))\n  (nil? (sql_pad_space_equality_contract (info \"VARCHAR\" \"utf8mb4_0900_bin\") (info \"VARCHAR\" \"utf8mb4_0900_bin\")))\n  (nil? (sql_pad_space_equality_contract (info \"any\" \"utf8mb4_general_ci\") (info \"VARCHAR\" \"utf8mb4_general_ci\")))\n  (not (nil? (sql_pad_space_equality_contract (info \"VARCHAR\" \"utf8mb4_general_ci\") (info \"VARCHAR\" \"utf8mb4_bin\"))))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: Emitted normalization evaluates each runtime operand once and nothing during construction
+  scm: "(begin\n (define calls (newsession)) (calls \"n\" 0)\n (define read_value (lambda (value) (begin (calls \"n\" (+ 1 (calls \"n\"))) value)))\n (define contract (sql_pad_space_equality_contract\n  (sql_info nil \"VARCHAR\" (list \"utf8mb4_general_ci\" 2))\n  (sql_info nil \"VARCHAR\" (list \"utf8mb4_general_ci\" 2))))\n (define formula (sql_pad_space_equality_formula contract (list read_value \"a  \") (list read_value \"A\")))\n (define before (calls \"n\"))\n (define result (eval formula))\n (list (expression_equal? before 0) (expression_equal? result true) (expression_equal? (calls \"n\") 2)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+- name: Uppercase actual column collation retains the full padded case-insensitive result
+  sql: SELECT o.id,(SELECT SUM(i.amount) FROM tke_upper_child i WHERE i.code=o.code) AS total FROM tke_upper_driver o ORDER BY o.id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+      total: 30
+    - id: 2
+      total: 7
+    - id: 3
+      total: null
+    - id: 4
+      total: null
+- name: Only the admitted executable name is canonicalized while source collation metadata remains exact
+  scm: "(begin\n (define source (lambda (alias table_name)\n  (list alias \"memcp-tests\" table_name false true (sql_relation_declarations \"memcp-tests\" table_name nil))))\n (define driver (source \"o\" \"tke_upper_driver\")) (define child (source \"i\" \"tke_upper_child\"))\n (define contract (scalar_probe_pad_key_contract (list driver) \"o\" child\n  (list 'get_column \"i\" false \"code\" false) (list 'get_column \"o\" false \"code\" false)))\n (define formula (sql_pad_space_equality_formula contract \"a \" \"A\"))\n (list (expression_equal? (sql_collation_name (car contract)) \"UTF8MB4_GENERAL_CI\")\n  (expression_equal? (nth formula 3) \"utf8mb4_general_ci\") (expression_equal? (eval formula) true)))"
+  expect:
+    result:
+    - true
+    - true
+    - true

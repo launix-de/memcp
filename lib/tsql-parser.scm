@@ -3191,7 +3191,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(parser '((atom "NOT" true) (atom "EXISTS" true) "(" (define sub tsql_select) ")") (list (quote not) (tsql_predicate_expr (list (quote inner_select_exists) sub))))
 		(parser '((atom "NOT" true) (define expr tsql_expression2)) '('sql_not expr))
 		(parser '((define a tsql_expression3) (atom "IN" true) "(" (define sub tsql_select) ")") (tsql_predicate_expr '('inner_select_in a sub)))
-		(parser '((define a tsql_expression3) (atom "NOT" true) (atom "IN" true) "(" (define sub tsql_select) ")") (list (quote not) (tsql_predicate_expr (list (quote inner_select_in) a sub))))
+		(parser '((define a tsql_expression3) (atom "NOT" true) (atom "IN" true) "(" (define sub tsql_select) ")") (tsql_predicate_expr (list (quote not) (list (quote inner_select_in) a sub))))
 		(parser '((define a tsql_expression3) (define op (or
 			(parser "=" "eq")
 			(parser "<>" "ne")

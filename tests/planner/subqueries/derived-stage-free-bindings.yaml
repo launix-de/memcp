@@ -1,0 +1,280 @@
+# Copyright (C) 2026  Carl-Philip Hänsch
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+metadata:
+  version: '1.0'
+  description: Lexical free-coordinate binding in derived scalar stages
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS derived_binding_driver
+- sql: DROP TABLE IF EXISTS derived_binding_box
+- sql: DROP TABLE IF EXISTS derived_binding_host
+- sql: DROP TABLE IF EXISTS derived_binding_share
+- sql: DROP TABLE IF EXISTS derived_binding_global
+- sql: CREATE TABLE derived_binding_driver (id INT PRIMARY KEY, box_id INT)
+- sql: CREATE TABLE derived_binding_box (id INT PRIMARY KEY, host_id INT)
+- sql: CREATE TABLE derived_binding_host (id INT PRIMARY KEY)
+- sql: CREATE TABLE derived_binding_share (id INT PRIMARY KEY, box_id INT, actor_id INT)
+- sql: CREATE TABLE derived_binding_global (id INT PRIMARY KEY, actor_id INT)
+- sql: INSERT INTO derived_binding_driver VALUES (1,100),(2,100),(3,200),(4,300),(5,400),(6,500),(7,NULL),(8,999)
+- sql: INSERT INTO derived_binding_box VALUES (100,1),(200,2),(300,NULL),(400,999),(500,1)
+- sql: INSERT INTO derived_binding_host VALUES (1),(2)
+- sql: INSERT INTO derived_binding_share VALUES (1,100,7),(2,100,7),(3,500,8)
+- sql: INSERT INTO derived_binding_global VALUES (1,7),(2,7)
+test_cases:
+- name: 'mysql: derived scalar renames all free caller coordinates'
+  syntax: mysql
+  sql: |
+    SELECT d.id, ref.allowed
+    FROM derived_binding_driver d
+    LEFT JOIN (
+      SELECT b.id, COALESCE((
+        SELECT CASE WHEN EXISTS (
+          SELECT 1 FROM derived_binding_global global_access
+          WHERE global_access.actor_id = 7
+        ) AND EXISTS (
+          SELECT 1 FROM derived_binding_share local_access
+          WHERE local_access.box_id = b.id AND local_access.actor_id = 7
+        ) THEN 1 ELSE 0 END
+        FROM derived_binding_host h
+        WHERE h.id = b.host_id
+          LIMIT 1
+      ), 0) AS allowed
+      FROM derived_binding_box b
+    ) ref ON ref.id = d.box_id
+    ORDER BY d.id
+  expect:
+    rows: 8
+    data:
+    - id: 1
+      allowed: 1
+    - id: 2
+      allowed: 1
+    - id: 3
+      allowed: 0
+    - id: 4
+      allowed: 0
+    - id: 5
+      allowed: 0
+    - id: 6
+      allowed: 0
+    - id: 7
+      allowed: null
+    - id: 8
+      allowed: null
+- name: 'mysql: derived scalar preserves local alias shadowing'
+  syntax: mysql
+  sql: |
+    SELECT d.id, ref.allowed
+    FROM derived_binding_driver d
+    LEFT JOIN (
+      SELECT b.id, COALESCE((
+        SELECT CASE WHEN EXISTS (
+          SELECT 1 FROM derived_binding_global global_access
+          WHERE global_access.actor_id = 7
+        ) AND EXISTS (
+          SELECT 1 FROM derived_binding_share b
+          WHERE b.box_id = h.id * 100 AND b.actor_id = 7
+        ) THEN 1 ELSE 0 END
+        FROM derived_binding_host h
+        WHERE h.id = b.host_id
+          LIMIT 1
+      ), 0) AS allowed
+      FROM derived_binding_box b
+    ) ref ON ref.id = d.box_id
+    ORDER BY d.id
+  expect:
+    rows: 8
+    data:
+    - id: 1
+      allowed: 1
+    - id: 2
+      allowed: 1
+    - id: 3
+      allowed: 0
+    - id: 4
+      allowed: 0
+    - id: 5
+      allowed: 0
+    - id: 6
+      allowed: 1
+    - id: 7
+      allowed: null
+    - id: 8
+      allowed: null
+- name: 'postgresql: derived scalar renames all free caller coordinates'
+  syntax: postgresql
+  sql: |
+    SELECT d.id, ref.allowed
+    FROM derived_binding_driver d
+    LEFT JOIN (
+      SELECT b.id, COALESCE((
+        SELECT CASE WHEN EXISTS (
+          SELECT 1 FROM derived_binding_global global_access
+          WHERE global_access.actor_id = 7
+        ) AND EXISTS (
+          SELECT 1 FROM derived_binding_share local_access
+          WHERE local_access.box_id = b.id AND local_access.actor_id = 7
+        ) THEN 1 ELSE 0 END
+        FROM derived_binding_host h
+        WHERE h.id = b.host_id
+          LIMIT 1
+      ), 0) AS allowed
+      FROM derived_binding_box b
+    ) ref ON ref.id = d.box_id
+    ORDER BY d.id
+  expect:
+    rows: 8
+    data:
+    - id: 1
+      allowed: 1
+    - id: 2
+      allowed: 1
+    - id: 3
+      allowed: 0
+    - id: 4
+      allowed: 0
+    - id: 5
+      allowed: 0
+    - id: 6
+      allowed: 0
+    - id: 7
+      allowed: null
+    - id: 8
+      allowed: null
+- name: 'postgresql: derived scalar preserves local alias shadowing'
+  syntax: postgresql
+  sql: |
+    SELECT d.id, ref.allowed
+    FROM derived_binding_driver d
+    LEFT JOIN (
+      SELECT b.id, COALESCE((
+        SELECT CASE WHEN EXISTS (
+          SELECT 1 FROM derived_binding_global global_access
+          WHERE global_access.actor_id = 7
+        ) AND EXISTS (
+          SELECT 1 FROM derived_binding_share b
+          WHERE b.box_id = h.id * 100 AND b.actor_id = 7
+        ) THEN 1 ELSE 0 END
+        FROM derived_binding_host h
+        WHERE h.id = b.host_id
+          LIMIT 1
+      ), 0) AS allowed
+      FROM derived_binding_box b
+    ) ref ON ref.id = d.box_id
+    ORDER BY d.id
+  expect:
+    rows: 8
+    data:
+    - id: 1
+      allowed: 1
+    - id: 2
+      allowed: 1
+    - id: 3
+      allowed: 0
+    - id: 4
+      allowed: 0
+    - id: 5
+      allowed: 0
+    - id: 6
+      allowed: 1
+    - id: 7
+      allowed: null
+    - id: 8
+      allowed: null
+- name: 'tsql: derived scalar renames all free caller coordinates'
+  syntax: tsql
+  sql: |
+    SELECT d.id, ref.allowed
+    FROM derived_binding_driver d
+    LEFT JOIN (
+      SELECT b.id, COALESCE((
+        SELECT TOP 1 CASE WHEN EXISTS (
+          SELECT 1 FROM derived_binding_global global_access
+          WHERE global_access.actor_id = 7
+        ) AND EXISTS (
+          SELECT 1 FROM derived_binding_share local_access
+          WHERE local_access.box_id = b.id AND local_access.actor_id = 7
+        ) THEN 1 ELSE 0 END
+        FROM derived_binding_host h
+        WHERE h.id = b.host_id
+      ), 0) AS allowed
+      FROM derived_binding_box b
+    ) ref ON ref.id = d.box_id
+    ORDER BY d.id
+  expect:
+    rows: 8
+    data:
+    - id: 1
+      allowed: 1
+    - id: 2
+      allowed: 1
+    - id: 3
+      allowed: 0
+    - id: 4
+      allowed: 0
+    - id: 5
+      allowed: 0
+    - id: 6
+      allowed: 0
+    - id: 7
+      allowed: null
+    - id: 8
+      allowed: null
+- name: 'tsql: derived scalar preserves local alias shadowing'
+  syntax: tsql
+  sql: |
+    SELECT d.id, ref.allowed
+    FROM derived_binding_driver d
+    LEFT JOIN (
+      SELECT b.id, COALESCE((
+        SELECT TOP 1 CASE WHEN EXISTS (
+          SELECT 1 FROM derived_binding_global global_access
+          WHERE global_access.actor_id = 7
+        ) AND EXISTS (
+          SELECT 1 FROM derived_binding_share b
+          WHERE b.box_id = h.id * 100 AND b.actor_id = 7
+        ) THEN 1 ELSE 0 END
+        FROM derived_binding_host h
+        WHERE h.id = b.host_id
+      ), 0) AS allowed
+      FROM derived_binding_box b
+    ) ref ON ref.id = d.box_id
+    ORDER BY d.id
+  expect:
+    rows: 8
+    data:
+    - id: 1
+      allowed: 1
+    - id: 2
+      allowed: 1
+    - id: 3
+      allowed: 0
+    - id: 4
+      allowed: 0
+    - id: 5
+      allowed: 0
+    - id: 6
+      allowed: 1
+    - id: 7
+      allowed: null
+    - id: 8
+      allowed: null
+cleanup:
+- sql: DROP TABLE IF EXISTS derived_binding_driver
+- sql: DROP TABLE IF EXISTS derived_binding_box
+- sql: DROP TABLE IF EXISTS derived_binding_host
+- sql: DROP TABLE IF EXISTS derived_binding_share
+- sql: DROP TABLE IF EXISTS derived_binding_global

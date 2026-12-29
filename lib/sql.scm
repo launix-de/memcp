@@ -137,7 +137,11 @@ functional planner return value. */
 		(begin
 			(define branch (newsession))
 			(reduce (parent) (lambda (_ key) (branch key (parent key))) nil)
-			(sql_queryplan_initialize_collector branch (parent "__memcp_queryplan_filter_observations"))))))
+			(sql_queryplan_initialize_collector branch (parent "__memcp_queryplan_filter_observations"))
+			(define records (newsession))
+			(records "dispatch_owner" (sql_queryplan_input_dispatch_owner parent))
+			(branch "__memcp_queryplan_input_alternatives" records)
+			branch))))
 
 (define sql_queryplan_compile_session (lambda (source_session tx)
 	(begin
@@ -163,7 +167,158 @@ functional planner return value. */
 					(planning_session key (source_session key))))) nil)
 		(planning_session "__memcp_queryplan_compile_bindings" compile_bindings)
 		(planning_session "__memcp_queryplan_observation_scope" observation_scope)
+		/* All collector arms share this compile's feedback owner. Keep its
+		metadata/producer records with the same guard and preparation stores. */
 		(sql_queryplan_initialize_collector planning_session nil))))
+
+
+/* Physical records are compile-only. Existing ordinary declaration eligibility
+stays outside source resolution; actual input mode is an immutable execution
+parameter, never a Session freshness/authority flag. */
+/* Only the actual cache dispatcher supplies this compile-only provenance.
+Direct compilers and DML collectors explicitly leave it absent. */
+/* Explicit lexical compile view for one builtin frontend's root SELECT.
+Every ordinary collector write still reaches the SAME guard/work/record stores.
+This view is compile-only; no new registry or runtime Session mode is emitted. */
+(define sql_queryplan_read_dispatch_session (lambda (planning parser_owner)
+	(if (nil? planning) nil
+		(begin
+			(define records (planning "__memcp_queryplan_input_alternatives"))
+			(define owner (if (nil? records) nil (records "read_parser_owner")))
+			(if (or (nil? owner) (not (identical? (records "read_parser") parser_owner))) planning
+				(begin
+					(define read_records (lambda args (match args
+						'(key) (if (equal? key "dispatch_owner") owner (records key))
+						_ (apply records args))))
+					(lambda args (match args
+						'(key) (if (equal? key "__memcp_queryplan_input_alternatives") read_records (planning key))
+						_ (apply planning args)))))))))
+
+/* Procedure identity certifies the complete frontend owner, not a SQL prefix.
+A custom parser can wrap transaction controls around several SELECT builders;
+it deliberately receives no sole-query grant even if it calls a builtin. */
+
+
+(define sql_queryplan_input_dispatch_owner (lambda (planning)
+	(if (nil? planning) nil
+		(begin
+			(define records (planning "__memcp_queryplan_input_alternatives"))
+			(if (nil? records) nil (records "dispatch_owner"))))))
+(define sql_queryplan_input_record_dispatched? (lambda (record)
+	(and (> (count record) 4) (not (nil? (nth record 4))))))
+(define sql_queryplan_input_admission (lambda (records)
+	(sql_queryplan_conjoin_guards (map (filter records sql_queryplan_input_record_dispatched?)
+		(lambda (record)
+			(list 'equal?
+				(list 'if (list 'or (list 'tx_requires_query_local_cache 'tx) (car record)) true false)
+				(car (nth record 4))))))))
+
+(define sql_queryplan_input_collector_active? (lambda (planning)
+	(if (nil? planning) false
+		(not (nil? (planning "__memcp_queryplan_guard_conditions"))))))
+
+(define sql_queryplan_input_collector (lambda (planning)
+	(if (not (sql_queryplan_input_collector_active? planning)) (list true '() true)
+		(begin
+			(define guard (sql_queryplan_guard_body planning))
+			(list guard (sql_queryplan_preparations_from_session planning)
+				(coalesceNil (planning "__memcp_queryplan_source_eligibility") true))))))
+(define sql_queryplan_take_input_collector (lambda (planning)
+	(begin
+		(define result (sql_queryplan_input_collector planning))
+		(if (sql_queryplan_input_collector_active? planning) (sql_queryplan_initialize_collector planning (planning "__memcp_queryplan_filter_observations")) true)
+		result)))
+/* A common dependency may be prepared by the selected physical arm.
+Finalize its guard together with that arm, never with the other arm's inputs. */
+(define sql_queryplan_finalize_input_arm (lambda (common arm)
+	(list
+		(sql_queryplan_runtime_guard_expr
+			(sql_queryplan_conjoin_guards (list (car common) (car arm)))
+			(map (merge (list (cadr common) (cadr arm)))
+				(lambda (preparation) (planner_queryplan_observation_metric_key (car preparation)))))
+		(cadr arm) (nth arm 2))))
+(define sql_queryplan_register_input_alternatives (lambda (planning caller_lifetime common public caller selected_profile)
+	(begin
+		(define records (planning "__memcp_queryplan_input_alternatives"))
+		(define index (coalesceNil (records "count") 0))
+		/* A whole-query grant owns one complete cohort. Refuse independent
+		mixed regions before publishing any executable variant. Nested result
+		consumers inherit the existing catalog, not another grant. */
+		(if (and (> index 0)
+			(or (not (nil? selected_profile))
+				(not (nil? (find (sql_queryplan_input_alternatives planning)
+					sql_queryplan_input_record_dispatched? nil)))))
+			(error "query plan requires one complete read dispatch region") true)
+		(define public (sql_queryplan_finalize_input_arm common public))
+		(define caller (sql_queryplan_finalize_input_arm common caller))
+		/* Both arms now own the common guard. Keep common preparation order
+		and source eligibility in their original tuple fields. */
+		(define common (list true (cadr common) (nth common 2)))
+		(records (concat "program:" index) (list caller_lifetime common public caller selected_profile))
+		(records "count" (+ index 1)))))
+(define sql_queryplan_input_alternatives (lambda (planning)
+	(begin
+		(define records (planning "__memcp_queryplan_input_alternatives"))
+		(if (nil? records) '()
+			(map (produceN (coalesceNil (records "count") 0))
+				(lambda (index) (records (concat "program:" index))))))))
+(define sql_queryplan_input_guard (lambda (records ordinary eligibility)
+	(begin
+		(define conditions (append (merge (map records (lambda (record) (begin
+			(define caller (nth (nth record 3) (if eligibility 2 0)))
+			(define public (nth (nth record 2) (if eligibility 2 0)))
+			(list (nth (nth record 1) (if eligibility 2 0))
+				(if (sql_queryplan_input_record_dispatched? record)
+					(if (car (nth record 4)) caller public)
+					(if (expression_equal? caller public) public
+						(list 'if (list 'car '__physical_input_context) caller public)))))))) ordinary))
+		/* Re-evaluate the native profile before declaration/header/binding
+		producers, independently of the context passed to the selected program. */
+		(sql_queryplan_conjoin_guards (cons (sql_queryplan_input_admission records)
+			(filter conditions (lambda (condition) (not (expression_equal? condition true)))))))))
+/* Keep each original observation ID. Only the chosen producer/metric runs;
+request-local native observations retain their existing once semantics. */
+(define sql_queryplan_input_preparations (lambda (records ordinary)
+	(merge (list
+		(merge (map records (lambda (record) (begin
+			(define public (nth (nth record 2) 1))
+			(define caller (nth (nth record 3) 1))
+			(if (sql_queryplan_input_record_dispatched? record)
+				(merge (list (nth (nth record 1) 1) (if (car (nth record 4)) caller public)))
+				(begin
+					(define ids (merge_unique (list (map public car) (map caller car))))
+					(merge (list (nth (nth record 1) 1)
+						(map ids (lambda (id) (begin
+							(define caller_input (find caller (lambda (item) (equal? (car item) id)) nil))
+							(define public_input (find public (lambda (item) (equal? (car item) id)) nil))
+							(if (expression_equal? caller_input public_input) public_input
+								(list id (list 'physical-input-preparation caller_input public_input) nil)))))))))))))
+		ordinary))))
+(define sql_queryplan_input_profiled? (lambda (variant)
+	(qassoc_get (nth variant 3) 'physical_input_profile false)))
+/* The public compiled callable still has four request arguments. Guarded entry
+execution borrows its explicit fifth-input kernel instead; the direct callable
+owns one complete invocation lifetime without retaining runtime objects. */
+
+(define sql_queryplan_program_kernel (lambda (variant)
+	(if (sql_queryplan_input_profiled? variant)
+		(qassoc_get (nth variant 3) 'input_program nil) (cadr variant))))
+(define sql_queryplan_guard_kernel (lambda (variant)
+	(if (sql_queryplan_input_profiled? variant)
+		(qassoc_get (nth variant 3) 'input_guard true) (car variant))))
+(define sql_queryplan_eligibility_kernel (lambda (variant)
+	(qassoc_get (nth variant 3) (quote source_eligibility) true)))
+
+(define sql_queryplan_input_context (lambda (variant tx lifetime)
+	(if (not (sql_queryplan_input_profiled? variant)) nil
+		(list (or (tx_requires_query_local_cache tx)
+			(qassoc_get (nth variant 3) 'caller_lifetime false)) (car lifetime) (cadr lifetime) (nth lifetime 2)))))
+/* A guard/preparation/program receives the same actual profile and the existing
+query-owned registry suppliers. This adds no read permission or native Tx. */
+(define sql_queryplan_apply_input (lambda (kernel_fn variant session tx resultrow resultfields context)
+	(if (sql_queryplan_input_profiled? variant)
+		(kernel_fn session tx resultrow resultfields context)
+		(kernel_fn session tx resultrow resultfields))))
 
 (define sql_queryplan_preparations_from_session (lambda (planning_session)
 	(begin
@@ -175,6 +330,8 @@ functional planner return value. */
 /* Bind an already visited call. The compiler combines this with search
 preparation so large plans cross one structural walk, preserving quote data
 and lambda heads while binding the executing request explicitly. */
+
+
 (define sql_queryplan_bind_execution_call (lambda (head args)
 	(match (cons head args)
 		((symbol context) "session") (quote session)
@@ -191,34 +348,11 @@ and lambda heads while binding the executing request explicitly. */
 				(and (equal? (count args) 1) (equal? (car args) "session"))) (quote session)
 			(sql_queryplan_bind_tx_call head args)))))
 
-(define sql_queryplan_bind_execution_session (lambda (expr)
-	(match expr
-		((symbol quote) _value) expr
-		(cons head args) (sql_queryplan_bind_execution_call
-			(sql_queryplan_bind_execution_session head)
-			(map args sql_queryplan_bind_execution_session))
-		_ expr)))
-
-/* Exact DML plans do not enter the guarded SELECT variant pipeline. Bind only
-transaction operators here; execution binding additionally handles sessions.
-Bind one already traversed call so search preparation and standalone callers
-share this rule without a second walk of the emitted code. Operator identity
-uses structural equality: scalar coercion can mistake TRUE for a procedure
-and stringify complete lambda heads during this compiler walk. Literal operator
-arities use one native lookup rather than matching every DDL name at each call. */
 (define sql_queryplan_tx_call_arities
 	(list (quote droptable) 3 (quote renametable) 4 (quote altercolumn) 4
 		(quote altertable) 3 (quote createkey) 4 (quote dropkey) 2
 		(quote createforeignkey) 7 (quote dropforeignkey) 2
 		(quote dropcolumn) 2 (quote createtrigger) 8 (quote droptrigger) 3))
-
-/* Named metadata reads use the executing transaction's native declaration
-view. Keep the existing missing-table and unpublished-helper contracts. */
-(define sql_show_table_columns (lambda (tx database name) (begin
-	(define handle (table database false name false tx))
-	(if handle (show handle "columns" tx)
-		(and (strlike name ".%") (not (nil? (show database)))) '()
-		(error "table " database "." name " does not exist")))))
 
 (define sql_queryplan_bind_tx_call (lambda (head args) (begin
 	(define arity (if (symbol? head)
@@ -234,6 +368,24 @@ view. Keep the existing missing-table and unpublished-helper contracts. */
 		(if (or (expression_equal? head connection_id) (expression_equal? head 'connection_id))
 			(list 'tx_connection_id 'tx) (cons head args))))))
 
+(define sql_queryplan_bind_execution_session (lambda (expr)
+	(match expr
+		((symbol quote) _value) expr
+		(cons head args) (sql_queryplan_bind_execution_call
+			(sql_queryplan_bind_execution_session head)
+			(map args sql_queryplan_bind_execution_session))
+		_ expr)))
+
+/* Legacy named SHOW reports missing ordinary relations. Resolving through
+native transaction handles must preserve that contract instead of feeding a
+nullable handle to SHOW. Unpublished helper names keep their empty description. */
+(define sql_show_table_columns (lambda (tx database name) (begin
+	(define handle (table database false name false tx))
+	(if handle (show handle "columns" tx)
+		(and (strlike name ".%") (not (nil? (show database)))) '()
+		(error "table " database "." name " does not exist")))))
+
+/* Exact DML binds request primitives without the SELECT session rewrite. */
 (define sql_queryplan_bind_tx_calls (lambda (expr)
 	(match expr
 		((symbol quote) _value) expr
@@ -328,27 +480,6 @@ semantics for multiple independent cache assumptions. */
 				(list (quote quote) (cadr dependency))))))
 		(sql_queryplan_conjoin_guards (merge (list dependency_guards feedback_guards))))))
 
-(define sql_queryplan_guard_conditions_from_session (lambda (planning)
-	(begin
-		(define accumulator (planning "__memcp_queryplan_guard_conditions"))
-		(define catalog (planning "__memcp_queryplan_guard_condition_catalog"))
-		(if (nil? catalog)
-			(map (accumulator) (lambda (key) (accumulator key)))
-			(map (produceN (coalesceNil (accumulator "count") 0))
-				(lambda (idx) (accumulator (concat "condition:" idx))))))))
-
-/* EXPLAIN keeps statistics without running candidate preparations. Reuse
-the source identity checks captured by the binder before reading statistics
-from a retained table address. Ordinary plans already check these inputs. */
-(define sql_queryplan_statistics_guard_from_session (lambda (planning_session) (begin
-	(define identities (filter (sql_queryplan_guard_conditions_from_session planning_session)
-		(lambda (condition) (match condition
-			((symbol sql_relation_identity_matches?) _db _name (symbol tx) _generation _address) true
-			((symbol sql_schema_definition_matches?) (symbol tx) _db _revision) true
-			_ false))))
-	(sql_queryplan_conjoin_guards (merge (list identities
-		(list (sql_queryplan_statistics_dependencies_guard planning_session))))))))
-
 /* Bindings are registered producer-first. Walk backwards from surviving
 decision guards to retain their complete dependency closure, not unused cost
 enumeration work. A guarded derived estimate covers its session inputs too:
@@ -360,6 +491,104 @@ adding a raw value equality would needlessly partition the cache per user. */
 				(or needed (sql_queryplan_guard_references_symbol? (cadr consumer) (car binding)))) false))
 			(cons binding live) live)) '())))
 
+/* Keep an original leading condition before producers whose lexical values
+it does not consume. Later conditions retain their order once a dependency
+requires the binding scope; quoted data never creates a dependency. */
+(define sql_queryplan_guard_leading_conditions (lambda (conditions bindings)
+	(match conditions
+		(cons condition rest)
+		(if (reduce bindings (lambda (found binding)
+			(or found (sql_queryplan_guard_references_symbol? condition (car binding)))) false)
+			(list '() conditions)
+			(match (sql_queryplan_guard_leading_conditions rest bindings) '(leading remaining)
+				(list (cons condition leading) remaining)))
+		_ (list '() '()))))
+
+/* These checks establish source availability from the executing policy,
+transaction and immutable declarations before running a preparation. */
+(define sql_queryplan_source_eligibility_condition? (lambda (condition) (match condition
+	((symbol __sql_runtime_policy) database nil false) (string? database)
+	'(op tx database revision)
+	(and (expression_equal? tx 'tx) (string? database)
+		(or (and (expression_equal? op 'sql_schema_definition_matches?) (string? revision))
+			(and (expression_equal? op 'table_address_visible?)
+				(match revision ((symbol quote) address)
+					(and (list? address) (equal? (count address) 4)
+						(reduce address (lambda (valid field) (and valid (string? field))) true))
+					_ false))))
+	_ false)))
+
+(define sql_queryplan_guard_conditions_from_session (lambda (planning)
+	(begin
+		(define accumulator (planning "__memcp_queryplan_guard_conditions"))
+		(define catalog (planning "__memcp_queryplan_guard_condition_catalog"))
+		(if (nil? catalog)
+			(map (accumulator) (lambda (key) (accumulator key)))
+			(map (produceN (coalesceNil (accumulator "count") 0))
+				(lambda (idx) (accumulator (concat "condition:" idx))))))))
+
+/* Standalone EXPLAIN skips candidate preparations. Its statistics readers
+still require the registered source generations before resolving any table.
+Full plan guards already include those conditions in their semantic phase. */
+(define sql_queryplan_statistics_guard_from_session (lambda (planning_session)
+	(sql_queryplan_conjoin_guards (merge (list
+		(filter (sql_queryplan_guard_conditions_from_session planning_session)
+			(lambda (condition) (match condition
+				((symbol sql_relation_identity_matches?) _db _name (symbol tx) _generation _address) true
+				_ (sql_queryplan_source_eligibility_condition? condition))))
+		(list (sql_queryplan_statistics_dependencies_guard planning_session)))))))
+
+(define sql_queryplan_guard_body (lambda (planning_session)
+	(begin
+		(planner_filter_observation_check planning_session)
+		(define conditions (sql_queryplan_guard_conditions_from_session planning_session))
+		(define condition_catalog (planning_session "__memcp_queryplan_guard_condition_catalog"))
+		(define statistics_guard (sql_queryplan_statistics_dependencies_guard planning_session))
+		(define raw_guard (sql_queryplan_conjoin_guards
+			(merge (list conditions (list statistics_guard)))))
+		(define binding_session (planning_session "__memcp_queryplan_guard_bindings"))
+		(define binding_catalog (planning_session "__memcp_queryplan_guard_binding_catalog"))
+		(define all_bindings (if (nil? binding_catalog)
+			(map (binding_session) (lambda (key) (binding_session key)))
+			(map (produceN (coalesceNil (binding_session "count") 0))
+				(lambda (idx) (binding_session (concat "binding:" idx))))))
+		(planning_session "__memcp_queryplan_source_eligibility"
+			(sql_queryplan_conjoin_guards (filter conditions (lambda (condition)
+				(and (sql_queryplan_source_eligibility_condition? condition)
+					(not (reduce all_bindings (lambda (dependent binding)
+						(or dependent (sql_queryplan_guard_references_symbol? condition (car binding)))) false)))))))
+		/* Cost enumeration may bind expressions which no surviving guard uses.
+		Materializing those lambda arguments would retain the discarded planning
+		work on every cached execution. */
+		(define bindings (sql_queryplan_guard_live_bindings raw_guard all_bindings))
+		(define covered (planning_session "__memcp_queryplan_guarded_session_keys"))
+		(reduce bindings (lambda (_ binding)
+			(reduce (nth binding 2) (lambda (_ expr)
+				(covered (if (nil? condition_catalog) (string expr) expr) true)) nil)) nil)
+		(define uncovered_conditions (sql_queryplan_uncovered_binding_conditions planning_session))
+		(define complete_guard (sql_queryplan_conjoin_guards (cons raw_guard uncovered_conditions)))
+		(define split (if (empty_list? bindings) (list '() conditions)
+			(sql_queryplan_guard_leading_conditions conditions bindings)))
+		(define leading (car split))
+		(define scoped_guard (if (empty_list? leading) complete_guard
+			(sql_queryplan_conjoin_guards (cons
+				(sql_queryplan_conjoin_guards (merge (list (cadr split) (list statistics_guard))))
+				uncovered_conditions))))
+		/* Bind producers in dependency order inside one lexical scope. A lambda
+		per binding duplicates the remaining guard through nested compilation;
+		sequential definitions preserve dependencies without that nesting. The
+		binding-free prefix must reject stale source declarations before any
+		dependent estimate dereferences its retained generation address. */
+		(define guard_body (if (empty_list? bindings) complete_guard
+			(list (list (quote lambda) '()
+				(cons (quote !begin) (merge (list
+					(map bindings (lambda (binding)
+						(list (quote define) (car binding) (cadr binding))))
+					(list scoped_guard))))))))
+		(if (empty_list? leading) guard_body
+			(sql_queryplan_conjoin_guards (merge (list leading (list guard_body))))))))
+/* Standalone collectors finalize against their own complete preparation set.
+Physical alternatives instead retain this body until their full arm is known. */
 (define sql_queryplan_ordered_eligibility (lambda (conditions all_bindings introduced)
 	(match conditions
 		(cons condition rest) (begin
@@ -528,6 +757,9 @@ SQL value type or captured request object enters the resulting plan. */
 			(available_symbol (symbol (concat name "_"))) name)))
 	(define rewrite (lambda (expr) (match expr
 		((symbol quote) _value) expr
+		/* Reject residual typed IR on the same complete executable walk. */
+		(cons (symbol sql-typed-operation) _parts)
+		(error "typed scalar operation survived its binding owner")
 		(cons head tail) (begin
 			(define args (map tail rewrite))
 			(define bound (sql_queryplan_bind_execution_call (rewrite head) args))
@@ -550,11 +782,40 @@ SQL value type or captured request object enters the resulting plan. */
 			(list rewritten))))
 )))
 
+/* This exact existing observation input is part of the physical emitted-code
+contract. Only the caller nil-Tx arm borrows the explicit dispatch resource;
+public nil-Tx and every original-T native observation keep their old owner. */
+(define sql_queryplan_bind_input_observations (lambda (expression)
+	(match expression
+		((symbol quote) _datum) expression
+		(cons head tail)
+		(if (and (expression_equal? head 'session)
+			(and (equal? (count tail) 5) (equal? (car tail) "get_or_compute_scoped")
+				(equal? (nth tail 2) "__memcp_queryplan_observations"))
+			(expression_equal? expression (planner_queryplan_observation_session_expr)))
+			(list 'if (list 'and (list 'car '__physical_input_context) (list 'nil? 'tx))
+				(list (list 'nth '__physical_input_context 3)) expression)
+			(map expression sql_queryplan_bind_input_observations))
+		_ expression)))
+
 (define sql_queryplan_compile_formula (lambda (compile_tx formula parameters)
-	(jit (close_procedure (eval (optimize (list
-		(quote lambda)
-		parameters
-		(source "SQL Query" 1 1 (sql_queryplan_prepare_search formula)))))) compile_tx)))
+	(begin
+		(jit (close_procedure (eval (optimize (list
+			(quote lambda)
+			parameters
+			(source "SQL Query" 1 1 (sql_queryplan_prepare_search formula)))))) compile_tx))))
+
+/* Preparations remain original (id,producer,metric) records. Bind actual
+executable operands after physical profile selection, leaving the profile
+container and decision identity under their existing owner. */
+(define sql_queryplan_bind_preparation_inputs (lambda (preparation input_binding)
+	(if (nil? input_binding) preparation
+		(match preparation '(decision_id producer metric_expr)
+			(if (match producer ((symbol physical-input-preparation) _caller _public) true _ false)
+				(list decision_id (list 'physical-input-preparation
+					(if (nil? (cadr producer)) nil (sql_queryplan_bind_preparation_inputs (cadr producer) input_binding))
+					(if (nil? (nth producer 2)) nil (sql_queryplan_bind_preparation_inputs (nth producer 2) input_binding))) metric_expr)
+				(list decision_id (input_binding producer) (input_binding metric_expr)))))))
 
 (define sql_queryplan_unconditional_guard (lambda (_session _tx _row _fields _policy _inputs) true))
 
@@ -581,6 +842,13 @@ SQL value type or captured request object enters the resulting plan. */
 		(define compile_policy (sql_compile_table_policy compile_account_policy tx access statistics_diagnostic planning_session))
 		(define raw_plan (with_session planning_session (lambda ()
 			(sql_invoke_parse_fn parse_fn schema parse_query compile_policy planning_session tx))))
+		/* Frontend producers install a pure declaration-to-syntax adapter.
+		Apply it to every executable variant component before compilation;
+		runtime handles still come from the explicit executing session/tx. */
+		(define input_binding (planning_session "__memcp_queryplan_input_binding"))
+		(define bind_input (lambda (expression)
+			(if (nil? input_binding) expression (input_binding expression))))
+		(define raw_plan (bind_input raw_plan))
 		/* Parsing includes logical and physical planning. Never spend optimizer
 		work or install a variant after its requesting context was cancelled. */
 		(tx_check tx)
@@ -590,17 +858,17 @@ SQL value type or captured request object enters the resulting plan. */
 		/* Diagnostics must refresh their captured estimates when table statistics
 		change, but checking their cache must never execute candidate preparations. */
 		(define guard_phase (sql_queryplan_guard_phases planning_session))
-		(define guard (if statistics_diagnostic
+		(define guard (bind_input (if statistics_diagnostic
 			(sql_queryplan_statistics_guard_from_session planning_session)
-			(guard_phase nil)))
+			(guard_phase nil))))
 		/* Compile each guard and preparation once. Both the dispatcher and its
 		locked miss recheck call these procedures with the executing request;
 		installing another variant must not compile old guards again. */
 		(define preparations (if statistics_diagnostic '()
 			(sql_queryplan_preparations_from_session planning_session)))
-		(define eligibility (guard_phase "semantic"))
+		(define eligibility (bind_input (guard_phase "semantic")))
 		(define post_guard (if statistics_diagnostic guard
-			(guard_phase "cost")))
+			(bind_input (guard_phase "cost"))))
 		(define eligibility_formula (if (expression_equal? eligibility true) true
 			(sql_queryplan_compile_formula tx (clone_optimizer_expression eligibility)
 				(list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs)))))
@@ -610,7 +878,7 @@ SQL value type or captured request object enters the resulting plan. */
 				(clone_optimizer_expression post_guard) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs)))))
 		(define preparation_formulas (map preparations (lambda (preparation)
 			(list (car preparation) (sql_queryplan_compile_formula tx
-				(sql_queryplan_preparation_expr preparation) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs)))))))
+				(bind_input (sql_queryplan_preparation_expr preparation)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs)))))))
 		(list
 			guard
 			plan
@@ -658,8 +926,7 @@ SQL value type or captured request object enters the resulting plan. */
 an older expensive observation is prepared. Once a variant needs an
 observation, prepare each physical decision at most once and then evaluate its
 otherwise side-effect-free guard. */
-(define sql_queryplan_eligibility_kernel (lambda (variant)
-	(qassoc_get (nth variant 3) (quote source_eligibility) true)))
+
 
 (define sql_queryplan_formula_dispatch (lambda (variants prepared_catalog miss_expr)
 	(match variants

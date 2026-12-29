@@ -1,0 +1,114 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+metadata:
+  version: '1.0'
+  isolated: true
+  description: Declared cast aliases and first-branch UNION output name ownership
+setup:
+- sql: DROP TABLE IF EXISTS cuob_values
+- sql: CREATE TABLE cuob_values (id INT NOT NULL)
+- sql: INSERT INTO cuob_values VALUES (1),(2),(3)
+test_cases:
+- name: sql derived UNION uses first output name despite different later alias
+  sql: SELECT first_value,COUNT(*) AS total FROM (SELECT CAST(id-1 AS SIGNED) AS first_value FROM cuob_values UNION SELECT
+    CAST(id-1 AS SIGNED) AS later_value FROM cuob_values) u GROUP BY first_value ORDER BY first_value
+  expect:
+    rows: 3
+    data:
+    - first_value: 0
+      total: 1
+    - first_value: 1
+      total: 1
+    - first_value: 2
+      total: 1
+  critical: true
+- name: sql derived UNION does not export later branch name
+  sql: SELECT later_value FROM (SELECT CAST(id-1 AS SIGNED) AS first_value FROM cuob_values UNION SELECT CAST(id-1 AS SIGNED)
+    AS later_value FROM cuob_values) u
+  expect:
+    error: true
+    contains: 'Column does not exist: later_value'
+  critical: true
+- name: sql derived UNION still rejects absent producer column
+  sql: SELECT first_value FROM (SELECT CAST(absent_value AS SIGNED) AS first_value FROM cuob_values UNION SELECT CAST(id AS
+    SIGNED) FROM cuob_values) u
+  expect:
+    error: true
+    contains: 'Column does not exist: absent_value'
+  critical: true
+- name: psql derived UNION uses first output name despite different later alias
+  sql: SELECT first_value,COUNT(*) AS total FROM (SELECT CAST(id-1 AS INT) AS first_value FROM cuob_values UNION SELECT CAST(id-1
+    AS INT) AS later_value FROM cuob_values) u GROUP BY first_value ORDER BY first_value
+  expect:
+    rows: 3
+    data:
+    - first_value: 0
+      total: 1
+    - first_value: 1
+      total: 1
+    - first_value: 2
+      total: 1
+  critical: true
+  syntax: psql
+- name: psql derived UNION does not export later branch name
+  sql: SELECT later_value FROM (SELECT CAST(id-1 AS INT) AS first_value FROM cuob_values UNION SELECT CAST(id-1 AS INT) AS
+    later_value FROM cuob_values) u
+  expect:
+    error: true
+    contains: 'Column does not exist: later_value'
+  critical: true
+  syntax: psql
+- name: psql derived UNION still rejects absent producer column
+  sql: SELECT first_value FROM (SELECT CAST(absent_value AS INT) AS first_value FROM cuob_values UNION SELECT CAST(id AS INT)
+    FROM cuob_values) u
+  expect:
+    error: true
+    contains: 'Column does not exist: absent_value'
+  critical: true
+  syntax: psql
+- name: tsql derived UNION uses first output name despite different later alias
+  sql: SELECT first_value,COUNT(*) AS total FROM (SELECT CAST(id-1 AS INT) AS first_value FROM cuob_values UNION SELECT CAST(id-1
+    AS INT) AS later_value FROM cuob_values) u GROUP BY first_value ORDER BY first_value
+  expect:
+    rows: 3
+    data:
+    - first_value: 0
+      total: 1
+    - first_value: 1
+      total: 1
+    - first_value: 2
+      total: 1
+  critical: true
+  syntax: tsql
+- name: tsql derived UNION does not export later branch name
+  sql: SELECT later_value FROM (SELECT CAST(id-1 AS INT) AS first_value FROM cuob_values UNION SELECT CAST(id-1 AS INT) AS
+    later_value FROM cuob_values) u
+  expect:
+    error: true
+    contains: 'Column does not exist: later_value'
+  critical: true
+  syntax: tsql
+- name: tsql derived UNION still rejects absent producer column
+  sql: SELECT first_value FROM (SELECT CAST(absent_value AS INT) AS first_value FROM cuob_values UNION SELECT CAST(id AS INT)
+    FROM cuob_values) u
+  expect:
+    error: true
+    contains: 'Column does not exist: absent_value'
+  critical: true
+  syntax: tsql
+- name: psql CAST INT shares INTEGER declared conversion for negative zero positive and NULL
+  sql: SELECT CAST(-1 AS INT) AS negative_value,CAST(0 AS INT) AS zero_value,CAST(1 AS INT) AS positive_value,CAST(NULL AS
+    INT) AS null_value,CAST(-1 AS INTEGER) AS integer_value
+  syntax: psql
+  expect:
+    rows: 1
+    data:
+    - negative_value: -1
+      zero_value: 0
+      positive_value: 1
+      null_value: null
+      integer_value: -1
+  critical: true
+cleanup:
+- sql: DROP TABLE IF EXISTS cuob_values

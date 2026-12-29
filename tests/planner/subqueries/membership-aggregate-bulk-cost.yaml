@@ -1,0 +1,149 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Aggregate partition costing sees feasible UNION membership bulk inputs
+    without changing nullable value or closure semantics
+setup:
+- sql: DROP TABLE IF EXISTS mcb_docs
+- sql: DROP TABLE IF EXISTS mcb_files
+- sql: DROP TABLE IF EXISTS mcb_acl
+- sql: CREATE TABLE mcb_docs(id INT PRIMARY KEY, file_id INT, site_id INT) ENGINE=SLOPPY
+- sql: CREATE TABLE mcb_files(id INT, name TEXT, content TEXT) ENGINE=SLOPPY
+- sql: CREATE TABLE mcb_acl(id INT PRIMARY KEY, allowed INT) ENGINE=SLOPPY
+- sql: INSERT INTO mcb_files VALUES(1,'needle','plain'),(2,'plain','needle'),(3,'needle','needle')
+- sql: INSERT INTO mcb_acl VALUES(1,1),(2,0),(3,NULL)
+- sql: INSERT INTO mcb_docs VALUES(1,1,1),(2,1,1),(3,2,1),(4,3,1),(5,NULL,1),(6,4,1),(7,1,NULL),(8,2,2),(9,3,3),(10,2,4)
+- scm: (begin (rebuild (table "memcp-tests" false "mcb_docs" false nil) true false)
+    (rebuild (table "memcp-tests" false "mcb_files" false nil) true false) (rebuild
+    (table "memcp-tests" false "mcb_acl" false nil) true false))
+cleanup:
+- sql: DROP TABLE IF EXISTS mcb_docs
+- sql: DROP TABLE IF EXISTS mcb_files
+- sql: DROP TABLE IF EXISTS mcb_acl
+test_cases:
+- name: Aggregate bulk membership cost inputs preserve canonical closure and value-use
+    contracts
+  scm: "(begin\n\t(define schema \"memcp-tests\")\n\t(define column (lambda (alias\
+    \ name) (list 'get_column alias false name false)))\n\t(define driver (list \"\
+    d\" schema \"mcb_docs\" false nil (sql_relation_declarations schema \"mcb_docs\"\
+    \ nil)))\n\t(define file (list \"f\" schema \"mcb_files\" false nil (sql_relation_declarations\
+    \ schema \"mcb_files\" nil)))\n\t(define branch (lambda (condition grouping limit)\n\
+    \t\t(make_query_block schema (list file) (list \"v\" (column \"f\" \"id\")) condition\
+    \ grouping nil '() limit nil '() '() '())))\n\t(define input (make_union_block\
+    \ 'distinct (list (branch true '() nil) (branch true '() nil)) '() nil nil '()))\n\
+    \t(define probe (column \"d\" \"file_id\"))\n\t(define keys (list (column \"u\"\
+    \ \"v\")))\n\t(define facts (list (list 'purpose 'in_candidate) (list 'candidate\
+    \ true) (list 'condition true)\n\t\t(list 'domain '()) (list 'lookup-keys (list\
+    \ probe)) (list 'preserve_empty_domain false)\n\t\t(list 'null_semantics 'in)\
+    \ (list 'partition_by keys) (list 'result_max_rows_per_partition 1)))\n\t(define\
+    \ stage (make_group_stage \"mcb-input-contract\" input '() keys (list aggregate_count_descriptor)\n\
+    \t\tnil '() '() nil nil facts))\n\t(define truth (list 'membership_truth probe\
+    \ \"m\" (aggregate_col_name_using input aggregate_count_descriptor)))\n\t(define\
+    \ count_fields (list \"n\" (list 'aggregate 1 '+ 0)))\n\t(define source (lambda\
+    \ (candidate) (list \"m\" schema (make_stage_output_relation (gs_id candidate))\
+    \ true\n\t\t(make_exists_stage_join_condition \"m\" (group_key_cols (gs_keys candidate))\
+    \ (qassoc_get (gs_facts candidate) 'lookup-keys '()) false) nil)))\n\t(define\
+    \ admitted (lambda (candidate condition fields)\n\t\t(begin\n\t\t\t(define edge\
+    \ (source candidate))\n\t\t\t(define block (make_query_block schema (list driver\
+    \ edge) fields condition '() nil '() nil nil '() (list candidate) '()))\n\t\t\t\
+    (aggregate_pushdown_membership_input? (list candidate) block edge candidate))))\n\
+    \t(define with_input (lambda (replacement) (make_group_stage (gs_id stage) replacement\
+    \ (gs_domain stage)\n\t\t(gs_keys stage) (gs_aggregates stage) (gs_having stage)\
+    \ (gs_output stage) (gs_order stage)\n\t\t(gs_limit stage) (gs_offset stage) (gs_facts\
+    \ stage))))\n\t(define with_branch (lambda (replacement) (with_input (make_union_block\
+    \ 'distinct (list replacement) '() nil nil '()))))\n\t(and\n\t\t(admitted stage\
+    \ truth count_fields)\n\t\t(not (admitted (group_stage_with_facts stage (qassoc_set\
+    \ facts 'purpose 'scalar)) truth count_fields))\n\t\t(not (admitted (group_stage_with_facts\
+    \ stage (qassoc_set facts 'purpose 'in_candidate_rhs_nulls)) truth count_fields))\n\
+    \t\t(not (admitted stage (list 'not truth) count_fields))\n\t\t(not (admitted\
+    \ stage (list 'or truth true) count_fields))\n\t\t(not (admitted stage truth (list\
+    \ \"n\" (list 'aggregate (column \"m\" (aggregate_col_name_using input aggregate_count_descriptor))\
+    \ '+ 0))))\n\t\t(not (admitted (with_branch (branch (list 'equal?? (column \"\
+    f\" \"id\") probe) '() nil)) truth count_fields))\n\t\t(not (admitted (with_branch\
+    \ (branch (list 'equal?? (column \"f\" \"id\") (column \"ancestor\" \"id\")) '()\
+    \ nil)) truth count_fields))\n\t\t(not (admitted (with_branch (branch (list 'equal??\
+    \ (column \"f\" \"id\") (list 'session \"actor\")) '() nil)) truth count_fields))\n\
+    \t\t(not (admitted (with_branch (branch true (list (column \"f\" \"id\")) nil))\
+    \ truth count_fields))\n\t\t(not (admitted (with_branch (branch true '() 1)) truth\
+    \ count_fields))\n\t\t(not (admitted (with_input (make_union_block 'distinct (union_branches\
+    \ input) '() 1 nil '())) truth count_fields))\n\t\t(not (admitted (group_stage_with_facts\
+    \ stage (qassoc_set facts 'null_semantics 'scalar)) truth count_fields))\n\t\t\
+    (not (admitted (group_stage_with_facts stage (qassoc_set facts 'condition false))\
+    \ truth count_fields))))\n"
+  expect:
+    data:
+    - true
+- name: Bulk COUNT keeps duplicate drivers and NULL or missing scalar ACL rejection
+  sql: SELECT COUNT(*) AS n, SUM(d.id) AS ids FROM mcb_docs d WHERE d.file_id IN (SELECT
+    f.id FROM mcb_files f WHERE f.name LIKE '%needle%' UNION SELECT f.id FROM mcb_files
+    f WHERE f.content LIKE '%needle%') AND COALESCE((SELECT a.allowed FROM mcb_acl
+    a WHERE a.id=d.site_id LIMIT 1), FALSE)
+  expect:
+    rows: 1
+    data:
+    - n: 4
+      ids: 10
+- name: Bulk membership returns every duplicate matching driver exactly once
+  sql: SELECT d.id FROM mcb_docs d WHERE d.file_id IN (SELECT f.id FROM mcb_files
+    f WHERE f.name LIKE '%needle%' UNION SELECT f.id FROM mcb_files f WHERE f.content
+    LIKE '%needle%') AND COALESCE((SELECT a.allowed FROM mcb_acl a WHERE a.id=d.site_id
+    LIMIT 1), FALSE) ORDER BY d.id
+  expect:
+    rows: 4
+    data:
+    - id: 1
+    - id: 2
+    - id: 3
+    - id: 4
+- name: NOT IN preserves UNKNOWN for NULL caller before a NULL RHS exists
+  sql: SELECT COUNT(*) AS n, SUM(d.id) AS ids FROM mcb_docs d WHERE NOT (d.file_id
+    IN (SELECT f.id FROM mcb_files f WHERE f.name LIKE '%needle%' UNION SELECT f.id
+    FROM mcb_files f WHERE f.content LIKE '%needle%')) AND COALESCE((SELECT a.allowed
+    FROM mcb_acl a WHERE a.id=d.site_id LIMIT 1), FALSE)
+  expect:
+    rows: 1
+    data:
+    - n: 1
+      ids: 6
+- name: Nullable membership values keep three-valued results and NULL RHS poisoning
+  setup:
+  - sql: INSERT INTO mcb_files VALUES(NULL,'needle','needle')
+  sql: SELECT d.id, d.file_id IN (SELECT f.id FROM mcb_files f WHERE f.name LIKE '%needle%'
+    UNION SELECT f.id FROM mcb_files f WHERE f.content LIKE '%needle%') AS v FROM
+    mcb_docs d WHERE d.id IN(1,5,6) ORDER BY d.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: true
+    - id: 5
+      v: null
+    - id: 6
+      v: null
+- name: NOT IN with a NULL RHS remains empty after the same candidate source changes
+  sql: SELECT COUNT(*) AS n, SUM(d.id) AS ids FROM mcb_docs d WHERE NOT (d.file_id
+    IN (SELECT f.id FROM mcb_files f WHERE f.name LIKE '%needle%' UNION SELECT f.id
+    FROM mcb_files f WHERE f.content LIKE '%needle%')) AND COALESCE((SELECT a.allowed
+    FROM mcb_acl a WHERE a.id=d.site_id LIMIT 1), FALSE)
+  expect:
+    rows: 1
+    data:
+    - n: 0
+      ids: null
+
+- name: Candidate closure consumes the supplied session domain instead of inventing one
+  scm: "(begin\n\t(define schema \"memcp-tests\")\n\t(define column (lambda (alias name) (list 'get_column alias\
+    \ false name false)))\n\t(define driver (list \"d\" schema \"mcb_docs\" false nil (sql_relation_declarations\
+    \ schema \"mcb_docs\" nil)))\n\t(define file (list \"f\" schema \"mcb_files\" false nil (sql_relation_declarations\
+    \ schema \"mcb_files\" nil)))\n\t(define branch (make_query_block schema (list file) (list \"v\" (column \"\
+    f\" \"id\"))\n\t\t(list 'equal?? (column \"f\" \"id\") (list 'session \"actor\")) '() nil '() nil nil '() '()\
+    \ '()))\n\t(define input (make_union_block 'distinct (list branch) '() nil nil '()))\n\t(list\n\t\t(in_union_candidate_supported?\
+    \ input (list driver) (query_expr_session_reads input) nil)\n\t\t(in_union_candidate_supported? input (list\
+    \ driver) '() nil)\n\t\t(in_union_candidate_supported? input (list driver) (list (list 'session \"different\"\
+    )) nil)))\n"
+  expect:
+    result:
+    - true
+    - false
+    - false

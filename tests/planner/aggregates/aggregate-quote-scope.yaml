@@ -1,0 +1,66 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Common logical/physical aggregate discovery respects executable quote
+    scope
+test_cases:
+- name: Quote DATA is excluded by both actual aggregate owners without losing real
+    aggregate operands or nested scopes
+  scm: "(begin\n (define aggregate_expr (list 'aggregate 1 '+ 0))\n (define quoted\
+    \ (list 'quote aggregate_expr))\n (define wrapped (source \"aggregate-quote-scope\"\
+    \ 1 1 quoted))\n (define source_decl (list \"p\" \"memcp-tests\" \"sq_prop\" false\
+    \ nil nil))\n (define child (make_query_block \"memcp-tests\" (list source_decl)\
+    \ (list \"n\" aggregate_expr) true (list) nil (list) nil nil (list) (list) (list)))\n\
+    \ (define scalar_stage (make_group_stage \"aggregate-quote-child\" child (list)\
+    \ (list) (list (list 1 '+ 0)) nil (list) (list) nil nil (list)))\n (define actual_quoted_operand\
+    \ (list 'aggregate quoted '+ 0))\n (define finalized (list 'aggregate 1 '+ 0 (lambda\
+    \ (value) value)))\n (define logical_flags (list\n  (expr_has_local_aggregates?\
+    \ aggregate_expr)\n  (not (expr_has_local_aggregates? quoted))\n  (not (expr_has_local_aggregates?\
+    \ wrapped))\n  (not (expr_has_local_aggregates? (list 'if true quoted 0)))\n \
+    \ (not (expr_has_local_aggregates? (list '+ quoted 1)))\n  (expr_has_local_aggregates?\
+    \ actual_quoted_operand)\n  (expr_has_local_aggregates? finalized)\n  (expr_has_local_aggregates?\
+    \ (list 'count_distinct 1))\n  (expr_has_local_aggregates? (list 'group_concat_distinct\
+    \ \"x\" \";\"))\n  (expr_has_local_aggregates? (list \"quote\" aggregate_expr))\n\
+    \  (not (expr_has_local_aggregates? (list 'inner_select child)))\n  (not (expr_has_local_aggregates?\
+    \ (list 'inner_select_exists child)))\n  (not (expr_has_local_aggregates? (list\
+    \ 'inner_select_in 1 child)))\n  (not (expr_has_local_aggregates? (list 'dependent-subquery\
+    \ 'scalar nil child (list))))\n  (not (query_block_has_local_aggregates? (make_query_block\
+    \ \"memcp-tests\" (list source_decl) (list \"literal\" quoted) true (list) nil\
+    \ (list) nil nil (list) (list) (list))))))\n (define physical_flags (list\n  (expression_equal?\
+    \ (extract_aggregates aggregate_expr) (list (list 1 '+ 0)))\n  (empty_list? (extract_aggregates\
+    \ quoted))\n  (empty_list? (extract_aggregates wrapped))\n  (empty_list? (extract_aggregates\
+    \ (list 'if true quoted 0)))\n  (expression_equal? (extract_aggregates actual_quoted_operand)\
+    \ (list (list quoted '+ 0)))\n  (expression_equal? (extract_aggregates finalized)\
+    \ (list (list 1 '+ 0 (nth finalized 4))))\n  (expression_equal? (extract_aggregates\
+    \ (list \"quote\" aggregate_expr)) (list (list 1 '+ 0)))\n  (empty_list? (extract_aggregates\
+    \ (list 'scalar_first_probe scalar_stage \"n\")))\n  (empty_list? (extract_aggregates\
+    \ (list 'scalar_cardinality_probe scalar_stage \"n\")))))\n (list logical_flags\
+    \ physical_flags))\n"
+  critical: true
+  max_time: 5
+  expect:
+    result:
+    - - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+    - - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true
+      - true

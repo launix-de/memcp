@@ -1,0 +1,50 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Native date coercion equality in hashed structural catalogs, including signed short years and permanent
+    zero values
+setup:
+- scm: "(globalvars \"__native_date_catalog_check\" (lambda (entry collision)\n (begin\n  (define catalog (make_structural_catalog\
+    \ collision))\n  (map (produceN 8) (lambda (i) (catalog (list 'other-identifier i) i)))\n  (define value (date_from_parts\
+    \ (nth entry 1) (nth entry 2) 0))\n  (catalog (list 'native-date-value value) 91)\n  (define lookup (catalog))\n\
+    \  (and (equal? (lookup (list 'native-date-value (car entry))) 91)\n   (nil? (lookup (list 'native-date-value\
+    \ \"ordinary_table_name\")))\n   (nil? (lookup (list 'native-date-value (car entry) 'extra-coordinate)))))))"
+test_cases:
+- name: All native year layouts keep temporal structural bindings
+  scm: (reduce (list (list "2024-02-29 12:34:56.123456" 1709210096 123456000) (list "2024-02-29 12:34:56" 1709210096
+    0) (list "2024-02-29 12:34" 1709210040 0) (list "2024-02-29" 1709164800 0) (list "24-02-29 12:34:56.123456"
+    1709210096 123456000) (list "24-02-29 12:34:56" 1709210096 0) (list "24-02-29 12:34" 1709210040 0) (list "24-02-29"
+    1709164800 0)) (lambda (ok entry) (and ok ((globalvars "__native_date_catalog_check") entry false) ((globalvars
+    "__native_date_catalog_check") entry true))) true)
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Signed two-byte years retain the historical native calendar values
+  scm: (reduce (list (list "+0-01-02" 946771200 0) (list "-0-01-02" 946771200 0) (list "+1-01-02" 978393600 0) (list
+    "-1-01-02" 915235200 0) (list "+9-01-02" 1230854400 0) (list "-9-01-02" 662774400 0)) (lambda (ok entry) (and
+    ok ((globalvars "__native_date_catalog_check") entry false) ((globalvars "__native_date_catalog_check") entry
+    true))) true)
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Permanent MySQL zero dates keep the same native equality domain
+  scm: (reduce (list (list "0000-00-00" -17592186044416 0) (list "0000-00-00 00:00:00" -17592186044416 0) (list
+    "0000-00-00 00:00:00.000000000000" -17592186044416 0)) (lambda (ok entry) (and ok ((globalvars "__native_date_catalog_check")
+    entry false) ((globalvars "__native_date_catalog_check") entry true))) true)
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+- name: Nanosecond values retain all accepted fractional digits
+  scm: (reduce (list (list "2024-02-29 12:34:56.123456789" 1709210096 123456789) (list "2024-02-29 12:34:56.000000001"
+    1709210096 1)) (lambda (ok entry) (and ok ((globalvars "__native_date_catalog_check") entry false) ((globalvars
+    "__native_date_catalog_check") entry true))) true)
+  critical: true
+  max_time: 5
+  expect:
+    result: true
+cleanup:
+- scm: (globalvars "__native_date_catalog_check" nil)

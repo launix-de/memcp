@@ -210,7 +210,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 	(assert (equal? (ir_hidden_fields simple_ir) '()) true "untangle_query keeps hidden/domain fields separate")
 	(assert (equal? (ir_context_get (ir_context_of simple_ir) 'compile-budget-ms nil) 1000) true "untangle_query carries compile budget in context")
 	(assert (equal? (join_reorder simple_ir) simple_ir) true "join_reorder is an IR-only phase")
-	(define simple_physical_plan (neumann_compile_pipeline simple_select_ast nil nil))
+	(define simple_physical_plan (neumann_compile_pipeline simple_select_ast nil nil nil nil))
 	(assert (equal? (logical_op simple_physical_plan) 'scan) true "build_queryplan captures the caller's explicit query context")
 	(assert (equal? (logical_op simple_physical_plan) 'scan) true "build_queryplan lowers simple query-block to physical scan")
 	(assert (physical_relational_list_collector?
@@ -567,7 +567,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 			(concat relation ":" (string outer) ">" (test_physical_scan_signature mapreduce))
 			((symbol scan) _tx ((symbol table) _schema _database_ignorecase relation _table_ignorecase) _access_schema _access_values _filtercols _filterfn _mapcols mapreduce _init _combine outer)
 			(concat relation ":" (string outer) ">" (test_physical_scan_signature mapreduce))
-			((symbol scan_order) _tx ((symbol table) _schema _database_ignorecase relation _table_ignorecase) _access_schema _access_values _filtercols _filterfn _sortcols _sortdirs _brake _offset _limit _mapcols mapreduce _init outer)
+			((symbol scan_order) _tx ((symbol table) _schema _database_ignorecase relation _table_ignorecase _lookup_tx) _access_schema _access_values _filtercols _filterfn _sortcols _sortdirs _brake _offset _limit _mapcols mapreduce _init outer)
 			(concat relation ":" (string outer) ">" (test_physical_scan_signature mapreduce))
 			(cons head tail) (concat (test_physical_scan_signature head) (test_physical_scan_signature tail))
 			_ "")))
@@ -597,21 +597,25 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 	(define probe_param (symbol "__probe_key_0"))
 	(define probe_param_index (scalar_query_probe_param_index
 		(list probe_outer_column) (list probe_logical_column) (list probe_param)))
-	(assert (equal?
-		(rewrite_scalar_query_probe_params probe_param_index probe_outer_column)
-		probe_param) true "scalar query probe binds a direct inherited column")
-	(assert (equal?
-		(rewrite_scalar_query_probe_params probe_param_index (list (quote stage-fixture) (list probe_outer_column)))
-		(list (quote stage-fixture) (list probe_param))) true "scalar query probe binds inherited columns throughout stage data")
-	(assert (equal?
-		(rewrite_scalar_query_probe_params probe_param_index probe_logical_column)
-		probe_param) true "scalar query probe binds pre-derived logical aliases")
+	(define probe_param_projector (scalar_query_probe_param_projector probe_param_index))
+	(assert (eval (list (list (quote lambda) (list probe_param)
+		(probe_param_projector probe_outer_column)) 41))
+		41 "scalar query probe evaluates a direct inherited column in its bound caller")
+	(define probe_nested_data (list (quote stage-fixture) (list (quote list) probe_outer_column)))
+	(assert (eval (list (list (quote lambda) (list probe_param (quote stage-fixture))
+		(probe_param_projector probe_nested_data))
+		41 (lambda (value) value)))
+		(list 41) "scalar query probe evaluates inherited columns throughout nested stage data")
+	(assert (eval (list (list (quote lambda) (list probe_param)
+		(probe_param_projector probe_logical_column)) 41))
+		41 "scalar query probe evaluates pre-derived logical aliases in their bound caller")
+
 	(define memo_probe_stage (make_group_stage
 		"memo-probe-stage"
 		(list "mp" "memcp-tests" "memo_probe_source" false nil nil)
 		'() '(1) (list (list 1 (quote +) 0)) nil '() '() nil nil '()))
-	(define memo_probe_expr (memoize_scalar_query_probe
-		(list memo_probe_stage) memo_probe_stage (list probe_param) (list (quote probe-body) probe_param)))
+	(define memo_probe_expr (memoize_scalar_query_probe '()
+		memo_probe_stage (list probe_param) (list (quote probe-body) probe_param)))
 	(define memo_probe_key_expr (nth memo_probe_expr 3))
 	(define memo_probe_producer (nth memo_probe_expr 5))
 	(assert (and (equal? (nth memo_probe_expr 0) (physical_query_session_symbol))
@@ -624,13 +628,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 								(equal? (nth memo_probe_producer 2)
 									(list (quote probe-body) probe_param))))))))) true
 		"nested scalar probes memoize by correlation key in query scope")
-	(assert (memoize_scalar_query_probe (list memo_probe_stage) memo_probe_stage '() 17) 17
+	(assert (memoize_scalar_query_probe '() memo_probe_stage '() 17) 17
 		"uncorrelated scalar probes do not allocate a keyed memo")
 	(assert (equal?
-		(nth (nth (memoize_scalar_query_probe
-			(list memo_probe_stage) memo_probe_stage (list probe_param) (list (quote probe-body) probe_param)) 3) 1)
-		(nth (nth (memoize_scalar_query_probe
-			(list memo_probe_stage) memo_probe_stage (list probe_param) (list (quote other-probe-body) probe_param)) 3) 1))
+		(nth (nth (memoize_scalar_query_probe '()
+			memo_probe_stage (list probe_param) (list (quote probe-body) probe_param)) 3) 1)
+		(nth (nth (memoize_scalar_query_probe '()
+			memo_probe_stage (list probe_param) (list (quote other-probe-body) probe_param)) 3) 1))
 		false "nested scalar memo keys isolate different stage projections")
 	(define canonical_group_sum (list (list (quote get_column) "g" false "amount" false) (quote +) 0))
 	(define canonical_group_count (list 1 (quote +) 0))
@@ -903,22 +907,31 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 		"query_invariant_probe_entries_for_stages finds the eligible stage")
 	(assert (not (empty_list? (query_invariant_probe_bindings invariant_entries))) true
 		"a non-empty entry list produces a once-bound define lower_group_stage_prepare_using can emit")
-	/* Repeated lazy prepare recipes must share the helper's callable identity,
-	not only its AST. A plain lambda would construct and install a fresh inner
-	once-wrapper at every projected-field call site, rebuilding the same stage. */
+	/* Repeated lazy prepare recipes must execute their initializer only once.
+	A plain helper would reinstall the inner once-wrapper at the second call
+	site, so observe both returned values and the actual initialization count. */
 	(define repeated_prepare_binding (list
 		(quote session)
 		"__prepare_stage_unit"
-		(list (quote once) (list (quote lambda) '() 7))))
+		(list (quote once) (list (quote lambda) '()
+			(list (quote !begin)
+				(list (quote session) "__prepare_stage_calls"
+					(list (quote +) (list (quote session) "__prepare_stage_calls") 1))
+				7)))))
 	(define deduplicated_prepare_plan (deduplicate_lazy_prepare_recipes
-		(list (quote !begin) repeated_prepare_binding repeated_prepare_binding)))
-	(assert (match deduplicated_prepare_plan
-		((symbol !begin)
-			((symbol define) _helper ((symbol once) ((symbol lambda) params _body)))
-			_rewritten)
-		(empty_list? params)
-		_ false)
-		true "deduplicated prepare recipe helper is itself stable across call sites")
+		(list (quote !begin) repeated_prepare_binding
+			(list (quote define) (quote prepared_first)
+				(list (list (quote session) "__prepare_stage_unit")))
+			repeated_prepare_binding
+			(list (quote list) (quote prepared_first)
+				(list (list (quote session) "__prepare_stage_unit"))
+				(list (quote session) "__prepare_stage_calls")))))
+	(define run_deduplicated_prepare (eval
+		(list (quote lambda) (list (quote session)) deduplicated_prepare_plan)))
+	(define prepare_stage_session (newsession))
+	(prepare_stage_session "__prepare_stage_calls" 0)
+	(assert (expression_equal? (run_deduplicated_prepare prepare_stage_session) (list 7 7 1))
+		true "deduplicated prepare call sites return both values after one initialization")
 	(define correlated_probe_stage (make_group_stage
 		"correlated-probe-stage"
 		(list "cp2" "memcp-tests" "correlated_probe_source" false nil nil)
@@ -999,7 +1012,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 		(list (list "o" "memcp-tests" "outer_source" false nil nil))
 		'() true '() nil '() nil nil '() (list outer_catalog_stage) '()))
 	(define prepared_catalog_root (ir_root (prepare_physical_queryplan
-		(make_ir (quote select) catalog_root '() nil (quote rows)))))
+		(make_ir (quote select) catalog_root '() nil (quote rows)) nil nil nil)))
 	(assert (count (qb_stages prepared_catalog_root)) 1
 		"physical preparation keeps only direct stages on the query block")
 	(assert (count (query_block_stage_catalog prepared_catalog_root)) 2
@@ -1813,8 +1826,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 	/* scan callback ownership: shards share a constant initializer, so only a
 	factory initializer (zero-argument lambda) gives each accumulator a fresh
 	owned value and enables _mut inside the reducer body */
-	(assert (serialize (optimize '('scan nil '('table "db" false "tbl" false) '(quote '(369435906932736)) '(list) '("x") '('lambda '('x) true) '("x") '('lambda '('acc 'x) '(set_assoc 'acc 'x true)) '('lambda '() '(list)) nil false))) "(scan nil (table \"db\" false \"tbl\" false) (quote (369435906932736)) '() (\"x\") (lambda (x) true 1) (\"x\") (lambda (acc x) (set_assoc_mut acc x true) 2) (lambda () '()) nil false)" "scan hook: factory accumulator enables set_assoc_mut")
-	(assert (serialize (optimize '('scan nil '('table "db" false "tbl" false) '(quote '(369435906932736)) '(list) '("x") '('lambda '('x) true) '("x") '('lambda '('acc 'x) '(set_assoc 'acc 'x true)) '(list) nil false))) "(scan nil (table \"db\" false \"tbl\" false) (quote (369435906932736)) '() (\"x\") (lambda (x) true 1) (\"x\") (lambda (acc x) (set_assoc acc x true) 2) '() nil false)" "scan hook: shared constant accumulator stays immutable")
+	(assert (serialize (optimize '('scan nil '('table "db" false "tbl" false (quote tx)) '(quote '(369435906932736)) '(list) '("x") '('lambda '('x) true) '("x") '('lambda '('acc 'x) '(set_assoc 'acc 'x true)) '('lambda '() '(list)) nil false))) "(scan nil (table \"db\" false \"tbl\" false tx) (quote (369435906932736)) '() (\"x\") (lambda (x) true 1) (\"x\") (lambda (acc x) (set_assoc_mut acc x true) 2) (lambda () '()) nil false)" "scan hook: factory accumulator enables set_assoc_mut")
+	(assert (serialize (optimize '('scan nil '('table "db" false "tbl" false (quote tx)) '(quote '(369435906932736)) '(list) '("x") '('lambda '('x) true) '("x") '('lambda '('acc 'x) '(set_assoc 'acc 'x true)) '(list) nil false))) "(scan nil (table \"db\" false \"tbl\" false tx) (quote (369435906932736)) '() (\"x\") (lambda (x) true 1) (\"x\") (lambda (acc x) (set_assoc acc x true) 2) '() nil false)" "scan hook: shared constant accumulator stays immutable")
 	(define opt_merge_unique_ser (serialize (optimize
 		(list 'lambda
 			(list 'a 'b 'c)
@@ -1822,6 +1835,14 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 				(list 'list 'a 'b)
 				(list 'list 'b 'c))))))
 	(assert (match opt_merge_unique_ser (regex "merge_unique_mut" _) true false) true "_mut merge_unique on fresh first arg")
+	(define opt_merge_unique (eval (optimize
+		(list 'lambda
+			(list 'a 'b 'c)
+			(list 'merge_unique
+				(list 'list 'a 'b)
+				(list 'list 'b 'c))))))
+	(assert (opt_merge_unique 1 2 3) '(1 2 3) "optimized merge_unique preserves first occurrence order")
+	(assert (opt_merge_unique 2 2 1) '(2 1) "optimized merge_unique removes overlapping duplicates")
 
 	/* merge consumers keep the segment catalog and avoid a flattened temporary. */
 	(print "testing optimizer merge consumer fusion ...")
@@ -2709,11 +2730,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 	/* JIT match: compile-time pattern pruning and direct list destructuring */
 	(define _jit_match_source (jit (lambda (src)
 		(match src
-			'((symbol alias) schema relation outer join) (list schema relation outer join)
+			'((symbol alias) schema relation outer join declarations) (list schema relation outer join declarations)
 			_ nil))))
 	(jit-warn-if-fallback _jit_match_source "jit: fixed-list match")
-	(assert (equal? (_jit_match_source (list (symbol "alias") "sales" "orders" false nil)) '("sales" "orders" false nil)) true "jit: fixed-list match binds fields")
-	(assert (nil? (_jit_match_source (list (symbol "other") "sales" "orders" false nil))) true "jit: fixed-list literal mismatch falls through")
+	(assert (equal? (_jit_match_source (list (symbol "alias") "sales" "orders" false nil nil)) '("sales" "orders" false nil nil)) true "jit: fixed-list match binds fields")
+	(assert (nil? (_jit_match_source (list (symbol "other") "sales" "orders" false nil nil))) true "jit: fixed-list literal mismatch falls through")
 	(assert (nil? (_jit_match_source (list (symbol "alias") "sales" "orders"))) true "jit: fixed-list length mismatch falls through")
 
 	(define _jit_match_cons (jit (lambda (values)
@@ -3329,7 +3350,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 	/* once with custom error message */
 	(define p9 (newpromise))
 	(p9 "once" 1)
-	(assert (equal? (try (lambda () (begin (p9 "once" 2 "scalar subselect returned more than one row") false)) (lambda (e) (equal? e "scalar subselect returned more than one row"))) true) true "once custom error message")
+	(assert (equal? (try (lambda () (begin (p9 "once" 2 "scalar subselect returned more than one row") false)) (lambda (e) (equal? (failure_value e) "scalar subselect returned more than one row"))) true) true "once custom error message")
 	/* promise interface error handling */
 	(define p10 (newpromise))
 	(assert (equal? (try (lambda () (p10)) (lambda (e) "caught")) "caught") true "promise: 0 args panics")

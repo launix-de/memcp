@@ -1,0 +1,338 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Direct group aggregate exports follow executable caller demand
+setup:
+- sql: DROP TABLE IF EXISTS dwed_main
+- sql: DROP TABLE IF EXISTS dwed_hist
+- sql: CREATE TABLE dwed_main (ID INT PRIMARY KEY)
+- sql: CREATE TABLE dwed_hist (ID INT PRIMARY KEY,parent INT,val INT,ts INT)
+- sql: INSERT INTO dwed_main VALUES(1),(2),(3),(4)
+- sql: INSERT INTO dwed_hist VALUES(1,1,100,1000),(2,1,200,2000),(3,1,50,3000),(4,2,300,4000),(5,2,400,5000),(6,3,NULL,6000),(7,3,NULL,7000)
+test_cases:
+- name: First caller COALESCE root demands its exact scalar SUM export
+  scm: |-
+    (begin
+    (define ref (lambda (alias column) (list 'get_column alias false column false)))
+    (define input_src (list "i" "memcp-tests" "demand_input" false nil nil))
+    (define input (make_query_block "memcp-tests" (list input_src) '() true '() nil '() nil nil '() '() '()))
+    (define sum_ag (list (ref "i" "val") 'sql_sum_reduce nil))
+    (define count_ag aggregate_count_descriptor)
+    (define nullable_ag (list (list 'if (list 'nil? (ref "i" "val")) 0 1) '+ 0))
+    (define unused_ag (list (ref "i" "val") 'sql_max_reduce nil))
+    (define distinct_ag (list (ref "i" "val") (list 'distinct_reduce 'sql_sum_reduce) nil))
+    (define original (make_group_stage "demand-stage" input '() (list (ref "i" "parent"))
+     (list sum_ag count_ag nullable_ag unused_ag distinct_ag) true '() '() nil nil
+     (list (list 'aggregate_output_columns (list "sum_export" "count_export" "nullable_export" "unused_export" "distinct_export")))))
+    (define exported (list "g" "memcp-tests" (make_stage_output_relation "demand-stage") true
+     (list 'equal?? (ref "g" "k0") (ref "o" "ID")) nil))
+    (define select (lambda (roots) (direct_group_probe_stage_for_source (list original) exported roots)))
+
+    (define selected (select (list (list "value" (list 'coalesceNil (ref "g" "sum_export") 0)) true)))
+    (and (not (nil? selected)) (expression_equal? (gs_aggregates selected) (list sum_ag))
+     (expression_equal? (group_stage_aggregate_columns selected) (list "sum_export"))
+     (expression_equal? (gs_input selected) input_src)
+     (expression_equal? (gs_aggregates original) (list sum_ag count_ag nullable_ag unused_ag distinct_ag)))
+    )
+  expect:
+    result: true
+  max_time: 5
+  critical: true
+- name: Actual CASE export demands preserve the original selected name order
+  scm: |-
+    (begin
+    (define ref (lambda (alias column) (list 'get_column alias false column false)))
+    (define input_src (list "i" "memcp-tests" "demand_input" false nil nil))
+    (define input (make_query_block "memcp-tests" (list input_src) '() true '() nil '() nil nil '() '() '()))
+    (define sum_ag (list (ref "i" "val") 'sql_sum_reduce nil))
+    (define count_ag aggregate_count_descriptor)
+    (define nullable_ag (list (list 'if (list 'nil? (ref "i" "val")) 0 1) '+ 0))
+    (define unused_ag (list (ref "i" "val") 'sql_max_reduce nil))
+    (define distinct_ag (list (ref "i" "val") (list 'distinct_reduce 'sql_sum_reduce) nil))
+    (define original (make_group_stage "demand-stage" input '() (list (ref "i" "parent"))
+     (list sum_ag count_ag nullable_ag unused_ag distinct_ag) true '() '() nil nil
+     (list (list 'aggregate_output_columns (list "sum_export" "count_export" "nullable_export" "unused_export" "distinct_export")))))
+    (define exported (list "g" "memcp-tests" (make_stage_output_relation "demand-stage") true
+     (list 'equal?? (ref "g" "k0") (ref "o" "ID")) nil))
+    (define select (lambda (roots) (direct_group_probe_stage_for_source (list original) exported roots)))
+
+    (define selected (select (list (list 'if (list 'nil? (ref "g" "sum_export"))
+     (ref "g" "unused_export") (ref "g" "sum_export")))))
+    (and (expression_equal? (gs_aggregates selected) (list sum_ag unused_ag))
+     (expression_equal? (group_stage_aggregate_columns selected) (list "sum_export" "unused_export")))
+    )
+  expect:
+    result: true
+  max_time: 5
+  critical: true
+- name: Quoted exports local SQL aliases and catalog metadata do not demand payloads
+  scm: |-
+    (begin
+    (define ref (lambda (alias column) (list 'get_column alias false column false)))
+    (define input_src (list "i" "memcp-tests" "demand_input" false nil nil))
+    (define input (make_query_block "memcp-tests" (list input_src) '() true '() nil '() nil nil '() '() '()))
+    (define sum_ag (list (ref "i" "val") 'sql_sum_reduce nil))
+    (define count_ag aggregate_count_descriptor)
+    (define nullable_ag (list (list 'if (list 'nil? (ref "i" "val")) 0 1) '+ 0))
+    (define unused_ag (list (ref "i" "val") 'sql_max_reduce nil))
+    (define distinct_ag (list (ref "i" "val") (list 'distinct_reduce 'sql_sum_reduce) nil))
+    (define original (make_group_stage "demand-stage" input '() (list (ref "i" "parent"))
+     (list sum_ag count_ag nullable_ag unused_ag distinct_ag) true '() '() nil nil
+     (list (list 'aggregate_output_columns (list "sum_export" "count_export" "nullable_export" "unused_export" "distinct_export")))))
+    (define exported (list "g" "memcp-tests" (make_stage_output_relation "demand-stage") true
+     (list 'equal?? (ref "g" "k0") (ref "o" "ID")) nil))
+    (define select (lambda (roots) (direct_group_probe_stage_for_source (list original) exported roots)))
+
+    (define local_src (list "g" "memcp-tests" "local_input" false nil nil))
+    (define local_query (make_query_block "memcp-tests" (list local_src)
+     (list "v" (ref "g" "unused_export")) true '() nil '() nil nil '() '() '()))
+    (define directory (make_group_stage "metadata-only" input '() (list 1)
+     (list count_ag) true '() '() nil nil
+     (list (list 'stage_catalog (list (ref "g" "distinct_export"))))))
+    (define selected (select (list (list 'coalesceNil (ref "g" "sum_export") 0)
+     (list 'quote (ref "g" "distinct_export")) local_query directory)))
+    (and (expression_equal? (gs_aggregates selected) (list sum_ag))
+     (expression_equal? (group_stage_aggregate_columns selected) (list "sum_export")))
+    )
+  expect:
+    result: true
+  max_time: 5
+  critical: true
+- name: An executable free export in a retained SQL scope demands its descriptor
+  scm: |-
+    (begin
+    (define ref (lambda (alias column) (list 'get_column alias false column false)))
+    (define input_src (list "i" "memcp-tests" "demand_input" false nil nil))
+    (define input (make_query_block "memcp-tests" (list input_src) '() true '() nil '() nil nil '() '() '()))
+    (define sum_ag (list (ref "i" "val") 'sql_sum_reduce nil))
+    (define count_ag aggregate_count_descriptor)
+    (define nullable_ag (list (list 'if (list 'nil? (ref "i" "val")) 0 1) '+ 0))
+    (define unused_ag (list (ref "i" "val") 'sql_max_reduce nil))
+    (define distinct_ag (list (ref "i" "val") (list 'distinct_reduce 'sql_sum_reduce) nil))
+    (define original (make_group_stage "demand-stage" input '() (list (ref "i" "parent"))
+     (list sum_ag count_ag nullable_ag unused_ag distinct_ag) true '() '() nil nil
+     (list (list 'aggregate_output_columns (list "sum_export" "count_export" "nullable_export" "unused_export" "distinct_export")))))
+    (define exported (list "g" "memcp-tests" (make_stage_output_relation "demand-stage") true
+     (list 'equal?? (ref "g" "k0") (ref "o" "ID")) nil))
+    (define select (lambda (roots) (direct_group_probe_stage_for_source (list original) exported roots)))
+
+    (define local_src (list "j" "memcp-tests" "local_input" false nil nil))
+    (define nested (make_query_block "memcp-tests" (list local_src)
+     (list "v" (ref "g" "unused_export")) true '() nil '() nil nil '() '() '()))
+    (define selected (select (list nested)))
+    (and (expression_equal? (gs_aggregates selected) (list unused_ag))
+     (expression_equal? (group_stage_aggregate_columns selected) (list "unused_export")))
+    )
+  expect:
+    result: true
+  max_time: 5
+  critical: true
+- name: Nullable COUNT keeps only its demanded value and canonical row presence
+  scm: |-
+    (begin
+    (define ref (lambda (alias column) (list 'get_column alias false column false)))
+    (define input_src (list "i" "memcp-tests" "demand_input" false nil nil))
+    (define input (make_query_block "memcp-tests" (list input_src) '() true '() nil '() nil nil '() '() '()))
+    (define sum_ag (list (ref "i" "val") 'sql_sum_reduce nil))
+    (define count_ag aggregate_count_descriptor)
+    (define nullable_ag (list (list 'if (list 'nil? (ref "i" "val")) 0 1) '+ 0))
+    (define unused_ag (list (ref "i" "val") 'sql_max_reduce nil))
+    (define distinct_ag (list (ref "i" "val") (list 'distinct_reduce 'sql_sum_reduce) nil))
+    (define original (make_group_stage "demand-stage" input '() (list (ref "i" "parent"))
+     (list sum_ag count_ag nullable_ag unused_ag distinct_ag) true '() '() nil nil
+     (list (list 'aggregate_output_columns (list "sum_export" "count_export" "nullable_export" "unused_export" "distinct_export")))))
+    (define exported (list "g" "memcp-tests" (make_stage_output_relation "demand-stage") true
+     (list 'equal?? (ref "g" "k0") (ref "o" "ID")) nil))
+    (define select (lambda (roots) (direct_group_probe_stage_for_source (list original) exported roots)))
+
+    (define selected (select (list (ref "g" "nullable_export"))))
+    (and (expression_equal? (gs_aggregates selected) (list nullable_ag count_ag))
+     (expression_equal? (group_stage_aggregate_columns selected) (list "nullable_export" "count_export"))
+     (expression_equal? (direct_group_probe_aggregates_with_presence (list count_ag)) (list count_ag)))
+    )
+  expect:
+    result: true
+  max_time: 5
+  critical: true
+- name: Unknown ambiguous and unsafe demanded exports defer rather than retain all
+  scm: |-
+    (begin
+    (define ref (lambda (alias column) (list 'get_column alias false column false)))
+    (define input_src (list "i" "memcp-tests" "demand_input" false nil nil))
+    (define input (make_query_block "memcp-tests" (list input_src) '() true '() nil '() nil nil '() '() '()))
+    (define sum_ag (list (ref "i" "val") 'sql_sum_reduce nil))
+    (define count_ag aggregate_count_descriptor)
+    (define nullable_ag (list (list 'if (list 'nil? (ref "i" "val")) 0 1) '+ 0))
+    (define unused_ag (list (ref "i" "val") 'sql_max_reduce nil))
+    (define distinct_ag (list (ref "i" "val") (list 'distinct_reduce 'sql_sum_reduce) nil))
+    (define original (make_group_stage "demand-stage" input '() (list (ref "i" "parent"))
+     (list sum_ag count_ag nullable_ag unused_ag distinct_ag) true '() '() nil nil
+     (list (list 'aggregate_output_columns (list "sum_export" "count_export" "nullable_export" "unused_export" "distinct_export")))))
+    (define exported (list "g" "memcp-tests" (make_stage_output_relation "demand-stage") true
+     (list 'equal?? (ref "g" "k0") (ref "o" "ID")) nil))
+    (define select (lambda (roots) (direct_group_probe_stage_for_source (list original) exported roots)))
+
+    (and (nil? (select (list (ref "g" "unknown_export"))))
+     (nil? (select (list (ref nil "sum_export"))))
+     (nil? (select (list (ref "g" "distinct_export"))))
+     (nil? (select (list (ref "g" "k0"))))
+     (expression_equal? (gs_aggregates (select (list true))) '()))
+    )
+  expect:
+    result: true
+  max_time: 5
+  critical: true
+- name: Another source ON expression is an actual aggregate export consumer
+  scm: |-
+    (begin
+    (define ref (lambda (alias column) (list 'get_column alias false column false)))
+    (define input_src (list "i" "memcp-tests" "demand_input" false nil nil))
+    (define input (make_query_block "memcp-tests" (list input_src) '() true '() nil '() nil nil '() '() '()))
+    (define sum_ag (list (ref "i" "val") 'sql_sum_reduce nil))
+    (define count_ag aggregate_count_descriptor)
+    (define nullable_ag (list (list 'if (list 'nil? (ref "i" "val")) 0 1) '+ 0))
+    (define unused_ag (list (ref "i" "val") 'sql_max_reduce nil))
+    (define distinct_ag (list (ref "i" "val") (list 'distinct_reduce 'sql_sum_reduce) nil))
+    (define original (make_group_stage "demand-stage" input '() (list (ref "i" "parent"))
+     (list sum_ag count_ag nullable_ag unused_ag distinct_ag) true '() '() nil nil
+     (list (list 'aggregate_output_columns (list "sum_export" "count_export" "nullable_export" "unused_export" "distinct_export")))))
+    (define exported (list "g" "memcp-tests" (make_stage_output_relation "demand-stage") true
+     (list 'equal?? (ref "g" "k0") (ref "o" "ID")) nil))
+    (define select (lambda (roots) (direct_group_probe_stage_for_source (list original) exported roots)))
+
+    (define caller (list "o" "memcp-tests" "callers" false nil nil))
+    (define later (list "later" "memcp-tests" "later_input" false
+     (list '> (ref "g" "unused_export") 0) nil))
+    (define selected (direct_group_probe_stage_for_block_source (list original)
+     (list caller exported later) exported (list (list 'coalesceNil (ref "g" "sum_export") 0))))
+    (and (expression_equal? (gs_aggregates selected) (list sum_ag unused_ag))
+     (expression_equal? (group_stage_aggregate_columns selected) (list "sum_export" "unused_export")))
+    )
+  expect:
+    result: true
+  max_time: 5
+  critical: true
+- name: A real zero nullable COUNT differs from a missing LEFT grouped result
+  sql: |2-
+
+    SELECT o.ID,g.n,g.total,(g.n IS NULL) AS missing
+    FROM dwed_main o LEFT JOIN
+     (SELECT m.parent,COUNT(m.val) AS n,SUM(m.val) AS total FROM (SELECT parent,val,ts,LEAD(ts) OVER(PARTITION BY parent ORDER BY ts) next_ts FROM dwed_hist) m
+      WHERE m.next_ts IS NOT NULL GROUP BY m.parent) g ON o.ID=g.parent
+    ORDER BY o.ID
+  expect:
+    rows: 4
+    data:
+    - ID: 1
+      n: 2
+      total: 300
+      missing: false
+    - ID: 2
+      n: 1
+      total: 300
+      missing: false
+    - ID: 3
+      n: 0
+      total: null
+      missing: false
+    - ID: 4
+      n: null
+      total: null
+      missing: true
+  max_time: 5
+  critical: true
+- name: Scalar COUNT zero and SUM NULL keep their global empty-domain meanings
+  sql: |2-
+
+    SELECT o.ID,(SELECT COUNT(m.val) FROM (SELECT parent,val,ts,LEAD(ts) OVER(PARTITION BY parent ORDER BY ts) next_ts FROM dwed_hist) m
+     WHERE m.parent=o.ID AND m.next_ts IS NOT NULL) AS n,
+     ((SELECT COUNT(m.val) FROM (SELECT parent,val,ts,LEAD(ts) OVER(PARTITION BY parent ORDER BY ts) next_ts FROM dwed_hist) m
+     WHERE m.parent=o.ID AND m.next_ts IS NOT NULL) IS NULL) AS count_is_null,
+     ((SELECT SUM(m.val) FROM (SELECT parent,val,ts,LEAD(ts) OVER(PARTITION BY parent ORDER BY ts) next_ts FROM dwed_hist) m
+     WHERE m.parent=o.ID AND m.next_ts IS NOT NULL) IS NULL) AS sum_is_null
+    FROM dwed_main o ORDER BY o.ID
+  expect:
+    rows: 4
+    data:
+    - ID: 1
+      n: 2
+      count_is_null: false
+      sum_is_null: false
+    - ID: 2
+      n: 1
+      count_is_null: false
+      sum_is_null: false
+    - ID: 3
+      n: 0
+      count_is_null: false
+      sum_is_null: true
+    - ID: 4
+      n: 0
+      count_is_null: false
+      sum_is_null: true
+  max_time: 5
+  critical: true
+- name: One completed window row remains a valid scalar value
+  sql: |2-
+
+    SELECT o.ID,(SELECT m.val FROM (SELECT parent,val,ts,LEAD(ts) OVER(PARTITION BY parent ORDER BY ts) next_ts FROM dwed_hist) m
+     WHERE m.parent=o.ID AND m.next_ts IS NOT NULL) AS value
+    FROM dwed_main o WHERE o.ID=2
+  expect:
+    rows: 1
+    data:
+    - ID: 2
+      value: 300
+  max_time: 5
+  critical: true
+- name: Two completed window rows retain scalar cardinality overflow
+  sql: |2-
+
+    SELECT o.ID,(SELECT m.val FROM (SELECT parent,val,ts,LEAD(ts) OVER(PARTITION BY parent ORDER BY ts) next_ts FROM dwed_hist) m
+     WHERE m.parent=o.ID AND m.next_ts IS NOT NULL) AS value
+    FROM dwed_main o WHERE o.ID=1
+  expect:
+    error: true
+    contains:
+    - scalar subselect returned more than one row
+  max_time: 5
+  critical: true
+- name: Overflow leaves every complete typed source row intact
+  sql: SELECT ID,parent,val,ts FROM dwed_hist ORDER BY ID
+  expect:
+    rows: 7
+    data:
+    - ID: 1
+      parent: 1
+      val: 100
+      ts: 1000
+    - ID: 2
+      parent: 1
+      val: 200
+      ts: 2000
+    - ID: 3
+      parent: 1
+      val: 50
+      ts: 3000
+    - ID: 4
+      parent: 2
+      val: 300
+      ts: 4000
+    - ID: 5
+      parent: 2
+      val: 400
+      ts: 5000
+    - ID: 6
+      parent: 3
+      val: null
+      ts: 6000
+    - ID: 7
+      parent: 3
+      val: null
+      ts: 7000
+  max_time: 5
+  critical: true
+cleanup:
+- sql: DROP TABLE IF EXISTS dwed_main
+- sql: DROP TABLE IF EXISTS dwed_hist

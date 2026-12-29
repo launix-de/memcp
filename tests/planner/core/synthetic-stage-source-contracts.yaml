@@ -1,0 +1,110 @@
+metadata:
+  name: Synthetic stage source contracts
+  description: Complete logical source producers preserve declared stage identities before physical lowering.
+setup:
+- sql: DROP TABLE IF EXISTS source_stage_contract_values
+- sql: CREATE TABLE source_stage_contract_values(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO source_stage_contract_values VALUES(1,10),(2,NULL),(3,30)
+cleanup:
+- sql: DROP TABLE IF EXISTS source_stage_contract_values
+test_cases:
+- name: Plain IN publishes both complete value and NULL-witness source contracts
+  scm: "(begin\n  (define declarations (list \"columns\"\n    (list (list \"Field\" \"value\" \"Type\" \"int\" \"RawType\"\
+    \ \"int\" \"Null\" true \"Dimensions\" (list)))\n    \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list)) \"\
+    references\" (list)))\n  (define input (list \"i\" \"memcp-tests\" \"source_contract\" false true declarations))\n  (define\
+    \ inner (make_query_block \"memcp-tests\" (list input)\n    (list \"value\" (list 'get_column \"i\" false \"value\" false))\n\
+    \    true nil nil (list) nil nil nil (list) (list)))\n  (define rewritten (make_plain_in_stage_rewrite 7 inner (list (list)\
+    \ inner false false)))\n  (define stages (cadr rewritten))\n  (define sources (nth rewritten 2))\n  (and (equal? (count\
+    \ sources) 2)\n    (reduce sources (lambda (valid source) (and valid\n      (string? (source_alias source))\n      (equal?\
+    \ (source_schema source) \"memcp-tests\")\n      (stage_output_relation? (source_relation source))\n      (not (nil? (stage_for_output_relation\
+    \ stages (source_relation source))))\n      (expression_equal? (source_alias source)\n        (exists_stage_alias (gs_id\
+    \ (stage_for_output_relation stages (source_relation source)))))\n      (nil? (source_declarations source))\n      (expression_equal?\
+    \ (source_with_relation source (source_relation source)) source)\n      (expression_equal? (source_with_join_expr source\
+    \ (source_join_expr source)) source))) true)))"
+  expect:
+    result: true
+- name: NOT IN retains the independent NULL witness as a complete source
+  scm: "(begin\n  (define declarations (list \"columns\"\n    (list (list \"Field\" \"value\" \"Type\" \"int\" \"RawType\"\
+    \ \"int\" \"Null\" true \"Dimensions\" (list)))\n    \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list)) \"\
+    references\" (list)))\n  (define input (list \"i\" \"memcp-tests\" \"source_contract\" false true declarations))\n  (define\
+    \ inner (make_query_block \"memcp-tests\" (list input)\n    (list \"value\" (list 'get_column \"i\" false \"value\" false))\n\
+    \    true nil nil (list) nil nil nil (list) (list)))\n  (define rewritten (make_plain_in_stage_rewrite 7 inner (list (list)\
+    \ inner true false)))\n  (define stages (cadr rewritten))\n  (define sources (nth rewritten 2))\n  (and (equal? (count\
+    \ sources) 2)\n    (reduce sources (lambda (valid source) (and valid\n      (string? (source_alias source))\n      (equal?\
+    \ (source_schema source) \"memcp-tests\")\n      (stage_output_relation? (source_relation source))\n      (not (nil? (stage_for_output_relation\
+    \ stages (source_relation source))))\n      (expression_equal? (source_alias source)\n        (exists_stage_alias (gs_id\
+    \ (stage_for_output_relation stages (source_relation source)))))\n      (nil? (source_declarations source))\n      (expression_equal?\
+    \ (source_with_relation source (source_relation source)) source)\n      (expression_equal? (source_with_join_expr source\
+    \ (source_join_expr source)) source))) true)))"
+  expect:
+    result: true
+- name: Ordered scalar producer publishes its actual stage identity through Source6
+  scm: "(begin\n  (define declarations (list \"columns\"\n    (list (list \"Field\" \"value\" \"Type\" \"int\" \"RawType\"\
+    \ \"int\" \"Null\" true \"Dimensions\" (list)))\n    \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list)) \"\
+    references\" (list)))\n  (define input (list \"i\" \"memcp-tests\" \"source_contract\" false true declarations))\n  (define\
+    \ inner (make_query_block \"memcp-tests\" (list input)\n    (list \"value\" (list 'get_column \"i\" false \"value\" false))\n\
+    \    true nil nil (list) 1 nil nil (list) (list)))\n  (define rewritten (make_scalar_once_stage_rewrite inner (list (list)\
+    \ inner nil 0)))\n  (define stages (cadr rewritten))\n  (define sources (nth rewritten 2))\n  (and (equal? (count sources)\
+    \ 1)\n    (reduce sources (lambda (valid source) (and valid\n      (string? (source_alias source))\n      (equal? (source_schema\
+    \ source) \"memcp-tests\")\n      (stage_output_relation? (source_relation source))\n      (not (nil? (stage_for_output_relation\
+    \ stages (source_relation source))))\n      (expression_equal? (source_alias source)\n        (exists_stage_alias (gs_id\
+    \ (stage_for_output_relation stages (source_relation source)))))\n      (nil? (source_declarations source))\n      (expression_equal?\
+    \ (source_with_relation source (source_relation source)) source)\n      (expression_equal? (source_with_join_expr source\
+    \ (source_join_expr source)) source))) true)))"
+  expect:
+    result: true
+- name: Unbounded scalar producer publishes its actual stage identity through Source6
+  scm: "(begin\n  (define declarations (list \"columns\"\n    (list (list \"Field\" \"value\" \"Type\" \"int\" \"RawType\"\
+    \ \"int\" \"Null\" true \"Dimensions\" (list)))\n    \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list)) \"\
+    references\" (list)))\n  (define input (list \"i\" \"memcp-tests\" \"source_contract\" false true declarations))\n  (define\
+    \ inner (make_query_block \"memcp-tests\" (list input)\n    (list \"value\" (list 'get_column \"i\" false \"value\" false))\n\
+    \    true nil nil (list) nil nil nil (list) (list)))\n  (define rewritten (make_scalar_single_stage_rewrite inner (list\
+    \ (list) inner nil 0)))\n  (define stages (cadr rewritten))\n  (define sources (nth rewritten 2))\n  (and (equal? (count\
+    \ sources) 1)\n    (reduce sources (lambda (valid source) (and valid\n      (string? (source_alias source))\n      (equal?\
+    \ (source_schema source) \"memcp-tests\")\n      (stage_output_relation? (source_relation source))\n      (not (nil? (stage_for_output_relation\
+    \ stages (source_relation source))))\n      (expression_equal? (source_alias source)\n        (exists_stage_alias (gs_id\
+    \ (stage_for_output_relation stages (source_relation source)))))\n      (nil? (source_declarations source))\n      (expression_equal?\
+    \ (source_with_relation source (source_relation source)) source)\n      (expression_equal? (source_with_join_expr source\
+    \ (source_join_expr source)) source))) true)))"
+  expect:
+    result: true
+- name: IN filtering preserves the admitted row and its NULL value
+  sql: SELECT id,value FROM source_stage_contract_values WHERE id IN (SELECT id FROM source_stage_contract_values WHERE value
+    IS NULL) ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 2
+      value: null
+- name: NOT IN filtering preserves the row excluded from the nonnull right side
+  sql: SELECT id,value FROM source_stage_contract_values WHERE id NOT IN (SELECT id FROM source_stage_contract_values WHERE
+    value IS NOT NULL) ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 2
+      value: null
+- name: Correlated ordered scalar retains all values including its present NULL
+  sql: SELECT t.id,(SELECT s.value FROM source_stage_contract_values s WHERE s.id<=t.id ORDER BY s.id DESC LIMIT 1) AS chosen
+    FROM source_stage_contract_values t ORDER BY t.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      chosen: 10
+    - id: 2
+      chosen: null
+    - id: 3
+      chosen: 30
+- name: Correlated single scalar retains actual target rows and NULL
+  sql: SELECT t.id,(SELECT s.value FROM source_stage_contract_values s WHERE s.id=t.id) AS chosen FROM source_stage_contract_values
+    t ORDER BY t.id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      chosen: 10
+    - id: 2
+      chosen: null
+    - id: 3
+      chosen: 30

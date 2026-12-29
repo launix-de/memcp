@@ -133,10 +133,11 @@ AST equality preserves the distinction between symbols, strings and callables. *
 (define fresh_invocation_intrinsic? (lambda (head)
 	(and (not (list? head)) (not (nil? (fresh_invocation_intrinsics head))))))
 
-(define query_requires_fresh_invocation? (lambda (node resolve_stage _include_transaction_sources) (begin
+(define query_requires_fresh_invocation? (lambda (node resolve_stage bound_target) (begin
 	(define complete (not (nil? resolve_stage)))
 	(define source_fresh (lambda (walk source resolver)
-		(or (source_invocation_lifetime? source)
+		(or (and (source_invocation_lifetime? source)
+			(not (and bound_target (expression_equal? source bound_target))))
 			(walk walk (source_relation source) resolver true)
 			(walk walk (source_join_expr source) resolver true))))
 	(define walk_stages (lambda (walk stages resolver)
@@ -157,6 +158,16 @@ AST equality preserves the distinction between symbols, strings and callables. *
 				((symbol local-relation) _symbol _columns) true
 				((symbol stage-output) id)
 				(resolver id (lambda (stage owner covered) (walk walk stage owner covered)))
+				/* A lowered probe carries its producer closure even after the
+				consumer has removed those stages from its prepare list. Resolve
+				stage-output in that scope and still check every operand. */
+				((symbol scalar_first_probe) stage column dependencies)
+				(begin
+					(define stages (coalesceNil dependencies '()))
+					(define local_resolver (if (empty_list? stages) resolver (fresh_invocation_scope_resolver stages resolver nil true)))
+					(or (walk walk stage local_resolver true)
+						(walk walk column local_resolver true)
+						(reduce stages (lambda (fresh child) (or fresh (walk walk child local_resolver true))) false)))
 				((symbol neumann-ir) _kind root stages _context _return)
 				(begin
 					(define local_resolver (if (empty_list? stages) resolver (fresh_invocation_scope_resolver stages resolver nil true)))
@@ -164,6 +175,10 @@ AST equality preserves the distinction between symbols, strings and callables. *
 						(walk_stages walk stages local_resolver)))
 				((symbol group-stage) _id input domain keys aggregates having output order limit offset facts)
 				(or (qassoc_get facts 'fresh_invocation false)
+					/* A residual grouped scalar reads the current caller binding.
+					Follow this dependency through stage-output so a parent cannot
+					prepare a maintained result over an invocation-local input. */
+					(and (grouped_scalar_rows_stage? node) (stage_has_residual_outer_refs? node))
 					(if (or (query_block? input) (union_block? input)) (walk walk input resolver true)
 						(source_fresh walk input resolver))
 					(reduce (list domain keys aggregates having output order limit offset

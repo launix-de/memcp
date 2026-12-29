@@ -1,0 +1,317 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Completed input projection retains caller type NULL bag window local iteration source effect and permission
+    semantics
+setup:
+- &id011
+  syntax: tsql
+  sql: DROP FUNCTION IF EXISTS dbo.input_view_repeat
+- &id012
+  syntax: tsql
+  sql: DROP FUNCTION IF EXISTS dbo.input_view_countsteps
+- &id007
+  syntax: mysql
+  sql: DROP VIEW IF EXISTS iv_aggregate_view
+- &id008
+  syntax: mysql
+  sql: DROP TABLE IF EXISTS iv_secret
+- &id009
+  syntax: mysql
+  sql: DROP TABLE IF EXISTS iv_callers
+- &id010
+  syntax: mysql
+  sql: DROP TABLE IF EXISTS iv_rows
+- syntax: mysql
+  sql: CREATE TABLE iv_rows(id INT PRIMARY KEY,k INT,v INT)
+- syntax: mysql
+  sql: CREATE TABLE iv_callers(id INT PRIMARY KEY,k INT,n INT,amount FLOAT,include_value INT)
+- syntax: mysql
+  sql: CREATE TABLE iv_secret(id INT PRIMARY KEY,v INT)
+- syntax: mysql
+  sql: INSERT INTO iv_rows VALUES(1,1,7),(2,1,NULL),(3,2,7),(4,2,9),(5,2,NULL),(6,3,NULL),(7,3,3)
+- syntax: mysql
+  sql: INSERT INTO iv_callers VALUES(1,1,3,2.5,1),(2,2,0,2.5,1),(3,3,2,NULL,1),(4,4,3,2.5,1),(5,NULL,2,7,0)
+- syntax: mysql
+  sql: INSERT INTO iv_secret VALUES(1,991),(2,992)
+- syntax: mysql
+  sql: CREATE VIEW iv_aggregate_view AS SELECT k,SUM(v) AS total,SUM(v) AS again,COUNT(v) AS known_n FROM iv_rows GROUP BY
+    k
+- syntax: tsql
+  sql: "CREATE FUNCTION dbo.input_view_repeat(@n INT,@value FLOAT,@include BIT) RETURNS FLOAT AS BEGIN\n  DECLARE @rows TABLE(amount\
+    \ FLOAT NULL);\n  DECLARE @i INT=0;\n  DECLARE @total FLOAT;\n  WHILE @i<@n BEGIN\n    IF @include=1 BEGIN\n      INSERT\
+    \ INTO @rows(amount) SELECT @value;\n    END ELSE BEGIN\n      INSERT INTO @rows(amount) SELECT CONVERT(FLOAT,NULL);\n\
+    \    END\n    SET @i=@i+1;\n  END\n  SELECT @total=SUM(amount) FROM @rows;\n  RETURN @total;\nEND\n"
+- syntax: tsql
+  sql: "CREATE FUNCTION dbo.input_view_countsteps(@n INT) RETURNS INT AS BEGIN\n  DECLARE @rows TABLE(amount INT NULL);\n\
+    \  DECLARE @i INT=0;\n  DECLARE @count INT;\n  DECLARE @total INT=0;\n  WHILE @i<@n BEGIN\n    INSERT INTO @rows(amount)\
+    \ SELECT 1;\n    SELECT @count=COUNT(*) FROM @rows;\n    SET @total=@total+@count;\n    SET @i=@i+1;\n  END\n  RETURN\
+    \ @total;\nEND\n"
+test_cases:
+- name: Complete current caller aggregates preserve NULL and missing keys in mysql
+  syntax: mysql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM iv_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM iv_rows e WHERE e.k=c.k)
+    AS known_n,(SELECT MAX(e.v) FROM iv_rows e WHERE e.k=c.k) AS highest FROM iv_callers c ORDER BY c.id
+  expect:
+    rows: 5
+    data: &id001
+    - id: 1
+      total: 7
+      known_n: 1
+      highest: 7
+    - &id002
+      id: 2
+      total: 16
+      known_n: 2
+      highest: 9
+    - &id003
+      id: 3
+      total: 3
+      known_n: 1
+      highest: 3
+    - &id004
+      id: 4
+      total: null
+      known_n: 0
+      highest: null
+    - &id005
+      id: 5
+      total: null
+      known_n: 0
+      highest: null
+- name: Complete current caller aggregates preserve NULL and missing keys in psql
+  syntax: psql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM iv_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM iv_rows e WHERE e.k=c.k)
+    AS known_n,(SELECT MAX(e.v) FROM iv_rows e WHERE e.k=c.k) AS highest FROM iv_callers c ORDER BY c.id
+  expect:
+    rows: 5
+    data: *id001
+- name: Complete current caller aggregates preserve NULL and missing keys in tsql
+  syntax: tsql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM iv_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM iv_rows e WHERE e.k=c.k)
+    AS known_n,(SELECT MAX(e.v) FROM iv_rows e WHERE e.k=c.k) AS highest FROM iv_callers c ORDER BY c.id
+  expect:
+    rows: 5
+    data: *id001
+- name: A stored repeated aggregate view retains all groups and NULL operands
+  syntax: mysql
+  sql: SELECT k,total,again,known_n FROM iv_aggregate_view ORDER BY k
+  expect:
+    rows: 3
+    data:
+    - k: 1
+      total: 7
+      again: 7
+      known_n: 1
+    - k: 2
+      total: 16
+      again: 16
+      known_n: 2
+    - k: 3
+      total: 3
+      again: 3
+      known_n: 1
+- name: Public row braking keeps the correct caller after OFFSET
+  syntax: mysql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM iv_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM iv_rows e WHERE e.k=c.k)
+    AS known_n,(SELECT MAX(e.v) FROM iv_rows e WHERE e.k=c.k) AS highest FROM iv_callers c ORDER BY c.id LIMIT 2 OFFSET 1
+  expect:
+    rows: 2
+    data:
+    - *id002
+    - *id003
+- name: Nested positive row windows preserve only the selected nullable scalar
+  syntax: mysql
+  sql: SELECT c.id,(SELECT e.v FROM iv_rows e WHERE e.k=c.k ORDER BY e.id LIMIT 1 OFFSET 1) AS picked FROM iv_callers c ORDER
+    BY c.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      picked: null
+    - id: 2
+      picked: 9
+    - id: 3
+      picked: 3
+    - id: 4
+      picked: null
+    - id: 5
+      picked: null
+- name: Unbounded scalar cardinality refuses a real multirow caller
+  syntax: mysql
+  sql: SELECT (SELECT e.v FROM iv_rows e WHERE e.k=2) AS picked
+  expect:
+    error: true
+    contains: scalar subselect returned more than one row
+- name: A cardinality failure does not consume later singleton and NULL values
+  syntax: mysql
+  sql: SELECT c.id,(SELECT e.v FROM iv_rows e WHERE e.id=c.id) AS picked FROM iv_callers c ORDER BY c.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      picked: 7
+    - id: 2
+      picked: null
+    - id: 3
+      picked: 7
+    - id: 4
+      picked: 9
+    - id: 5
+      picked: null
+- name: Each caller observes its own typed local loop rows and NULL branch
+  syntax: tsql
+  sql: SELECT c.id,dbo.input_view_repeat(c.n,c.amount,c.include_value) AS value FROM iv_callers c ORDER BY c.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      value: 7.5
+    - id: 2
+      value: null
+    - id: 3
+      value: null
+    - id: 4
+      value: 7.5
+    - id: 5
+      value: null
+- name: Iteration aggregates observe each current local step without retaining prior rows
+  syntax: tsql
+  sql: SELECT c.id,dbo.input_view_countsteps(c.n) AS value FROM iv_callers c ORDER BY c.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      value: 6
+    - id: 2
+      value: 0
+    - id: 3
+      value: 3
+    - id: 4
+      value: 6
+    - id: 5
+      value: 3
+- name: Volatile source effects occur for all duplicate and NULL source rows
+  syntax: mysql
+  sql: SELECT COUNT(DISTINCT UUID()) AS distinct_values,COUNT(*) AS n FROM iv_rows
+  expect:
+    rows: 1
+    data:
+    - distinct_values: 7
+      n: 7
+- name: Caller-bound volatile sources retain their actual input multiplicities
+  syntax: mysql
+  sql: SELECT c.id,(SELECT COUNT(DISTINCT UUID()) FROM iv_rows e WHERE e.k=c.k) AS n FROM iv_callers c ORDER BY c.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      n: 2
+    - id: 2
+      n: 3
+    - id: 3
+      n: 2
+    - id: 4
+      n: 0
+    - id: 5
+      n: 0
+- name: Qualified nested secret access retains its read denial and namespace before rows
+  scm: "(begin\n (define seen (newsession)) (seen \"secret\" false) (seen \"wrong\" false) (seen \"write\" false)\n (define\
+    \ policy (lambda (database relation writing) (begin\n  (if (equal? database \"memcp-tests\") true (begin (seen \"wrong\"\
+    \ true) (error \"iv-wrong-namespace\")))\n  (if writing (begin (seen \"write\" true) (error \"iv-unexpected-write\"))\
+    \ true)\n  (if (equal? relation \"iv_secret\") (begin (seen \"secret\" true) (error \"iv-read-denied\")) true))))\n (define\
+    \ denied (try (lambda () (begin\n  (parse_sql \"memcp-tests\" \"SELECT c.id,(SELECT SUM(s.v) FROM `memcp-tests`.iv_secret\
+    \ s WHERE s.id=c.id) AS secret FROM `memcp-tests`.iv_callers c ORDER BY c.id\" policy nil nil)\n  false)) (lambda (failure)\
+    \ (strlike (string failure) \"%iv-read-denied%\"))))\n (list denied (seen \"secret\") (seen \"wrong\") (seen \"write\"\
+    )))"
+  expect:
+    result:
+    - true
+    - true
+    - false
+    - false
+- name: Qualified public results remain complete after denied secret preparation
+  syntax: mysql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM `memcp-tests`.iv_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM `memcp-tests`.iv_rows
+    e WHERE e.k=c.k) AS known_n,(SELECT MAX(e.v) FROM `memcp-tests`.iv_rows e WHERE e.k=c.k) AS highest FROM `memcp-tests`.iv_callers
+    c ORDER BY c.id
+  expect:
+    rows: 5
+    data: *id001
+- name: A later statement adds a real source row
+  syntax: mysql
+  sql: INSERT INTO iv_rows VALUES(8,1,5)
+  expect:
+    affected_rows: 1
+- name: Cached structural inputs still read current committed source growth
+  syntax: mysql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM iv_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM iv_rows e WHERE e.k=c.k)
+    AS known_n,(SELECT MAX(e.v) FROM iv_rows e WHERE e.k=c.k) AS highest FROM iv_callers c ORDER BY c.id
+  expect:
+    rows: 5
+    data: &id006
+    - id: 1
+      total: 12
+      known_n: 2
+      highest: 7
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+- name: The explicit original transaction begins normally
+  syntax: tsql
+  sql: BEGIN TRANSACTION
+  expect:
+    affected_rows: 0
+  session_id: iv_original_t
+- name: A private source update belongs to that original transaction
+  syntax: tsql
+  sql: UPDATE iv_rows SET v=11 WHERE id=8
+  expect:
+    affected_rows: 1
+  session_id: iv_original_t
+- name: The same caller reads complete current private aggregate values
+  syntax: tsql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM iv_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM iv_rows e WHERE e.k=c.k)
+    AS known_n,(SELECT MAX(e.v) FROM iv_rows e WHERE e.k=c.k) AS highest FROM iv_callers c ORDER BY c.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      total: 18
+      known_n: 2
+      highest: 11
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+  session_id: iv_original_t
+- name: An independent observer cannot reuse private input values
+  syntax: mysql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM iv_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM iv_rows e WHERE e.k=c.k)
+    AS known_n,(SELECT MAX(e.v) FROM iv_rows e WHERE e.k=c.k) AS highest FROM iv_callers c ORDER BY c.id
+  expect:
+    rows: 5
+    data: *id006
+- name: Rollback retains the existing original transaction owner
+  syntax: tsql
+  sql: ROLLBACK TRANSACTION
+  expect:
+    affected_rows: 0
+  session_id: iv_original_t
+- name: The reused caller sees all restored committed values after rollback
+  syntax: tsql
+  sql: SELECT c.id,(SELECT SUM(e.v) FROM iv_rows e WHERE e.k=c.k) AS total,(SELECT COUNT(e.v) FROM iv_rows e WHERE e.k=c.k)
+    AS known_n,(SELECT MAX(e.v) FROM iv_rows e WHERE e.k=c.k) AS highest FROM iv_callers c ORDER BY c.id
+  expect:
+    rows: 5
+    data: *id006
+  session_id: iv_original_t
+cleanup:
+- *id007
+- *id008
+- *id009
+- *id010
+- *id011
+- *id012
