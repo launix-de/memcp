@@ -6233,13 +6233,15 @@ that are never SQL-NULL by construction. */
 /* SQL parser literals retain their spelling. Within an explicit boolean
 operator, "0" and "1" have the same truth values as false and true; keep this
 local to the boolean fold so string-valued expressions elsewhere remain
-untouched. */
+untouched. A list is expression syntax, never a scalar boolean literal.
+Reject it before coercive scalar equality can render nested logical relations
+and their declaration payloads as strings. */
 (define boolean_fold_true_literal? (lambda (expr)
-	(if (and (list? expr) (not (empty_list? expr))) false
+	(if (list? expr) false
 		(or (literal_true? expr) (or (equal? expr "1") (equal? expr 1))))))
 
 (define boolean_fold_false_literal? (lambda (expr)
-	(if (and (list? expr) (not (empty_list? expr))) false
+	(if (list? expr) false
 		(or (literal_false? expr) (or (equal? expr "0") (equal? expr 0))))))
 
 (define boolean_fold_not (lambda (folded_inner)

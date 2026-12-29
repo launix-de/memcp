@@ -522,6 +522,12 @@ domains (for example dashboard time windows). */
 	(and (not (symbol? expr))
 		(not (and (list? expr) (not (empty_list? expr)))))))
 
+/* Lists are syntax/data containers, not scalar operator or boolean names.
+Use structural scalar equality: SQL UNKNOWN must not compare as FALSE through
+Scheme truth coercion. Do not render whole nested logical inputs. */
+(define logical_scalar_equal? (lambda (value literal)
+	(and (not (list? value)) (expression_equal? value literal))))
+
 (define logical_sql_null_literal? (lambda (expr)
 	(and (list? expr)
 		(and (equal? (count expr) 1)
@@ -543,29 +549,32 @@ domains (for example dashboard time windows). */
 					(or found (logical_expr_contains_null_literal? item))) false))
 			_ false))))
 
-(define fold_literal_is? (lambda (item value)
-	(if (and (list? item) (not (empty_list? item))) false (equal? item value))))
-
-(define fold_literal_and (lambda (items)
-	(match items
-		(cons item rest) (begin
-			(define folded_item (fold_single_literal_expr '() item))
+/* These connective kernels consume operands already folded bottom-up by
+fold_single_literal_expr. Re-entering that traversal on a folded child visits
+nested AND/OR operands twice per level and makes long predicates exponential.
+Folded UNKNOWN must regain its SQL node inside syntax: raw nil is absence. */
+(define fold_literal_and (lambda (folded_items)
+	(match folded_items
+		(cons folded_item rest) (begin
 			(define folded_rest (fold_literal_and rest))
-			(if (or (fold_literal_is? folded_item false) (fold_literal_is? folded_rest false)) false
-				(if (fold_literal_is? folded_item true) folded_rest
-					(if (fold_literal_is? folded_rest true) folded_item
-						(list (quote and) folded_item folded_rest)))))
+			(if (or (logical_scalar_equal? folded_item false) (logical_scalar_equal? folded_rest false)) false
+				(if (logical_scalar_equal? folded_item true) folded_rest
+					(if (logical_scalar_equal? folded_rest true) folded_item
+						(list (quote and)
+							(if (nil? folded_item) (sql_null_literal) folded_item)
+							(if (nil? folded_rest) (sql_null_literal) folded_rest))))))
 		_ true)))
 
-(define fold_literal_or (lambda (items)
-	(match items
-		(cons item rest) (begin
-			(define folded_item (fold_single_literal_expr '() item))
+(define fold_literal_or (lambda (folded_items)
+	(match folded_items
+		(cons folded_item rest) (begin
 			(define folded_rest (fold_literal_or rest))
-			(if (or (fold_literal_is? folded_item true) (fold_literal_is? folded_rest true)) true
-				(if (fold_literal_is? folded_item false) folded_rest
-					(if (fold_literal_is? folded_rest false) folded_item
-						(list (quote or) folded_item folded_rest)))))
+			(if (or (logical_scalar_equal? folded_item true) (logical_scalar_equal? folded_rest true)) true
+				(if (logical_scalar_equal? folded_item false) folded_rest
+					(if (logical_scalar_equal? folded_rest false) folded_item
+						(list (quote or)
+							(if (nil? folded_item) (sql_null_literal) folded_item)
+							(if (nil? folded_rest) (sql_null_literal) folded_rest))))))
 		_ false)))
 
 (define fold_single_literal_expr (lambda (bindings expr)
@@ -576,6 +585,7 @@ domains (for example dashboard time windows). */
 	(if (logical_sql_null_literal? expr)
 		nil
 		(match expr
+			((symbol quote) _literal) expr
 			((symbol get_column) alias _alias_ic column _column_ic)
 			(literal_binding_value bindings alias column expr)
 			((quote get_column) alias alias_ic column column_ic)
@@ -597,12 +607,23 @@ domains (for example dashboard time windows). */
 					(list (quote nil?) folded)))
 			((quote nil?) value)
 			(fold_single_literal_expr bindings (list (symbol "nil?") value))
+			((symbol sql_not) value) (begin
+				(define folded (fold_single_literal_expr bindings value))
+				(if (logical_literal_value? folded) (sql_not folded)
+					(list (quote sql_not) folded)))
+			((quote sql_not) value)
+			(fold_single_literal_expr bindings (list (symbol "sql_not") value))
 			((symbol equal??) left right) (begin
 				(define folded_left (fold_single_literal_expr bindings left))
 				(define folded_right (fold_single_literal_expr bindings right))
 				(if (and (logical_literal_value? folded_left) (logical_literal_value? folded_right))
 					(equal?? folded_left folded_right)
-					(list (quote equal??) folded_left folded_right)))
+					(begin
+						/* A typed or row-dependent operand still needs binding.
+						Keep the other operand's SQL NULL explicit until then. */
+						(list (quote equal??)
+							(if (nil? folded_left) (sql_null_literal) folded_left)
+							(if (nil? folded_right) (sql_null_literal) folded_right)))))
 			((quote equal??) left right)
 			(fold_single_literal_expr bindings (list (symbol "equal??") left right))
 			((symbol hex2bin) value) (if (string? value) (hex2bin value) expr)
@@ -610,12 +631,18 @@ domains (for example dashboard time windows). */
 			(cons head tail) (begin
 				(define folded_tail (map tail (lambda (item)
 					(fold_single_literal_expr bindings item))))
-				(if (or (equal? head (quote and)) (equal? head (symbol "and")))
+				(if (or (logical_scalar_equal? head (quote and)) (logical_scalar_equal? head (symbol "and")))
 					(fold_literal_and folded_tail)
-					(if (or (equal? head (quote or)) (equal? head (symbol "or")))
+					(if (or (logical_scalar_equal? head (quote or)) (logical_scalar_equal? head (symbol "or")))
 						(fold_literal_or folded_tail)
 						(cons head folded_tail))))
 			_ expr))))
+
+/* At syntax boundaries UNKNOWN is an explicit expression, never the nil
+sentinel used for an absent projection, clause, group key or order expression. */
+(define fold_single_literal_ast (lambda (bindings expr) (begin
+	(define folded (fold_single_literal_expr bindings expr))
+	(if (and (not (nil? expr)) (nil? folded)) (sql_null_literal) folded))))
 
 (define fold_single_literal_fields (lambda (bindings fields)
 	(map_assoc fields (lambda (_title expr)
@@ -623,25 +650,28 @@ domains (for example dashboard time windows). */
 		assoc projection means "missing" to field_expr_by_title and therefore
 		cannot be propagated into correlated consumers. */
 		(if (logical_sql_null_literal? expr) expr
-			(fold_single_literal_expr bindings expr))))))
+			(fold_single_literal_ast bindings expr))))))
 
 (define fold_single_literal_order (lambda (bindings order_items)
 	(map order_items (lambda (item)
 		(match item
-			'(expr dir) (list (fold_single_literal_expr bindings expr) dir)
+			'(expr dir) (list (fold_single_literal_ast bindings expr) dir)
 			_ item)))))
 
 (define fold_single_literal_source_join (lambda (bindings src)
 	(list (source_alias src) (source_schema src) (source_relation src)
 		(source_outer? src)
-		(fold_single_literal_expr bindings (source_join_expr src)) (source_declarations src))))
+		(fold_single_literal_ast bindings (source_join_expr src))
+		(source_declarations src))))
 
 /* A derived projection can mix a literal guard with bound session values.
 Fold after rewriting its references even when the other projected fields are
-dynamic. Leave unrelated query blocks alone so their plan keys stay stable. */
+dynamic. Leave unrelated query blocks alone so their plan keys stay stable.
+A present expression folded to UNKNOWN remains present; optional nil inputs
+retain their original absence convention. */
 (define apply_single_literal_expr (lambda (bindings literal_rewrite expr)
 	(if (and (empty_list? bindings) (not literal_rewrite)) expr
-		(fold_single_literal_expr bindings expr))))
+		(fold_single_literal_ast bindings expr))))
 
 (define apply_single_literal_fields (lambda (bindings literal_rewrite fields)
 	(if (and (empty_list? bindings) (not literal_rewrite)) fields
@@ -5411,9 +5441,9 @@ membership_truth rather than adding another physical lowering path. */
 (define untangle_if_expr_with_stages (lambda (head args outer_sources ctx)
 	(match args
 		(cons condition (cons branch rest))
-		(if (equal? condition true)
+		(if (and (not (list? condition)) (equal? condition true))
 			(untangle_expr_with_stages branch outer_sources ctx)
-			(if (or (equal? condition false) (nil? condition))
+			(if (or (and (not (list? condition)) (equal? condition false)) (nil? condition))
 				(match rest
 					(cons fallback '()) (untangle_expr_with_stages fallback outer_sources ctx)
 					_ (untangle_if_expr_with_stages head rest outer_sources ctx))
@@ -6923,6 +6953,8 @@ contribution. More expression families require an explicit purity contract. */
 			/* SQL builtin resolution may retain either its symbol or procedure.
 			The zero-argument timestamp overload reads the clock and stays out. */
 			((symbol unix_timestamp) value) (contribution_pure_expr? value)
+			/* A protected NULL operand is a literal, not an arbitrary call. */
+			(cons _head '()) (expression_equal? expr (sql_null_literal))
 			(cons head tail) (and
 				(or (and (symbol? head)
 					(contains? '("and" "or" "not" "equal?" "equal??" "<" "<=" ">" ">="

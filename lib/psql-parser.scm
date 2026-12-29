@@ -589,7 +589,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		(parser '((atom "pg_catalog" true) "." (atom "setval" true) "(" (define seq_name psql_string) "," (define val psql_expression) "," (define is_called psql_expression) ")")
 			(psql_setval_command seq_name val is_called))
 
-		(parser (atom "NULL" true) 'nil)
+		(parser (atom "NULL" true) (sql_null_literal))
 		(parser (atom "TRUE" true) true)
 		(parser (atom "FALSE" true) false)
 		(parser (atom "ON" true) true)

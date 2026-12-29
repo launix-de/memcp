@@ -4376,16 +4376,17 @@ that projects the selected value back by the driver's record identity. */
 	(and (not (list? expr)) (not (symbol? expr)))))
 
 /* Fold only pure literal boolean expressions. In particular, a column or
-session read is never evaluated while building the plan. */
+session read is never evaluated while building the plan. Preserve explicit SQL
+NULL nodes so later conjunction splitting cannot interpret UNKNOWN as absence. */
 (define group_simplify_literal_expr (lambda (expr)
-	(if (group_literal_nil_thunk? expr) nil
+	(if (group_literal_nil_thunk? expr) expr
 		(if (not (list? expr)) expr
 			(begin
 				(define rewritten (map expr group_simplify_literal_expr))
 				(match rewritten
 					((symbol if) condition then_expr else_expr)
-					(if (equal? condition true) then_expr
-						(if (equal? condition false) else_expr rewritten))
+					(if (literal_true? condition) then_expr
+						(if (literal_false? condition) else_expr rewritten))
 					((symbol equal??) left right)
 					(if (and (group_literal_value? left) (group_literal_value? right))
 						(equal?? left right) rewritten)
@@ -4395,17 +4396,17 @@ session read is never evaluated while building the plan. */
 					((symbol nil?) value)
 					(if (group_literal_value? value) (nil? value) rewritten)
 					((symbol not) value)
-					(if (or (equal? value true) (equal? value false)) (not value) rewritten)
+					(if (or (literal_true? value) (literal_false? value)) (not value) rewritten)
 					(cons (symbol and) terms)
-					(if (contains? terms false) false
+					(if (reduce terms (lambda (found item) (or found (literal_false? item))) false) false
 						(begin
-							(define kept (filter terms (lambda (item) (not (equal? item true)))))
+							(define kept (filter terms (lambda (item) (not (literal_true? item)))))
 							(if (empty_list? kept) true
 								(if (single_source? kept) (car kept) (cons (symbol "and") kept)))))
 					(cons (symbol or) terms)
-					(if (contains? terms true) true
+					(if (reduce terms (lambda (found item) (or found (literal_true? item))) false) true
 						(begin
-							(define kept (filter terms (lambda (item) (not (equal? item false)))))
+							(define kept (filter terms (lambda (item) (not (literal_false? item)))))
 							(if (empty_list? kept) false
 								(if (single_source? kept) (car kept) (cons (symbol "or") kept)))))
 					_ rewritten))))))
@@ -4415,21 +4416,33 @@ session read is never evaluated while building the plan. */
 		(stage_output_relation? (source_relation src))))) block
 		(begin
 			(define observed_where (planner_bind_session_values (qb_where block) planning_session))
-			(define simplified_where (group_simplify_literal_expr observed_where))
+			(define simplified_where (constant_domain_truth_clause observed_where
+				(group_simplify_literal_expr observed_where)))
 			(if (equal? simplified_where (qb_where block)) nil
 				(planner_record_session_value_guards (qb_where block) planning_session))
 			(define sources (qb_sources block))
+			(define catalog (query_block_stage_lookup block))
+			(define default_alias (qassoc_get (qb_facts block) 'default_alias
+				(if (empty_list? sources) nil (source_alias (car sources)))))
 			(define referenced (list (qb_fields block) simplified_where
 				(qb_group block) (qb_having block) (qb_order block) (qb_hidden block)
 				(gs_keys stage) (gs_aggregates stage)
 				(qassoc_get (gs_facts stage) (quote condition) true)))
 			(define unused (filter sources (lambda (src)
 				(and (stage_output_relation? (source_relation src))
+					/* Unused payload does not make a row domain irrelevant. Only
+					an optional, at-most-one lookup preserves the caller's bag when
+					removed; an INNER source can still filter or multiply rows. */
+					(source_outer? src)
+					(not (equal? (source_alias src) (source_alias (car sources))))
 					(empty_list? (group_range_recmap_columns (source_alias src)
 						(list referenced
 							(map (filter sources (lambda (other)
 								(not (equal? (source_alias other) (source_alias src)))))
-								source_join_expr))))))))
+								source_join_expr))))
+					(source_is_unique_lookup_from_sources? sources default_alias
+						(filter sources (lambda (other) (not (equal? (source_alias other) (source_alias src)))))
+						src catalog simplified_where planning_session false '())))))
 			(define aliases (map unused source_alias))
 			(make_query_block (qb_schema block)
 				(filter sources (lambda (src)
