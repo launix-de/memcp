@@ -59,6 +59,21 @@ test_cases:
         - {name: amount, type: DECIMAL, precision: 18, scale: 4}
         - {name: text_value, type: VARCHAR, length: 7}
         - {name: binary_value, type: VARBINARY, length: 7}
+- name: Repeated result column names retain each result sets actual wire type
+  tds:
+    statements:
+    - sql: SELECT CAST(14 AS DECIMAL(18,4)) AS value; SELECT CAST('14.0000' AS VARCHAR(7)) AS value; SELECT CAST(NULL AS DECIMAL(18,4)) AS value WHERE 1=0
+      expect:
+        result_sets:
+        - rows: 1
+          data: [{value: 14}]
+          column_types: [{name: value, type: DECIMAL, precision: 18, scale: 4}]
+        - rows: 1
+          data: [{value: '14.0000'}]
+          column_types: [{name: value, type: VARCHAR, length: 7}]
+        - rows: 0
+          data: []
+          column_types: [{name: value, type: DECIMAL, precision: 18, scale: 4}]
 - name: Existing exact textual decimal assertions retain their driver text
   tds:
     statements:
@@ -67,6 +82,16 @@ test_cases:
         rows: 1
         data: [{amount: '14.0000'}]
         column_types: [{name: amount, type: DECIMAL, precision: 18, scale: 4}]
+- name: Duplicate aliases bind decimal metadata by ordinal rather than visible name
+  tds:
+    statements:
+    - sql: SELECT CAST(1.5 AS DECIMAL(18,4)) AS value,CAST('1.5000' AS VARCHAR(6)) AS value
+      expect:
+        rows: 1
+        row_values: [[1.5, '1.5000']]
+        column_types:
+        - {name: value, type: DECIMAL, precision: 18, scale: 4}
+        - {name: value, type: VARCHAR, length: 6}
 - name: Invalid decimal source text remains an actual SQL conversion failure
   tds:
     statements:
