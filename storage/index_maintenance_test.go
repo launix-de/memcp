@@ -7,6 +7,8 @@ package storage
 import (
 	"context"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/launix-de/memcp/scm"
 )
@@ -37,7 +39,7 @@ func TestDeclaredIndexMaintenanceGenerations(t *testing.T) {
 	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(50), scm.NewString("delta")}}, nil, scm.NewNil(), false, nil)
 	tx := NewTxContext(TxACID)
 	defer tx.Rollback()
-	if got := tbl.maintainIndexes(tx, nil, true); got != 2 {
+	if got := tbl.maintainIndexes(tx, nil, true, nil); got != 2 {
 		t.Fatalf("selected %d declarations", got)
 	}
 	shard := tbl.ActiveShards()[0]
@@ -82,14 +84,14 @@ func TestDeclaredIndexMaintenanceGenerations(t *testing.T) {
 	}
 	untouched, first := current(up), current(down)
 	name := "IX_DOWN"
-	if got := tbl.maintainIndexes(tx, &name, false); got != 1 {
+	if got := tbl.maintainIndexes(tx, &name, false, nil); got != 1 {
 		t.Fatalf("reorganize selected %d", got)
 	}
 	second := current(down)
 	if first == second || second.deltaBtree == first.deltaBtree || &first.mainIndexes.chunk[0] != &second.mainIndexes.chunk[0] || current(up) != untouched {
 		t.Fatal("reorganization must replace only the requested delta tree and share the main permutation")
 	}
-	if got := tbl.maintainIndexes(tx, &name, true); got != 1 {
+	if got := tbl.maintainIndexes(tx, &name, true, nil); got != 1 {
 		t.Fatalf("rebuild selected %d", got)
 	}
 	third := current(down)
@@ -97,11 +99,11 @@ func TestDeclaredIndexMaintenanceGenerations(t *testing.T) {
 		t.Fatal("rebuild must replace both parts of only the named key")
 	}
 	missing := "not_declared"
-	requirePanic(t, func() { tbl.maintainIndexes(tx, &missing, true) })
+	requirePanic(t, func() { tbl.maintainIndexes(tx, &missing, true, nil) })
 	if current(up) != untouched || current(down) != third {
 		t.Fatal("failed selection replaced an index")
 	}
-	if got := tbl.maintainIndexes(tx, nil, false); got != 2 || current(up) == untouched || current(down) == third {
+	if got := tbl.maintainIndexes(tx, nil, false, nil); got != 2 || current(up) == untouched || current(down) == third {
 		t.Fatal("ALL did not visit both indexes")
 	}
 
@@ -112,35 +114,82 @@ func TestDeclaredIndexMaintenanceGenerations(t *testing.T) {
 	access := shard.GetRead(read, false)
 	defer access.Release()
 	serving := current(down)
-	next := down.prepareMaintenance(read, input, true)
+	next := down.prepareMaintenance(read, input, true, nil)
 	size := down.generationSize(next)
-	before, added := down.catchUpMaintenance(next)
+	before, added := down.catchUpMaintenance(next, nil)
 	size += added
 	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{
 		{scm.NewInt(52), scm.NewString("tail")},
 		{scm.NewInt(51), scm.NewString("tail")},
 	}, nil, scm.NewNil(), false, nil)
-	if down.publishMaintenance(context.Background(), input, next, before, size) || down.baseState != serving || serving.deltaBtree.Len() != 3 || next.deltaBtree.Len() != 1 {
+	if down.publishMaintenance(context.Background(), input, next, before, size, nil) || down.baseState != serving || serving.deltaBtree.Len() != 3 || next.deltaBtree.Len() != 1 {
 		t.Fatal("stale capture replaced the serving index or missed a concurrent insert")
 	}
-	after, added := down.catchUpMaintenance(next)
+	after, added := down.catchUpMaintenance(next, nil)
 	size += added
 	if next.deltaBtree.Len() != 3 || size != down.generationSize(next) {
 		t.Fatal("suffix replay lost entries or charged a different generation size")
 	}
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	requirePanic(t, func() { down.publishMaintenance(cancelled, input, next, after, size) })
+	requirePanic(t, func() { down.publishMaintenance(cancelled, input, next, after, size, nil) })
 	if down.baseState != serving {
 		t.Fatal("cancelled publication replaced the serving index")
 	}
-	if !down.publishMaintenance(context.Background(), input, next, after, size) || down.baseState != next || next.buildSlots != nil {
+	if !down.publishMaintenance(context.Background(), input, next, after, size, nil) || down.baseState != next || next.buildSlots != nil {
 		t.Fatal("complete generation did not become the serving index")
 	}
 	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(53), scm.NewString("post")}}, nil, scm.NewNil(), false, nil)
 	if serving.deltaBtree.Len() != 3 || next.deltaBtree.Len() != 4 {
 		t.Fatal("post-publication insert reached the wrong generation")
 	}
+}
+
+// Use a virtual clock. A stalled publication must not park a writer,
+// consume the successor or obtain the contested mutex after expiry.
+func TestIndexPublicationLowPriority(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		serving := &storageIndexState{active: true}
+		idx := &StorageIndex{baseState: serving}
+		idx.mu.Lock()
+		defer idx.mu.Unlock()
+		next := &storageIndexState{buildSlots: map[string]int{"id": 0}}
+		for _, limit := range []time.Duration{0, 7 * time.Millisecond} {
+			start := time.Now()
+			wait := &indexMaintenanceWait{ctx, limit}
+			requirePanic(t, func() { idx.publishMaintenance(ctx, nativeTableInput{}, next, nil, 0, wait) })
+			if time.Since(start) != limit || idx.baseState != serving || next.buildSlots["id"] != 0 || len(next.buildSlots) != 1 || idx.mu.TryLock() {
+				t.Fatal("failed publication changed generation or exceeded its wait")
+			}
+		}
+		cancelled, stop := context.WithTimeout(ctx, 2*time.Millisecond)
+		defer stop()
+		wait := &indexMaintenanceWait{cancelled, time.Minute}
+		start := time.Now()
+		requirePanic(t, func() { idx.publishMaintenance(cancelled, nativeTableInput{}, next, nil, 0, wait) })
+		if time.Since(start) != 2*time.Millisecond || idx.baseState != serving {
+			t.Fatal("cancellation did not interrupt publication")
+		}
+	})
+}
+
+func TestIndexWaitBudgetSharedAcrossShards(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wait := &indexMaintenanceWait{context.Background(), 10 * time.Millisecond}
+		start := time.Now()
+		wait.acquire(func() bool { return time.Since(start) >= 3*time.Millisecond })
+		if wait.remaining != 7*time.Millisecond {
+			t.Fatal("first lock was not charged")
+		}
+		time.Sleep(time.Second)
+		wait.acquire(func() bool { return true })
+		start = time.Now()
+		requirePanic(t, func() { wait.acquire(func() bool { return false }) })
+		if time.Since(start) != 7*time.Millisecond {
+			t.Fatal("construction consumed or reset the remaining lock budget")
+		}
+	})
 }
 
 func TestIndexGenerationAccountingOrder(t *testing.T) {

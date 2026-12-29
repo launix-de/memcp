@@ -7,13 +7,59 @@ package storage
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/launix-de/memcp/scm"
 )
 
+// A low-priority rebuild never queues for publication ahead of a writer.
+// The budget belongs to the entire selection. Charge only contention, not
+// sorting, loading or catching up. The serial owner is the only consumer.
+type indexMaintenanceWait struct {
+	ctx       context.Context
+	remaining time.Duration
+}
+
+func (w *indexMaintenanceWait) acquire(attempt func() bool) {
+	if err := w.ctx.Err(); err != nil {
+		panic(err)
+	}
+	if attempt() {
+		return
+	}
+	if w.remaining == 0 {
+		panic("index maintenance lock wait expired")
+	}
+	start := time.Now()
+	// sync.Mutex has no wait channel. Back off outside all publication locks.
+	pause := time.Millisecond
+	timer := time.NewTimer(min(pause, w.remaining))
+	defer timer.Stop()
+	for {
+		select {
+		case <-w.ctx.Done():
+			panic(w.ctx.Err())
+		case <-timer.C:
+		}
+		if err := w.ctx.Err(); err != nil {
+			panic(err)
+		}
+		elapsed := time.Since(start)
+		if elapsed >= w.remaining {
+			panic("index maintenance lock wait expired")
+		}
+		if attempt() {
+			w.remaining -= elapsed
+			return
+		}
+		pause = min(20*time.Millisecond, 2*pause)
+		timer.Reset(min(pause, w.remaining-elapsed))
+	}
+}
+
 // A nil name selects all declared keys. Physical indexes remain ordinary
 // evictable access paths. Neither operation changes an enforcing declaration.
-func (t *table) maintainIndexes(tx *TxContext, name *string, rebuild bool) int {
+func (t *table) maintainIndexes(tx *TxContext, name *string, rebuild bool, wait *indexMaintenanceWait) int {
 	if tx == nil || tx.transactionState == nil || tx.State != TxActive {
 		panic("index maintenance requires an active transaction")
 	}
@@ -61,7 +107,7 @@ func (t *table) maintainIndexes(tx *TxContext, name *string, rebuild bool) int {
 				if err := ctx.Err(); err != nil {
 					panic(err)
 				}
-				access.shard.maintainIndex(read, input, d, rebuild)
+				access.shard.maintainIndex(read, input, d, rebuild, wait)
 			}
 		}()
 	}
@@ -71,7 +117,7 @@ func (t *table) maintainIndexes(tx *TxContext, name *string, rebuild bool) int {
 	return len(keys)
 }
 
-func (s *storageShard) maintainIndex(tx *TxContext, input nativeTableInput, d logicalIndexDeclaration, rebuild bool) {
+func (s *storageShard) maintainIndex(tx *TxContext, input nativeTableInput, d logicalIndexDeclaration, rebuild bool, wait *indexMaintenanceWait) {
 	initial := s.initializedColumnInput(input)
 	n := len(d.Columns)
 	candidate := &StorageIndex{t: s, columnInput: initial, Cols: d.Columns,
@@ -84,9 +130,22 @@ func (s *storageShard) maintainIndex(tx *TxContext, input nativeTableInput, d lo
 	// Match complete key definitions, including direction and collation. A
 	// covering prefix or an expression index may belong to a different name.
 	idx := func() *StorageIndex {
-		s.mu.RLock()
+		if wait == nil {
+			s.mu.RLock()
+			s.indexMutex.Lock()
+		} else {
+			wait.acquire(func() bool {
+				if !s.mu.TryRLock() {
+					return false
+				}
+				if s.indexMutex.TryLock() {
+					return true
+				}
+				s.mu.RUnlock()
+				return false
+			})
+		}
 		defer s.mu.RUnlock()
-		s.indexMutex.Lock()
 		defer s.indexMutex.Unlock()
 		for _, old := range s.Indexes {
 			if len(old.Cols) == n && indexDefinitionPrefix(candidate, old) {
@@ -97,15 +156,15 @@ func (s *storageShard) maintainIndex(tx *TxContext, input nativeTableInput, d lo
 		return candidate
 	}()
 	ctx := scanQueryContext(tx, context.Background())
-	next := idx.prepareMaintenance(tx, input, rebuild)
+	next := idx.prepareMaintenance(tx, input, rebuild, wait)
 	size := idx.generationSize(next)
 	for {
 		if err := ctx.Err(); err != nil {
 			panic(err)
 		}
-		extent, added := idx.catchUpMaintenance(next)
+		extent, added := idx.catchUpMaintenance(next, wait)
 		size += added
-		if idx.publishMaintenance(ctx, input, next, extent, size) {
+		if idx.publishMaintenance(ctx, input, next, extent, size, wait) {
 			break
 		}
 	}
@@ -113,7 +172,7 @@ func (s *storageShard) maintainIndex(tx *TxContext, input nativeTableInput, d lo
 
 // The caller pins the stored column definitions, main extent and topology.
 // Only immutable permutations and bounds are shared with an older generation.
-func (idx *StorageIndex) prepareMaintenance(tx *TxContext, input nativeTableInput, rebuild bool) *storageIndexState {
+func (idx *StorageIndex) prepareMaintenance(tx *TxContext, input nativeTableInput, rebuild bool, wait *indexMaintenanceWait) *storageIndexState {
 	next := &storageIndexState{directDelta: true, active: true}
 	if !rebuild {
 		func() {
@@ -130,7 +189,11 @@ func (idx *StorageIndex) prepareMaintenance(tx *TxContext, input nativeTableInpu
 	}
 	if rebuild {
 		cols := func() []colGetter {
-			idx.t.mu.RLock()
+			if wait == nil {
+				idx.t.mu.RLock()
+			} else {
+				wait.acquire(idx.t.mu.TryRLock)
+			}
 			defer idx.t.mu.RUnlock()
 			return idx.buildGetters(tx, nil, input)
 		}()
@@ -143,10 +206,14 @@ func (idx *StorageIndex) prepareMaintenance(tx *TxContext, input nativeTableInpu
 
 // The B-tree contains exactly one entry per physical delta row, even for
 // duplicate keys and rolled-back inserts. Its length is our append cursor.
-func (idx *StorageIndex) catchUpMaintenance(next *storageIndexState) (*deltaStorage, uint) {
+func (idx *StorageIndex) catchUpMaintenance(next *storageIndexState, wait *indexMaintenanceWait) (*deltaStorage, uint) {
 	s := idx.t
 	slots := make(map[string]int, len(idx.Cols))
-	s.mu.RLock()
+	if wait == nil {
+		s.mu.RLock()
+	} else {
+		wait.acquire(s.mu.TryRLock)
+	}
 	extent := s.insertRows.Load()
 	for _, col := range idx.Cols {
 		if slot, ok := s.deltaColumns[col]; ok {
@@ -166,11 +233,15 @@ func (idx *StorageIndex) catchUpMaintenance(next *storageIndexState) (*deltaStor
 // index, holding the shard writer lock through the last insertion. A changed
 // pointer requires another capture under the shard read lock. Otherwise a
 // later writer must acquire idx.mu and will append to the new generation.
-func (idx *StorageIndex) publishMaintenance(ctx context.Context, input nativeTableInput, next *storageIndexState, extent *deltaStorage, size uint) bool {
+func (idx *StorageIndex) publishMaintenance(ctx context.Context, input nativeTableInput, next *storageIndexState, extent *deltaStorage, size uint, wait *indexMaintenanceWait) bool {
 	// The absolute registration must precede every later writer's byte
 	// increment. Queue it in publication order and let the cache owner
 	// examine the index only after unlock, just like other cache owners.
-	idx.mu.Lock()
+	if wait == nil {
+		idx.mu.Lock()
+	} else {
+		wait.acquire(idx.mu.TryLock)
+	}
 	var finish func()
 	defer func() {
 		idx.mu.Unlock()
