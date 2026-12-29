@@ -1,0 +1,73 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  # Raw declaration transactions require the existing exclusive schema barrier.
+  isolated: true
+  syntax: tsql
+  description: Raw compatible header publication preserves immutable contracts and full native rows
+setup:
+- sql: DROP TABLE IF EXISTS raw_header_values
+- sql: CREATE TABLE raw_header_values(id INT PRIMARY KEY,label VARCHAR(3) NULL)
+- sql: INSERT raw_header_values VALUES(1,'ab'),(2,NULL)
+test_cases:
+- name: Raw COMMENT and complete widening publish one coherent stored header
+  scm: |-
+    (begin
+      (define target (table "memcp-tests" false "raw_header_values" false nil))
+      (define old (show target "column" "label" false nil))
+      (define before (list (old "RawType") (old "Dimensions") (old "Null") (old "Collation")))
+      (define after (list (old "RawType") (list 20) (old "Null") (old "Collation")))
+      (define comment (altercolumn target "label" "comment" "published" nil))
+      (define widened (altercolumn target "label" "declaration" (list after before) nil))
+      (define current (show target "column" "label" false nil))
+      (list comment widened (old "Dimensions") (current "Dimensions") (current "Null") (current "Comment")))
+  expect:
+    result: [true, true, [3], [20], true, published]
+  critical: true
+  max_time: 5
+- name: Complete old rows retain historical NULL and future INSERT uses widened storage contract
+  sql: INSERT raw_header_values VALUES(3,'longer than three')
+  expect:
+    affected_rows: 1
+  critical: true
+  max_time: 5
+- name: Complete public result after raw compatible publication
+  sql: SELECT id,label FROM raw_header_values ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, label: ab}
+    - {id: 2, label: null}
+    - {id: 3, label: longer than three}
+  critical: true
+  max_time: 5
+- name: Original transaction rolls compatible declaration back without losing rows
+  scm: |-
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin_acid owner)
+      (define tx (owner "__memcp_tx"))
+      (define target (table "memcp-tests" false "raw_header_values" false tx))
+      (define before (show target "column" "label" false tx))
+      (define old (list (before "RawType") (before "Dimensions") (before "Null") (before "Collation")))
+      (try (lambda () (begin
+        (altercolumn target "label" "declaration" (list (list (before "RawType") (list 40) true (before "Collation")) old) tx)
+        (define changed ((show target "column" "label" false tx) "Dimensions"))
+        (tx_rollback owner)
+        (list changed ((show target "column" "label" false nil) "Dimensions"))))
+        (lambda (failure) (begin (tx_rollback owner) (error failure)))))
+  expect:
+    result: [[40], [20]]
+  critical: true
+  max_time: 5
+- name: Full public rows remain after explicit original rollback
+  sql: SELECT id,label FROM raw_header_values ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, label: ab}
+    - {id: 2, label: null}
+    - {id: 3, label: longer than three}
+  critical: true
+  max_time: 5
+cleanup:
+- sql: DROP TABLE IF EXISTS raw_header_values
