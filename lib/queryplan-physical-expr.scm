@@ -6452,9 +6452,14 @@ Keep that extra traversal out of the per-row reduction. */
 (define count_distinct_descriptor (lambda (expr)
 	(list expr (count_distinct_reduce) (list (quote list)))))
 
+/* Ordinary scalar subqueries also carry COUNT for row presence. Compare
+against one read-only form instead of allocating a reducer per aggregate.
+Executable descriptors still get their own forms for optimization. */
+(define count_distinct_reduce_shape (count_distinct_reduce))
+
 (define count_distinct_descriptor? (lambda (ag)
 	(match ag
-		'(_expr reduce _neutral) (equal? reduce (count_distinct_reduce))
+		'(_expr reduce _neutral) (equal? reduce count_distinct_reduce_shape)
 		_ false)))
 
 (define aggregate_shard_combine (lambda (ag)
