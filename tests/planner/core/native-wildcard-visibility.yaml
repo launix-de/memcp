@@ -1,0 +1,64 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Wildcards expose SQL columns in order across native helper creation and public schema changes
+  requires_tds: true
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS native_star_values
+- sql: CREATE TABLE native_star_values(id INT PRIMARY KEY,amount INT)
+- sql: INSERT INTO native_star_values VALUES (1,10),(2,NULL)
+test_cases:
+- name: Populate the qualified wildcard plan
+  sql: SELECT t.* FROM native_star_values t ORDER BY t.id
+  expect: &initial
+    rows: 2
+    data: [{id: 1, amount: 10}, {id: 2, amount: null}]
+- name: Add an actual temporary computed helper to the native table
+  scm: |
+    (begin
+      (define h (table "memcp-tests" false "native_star_values" false nil))
+      (createcolumn h "__orc_star_value" "any" (list) (list "temp" true)
+        (list "id") (lambda (id) (+ id 100)))
+      (map (get_schema "memcp-tests" "native_star_values" nil) (lambda (c) (c "Field"))))
+  expect:
+    result: [id, amount, __orc_star_value]
+- name: Repeating the qualified wildcard preserves the visible directory
+  sql: SELECT t.* FROM native_star_values t ORDER BY t.id
+  expect: *initial
+- name: Explicit lookup can still evaluate the helper
+  sql: SELECT id,__orc_star_value AS extra FROM native_star_values ORDER BY id
+  expect: {rows: 2, data: [{id: 1, extra: 101}, {id: 2, extra: 102}]}
+- name: SQL unqualified wildcard after filling the helper
+  sql: SELECT * FROM native_star_values ORDER BY id
+  expect: *initial
+- name: PostgreSQL qualified wildcard after filling the helper
+  syntax: psql
+  sql: SELECT t.* FROM native_star_values t ORDER BY t.id
+  expect: *initial
+- name: T-SQL unqualified wildcard after filling the helper
+  syntax: tsql
+  sql: SELECT * FROM native_star_values ORDER BY id
+  expect: *initial
+- name: A derived alias with the same spelling is a public export
+  sql: SELECT d.* FROM (SELECT id AS __orc_star_value,amount FROM native_star_values) d ORDER BY d.__orc_star_value
+  expect:
+    rows: 2
+    data: [{__orc_star_value: 1, amount: 10}, {__orc_star_value: 2, amount: null}]
+- name: The driver sees exactly the two public columns
+  tds:
+    statements:
+    - connection: reader
+      sql: SELECT * FROM native_star_values ORDER BY id
+      expect:
+        <<: *initial
+        column_types: [{name: id, type: INT}, {name: amount, type: INT}]
+- name: Append a visible column
+  sql: ALTER TABLE native_star_values ADD COLUMN revision INT DEFAULT 7
+- name: The same qualified wildcard now includes the public column
+  sql: SELECT t.* FROM native_star_values t ORDER BY t.id
+  expect:
+    rows: 2
+    data: [{id: 1, amount: 10, revision: 7}, {id: 2, amount: null, revision: 7}]
+cleanup:
+- sql: DROP TABLE IF EXISTS native_star_values

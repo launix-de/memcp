@@ -910,3 +910,42 @@ test_cases:
     sql: SELECT absent_source.* FROM nr_inner i
     expect:
       error: true
+  - name: 'mysql: Star between explicit exports keeps UNION positions and NULL values'
+    syntax: mysql
+    sql: |
+      SELECT d.marker, d.ID, d.inner_only, d.shared, d.label, d.tail
+      FROM (SELECT 1 AS marker, i.*, NULL AS tail FROM nr_inner i WHERE i.ID = 10
+            UNION ALL
+            SELECT 2 AS other_marker, j.*, 42 AS other_tail FROM nr_inner j WHERE j.ID = 20) d
+      ORDER BY d.marker
+    expect:
+      rows: 2
+      data:
+      - {marker: 1, ID: 10, inner_only: 201, shared: 2001, label: ten, tail: null}
+      - {marker: 2, ID: 20, inner_only: 202, shared: 2002, label: twenty, tail: 42}
+  - name: 'psql: Star between explicit exports keeps UNION positions and NULL values'
+    syntax: psql
+    sql: |
+      SELECT d.marker, d.ID, d.inner_only, d.shared, d.label, d.tail
+      FROM (SELECT 1 AS marker, i.*, NULL AS tail FROM nr_inner i WHERE i.ID = 10
+            UNION ALL
+            SELECT 2 AS other_marker, j.*, 42 AS other_tail FROM nr_inner j WHERE j.ID = 20) d
+      ORDER BY d.marker
+    expect:
+      rows: 2
+      data:
+      - {marker: 1, ID: 10, inner_only: 201, shared: 2001, label: ten, tail: null}
+      - {marker: 2, ID: 20, inner_only: 202, shared: 2002, label: twenty, tail: 42}
+  - name: 'tsql: Star between explicit exports keeps UNION positions and NULL values'
+    syntax: tsql
+    sql: |
+      SELECT d.marker, d.ID, d.inner_only, d.shared, d.label, d.tail
+      FROM (SELECT 1 AS marker, i.*, NULL AS tail FROM nr_inner i WHERE i.ID = 10
+            UNION ALL
+            SELECT 2 AS other_marker, j.*, 42 AS other_tail FROM nr_inner j WHERE j.ID = 20) d
+      ORDER BY d.marker
+    expect:
+      rows: 2
+      data:
+      - {marker: 1, ID: 10, inner_only: 201, shared: 2001, label: ten, tail: null}
+      - {marker: 2, ID: 20, inner_only: 202, shared: 2002, label: twenty, tail: 42}

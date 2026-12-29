@@ -10034,11 +10034,13 @@ carrier remains on the measured direct path and is never built eagerly. */
 				(lambda (_name stage) stage)))
 			(map unique_stages direct_group_join_warm_prepare_expr)))))
 
+/* COUNT(nullable expression) may be zero for a real group. Only the
+row count distinguishes that group from an absent LEFT JOIN input. */
 (define direct_group_join_presence_index (lambda (ags)
 	(reduce (produceN (count ags)) (lambda (found index)
 		(if (>= found 0)
 			found
-			(if (aggregate_count_like? (nth ags index)) index -1))) -1)))
+			(if (expression_equal? (nth ags index) aggregate_count_descriptor) index -1))) -1)))
 
 (define build_direct_group_join_leaf_using_recipe (lambda (schema all_sources leaf future_aliases default_alias needed_exprs final_condition row_expr order_items offset_value limit_value allow_membership_recset column_recipe stages result_mode probe_context scalar_plan continuation outer_scan stage facts)
 	(begin
@@ -15543,8 +15545,8 @@ It is as stable as its symbolic form; other procedures remain unproven. */
 		((symbol quote) value) true
 		((symbol get_column) alias ci col cci) true
 		(cons head tail)
-		(and (or (equal? head list)
-			(contains? '("list" "and" "or" "equal??" "sql_not" "sql_in" "<" ">" "<=" ">=" "simplify" "intdiv") (string head)))
+		(and (or (equal? head list) (identical? head sql_cast_integer_value)
+			(contains? '("list" "and" "or" "equal??" "sql_not" "sql_in" "<" ">" "<=" ">=" "simplify" "intdiv" "sql_cast_integer_value") (string head)))
 			(reduce tail (lambda (ok item) (and ok (semijoin_stable_expr? item))) true))
 		_ (or (nil? expr) (or (number? expr) (or (string? expr) (or (equal? expr true) (equal? expr false))))))))
 

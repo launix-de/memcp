@@ -567,7 +567,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		(parser '((atom "CONVERT" true) "(" (define p psql_expression) "," (atom "INTEGER" true) ")") '('simplify p))
 		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (atom "UUID" true) ")") '('uuid_parse p))
 		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (atom "UNSIGNED" true) ")") (sql_cast_expr p "BIGINT" '())) /* TODO: proper implement CAST; for now make vscode work */
-		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (atom "INTEGER" true) ")") (sql_cast_expr p "BIGINT" '())) /* TODO: proper implement CAST; for now make vscode work */
+		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (or (atom "INTEGER" true) (atom "INT" true)) ")") (sql_cast_expr p "BIGINT" '())) /* TODO: proper implement CAST; for now make vscode work */
 		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (atom "VARCHAR" true) "(" psql_int ")" ")") (sql_cast_expr p "VARCHAR" '()))
 		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (atom "VARCHAR" true) ")") (sql_cast_expr p "VARCHAR" '()))
 		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (atom "CHAR" true) (atom "CHARACTER" true) (atom "SET" true) (atom "utf8" true) ")") (sql_cast_expr p "VARCHAR" '())) /* TODO: proper implement CAST; for now make vscode work */

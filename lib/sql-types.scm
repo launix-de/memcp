@@ -321,25 +321,35 @@ always plain and canonical; type/collation ride alongside for the consumer. */
 /* Read a producer's declared projection contract, never its runtime values.
 UNION can carry identical/NULL contracts without choosing dialect coercions;
 heterogeneous branches require a frontend-assigned contract or casts. */
-(define sql_projection_info_at (lambda (relation index outer_sources)
+(define sql_projection_info_at_using (lambda (relation index outer_sources expression_info)
 	(begin
 		(define relation (normalize_query_ast relation))
 		(if (query_block? relation) (begin
-			(define fields (projection_exprs (expand_query_block_fields (qb_sources relation) (qb_fields relation) outer_sources)))
+			(define fields (projection_exprs (logical_relation_fields relation outer_sources)))
 			(if (>= index (count fields)) (sql_info nil "any" nil)
-				(sql_expr_info (merge (list (qb_sources relation) outer_sources)) (nth fields index))))
+				(expression_info (merge (list (qb_sources relation) outer_sources)) (nth fields index))))
 			(union_block? relation) (begin
-				(define infos (map (union_branches relation) (lambda (branch) (sql_projection_info_at branch index outer_sources))))
-				(define types (filter (map infos sql_info_type) (lambda (type) (not (equal? type "NULL")))))
+				(define infos (map (union_branches relation) (lambda (branch) (sql_projection_info_at_using branch index outer_sources expression_info))))
+				(define active (filter infos (lambda (info) (not (equal? (sql_info_type info) "NULL")))))
+				(define types (map active sql_info_type))
 				(define type (if (empty_list? types) "NULL" (car types)))
+				/* A frontend-assigned identical contract includes dimensions,
+				not just its type name. Preserve that complete declaration through
+				derived UNIONs; differing contracts keep the existing merge rule. */
+				(define datatype (if (and (not (empty_list? active))
+					(reduce active (lambda (same info)
+						(and same (expression_equal? (sql_info_datatype info) (sql_info_datatype (car active))))) true))
+					(sql_info_datatype (car active)) (sql_decimal_result_datatype type infos)))
 				(if (reduce types (lambda (same current) (and same (equal? current type))) true)
-					(sql_info nil (sql_decimal_result_datatype type infos) (reduce infos (lambda (collation info)
+					(sql_info nil datatype (reduce infos (lambda (collation info)
 						(sql_merge_collation collation (sql_info_collation info))) nil))
 					(sql_info nil "any" nil)))
 			(sql_info nil "any" nil)))))
+(define sql_projection_info_at (lambda (relation index outer_sources)
+	(sql_projection_info_at_using relation index outer_sources sql_expr_info)))
 /* A derived column keeps its producer's SQL contract and its own reference.
 This resolves metadata only; the logical planner still owns projection rewrite. */
-(define sql_projection_column_info (lambda (relation original col col_ignorecase outer_sources)
+(define sql_projection_column_info_using (lambda (relation original col col_ignorecase outer_sources expression_info)
 	(begin
 		/* Type consumers can precede the binder. Normalize only the shared
 		logical syntax node; no nested query is executed or planned here. */
@@ -353,12 +363,23 @@ This resolves metadata only; the logical planner still owns projection rewrite. 
 			(match (find_assoc (coalesceNil declared '()) (lambda (title _info) (equal?? title col)))
 				'(_title info) info _ nil)
 			(get_assoc (coalesceNil declared '()) col nil)))
-		(define info (if (not (nil? contract)) contract (begin
-			(define titles (binding_field_titles (logical_relation_fields relation outer_sources)))
-			(define index (find (produceN (count titles)) (lambda (index)
-				(if col_ignorecase (equal?? (nth titles index) col) (equal? (nth titles index) col))) nil))
-			(if (nil? index) (sql_info nil "any" nil) (sql_projection_info_at relation index outer_sources)))))
+		/* A query block owns the expression at its matching title. Keep
+		the pair so a present NULL is distinct from a missing export.
+		Only a set operation needs the ordinal across its branches. */
+		(define info (if (not (nil? contract)) contract
+			(query_block? relation) (begin
+				(define field (find_assoc (logical_relation_fields relation outer_sources)
+					(lambda (title _expr) (if col_ignorecase (equal?? title col) (equal? title col)))))
+				(if (nil? field) (sql_info nil "any" nil)
+					(expression_info (merge (list (qb_sources relation) outer_sources)) (cadr field))))
+			(begin
+				(define titles (binding_field_titles (logical_relation_fields relation outer_sources)))
+				(define index (find (produceN (count titles)) (lambda (index)
+					(if col_ignorecase (equal?? (nth titles index) col) (equal? (nth titles index) col))) nil))
+				(if (nil? index) (sql_info nil "any" nil) (sql_projection_info_at_using relation index outer_sources expression_info)))))
 		(sql_info original (sql_info_datatype info) (sql_info_collation info)))))
+(define sql_projection_column_info (lambda (relation original col col_ignorecase outer_sources)
+	(sql_projection_column_info_using relation original col col_ignorecase outer_sources sql_expr_info)))
 
 /* Catalog type/collation for a base-table column, name canonicalized. Only a
 resolved base table is rewritten: derived-table / stage-output columns and any
@@ -458,6 +479,27 @@ constants. Resolution stays at compilation; existing callable slots self-evaluat
 
 /* CAST owns its declared SQL target and consumes the operand triple. Its
 conversion is emitted as plain code; the target descriptor stays at compile time. */
+/* Stored views keep the named compiler as parser data. After binding, emit
+the actual conversion procedure. Each consumes one already evaluated
+operand; only SQL NULL propagation is added to the existing native formulas. */
+(define sql_cast_numeric_value (lambda (value)
+	(if (nil? value) nil (simplify value))))
+(define sql_cast_integer_value (lambda (value)
+	(if (nil? value) nil (intdiv (simplify value) 1))))
+(define sql_cast_text_value (lambda (value)
+	(if (nil? value) nil (concat value))))
+(define sql_cast_decimal_value (close_procedure ((lambda (decimal_value)
+	(lambda (value scale) (if (nil? value) nil (decimal_value (simplify value) scale))))
+	sql_decimal_value)))
+
+/* Only a bound scan slot can be read twice without evaluating its source
+again. Inline the integer conversion there, after column resolution. Keep
+one invocation for computed operands, including volatile expressions. */
+(define sql_bound_scalar_call (lambda (head args)
+	(if (and (identical? head sql_cast_integer_value) (symbol? (car args)))
+		(list 'if (list 'nil? (car args)) nil (list 'intdiv (list 'simplify (car args)) 1))
+		(cons head args))))
+
 (define sql_cast_compiler (lambda (type dimensions) (lambda (infos)
 	(begin
 		(define input (car infos))
@@ -465,12 +507,17 @@ conversion is emitted as plain code; the target descriptor stays at compile time
 		(if (and (equal? type "DECIMAL") (not (empty_list? dimensions))
 			(or (<= (car dimensions) 0) (< (cadr dimensions) 0) (> (cadr dimensions) (car dimensions))))
 			(error "invalid DECIMAL precision/scale") true)
-		(define numeric (list (quote simplify) value))
-		(define formula (if (sql_text_type? type) (list (quote concat) value)
-			(equal? type "BIGINT") (list (quote intdiv) numeric 1)
+		/* The operand is evaluated once as the selected helper argument. A
+		declared NULL source retains its protected formula and any source effects;
+		all other nullable values are checked before native conversion. */
+		(define converted (if (sql_text_type? type) (list sql_cast_text_value value)
+			(equal? type "BIGINT") (list sql_cast_integer_value value)
 			(and (equal? type "DECIMAL") (> (count dimensions) 1))
-			(list sql_decimal_value numeric (cadr dimensions))
-			numeric))
+			(list sql_cast_decimal_value value (cadr dimensions))
+			(list sql_cast_numeric_value value)))
+		(define formula (if (equal? (sql_info_type input) "NULL")
+			(if (or (nil? value) (logical_sql_null_literal? value)) (sql_null_literal) value)
+			converted))
 		(sql_info formula (if (empty_list? dimensions) type (list type dimensions))
 			(if (sql_text_type? type) (sql_info_collation input) nil))))))
 
@@ -577,7 +624,11 @@ operand contract. Unknown registered reducers retain an explicit any contract. *
 						(sql_decimal_result_datatype type infos)) collation)))))))
 
 (define sql_expr_info (lambda (sources expr)
-	(match expr
+	/* Persisted SQL restores callable syntax without the bootstrap procedure's
+	identity. The logical literal owner already recognizes that protected NULL
+	node; retain its declaration instead of treating its restored head as an
+	unknown function. Explicit CAST/type annotations remain enclosing contracts. */
+	(if (logical_sql_null_literal? expr) (sql_info (sql_null_literal) "NULL" nil) (match expr
 		/* Relational predicates own a BOOLEAN result. Their query is a lexical
 		relation, not a scalar argument list in the enclosing source scope. */
 		((symbol inner_select_exists) _query) (sql_info expr "BOOLEAN" nil)
@@ -618,7 +669,7 @@ operand contract. Unknown registered reducers retain an explicit any contract. *
 		((symbol lambda) _params _body) (sql_info expr "any" nil)
 		(cons head args) (sql_call_info head (map args (lambda (argument) (sql_expr_info sources argument))))
 		_ (sql_info expr (sql_type_of_literal expr)
-			(if (string? expr) (list "utf8mb4_general_ci" 4) nil)))))
+			(if (string? expr) (list "utf8mb4_general_ci" 4) nil))))))
 
 /* NULL-propagating comparison primitive emitted by sql_comparison_info. The Less
 relation and operator string are resolved at plan time. */

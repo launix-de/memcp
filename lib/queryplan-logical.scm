@@ -525,8 +525,15 @@ domains (for example dashboard time windows). */
 (define logical_sql_null_literal? (lambda (expr)
 	(and (list? expr)
 		(and (equal? (count expr) 1)
-			(or (equal? (car expr) (sql_builtins "SQL_NULL"))
-				(equal? (serialize (car expr)) "(lambda () nil)"))))))
+			(if (list? (car expr))
+				/* A literal lambda AST is also a supported zero-argument thunk.
+				Do not serialize unrelated relation/source/quoted data here. */
+				(match (car expr)
+					((symbol lambda) '() body)
+					(or (expression_equal? body nil) (expression_equal? body (quote nil)))
+					_ false)
+				(or (equal? (car expr) (sql_builtins "SQL_NULL"))
+					(equal? (serialize (car expr)) "(lambda () nil)")))))))
 
 (define logical_expr_contains_null_literal? (lambda (expr)
 	(or (logical_sql_null_literal? expr)
@@ -6017,6 +6024,15 @@ its original source scope; never infer it from the alias spelling. */
 /* Star expansion must use each source's SQL-visible exported columns. A source
 may be a base table, table function, query block, or union; consulting only the
 base-table schema silently produces empty result metadata for derived.*. */
+(define public_native_star_column_names (lambda (names)
+	(filter names (lambda (name) (not (internal_column_name? name))))))
+
+(define source_star_column_names (lambda (src)
+	(begin
+		(define names (binding_source_columns src))
+		(if (string? (normalize_query_ast (source_relation src)))
+			(public_native_star_column_names names) names))))
+
 (define expand_star_for_sources (lambda (sources expr)
 	(match expr
 		((symbol sql_compile_column) compiler column)
@@ -6024,7 +6040,7 @@ base-table schema silently produces empty result metadata for derived.*. */
 			(list (quote sql_compile_column) compiler reference)))
 		_ (merge (map (coalesceNil sources '()) (lambda (src)
 			(if (star_expr_matches_source? expr src)
-				(merge (map (binding_source_columns src) (lambda (col)
+				(merge (map (source_star_column_names src) (lambda (col)
 					(list col (list (quote get_column) (source_alias src) false col false)))))
 				'())))))))
 
@@ -6039,13 +6055,17 @@ star never adds an enclosing query's columns to this block's export directory. *
 		(not (empty_list? (filter sources (lambda (source) (star_expr_matches_source? expression source))))))
 		sources outer_sources)))
 
+/* Keep an explicit projection intact. If it contains stars, expand
+them in export order and concatenate once, preserving duplicate titles. */
 (define expand_query_block_fields (lambda (sources fields outer_sources)
-	(match (coalesceNil fields '())
-		(cons title (cons expr rest)) (begin
-			(if (star_expr? expr)
-				(merge (list (expand_star_for_sources (star_sources_in_scope sources outer_sources expr) expr) (expand_query_block_fields sources rest outer_sources)))
-				(cons title (cons expr (expand_query_block_fields sources rest outer_sources)))))
-		_ '())))
+	(begin
+		(define projection (coalesceNil fields '()))
+		(if (nil? (find_assoc projection (lambda (_title expr) (star_expr? expr))))
+			projection
+			(merge (extract_assoc projection (lambda (title expr)
+				(if (star_expr? expr)
+					(expand_star_for_sources (star_sources_in_scope sources outer_sources expr) expr)
+					(list title expr)))))))))
 
 /* Derived relations expose their projection, not every column of the base
 sources that replace them during logical flattening. Expand stars before the
@@ -6088,8 +6108,7 @@ source alias is the stable identity consumed by all later planner phases. */
 which do not exist yet. Guard that declaration through the ordinary compile
 accumulator: point-column guards cannot detect a later ADD. Neither shard
 topology nor statistics participate in this contract. */
-(define planner_star_column_names (lambda (schema tbl tx)
-	(map (get_schema schema tbl tx) (lambda (column) (column "Field")))))
+(define planner_star_column_names (lambda (schema tbl tx) (public_native_star_column_names (map (get_schema schema tbl tx) (lambda (column) (column "Field"))))))
 
 (define planner_guard_star_columns (lambda (query planning_session)
 	(begin
@@ -6103,9 +6122,8 @@ topology nor statistics participate in this contract. */
 								(lambda (found expr) (or found (star_expr_matches_source? expr src))) false))
 							(planner_record_guard_condition
 								(list (quote expression_equal?)
-									(list (quote planner_star_column_names) (source_schema src) (source_relation src) 'tx)
-									(list (quote quote) (binding_source_columns src))) planning_session "semantic")
-							nil)
+									(list (quote planner_star_column_names) (source_schema src) (source_relation src) (quote tx))
+									(list (quote quote) (source_star_column_names src))) planning_session "semantic") nil)
 						(if (string? (source_relation src)) nil
 							(planner_guard_star_columns (source_relation src) planning_session)))) nil))
 			(if (union_block? node)
