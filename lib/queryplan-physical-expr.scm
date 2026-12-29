@@ -6459,7 +6459,7 @@ Executable descriptors still get their own forms for optimization. */
 
 (define count_distinct_descriptor? (lambda (ag)
 	(match ag
-		'(_expr reduce _neutral) (equal? reduce count_distinct_reduce_shape)
+		'(_expr reduce _neutral) (expression_equal? reduce count_distinct_reduce_shape)
 		_ false)))
 
 (define aggregate_shard_combine (lambda (ag)
