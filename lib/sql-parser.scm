@@ -1534,6 +1534,7 @@ assignments. The conflict callback always uses the same physical names. */
 		(atom "SELECT" true)
 		(define calc_found_rows (? (atom "SQL_CALC_FOUND_ROWS" true)))
 		(define distinct (? (atom "DISTINCT" true)))
+		(? (regex "STRAIGHT_JOIN\\b" true))
 		(define cols (+ (or
 			(parser "*" '("*" '((quote get_column) nil false "*" false)))
 			(parser '((define tbl sql_identifier_quoted) "." "*") '("*" '((quote get_column) tbl false "*" false)))
