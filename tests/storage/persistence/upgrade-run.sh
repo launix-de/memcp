@@ -168,6 +168,11 @@ python3 "$HELPERS" check "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants
 bash "$VALIDATOR" "$MYSQL_PORT" compare "$ORACLES/before.json"
 python3 "$HELPERS" mutate "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants
 bash "$VALIDATOR" "$MYSQL_PORT" mutate "$ORACLES/before.json" "$ORACLES/after-dml.json"
+# The candidate's exact Float column frame follows every legacy comparison;
+# OLD keeps its original producer, reference results and all six lifecycle phases.
+curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin \
+  --data-binary @"$GITHUB_WORKSPACE/candidate/tests/storage/persistence/upgrade-scalar-record-fill.scm"
+
 python3 "$HELPERS" current-date-write "$MYSQL_PORT" "$API_PORT"
 python3 "$HELPERS" scalar-candidate-write "$MYSQL_PORT" "$API_PORT" "$ORACLES/scalar-storage.json"
 # All original OLD/public comparisons precede account-specific candidate DML.
@@ -185,5 +190,7 @@ python3 "$HELPERS" scalar-candidate-check "$MYSQL_PORT" "$API_PORT" "$ORACLES/sc
 python3 "$HELPERS" cold-mutate "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants
 python3 "$HELPERS" check "$MYSQL_PORT" "$ORACLES/queries.json" --alias-variants
 python3 "$HELPERS" current-date-check "$MYSQL_PORT"
+curl --max-time 30 -fsS "http://127.0.0.1:$API_PORT/scm" -u root:admin \
+  --data-binary @"$GITHUB_WORKSPACE/candidate/tests/storage/persistence/upgrade-scalar-record-verify.scm"
 bash "$VALIDATOR" "$MYSQL_PORT" compare "$ORACLES/after-dml.json"
 stop_server
