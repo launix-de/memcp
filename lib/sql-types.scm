@@ -328,8 +328,15 @@ heterogeneous branches require a frontend-assigned contract or casts. */
 			(define fields (projection_exprs (logical_relation_fields relation outer_sources)))
 			(if (>= index (count fields)) (sql_info nil "any" nil)
 				(expression_info (merge (list (qb_sources relation) outer_sources)) (nth fields index))))
-			(union_block? relation) (begin
-				(define infos (map (union_branches relation) (lambda (branch) (sql_projection_info_at_using branch index outer_sources expression_info))))
+			(or (union_block? relation) (parameter_rows_relation? relation)) (begin
+				/* Parameter rows retain the independent branch expressions in
+				title/expression pairs. Resolve their declared types by ordinal
+				just as for UNION, without reading any bound parameter values. */
+				(define infos (if (parameter_rows_relation? relation)
+					(map (row_domain_data relation) (lambda (row)
+						(expression_info '() (nth row (+ 1 (* 2 index))))))
+					(map (union_branches relation) (lambda (branch)
+						(sql_projection_info_at_using branch index outer_sources expression_info)))))
 				(define active (filter infos (lambda (info) (not (equal? (sql_info_type info) "NULL")))))
 				(define types (map active sql_info_type))
 				(define type (if (empty_list? types) "NULL" (car types)))
@@ -373,7 +380,8 @@ This resolves metadata only; the logical planner still owns projection rewrite. 
 				(if (nil? field) (sql_info nil "any" nil)
 					(expression_info (merge (list (qb_sources relation) outer_sources)) (cadr field))))
 			(begin
-				(define titles (binding_field_titles (logical_relation_fields relation outer_sources)))
+				(define titles (if (parameter_rows_relation? relation) (row_domain_columns relation)
+					(binding_field_titles (logical_relation_fields relation outer_sources))))
 				(define index (find (produceN (count titles)) (lambda (index)
 					(if col_ignorecase (equal?? (nth titles index) col) (equal? (nth titles index) col))) nil))
 				(if (nil? index) (sql_info nil "any" nil) (sql_projection_info_at_using relation index outer_sources expression_info)))))
@@ -443,10 +451,56 @@ Derived columns already carry their producer's expression contract. */
 /* Comparison: BOOLEAN. Preserve plain operators for direct scan bounds;
 computed text comparisons use the compile-time selected Less relation. The
 merged collation remains in the info slot for other compiler consumers. */
+/* Named legacy MySQL Unicode collations declare PAD SPACE. Binary values and
+unknown/NO PAD collation domains keep their own comparison contract. This is
+SQL compilation policy; it never changes native generic value equality.
+https://dev.mysql.com/doc/refman/8.4/en/charset-unicode-sets.html */
+(define sql_pad_space_collation? (lambda (name)
+	(and (string? name)
+		(has? (list "utf8_general_ci" "utf8_unicode_ci" "utf8_german2_ci" "utf8_bin"
+			"utf8mb3_general_ci" "utf8mb3_unicode_ci" "utf8mb3_german2_ci" "utf8mb3_bin"
+			"utf8mb4_general_ci" "utf8mb4_unicode_ci" "utf8mb4_german2_ci" "utf8mb4_bin") (toLower name)))))
+
+/* COUNT DISTINCT consumes equality keys, not a representative text result.
+Resolve its declared SQL operand before lowering; no Scmer value/type test is
+an authority for padding. Keep every unknown/binary domain byte-exact. */
+(define sql_pad_space_character_type? (lambda (type)
+	(has? (list "CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "TEXT" "NTEXT"
+		"TINYTEXT" "MEDIUMTEXT" "LONGTEXT") type)))
+
+(define sql_pad_space_key_info? (lambda (info)
+	(and (not (nil? info)) (sql_pad_space_character_type? (sql_info_type info))
+		(sql_pad_space_collation? (sql_collation_name info)))))
+
+(define sql_pad_space_key_formula_info (lambda (info expression)
+	(if (sql_pad_space_key_info? info) (list 'regexp_replace expression " +$" "") expression)))
+
+/* A reconstructed row equality consumes both original SQL contracts. Caller
+binding labels use their separate identity owner and never enter this policy. */
+(define sql_pad_space_equality_contract (lambda (left right)
+	(if (not (and (not (nil? left)) (not (nil? right))
+		(sql_pad_space_character_type? (sql_info_type left))
+		(sql_pad_space_character_type? (sql_info_type right)))) nil
+		(begin
+			(define collation (sql_merge_collation (sql_info_collation left) (sql_info_collation right)))
+			(define left_contract (sql_info nil (sql_info_datatype left) collation))
+			(define right_contract (sql_info nil (sql_info_datatype right) collation))
+			(if (and (sql_pad_space_key_info? left_contract) (sql_pad_space_key_info? right_contract))
+				(list left_contract right_contract) nil)))))
+
+(define sql_pad_space_equality_formula (lambda (contract left right)
+	(if (nil? contract) (list 'equal?? left right)
+		(list 'equal_collate
+			(sql_pad_space_key_formula_info (car contract) left)
+			(sql_pad_space_key_formula_info (cadr contract) right)
+			(toLower (sql_collation_name (car contract)))))))
+
 (define sql_comparison_info (lambda (head left_info right_info)
 	(begin
 		(define lt (sql_info_type left_info))
 		(define rt (sql_info_type right_info))
+		(if (or (equal? lt "SQL_VARIANT") (equal? rt "SQL_VARIANT"))
+			(error "SQL_VARIANT comparison is not implemented") true)
 		(define plain (list head (sql_info_formula left_info) (sql_info_formula right_info)))
 		(if (and (sql_text_type? lt) (sql_text_type? rt))
 			(begin
@@ -456,11 +510,21 @@ merged collation remains in the info slot for other compiler consumers. */
 				relation in its residual scalar comparison too. */
 				(define computed? (lambda (info) (begin
 					(define formula (sql_info_formula info))
-					(and (not (sql_column_ref? formula)) (not (empty_list? (query_expr_alias_set "" formula '())))))))
-				(sql_info (if (or (computed? left_info) (computed? right_info))
-					(list (quote sql_compare) (sql_info_formula left_info) (sql_info_formula right_info)
-						(collate (if (nil? collation) "bin" (car collation)) false) (string head))
-					plain) "BOOLEAN" collation))
+					(and (not (sql_column_ref? formula)) (or (not (empty_list? (sql_column_refs formula)))
+						(not (empty_list? (query_expr_alias_set "" formula '()))))))))
+				/* SQL character equality owns an explicit String/NULL conversion.
+				The fixed mapper, not a declared native carrier type, supplies the
+				comparison domain for the existing collated seek and full residual.
+				Identity, ordered, unknown and mixed-type comparisons stay separate. */
+				(define padded (if (equal? head (quote equal??))
+					(sql_pad_space_equality_contract left_info right_info) nil))
+				(sql_info (if (not (nil? padded))
+					(sql_pad_space_equality_formula padded
+						(sql_info_formula left_info) (sql_info_formula right_info))
+					(if (or (computed? left_info) (computed? right_info))
+						(list sql_compare (sql_info_formula left_info) (sql_info_formula right_info)
+							(collate (if (nil? collation) "bin" (car collation)) false) (string head))
+						plain)) "BOOLEAN" collation))
 			(sql_info plain "BOOLEAN" nil)))))
 
 /* IF / searched CASE lowers to (if cond1 val1 cond2 val2 ... else). Only the
@@ -476,6 +540,18 @@ the conditions are booleans and would otherwise pollute the merge. */
 /* Stored compiler slots are global names or factory-call syntax with explicit
 constants. Resolution stays at compilation; existing callable slots self-evaluate. */
 (define sql_expression_compiler (lambda (compiler) (eval compiler)))
+
+(define sql_collation_comparison_compiler (lambda (collation negate) (lambda (infos)
+	(begin
+		(define left (car infos))
+		(define right (cadr infos))
+		(define collated_left (sql_info (sql_info_formula left) (sql_info_datatype left) (list collation 0)))
+		(if (nil? (sql_pad_space_equality_contract collated_left right))
+			(sql_call_info (if negate (quote notequal_collate) (quote equal_collate))
+				(list left right (sql_info collation "VARCHAR" nil)))
+			(begin
+				(define comparison (sql_comparison_info (quote equal??) collated_left right))
+				(if negate (sql_call_info (quote sql_not) (list comparison)) comparison)))))))
 
 /* CAST owns its declared SQL target and consumes the operand triple. Its
 conversion is emitted as plain code; the target descriptor stays at compile time. */
@@ -590,6 +666,12 @@ operand contract. Unknown registered reducers retain an explicit any contract. *
 /* Call contracts consume resolved SQL triples from their producing scope. */
 (define sql_call_info (lambda (head infos)
 	(begin
+		/* A SQL_VARIANT is an intrinsic tagged SQL scalar. Generic SCM list
+		comparison/stringification is not its SQL semantics. Until those typed
+		consumers exist, only NULL inspection may use the generic call path. */
+		(if (and (not (or (equal? head (quote nil?)) (equal? head nil?)))
+			(reduce infos (lambda (found info) (or found (equal? (sql_info_type info) "SQL_VARIANT"))) false))
+			(error "this SQL_VARIANT operation is not implemented") true)
 		(define forms (map infos sql_info_formula))
 		(if (equal? head (quote aggregate)) (sql_aggregate_info head infos)
 			(has? '(date_add date_sub) head) (sql_temporal_arithmetic_info head infos)

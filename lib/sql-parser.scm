@@ -81,6 +81,7 @@ makes the JIT allocator state grow with the complete bulk statement. */
 (define sql_insert_value_template (lambda (value)
 	(match value
 		'('session name) (if (string? name) (list true name) nil)
+		'('sql_type_expr expression _type _collation) (sql_insert_value_template expression)
 		_ (if (and (list? value) (equal? value (sql_null_literal)))
 			(list false nil)
 			(if (or (number? value) (string? value) (nil? value)
@@ -93,7 +94,7 @@ makes the JIT allocator state grow with the complete bulk statement. */
 		(if (reduce template (lambda (valid row)
 			(and valid (reduce row (lambda (valid cell) (and valid (not (nil? cell)))) true))) true)
 			(list (quote sql_bind_insert_values) (quote session) (list (quote quote) template))
-			(cons list (map datasets (lambda (dataset) (cons list dataset))))))))
+			(cons list (map datasets (lambda (dataset) (cons list (sql_type_lower_annotations '() dataset)))))))))
 
 /* Internal literal-array placeholder emitted by the query-cache lexer. It
 is distinct from IN (?), whose parameter remains a single scalar SQL value. */
@@ -795,6 +796,27 @@ assignments. The conflict callback always uses the same physical names. */
 
 (define parse_sql (lambda (schema s policy planning_session tx) (begin
 	(define parse_started_ns (nanotime))
+	/* Match the ORIGINAL incoming source before syntax/comment rewriting. A
+	stored view or a rewriting parser cannot consume the caller's slot profile. */
+	(define literal_profile (if (nil? planning_session) nil
+		(planning_session "__memcp_sql_literal_parameters")))
+	(define literal_contracts (if (nil? literal_profile) nil
+		(match literal_profile '(source contracts)
+			(if (not (string? source)) (error "invalid SQL literal parameter profile")
+				(equal? source s)
+				(if (nil? contracts) nil
+					(if (list? contracts) (map contracts (lambda (contract)
+						(if (nil? contract) nil
+							(match contract '(datatype collation)
+								(if (and (or (string? datatype)
+									(match datatype '(name dimensions) (and (string? name) (list? dimensions)) _ false))
+									(or (nil? collation) (match collation '(name coercibility)
+										(and (string? name) (number? coercibility)) _ false)))
+									(sql_declaration_data contract)
+									(error "invalid SQL literal parameter contract"))
+								_ (error "invalid SQL literal parameter contract")))))
+						(error "invalid SQL literal parameter profile"))) nil)
+			_ (error "invalid SQL literal parameter profile"))))
 	/* mysqldump wraps CREATE TRIGGER in a versioned executable comment. MariaDB
 	splits CREATE, DEFINER, and TRIGGER across three comments; discard the
 	account-specific DEFINER while reconstructing executable trigger DDL. SET
@@ -823,6 +845,16 @@ assignments. The conflict callback always uses the same physical names. */
 	/* counter for positional ? placeholders: each ? compiles to (session "vN") */
 	(define placeholder_counter (newsession))
 	(placeholder_counter "n" 0)
+	(define literal_parameter_contract (lambda (index)
+		(if (nil? literal_contracts) nil
+			(if (< index (count literal_contracts)) (nth literal_contracts index)
+				(error "SQL literal parameter count mismatch")))))
+	(define literal_parameter_expr (lambda (index)
+		(begin
+			(define expression (list (quote session) (concat "v" (+ index 1))))
+			(define contract (literal_parameter_contract index))
+			(if (nil? contract) expression
+				(list (quote sql_type_expr) expression (car contract) (cadr contract))))))
 
 	/* derive the description of a column from its expression */
 	/* For single column: use raw column name (most apps rely on this) */
@@ -1016,7 +1048,10 @@ assignments. The conflict callback always uses the same physical names. */
 	)))
 
 	(define sql_in_values (parser (or
-		(parser '("(" "?*" ")") (sql_in_array_parameter placeholder_counter))
+		(parser '("(" "?*" ")") (begin
+			(if (nil? (literal_parameter_contract (placeholder_counter "n"))) true
+				(error "SQL literal array cannot have a scalar contract"))
+			(sql_in_array_parameter placeholder_counter)))
 		(parser '("(" (define values (+ sql_expression ",")) ")") (cons list values)))))
 
 	(define sql_expression2 (parser (or
@@ -1032,10 +1067,10 @@ assignments. The conflict callback always uses the same physical names. */
 		(parser '((define a sql_expression3) (atom "IN" true) "(" (define sub sql_select) ")") '('inner_select_in a sub))
 		(parser '((define a sql_expression3) (atom "NOT" true) (atom "IN" true) "(" (define sub sql_select) ")") (list (quote not) (list (quote inner_select_in) a sub)))
 		/* Collation-aware comparisons (MySQL): enforce given collation on string comparisons */
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "=" (define b sql_expression2)) '('equal_collate a b collation))
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "==" (define b sql_expression2)) '('equal_collate a b collation))
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "<>" (define b sql_expression2)) '('notequal_collate a b collation))
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "!=" (define b sql_expression2)) '('notequal_collate a b collation))
+		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "=" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation false) a b))
+		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "==" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation false) a b))
+		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "<>" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation true) a b))
+		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "!=" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation true) a b))
 		(parser '((define a sql_expression3) (define op (or
 			(parser "==" "eq")
 			(parser "=" "eq")
@@ -1294,7 +1329,7 @@ assignments. The conflict callback always uses the same physical names. */
 		(parser "?" (begin
 			(define n (placeholder_counter "n"))
 			(placeholder_counter "n" (+ n 1))
-			(list (quote session) (concat "v" (string (+ n 1))))))
+			(literal_parameter_expr n)))
 		sql_hex_literal
 		sql_number
 		sql_string
@@ -1807,6 +1842,18 @@ assignments. The conflict callback always uses the same physical names. */
 					value))))
 		(parser '("(" (define dataset (* sql_expression ",")) ")") dataset))))
 
+	(define sql_insert_dataset_plan (lambda (schema2 tbl coldesc datasets updatecols collision_expr)
+		(begin
+			(if (reduce datasets (lambda (valid row)
+				(and valid (equal? (count row) (count coldesc)))) true)
+				true (error "INSERT column count does not match value count"))
+			(if (reduce datasets (lambda (found row) (or found (sql_dataset_contains_inner_select row))) false)
+				(begin
+					(define inner (sql_values_to_select_query schema2 coldesc datasets))
+					(mysql_insert_select_plan schema2 tbl coldesc inner updatecols collision_expr policy planning_session tx))
+				(physical_insert_producer '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (sql_insert_values_expr datasets) (cons list updatecols)
+					collision_expr
+					false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))))))
 	(define sql_insert_into (parser '(
 		(atom "INSERT" true)
 		(define ignoreexists (? (atom "IGNORE" true true true)))
@@ -1829,19 +1876,8 @@ assignments. The conflict callback always uses the same physical names. */
 			(define updaterows (+ (parser '((define col sql_identifier) (atom "=" false) (define value sql_expression)) '(col value)) ","))
 		) updaterows)))
 	) (match (mysql_insert_target (coalesce schema2 schema) tbl coldesc ignoreexists updaterows policy planning_session tx)
-			'(columns updatecols conflict) (begin
-				/* Validate the complete statement before evaluating or inserting rows.
-				Both literal templates and general expression rows obey SQL arity. */
-				(if (reduce datasets (lambda (valid row)
-					(and valid (equal? (count row) (count columns)))) true)
-					true
-					(error "INSERT column count does not match value count"))
-				(if (reduce datasets (lambda (a b) (or a (sql_dataset_contains_inner_select b))) false)
-					(begin
-						(define inner (sql_values_to_select_query (coalesce schema2 schema) columns datasets))
-						(mysql_insert_select_plan (coalesce schema2 schema) tbl columns inner updatecols conflict policy planning_session tx))
-					(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list columns) (sql_insert_values_expr datasets) (cons list updatecols) conflict
-						false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))))
+			'(columns updatecols conflict)
+			(sql_insert_dataset_plan (coalesce schema2 schema) tbl columns datasets updatecols conflict)
 	)))
 
 	/* MySQL REPLACE has INSERT syntax and overwrites every supplied column when
@@ -1862,13 +1898,10 @@ assignments. The conflict callback always uses the same physical names. */
 			(define updaterows2 (merge (map coldesc (lambda (col)
 				(list col (list (quote get_column) "VALUES" true col true))))))
 			(define updatecols (cons "$update" (map coldesc (lambda (col) (concat "NEW." col)))))
-			(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc)
-				(cons list (map datasets (lambda (dataset) (cons list dataset))))
-				(cons list updatecols)
+			(sql_insert_dataset_plan (coalesce schema2 schema) tbl coldesc datasets updatecols
 				'('lambda (map updatecols (lambda (c) (symbol c)))
-					'('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (mysql_update_column_symbols v))))))
-				false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)
-	)))))
+					'('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (mysql_update_column_symbols v)))))))
+	)))
 
 	(define sql_insert_values_select (parser '(
 		(atom "INSERT" true)
@@ -1934,13 +1967,11 @@ assignments. The conflict callback always uses the same physical names. */
 		(define tbl sql_identifier)
 		(atom "SET" true)
 		(define assignments (+ (parser '((define col sql_identifier) (atom "=" false) (define value sql_expression)) '(col value)) ","))
-	) (begin
-			(if policy (policy (coalesce schema2 schema) tbl true) true)
-			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (map assignments (lambda (a) (match a '(col _) col))) true))
-			(define dataset (map assignments (lambda (a) (match a '(_ value) value))))
-			(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) '(list (cons list dataset)) '(list)
-				(if ignoreexists '('lambda '() true) nil)
-				false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx))))))
+	) (match (mysql_insert_target (coalesce schema2 schema) tbl
+			(map assignments (lambda (a) (match a '(col _) col))) ignoreexists nil policy planning_session tx)
+			'(columns updatecols conflict)
+			(sql_insert_dataset_plan (coalesce schema2 schema) tbl columns
+				(list (map assignments (lambda (a) (match a '(_ value) value)))) updatecols conflict))))
 
 	(define sql_foreign_key_mode (parser (or
 		(parser (atom "RESTRICT" true) "restrict")
@@ -2055,7 +2086,8 @@ assignments. The conflict callback always uses the same physical names. */
 					(parser empty '((quote list)))
 				))
 				(define typeparams sql_column_attributes)
-			) (lambda (id) '((quote sql_create_column) '((quote table) schema false id false) col type dimensions (cons 'list (mysql_primary_column_attributes (sql_add_column_attributes typeparams) (if (typeparams "primary") true false))) 'tx)))
+			) (lambda (id) '((quote sql_create_column) '((quote table) schema false id false (quote tx)) col type dimensions
+					(cons 'list (mysql_primary_column_attributes (sql_add_column_attributes typeparams) (if (typeparams "primary") true false))) (quote tx))))
 			(parser '((atom "MODIFY" true) (?(atom "COLUMN" true))
 				(define col sql_identifier)
 				(define type sql_column_type)
@@ -2512,7 +2544,10 @@ assignments. The conflict callback always uses the same physical names. */
 		(parser '((atom "ROLLBACK" true) (? (atom "WORK" true))) (list (quote sql_transaction_end) (quote session) false))
 		"" /* comment only command */
 	)))
-	((parser (define command p) command "^(?:/\\*.*?\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+") s)
+	(define parsed ((parser (define command p) command "^(?:/\\*.*?\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+") s))
+	(if (if (nil? literal_contracts) false
+		(not (equal? (count literal_contracts) (placeholder_counter "n"))))
+		(error "SQL literal parameter count mismatch") parsed)
 )))
 
 /* Trigger source belongs to its language frontend. Storage only persists the

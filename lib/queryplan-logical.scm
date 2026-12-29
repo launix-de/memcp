@@ -863,6 +863,14 @@ prepare stage creates. */
 (define source_join_expr (lambda (src)
 	(match src '(_alias _schema _relation _outer join _declarations) join _ nil)))
 
+/* Native ANY declarations may contain opaque values. SQL metadata has a
+pure data contract: copy scalar/list values recursively and reject capabilities
+before a native declaration enters logical binding or a query-plan key. */
+(define sql_declaration_data (lambda (value)
+	(if (list? value) (map value sql_declaration_data)
+		(or (nil? value) (number? value) (string? value)
+			(identical? value true) (identical? value false)) value
+		(error "opaque native value cannot be bound as a SQL declaration"))))
 (define source_declarations (lambda (src)
 	(match src '(_alias _schema _relation _outer _join declarations) declarations _ nil)))
 
@@ -2100,16 +2108,21 @@ type-aware successor operation can prove an exact half-open rewrite. */
 		(define inner_refs (expr_refs_sources? inner_default inner_sources inner))
 		(define outer_inner_refs (expr_refs_sources? inner_default
 			(filter inner_sources source_is_base_table?) outer))
+		/* A typed placeholder denotes the same coordinate as its session
+		domain pair. Keep the typed SQL predicate intact and match only
+		direct session reads, never computations or conversions. */
+		(define coordinate (logical_window_literal_value outer))
+		(define parameter (and (not (empty_list? outer_sources))
+			(session_dependency_expr? coordinate)))
 		(define outer_refs (and (not outer_inner_refs) (or
 			(expr_refs_sources? nil outer_sources outer)
 			(expr_refs_sources? nil (filter inner_sources (lambda (source)
 				(stage_output_relation? (source_relation source)))) outer)
-			(and (not (empty_list? outer_sources))
-				(session_dependency_expr? outer)))))
+			parameter)))
 		(if (and inner_refs outer_refs)
 			(list (quote range-bound)
 				(canonical_column_expr_for_alias inner_default inner)
-				outer kind cut_kind term)
+				(if parameter coordinate outer) kind cut_kind term)
 			nil))))
 
 (define range_correlation_bound_or (lambda (inner_default inner_sources outer_sources

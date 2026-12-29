@@ -410,7 +410,18 @@ formulas retain the direct callable path; guarded formulas reuse the existing
 variant dispatcher and recompilation. Other parser envelopes are unchanged. */
 (define sql_invoke_parse_fn (lambda (parse_fn schema parse_query policy planning_session tx)
 	(if (list? parse_fn)
-		((car parse_fn) schema parse_query policy planning_session tx)
+		(begin
+			(define options (if (> (count parse_fn) 1) (cadr parse_fn) '()))
+			(define profile (options "literal_parameters"))
+			/* This lexical view owns ONLY immutable parse input. Every native scoped
+			resource protocol and collector access is forwarded to the same planning
+			session. A spoofed/stale source-session profile is never inherited. */
+			(define parse_session (if (nil? planning_session) nil
+				(lambda args (match args
+					(cons "__memcp_sql_literal_parameters" tail)
+					(if (empty_list? tail) profile (error "SQL literal parameters are immutable compile input"))
+					_ (apply planning_session args)))))
+			((car parse_fn) schema parse_query policy parse_session tx))
 		(parse_fn schema parse_query policy))))
 
 /* Query plans are closed procedures rather than code evaluated in whichever
@@ -805,8 +816,10 @@ user table merely to discard a newly constructed policy closure. */
 			_ (error "invalid SQL policy specification"))
 		policy_spec)))
 
-(define sql_queryplan_cache_key (lambda (username schema query shape_hash)
-	(concat username ":" schema ":" shape_hash)))
+(define sql_queryplan_cache_key (lambda (username schema query shape_hash literal_contracts)
+	(concat username ":" schema ":" shape_hash
+		(if (nil? literal_contracts) ""
+			(concat ":sql-literal-contracts:" (json_encode literal_contracts))))))
 
 (define sql_runtime_policy (lambda (policy_spec)
 	(begin
@@ -834,17 +847,17 @@ user table merely to discard a newly constructed policy closure. */
 			(regex "^\\s*EXPLAIN\\b" _) true
 			_ false))
 		(define cached_shape (if (and parameterize_literals (not explain_query)) (sql_literal_shape_cache query) nil))
-		(define parameterized (if cached_shape cached_shape
+		(define parameterized (if cached_shape (sql_parameterized_shape_result cached_shape)
 			(begin
-				(define exact_shape (list query '() (fnv_hash query)))
+				(define exact_shape (list query '() (fnv_hash query) nil))
 				/* An exact-only statement already occupies its query-cache entry.
 				Reuse that lexical decision without retaining a second cache entry or
 				repeating SQL tokenization. Normal policy and plan guards still run. */
 				(if (or explain_query (not parameterize_literals)
-					(queryplan_cache (sql_queryplan_cache_key username schema query (nth exact_shape 2))))
+					(queryplan_cache (sql_queryplan_cache_key username schema query (nth exact_shape 2) nil)))
 					exact_shape (sql_parameterize_select_literals query true)))))
-		(match parameterized '(parse_query bindings shape_hash) (begin
-			(define cache_key (sql_queryplan_cache_key username schema parse_query shape_hash))
+		(match parameterized '(parse_query bindings shape_hash literal_contracts) (begin
+			(define cache_key (sql_queryplan_cache_key username schema parse_query shape_hash literal_contracts))
 			(define compile_diagnostic (and explain_query (match (toUpper parse_query)
 				(regex "^\\s*EXPLAIN\\s+COMPILE\\b" _) true
 				_ false)))
@@ -862,11 +875,12 @@ user table merely to discard a newly constructed policy closure. */
 				compiled procedures. Their dispatchers still evaluate every guard. */
 				(if (list? cached_entry) (cadr cached_entry) cached_entry)
 				(begin
-					/* Variant misses receive a runtime callable. Carry the original
-					policy kind through the parser envelope, never a permission result. */
-					(define parse_fn (if (and (list? parse_fn) (list? policy) (equal? (car policy) 'sql-policy-for))
-						(list (car parse_fn) (set_assoc (if (> (count parse_fn) 1) (cadr parse_fn) '())
-							"builtin_membership" true)) parse_fn))
+					/* Preserve both the literal declarations and the policy kind on
+					recompilation. The miss path receives an executing callable. */
+					(define parse_fn (if (list? parse_fn) (begin
+						(define options (if (> (count parse_fn) 1) (cadr parse_fn) '()))
+						(list (car parse_fn) (set_assoc (set_assoc options "builtin_membership" (and (list? policy) (equal? (car policy) 'sql-policy-for)))
+							"literal_parameters" (if (nil? literal_contracts) nil (list parse_query literal_contracts))))) parse_fn))
 					/* Only SELECT owns adaptive read-plan guards. Ordinary exact
 					misses do not need another lexical pass. Classify the statement
 					only when its text can enter the adaptive path; the token pass

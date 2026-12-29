@@ -5783,6 +5783,7 @@ reject a candidate there. All comparisons stay in string space. */
 text. Elide its unary formatting only when every possible value is text/NULL. */
 (define concat_lookup_string_value? (lambda (sources expr)
 	(match expr
+		((symbol regexp_replace) _value " +$" "") true
 		(cons (symbol coalesceNil) args)
 		(reduce args (lambda (text arg) (and text (concat_lookup_string_value? sources arg))) true)
 		_ (or (string? expr) (nil? expr)
@@ -5813,6 +5814,7 @@ also read residual components. Repeat only references, literals and cheap
 NULL-default wrappers; leave computed expressions to their existing plan. */
 (define concat_lookup_repeat_safe? (lambda (expr)
 	(match expr
+		((symbol regexp_replace) value " +$" "") (concat_lookup_repeat_safe? value)
 		((symbol get_column) _alias _ci _column _cci) true
 		(cons (symbol coalesceNil) args)
 		(reduce args (lambda (safe arg) (and safe (concat_lookup_repeat_safe? arg))) true)
@@ -5870,7 +5872,7 @@ so nullable numeric/text components are evaluated as text only once. */
 	(begin
 		(define parts (concat_lookup_parts right))
 		(if (or (< (count parts) 2)
-			(not (sql_text_type? (sql_info_type (sql_expr_info sources left))))
+			(not (or (concat_lookup_string_value? sources left) (sql_text_type? (sql_info_type (sql_expr_info sources left)))))
 			(not (concat_lookup_pure? left))
 			(not (concat_lookup_repeat_safe? left))
 			(not (reduce parts (lambda (pure part) (and pure (concat_lookup_pure? part))) true))) nil
@@ -5962,6 +5964,28 @@ predicates keep their original tree and do not enter CONCAT analysis. */
 		(cons (symbol sql_concat) _args) true
 		_ false)))
 
+/* The frontend has already selected space padding. A literal ending in
+a non-space stops trimming at that boundary, even for an empty final value.
+Keep the entire comparison when the boundary could move into the prefix. */
+(define concat_lookup_fixed_end? (lambda (expr)
+	(match expr
+		((symbol coalesceNil) value "") (concat_lookup_fixed_end? value)
+		_ (and (string? expr) (> (strlen expr) 0) (not (equal? (substr expr (- (strlen expr) 1) 1) " "))))))
+
+(define concat_lookup_padded_operand (lambda (sources expr)
+	(match expr
+		((symbol regexp_replace) value " +$" "")
+		(if (not (concat_lookup_call? value)) expr (begin
+			(define parts (cdr value))
+			(if (< (count parts) 2) expr
+				(concat_lookup_fixed_end? (nth parts (- (count parts) 1))) value
+				(and (concat_lookup_fixed_end? (nth parts (- (count parts) 2)))
+					(concat_lookup_string_value? sources (nth parts (- (count parts) 1))))
+				(cons (car value) (append (slice parts 0 (- (count parts) 1))
+					(list 'regexp_replace (nth parts (- (count parts) 1)) " +$" "")))
+				expr)))
+		_ expr)))
+
 /* Preflight only positive Boolean branches and direct operands. Do not walk
 embedded stage plans or prepare the rewrite machinery for unrelated queries. */
 (define concat_lookup_candidate? (lambda (expr)
@@ -5969,7 +5993,10 @@ embedded stage plans or prepare the rewrite machinery for unrelated queries. */
 		(cons head args)
 		(if (has? '(and or) head)
 			(reduce args (lambda (found arg) (or found (concat_lookup_candidate? arg))) false)
-			(reduce args (lambda (found arg) (or found (concat_lookup_call? arg))) false))
+			(reduce args (lambda (found arg) (or found
+				(match arg
+					((symbol regexp_replace) value " +$" "") (concat_lookup_call? value)
+					_ (concat_lookup_call? arg)))) false))
 		_ false)))
 
 (define concat_lookup_term (lambda (sources term)
@@ -5988,17 +6015,25 @@ embedded stage plans or prepare the rewrite machinery for unrelated queries. */
 				(concat_lookup_split sources operator left right false)
 				(concat_lookup_split sources operator right left false) term))
 		((symbol equal_collate) left right name)
-		(if (and (or (concat_lookup_call? left) (concat_lookup_call? right))
-			(has? concat_lookup_binary_names name))
-			(coalesceNil
-				(concat_lookup_split sources (quote equal?) left right true)
-				(concat_lookup_split sources (quote equal?) right left true) term) term)
+		(if (has? concat_lookup_binary_names name)
+			(begin
+				(define lhs (concat_lookup_padded_operand sources left))
+				(define rhs (concat_lookup_padded_operand sources right))
+				(if (or (concat_lookup_call? lhs) (concat_lookup_call? rhs))
+					(coalesceNil
+						(concat_lookup_split sources (quote equal?) lhs rhs true)
+						(concat_lookup_split sources (quote equal?) rhs lhs true) term) term)) term)
 		((symbol sql_compare) left right less operator)
 		(if (and (or (concat_lookup_call? left) (concat_lookup_call? right))
 			(has? '("equal?" "equal??") operator)
 			(concat_lookup_binary_relation? less))
 			(coalesceNil (concat_lookup_split sources (quote equal?) left right true)
 				(concat_lookup_split sources (quote equal?) right left true) term) term)
+		(cons head args)
+		/* Typed expression compilation retains the declared callable identity.
+		Recognize that same primitive, without inspecting a procedure body. */
+		(if (and (identical? head sql_compare) (equal? (count args) 4))
+			(concat_lookup_term sources (cons (quote sql_compare) args)) term)
 		_ term)))
 
 (define concat_lookup_condition (lambda (sources condition)
@@ -8323,6 +8358,14 @@ filter-only aggregate dependencies do not require such a value carrier. */
 
 
 
+/* A typed placeholder still reads the current invocation. Peel only its
+declaration for eligibility, retaining the original expression in the row. */
+(define parameter_row_value? (lambda (expr)
+	(match expr
+		((symbol sql_type_expr) value _type _collation) (parameter_row_value? value)
+		((symbol session) key) (and (string? key) (regexp_test key "^v[0-9]+$"))
+		_ (or (plain_literal_expr? expr) (logical_sql_null_literal? expr)))))
+
 /* Only independent, unfiltered literal/placeholder branches can be a runtime
 VALUES domain. Aggregate/domain eligibility is checked by the pipeline before
 this alternative is selected; other UNION shapes retain normal decorrelation. */
@@ -8342,9 +8385,7 @@ this alternative is selected; other UNION shapes retain normal decorrelation. */
 						(empty_list? (qb_hidden branch)) (empty_list? (qb_stages branch))
 						(empty_list? (qb_order branch)) (nil? (qb_limit branch)) (nil? (qb_offset branch))
 						(reduce (union_branch_field_values (qb_fields branch)) (lambda (ok expr)
-							(and ok (or (plain_literal_expr? expr) (logical_sql_null_literal? expr)
-								(match expr ((symbol session) key)
-									(and (string? key) (regexp_test key "^v[0-9]+$")) _ false)))) true)))) true)))))
+							(and ok (parameter_row_value? expr))) true)))) true)))))
 
 (define parameter_row_union_relation (lambda (raw)
 	(begin
