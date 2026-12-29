@@ -5809,7 +5809,7 @@ still rechecks current data and autoindex statistics. */
 				(define cols (extract_columns_for_alias src condition))
 				(define estimate_expr (compile_scan_plan (quote scan_selectivity_estimate)
 					(physical_query_tx_symbol)
-					(list (quote table) (source_schema src) false (source_relation src) false)
+					(list (quote table) (source_schema src) false (source_relation src) false (quote tx))
 					(cons (quote list) cols)
 					(list (quote lambda)
 						(map cols (lambda (col) (scan_callback_symbol_for_alias alias col)))
