@@ -757,42 +757,33 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		'(schema tables fields condition group having order limit offset) (list schema tables fields condition group having nil nil nil)
 		_ query
 	)))
-	(define psql_union_all_parts (lambda (query)
-		(match query
-			((symbol union-block) (symbol all) branches order limit offset facts) (list branches order limit offset)
-			((symbol union_all) branches order limit offset) (list branches order limit offset)
-			_ nil)))
-	(define psql_union_distinct_parts (lambda (query)
-		(match query
-			((symbol union-block) (symbol distinct) branches order limit offset facts) (list branches order limit offset)
-			((symbol union_distinct) branches order limit offset) (list branches order limit offset)
-			_ nil)))
-	(define psql_union_all_query (lambda (left right) (begin
-		(define right_parts (psql_union_all_parts right))
-		(if (nil? right_parts)
-			(list (quote union-block)
-				(quote all)
-				(list left (psql_select_clear_stage right))
-				(psql_select_order right)
-				(psql_select_limit right)
-				(psql_select_offset right)
-				'())
-			(match right_parts '(branches order limit offset)
-				(list (quote union-block) (quote all) (cons left branches) order limit offset '())))
-	)))
-	(define psql_union_distinct_query (lambda (left right) (begin
-		(define right_parts (psql_union_distinct_parts right))
-		(if (nil? right_parts)
-			(list (quote union-block)
-				(quote distinct)
-				(list left (psql_select_clear_stage right))
-				(psql_select_order right)
-				(psql_select_limit right)
-				(psql_select_offset right)
-				'())
-			(match right_parts '(branches order limit offset)
-				(list (quote union-block) (quote distinct) (cons left branches) order limit offset '())))
-	)))
+	(define psql_select_window (parser '(
+		(?
+			(atom "ORDER" true)
+			(atom "BY" true)
+			(define order (+
+				(parser '(
+					(define col psql_expression)
+					(? (atom "COLLATE" true) (define coll psql_identifier))
+					(define direction_desc (or
+						(parser (atom "DESC" true) >)
+						(parser (atom "ASC" true) <)
+						(parser empty <)
+					))
+				) (list col (if coll (collate coll (equal? direction_desc >)) direction_desc)))
+
+				(atom "," true)
+			))
+		)
+		(?
+			(atom "LIMIT" true)
+			(or
+				'((define offset psql_expression) (atom "," true) (define limit psql_expression))
+				'((define limit psql_expression) (atom "OFFSET" true) (define offset psql_expression))
+				'((define limit psql_expression))
+			)
+		)
+	) (list order limit offset)))
 	(define psql_select_core (parser '(
 		(atom "SELECT" true)
 		(define distinct (? (atom "DISTINCT" true)))
@@ -825,51 +816,27 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(atom "HAVING" true)
 			(define having psql_expression)
 		)
-		/* ORDER BY + LIMIT */
-		(?
-			(atom "ORDER" true)
-			(atom "BY" true)
-			(define order (+
-				(parser '(
-					(define col psql_expression)
-					(? (atom "COLLATE" true) (define coll psql_identifier))
-					(define direction_desc (or
-						(parser (atom "DESC" true) >)
-						(parser (atom "ASC" true) <)
-						(parser empty <)
-					))
-				) (list col (if coll (collate coll (equal? direction_desc >)) direction_desc)))
-
-				(atom "," true)
-			))
-		)
-		(?
-			(atom "LIMIT" true)
-			(or
-				'((define offset psql_expression) (atom "," true) (define limit psql_expression))
-				'((define limit psql_expression) (atom "OFFSET" true) (define offset psql_expression))
-				'((define limit psql_expression))
-			)
-		)
+		(define window psql_select_window)
 	) (begin
 			(define fields (merge cols))
 			(define projected (if distinct (extract_assoc fields (lambda (_title expr) expr)) '()))
 			(define mode (if distinct (projection_distinct_mode group projected) nil))
 			(list (quote query-block) schema (if (nil? from) '() (merge from)) fields condition
 				(if (equal? mode 'distinct_projection_group) projected group)
-				having order limit offset '() '() (if distinct (projection_distinct_facts mode) '())))))
+				having (car window) (cadr window) (nth window 2) '() '() (if distinct (projection_distinct_facts mode) '())))))
+	(define psql_union_left (parser (or psql_select_core
+		(parser '("(" (define branch psql_select) ")") branch))))
+	(define psql_union_term (parser '(
+		(atom "UNION" true)
+		(define mode (or (parser (atom "ALL" true) (quote all))
+			(parser (? (atom "DISTINCT" true)) (quote distinct))))
+		(define operand (or
+			(parser (define branch psql_select_core) (list branch nil))
+			(parser '("(" (define branch psql_select) ")" (define suffix psql_select_window)) (list branch suffix))))
+	) (list mode (car operand) (cadr operand))))
 	(define psql_select (parser (or
-		(parser '(
-			(define left psql_select_core)
-			(atom "UNION" true)
-			(atom "ALL" true)
-			(define right psql_select)
-		) (psql_union_all_query left right))
-		(parser '(
-			(define left psql_select_core)
-			(atom "UNION" true)
-			(define right psql_select)
-		) (psql_union_distinct_query left right))
+		(parser '((define left psql_union_left) (define terms (+ psql_union_term empty)))
+			(compose_select_union left terms))
 		psql_select_core
 	)))
 

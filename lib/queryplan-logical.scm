@@ -451,6 +451,31 @@ query generation is the scope that releases them after execution. */
 		order limit offset
 		(coalesceNil facts '()))))
 
+/* UNION is left associative. Flatten only an adjacent union with the same
+mode and no intervening result window; every branch keeps its own window. */
+(define append_union_branch (lambda (mode left right order limit offset) (begin
+	(define branches (match left
+		((symbol union-block) previous branches order limit offset facts)
+		(if (and (equal? previous mode) (nil? order) (nil? limit) (nil? offset)
+			(empty_list? facts)) (append branches right)
+			(list left right))
+		_ (list left right)))
+	(make_union_block mode branches order limit offset '()))))
+
+/* A bare right SELECT carries the set's suffix. With parentheses the
+suffix is parsed separately and the operand's own window stays inside.
+The T-SQL grammar binds its TOP and final window separately. */
+(define compose_select_union (lambda (left terms)
+	(reduce terms (lambda (query term) (match term
+		'(mode right suffix)
+		(if (nil? suffix)
+			(match right
+				((symbol query-block) db sources fields condition group having order limit offset hidden stages facts)
+				(append_union_branch mode query
+					(make_query_block db sources fields condition group having nil nil nil hidden stages facts)
+					order limit offset))
+			(append_union_branch mode query right (car suffix) (cadr suffix) (nth suffix 2))))) left)))
+
 (define make_stage_output_relation (lambda (stage_id)
 	(list (quote stage-output) stage_id)))
 
