@@ -1063,6 +1063,12 @@ func setupIO(wd string) {
 		},
 	})
 	scm.Declare(&IOEnv, &scm.Declaration{
+		Name: "tds_diagnostic_error", Fn: scm.TDSDiagnosticError,
+		Type: &scm.TypeDescriptor{Kind: "func", Description: "Constructs an opaque error from explicit transport diagnostic fields; error throws it without changing native identity",
+			Params: []*scm.TypeDescriptor{{Kind: "list", Label: "message", Description: "Explicit number/state/severity/text/server/procedure/line fields"}},
+			Return: &scm.TypeDescriptor{Kind: "any"}},
+	})
+	scm.Declare(&IOEnv, &scm.Declaration{
 		Name: "tds", Fn: scm.TDSServe,
 		Type: &scm.TypeDescriptor{Kind: "func", Description: "Starts a TDS listener with frontend callbacks", HasSideEffects: true,
 			Params: []*scm.TypeDescriptor{{Kind: "number|string", Label: "port"}, {Kind: "func", Label: "handler"}, {Kind: "string", Label: "database"}, {Kind: "string|nil", Label: "collation", Optional: true, Description: "Optional five-byte protocol collation; nil preserves no announcement"}, {Kind: "list|nil", Label: "tls", Optional: true, Description: "Explicit policy and certificate/private_key PEM values; nil retains the plaintext default"}},
