@@ -752,7 +752,8 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 	)))
 	(define psql_select_clear_stage (lambda (query) (match query
 		((symbol query-block) schema tables fields condition group having order limit offset hidden stages facts)
-		(list (quote query-block) schema tables fields condition group having nil nil nil '() '() '())
+		(list (quote query-block) schema tables fields condition group having nil nil nil '() '()
+			(filter facts (lambda (entry) (has? (list 'distinct_after_group 'distinct_projection_group) (car entry)))))
 		'(schema tables fields condition group having order limit offset) (list schema tables fields condition group having nil nil nil)
 		_ query
 	)))
@@ -794,7 +795,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 	)))
 	(define psql_select_core (parser '(
 		(atom "SELECT" true)
-		(? (atom "DISTINCT" true))
+		(define distinct (? (atom "DISTINCT" true)))
 		(define cols (+ (or
 			(parser "*" '("*" '((quote get_column) nil false "*" false)))
 			(parser '((define tbl psql_identifier_quoted) "." "*") '("*" '((quote get_column) tbl false "*" false)))
@@ -850,7 +851,13 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 				'((define limit psql_expression))
 			)
 		)
-	) (list (quote query-block) schema (if (nil? from) '() (merge from)) (merge cols) condition group having order limit offset '() '() '())))
+	) (begin
+			(define fields (merge cols))
+			(define projected (if distinct (extract_assoc fields (lambda (_title expr) expr)) '()))
+			(define mode (if distinct (projection_distinct_mode group projected) nil))
+			(list (quote query-block) schema (if (nil? from) '() (merge from)) fields condition
+				(if (equal? mode 'distinct_projection_group) projected group)
+				having order limit offset '() '() (if distinct (projection_distinct_facts mode) '())))))
 	(define psql_select (parser (or
 		(parser '(
 			(define left psql_select_core)

@@ -5182,7 +5182,14 @@ until the existing dependency-demand pass removes unused work. */
 		(define normalized (normalize_query_ast subquery))
 		(define sub_ctx (make_uctx ctx (list (list (quote outer-sources) outer_sources))))
 		(define pending_info (uctx_get ctx (quote btw2025-current-info) nil))
-		(define inner (untangle_query normalized sub_ctx))
+		(define producer (untangle_query normalized sub_ctx))
+		/* Scalar cardinality applies to completed DISTINCT tuples. Let the
+		ordinary derived-source path publish them before counting rows. */
+		(define inner (if (and (query_block? normalized)
+			(qassoc_get (qb_facts normalized) 'distinct_after_group false)
+			(not (grouped_scalar_top_supported? producer outer_sources)))
+			(untangle_query (logical_relation_projection_query producer outer_sources) sub_ctx)
+			producer))
 		(if (query_block_no_from? inner)
 			(list (untangle_zero_domain_subquery (quote inner_select) nil subquery ctx) '() '())
 			(if (grouped_scalar_top_supported? inner outer_sources)
@@ -6584,7 +6591,29 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 		(coalesceNil (field_expr_by_title fields col col_ignorecase) expr)
 		((quote get_column) nil _tbl_ignorecase col col_ignorecase)
 		(coalesceNil (field_expr_by_title fields col col_ignorecase) expr)
+		/* An aggregate consumes input rows, not this SELECT's output aliases.
+		Replacing its operand can manufacture a nested aggregate when an
+		output title happens to be the input column's name. */
+		((symbol aggregate) _value _reducer _neutral) expr
+		((quote aggregate) _value _reducer _neutral) expr
+		((symbol count_distinct) _value) expr
+		((quote count_distinct) _value) expr
 		(cons head tail) (cons head (map tail (lambda (item) (bind_output_alias_refs fields item))))
+		_ expr)))
+
+/* Some frontends permit an output alias only as the complete ORDER item.
+Column compiler wrappers preserve that syntactic coordinate; other expressions
+remain in the input scope. */
+(define bind_standalone_output_alias (lambda (fields expr)
+	(match expr
+		((symbol sql_compile_column) compiler column)
+		(list 'sql_compile_column compiler (bind_standalone_output_alias fields column))
+		((quote sql_compile_column) compiler column)
+		(list 'sql_compile_column compiler (bind_standalone_output_alias fields column))
+		((symbol get_column) nil _tbl_ignorecase col col_ignorecase)
+		(coalesceNil (field_expr_by_title fields col col_ignorecase) expr)
+		((quote get_column) nil _tbl_ignorecase col col_ignorecase)
+		(coalesceNil (field_expr_by_title fields col col_ignorecase) expr)
 		_ expr)))
 
 /* Unqualified * exports only this block's local sources, in FROM order.
@@ -6620,15 +6649,17 @@ can therefore export a preceding source without exposing unrelated ancestors. */
 				(bind_query_fields rest scopes path all_strings (+ index 1)))))
 		_ '())))
 
-(define bind_query_order (lambda (items scopes fields alias_first path all_strings index)
+(define bind_query_order (lambda (items scopes fields alias_first standalone_alias path all_strings index)
 	(match (coalesceNil items '())
 		(cons item rest) (cons
 			(match item
 				'(expr dir) (begin
-					(define prepared (if alias_first (bind_output_alias_refs fields expr) expr))
+					(define prepared (if alias_first
+						(if standalone_alias (bind_standalone_output_alias fields expr)
+							(bind_output_alias_refs fields expr)) expr))
 					(list (bind_query_expr scopes prepared (binding_path path "order" index) all_strings) dir))
 				_ item)
-			(bind_query_order rest scopes fields alias_first path all_strings (+ index 1)))
+			(bind_query_order rest scopes fields alias_first standalone_alias path all_strings (+ index 1)))
 		_ '())))
 
 /* Result formatting does not change the value of a SELECT-list alias used
@@ -6683,6 +6714,7 @@ expressions are values in their own right and stay untouched. */
 		(define sources (bind_query_source_joins entries outer_scopes '() path all_strings 0))
 		(define scopes (cons entries outer_scopes))
 		(define fields (bind_query_fields (qb_fields block) scopes path all_strings 0))
+		(define distinct_projection_group (qassoc_get (qb_facts block) 'distinct_projection_group false))
 		(define bind_alias_first_expr (lambda (expr)
 			(bind_query_expr scopes (bind_output_alias_refs fields expr)
 				(binding_path path "output" 0) all_strings)))
@@ -6694,19 +6726,26 @@ expressions are values in their own right and stay untouched. */
 			/* MariaDB resolves GROUP BY against input columns first, while
 			HAVING defaults to SELECT-list aliases unless the frontend declares
 			input-scope ownership; ORDER BY prefers SELECT-list aliases. */
-			(map (coalesceNil (qb_group block) '()) (lambda (expr)
-				(bind_group_expr scopes fields expr (binding_path path "group" 0) all_strings)))
+			/* A parser-generated projection group owns the entire visible
+			tuple after star expansion. Exclude hidden ORDER BY values. */
+			(if distinct_projection_group
+				(extract_assoc fields (lambda (_title expr) expr))
+				(map (coalesceNil (qb_group block) '()) (lambda (expr)
+					(bind_group_expr scopes fields expr (binding_path path "group" 0) all_strings))))
 			/* Name ownership is a frontend fact, not a separate planner. */
 			(if (qassoc_get (qb_facts block) (quote having_input_scope) false)
 				(bind_query_expr scopes (qb_having block) (binding_path path "having" 0) all_strings)
 				(bind_alias_first_expr (qb_having block)))
 			(bind_query_order (qb_order block) scopes
-				(if (empty_list? (qb_order block)) fields (order_value_fields fields)) true path all_strings 0)
+				(if (empty_list? (qb_order block)) fields (order_value_fields fields)) true
+				(qassoc_get (qb_facts block) 'order_alias_standalone false) path all_strings 0)
 			(qb_limit block)
 			(qb_offset block)
 			(bind_query_fields (qb_hidden block) scopes (binding_path path "hidden" 0) all_strings 0)
 			(qb_stages block)
-			(qb_facts block)))))
+			(if distinct_projection_group
+				(filter (qb_facts block) (lambda (entry) (not (equal? (car entry) 'distinct_projection_group))))
+				(qb_facts block))))))
 
 (define bind_query_branches (lambda (branches outer_scopes path all_strings index)
 	(match (coalesceNil branches '())
@@ -7887,9 +7926,90 @@ Do not generalize this proof to joins, nullable UNIQUE keys or partial PKs. */
 				block))
 		block)))
 
+/* A consumer of completed result rows keeps the original relational producer
+as one logical source. Its GROUP/HAVING/ORDER/LIMIT remain inside that source;
+this identity QB adds neither materialization nor a second row-window owner.
+Column declarations are compile-time SQL facts, never sampled row values. */
+(define logical_relation_projection_query (lambda (relation outer_sources)
+	(begin
+		(define alias (binding_fresh_alias (binding_collect_string_catalog (list relation (map outer_sources source_alias)) '())
+			(concat "__result_relation:" (stable_structural_hash relation true))))
+		(define database (qb_schema relation))
+		(define declarations (logical_relation_declarations relation outer_sources))
+		(define source (list alias database relation false nil declarations))
+		(define fields (merge (map (queryplan_result_titles relation) (lambda (title)
+			(list title (list (quote get_column) alias false title false))))))
+		(make_query_block database (list source) fields true '() nil '() nil nil '() '()
+			(list (list (quote default_alias) alias))))))
+
+(define logical_relation_declarations (lambda (relation outer_sources)
+	(begin
+		(define names (queryplan_result_titles relation))
+		(define columns (mapIndex names (lambda (index name)
+			(begin
+				(define info (sql_projection_info_at relation index outer_sources))
+				(list "Field" name "RawType" (sql_info_type info) "Type" (sql_info_type info)
+					"Dimensions" (sql_info_dimensions info) "Null" true "Key" ""
+					"Collation" (sql_collation_name info))))))
+		(list "columns" columns "constraints" (list "Unique"
+			'()
+			"ForeignKeys" '()) "references" '()))))
+
+/* A global aggregate already returns at most one row. An explicit
+group is unique in the output only if every key survives projection.
+Otherwise DISTINCT needs its own boundary after the original HAVING. */
+(define projection_distinct_mode (lambda (group projected)
+	(if (empty_list? group)
+		(if (reduce projected (lambda (found expr)
+			(or found (expr_has_local_aggregates? expr))) false)
+			nil 'distinct_projection_group)
+		(if (reduce group (lambda (preserved expr)
+			(and preserved (contains? projected expr))) true)
+			nil 'distinct_after_group))))
+
+(define projection_distinct_facts (lambda (mode)
+	(if (nil? mode) (list (list 'select_distinct true))
+		(list (list 'select_distinct true) (list mode true)))))
+
+/* DISTINCT applies to completed visible tuples after explicit GROUP/HAVING.
+The parsers retain that original group; this bound logical owner introduces the
+ordinary outer group boundary. ORDER and its row window belong after dedup,
+while the producer keeps its own input scope and aggregate expressions. */
+(define normalize_grouped_distinct_result (lambda (block outer_sources)
+	(if (if (query_block? block) (qassoc_get (qb_facts block) 'distinct_after_group false) false)
+		(begin
+			(define facts (filter (qb_facts block) (lambda (entry)
+				(not (equal? (car entry) 'distinct_after_group)))))
+			(define inner_facts (filter facts (lambda (entry)
+				(not (has? (list 'select_distinct 'sql_calc_found_rows 'tsql_select_assignments 'tsql_parser_top_all) (car entry))))))
+			(define producer (make_query_block (qb_schema block) (qb_sources block)
+				(qb_fields block) (qb_where block) (qb_group block) (qb_having block)
+				'() nil nil (qb_hidden block) (qb_stages block) inner_facts))
+			(define projection (logical_relation_projection_query producer outer_sources))
+			(define alias (source_alias (car (qb_sources projection))))
+			(define input_alias (if (empty_list? (qb_sources block)) nil (source_alias (car (qb_sources block)))))
+			(define original_fields (extract_assoc (qb_fields block) (lambda (_title expr)
+				(canonical_column_expr_for_alias input_alias (sql_type_formula (qb_sources block) expr)))))
+			(define titles (queryplan_result_titles block))
+			(define rewrite (lambda (expr)
+				/* Fields retain their complete declared type above. Match order
+				values through the same SQL formula owner, so a typed projection
+				and its bare aggregate ORDER expression address one output slot. */
+				(replace_group_order_expr block input_alias alias original_fields titles nil
+					(sql_type_formula (qb_sources block) expr))))
+			(make_query_block (qb_schema block) (qb_sources projection) (qb_fields projection) true
+				(extract_assoc (qb_fields projection) (lambda (_title expr) expr)) nil
+				(map (coalesceNil (qb_order block) '()) (lambda (item) (list (rewrite (car item)) (cadr item))))
+				(qb_limit block) (qb_offset block)
+				(map_assoc (qb_hidden block) (lambda (_title expr) (rewrite expr))) '()
+				(qassoc_set facts 'default_alias alias)))
+		block)))
+
 (define untangle_query (lambda (query ctx)
 	(begin
-		(define normalized (remove_identity_primary_key_group (normalize_query_ast query)))
+		(define normalized (remove_identity_primary_key_group
+			(normalize_grouped_distinct_result (normalize_query_ast query)
+				(uctx_get ctx (quote outer-sources) '()))))
 		(match (logical_op normalized)
 			(symbol query-block) (untangle_query_block normalized ctx)
 			(symbol union-block) (untangle_union_block normalized ctx)
