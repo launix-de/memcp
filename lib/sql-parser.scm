@@ -768,31 +768,10 @@ assignments. The conflict callback always uses the same physical names. */
 
 (define mysql_insert_select_plan (lambda (schema2 tbl coldesc inner updatecols conflict policy planning_session tx)
 	(physical_mutation_producer (list (list (quote table) schema2 false tbl false (quote tx))) (list "insert" (list)) (begin
-		(define count_var (symbol "__insert_select_count"))
-		(define inserted_var (symbol "__insert_select_inserted"))
 		(define insert_expr '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (cons list '((cons list (mysql_insert_row_values (quote item) (count coldesc))))) (cons list updatecols) conflict
 			nil '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))
 		(define plan (build_mutation_source_plan (sql_expand_views inner policy tx) planning_session tx))
-		(define ordered (or
-			(and (query_block? inner) (not (empty_list? (coalesceNil (qb_order inner) '()))))
-			(and (union_block? inner) (not (empty_list? (coalesceNil (union_order inner) '()))))))
-		(if ordered
-			(list (quote begin)
-				(list (quote set) count_var (list (quote newsession)))
-				(list count_var "count" 0)
-				(list (quote set) (quote resultrow)
-					(list (quote lambda) (list (quote item))
-						(list (quote begin)
-							(list (quote set) inserted_var insert_expr)
-							(list count_var "count" (list (quote +) (list count_var "count") inserted_var))
-							inserted_var)))
-				plan
-				(list count_var "count"))
-			(list (quote begin)
-				(list (quote set) (quote resultrow)
-					(list (quote lambda) (list (quote item)) insert_expr))
-				plan))
-))))
+		(physical_insert_select_count plan insert_expr)))))
 
 (define parse_sql (lambda (schema s policy planning_session tx) (begin
 	(define parse_started_ns (nanotime))
