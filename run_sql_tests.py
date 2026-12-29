@@ -734,7 +734,16 @@ def planner_time_limit_with_tolerance_ms(
 
 def is_error_response(response: Optional[requests.Response]) -> bool:
     """Return whether the server returned an explicit SQL/SCM error."""
-    return response is not None and (response.status_code != 200 or "Error" in response.text)
+    # JSON row names and values may contain arbitrary error text. A legacy
+    # HTTP-200 error is an unquoted protocol line, including one emitted after
+    # already-streamed rows; it is never a substring of a successful JSON value.
+    return response is not None and (
+        response.status_code != 200
+        or re.search(
+            r"(?m)^[ \t]*(?:(?:(?:SQL|SCM) )?Error(?:[: \t\r]|$)|500 Internal Server Error:)",
+            response.text,
+        ) is not None
+    )
 
 
 def sql_request_is_retry_safe(query: str) -> bool:
@@ -1633,13 +1642,13 @@ class SQLTestRunner:
                     if resp is None:
                         return fail_setup("Setup SQL failed: no response", sql_code)
                     if expect_error:
-                        if resp.status_code == 200 and "Error" not in resp.text:
+                        if not is_error_response(resp):
                             return fail_setup(
                                 "Setup SQL expected error but succeeded",
                                 sql_code, resp, {"error": True},
                             )
                     else:
-                        if resp.status_code != 200 or "Error" in resp.text:
+                        if is_error_response(resp):
                             return fail_setup("Setup SQL failed", sql_code, resp)
                 elif "scm" in step:
                     scm = self._scm_abi_sources.get(step["scm"], step["scm"])
@@ -1663,7 +1672,12 @@ class SQLTestRunner:
                                 self._perf_setup_semaphore.release()
                     except Exception as e:
                         return fail_setup(f"Setup SCM error: {e}", scm)
-                    if resp is None or resp.status_code != 200:
+                    if resp is None:
+                        return fail_setup("Setup SCM failed", scm, resp)
+                    if self._step_expects_error(step):
+                        if not is_error_response(resp):
+                            return fail_setup("Setup SCM expected error but succeeded", scm, resp, {"error": True})
+                    elif is_error_response(resp):
                         return fail_setup("Setup SCM failed", scm, resp)
                     # Extract heap stats from response if available
                     try:
@@ -2026,7 +2040,7 @@ class SQLTestRunner:
                                                             active_syntax, session_id=session_id, timeout=sql_timeout)
                         except Exception:
                             compile_resp = None
-                        if compile_resp is None or compile_resp.status_code != 200 or "Error" in compile_resp.text[:64]:
+                        if compile_resp is None or is_error_response(compile_resp):
                             return self._record_fail(name, "EXPLAIN COMPILE failed", query, compile_resp,
                                                      test_case.get("expect"), is_noncritical)
                         compile_rows = self.parse_jsonl_response(compile_resp)
@@ -2105,7 +2119,7 @@ class SQLTestRunner:
                                                         active_syntax, session_id=session_id, timeout=sql_timeout)
                     except Exception:
                         explain_resp = None
-                    if explain_resp is not None and explain_resp.status_code == 200 and "Error" not in explain_resp.text[:64]:
+                    if explain_resp is not None and not is_error_response(explain_resp):
                         plan_size = len(explain_resp.text)
                         if plan_size > plan_size_limit:
                             diag = self._run_on_fail(test_case, database)
@@ -2345,7 +2359,7 @@ class SQLTestRunner:
                         return False
             return True
 
-        if "Error" in response.text or response.status_code != 200:
+        if is_error_response(response):
             return False
 
         if "content_type" in expect:
@@ -2491,12 +2505,12 @@ class SQLTestRunner:
                     print(f"    SQL: {step.get('sql','')[:300]}")
                     return False
                 if expect_error:
-                    if resp.status_code == 200 and "Error" not in resp.text:
+                    if not is_error_response(resp):
                         print(f"❌ Setup step {idx} failed: expected error but succeeded")
                         print(f"    SQL: {step.get('sql','')[:300]}")
                         print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
                         return False
-                elif resp.status_code != 200 or "Error" in resp.text:
+                elif is_error_response(resp):
                     print(f"❌ Setup step {idx} failed")
                     print(f"    SQL: {step.get('sql','')[:300]}")
                     print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
@@ -2522,12 +2536,12 @@ class SQLTestRunner:
                     print(f"    SCM: {scm_code[:300]}")
                     return False
                 if expect_error:
-                    if resp.status_code == 200 and "Error" not in resp.text:
+                    if not is_error_response(resp):
                         print(f"❌ Setup step {idx} failed: expected SCM error but succeeded")
                         print(f"    SCM: {scm_code[:300]}")
                         print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
                         return False
-                elif resp.status_code != 200 or "Error" in resp.text:
+                elif is_error_response(resp):
                     print(f"❌ Setup step {idx} failed")
                     print(f"    SCM: {scm_code[:300]}")
                     print(f"    HTTP {resp.status_code}: {resp.text[:500]}")

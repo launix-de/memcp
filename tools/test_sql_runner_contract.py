@@ -1611,6 +1611,109 @@ class ErrorResponseContractTest(unittest.TestCase):
         response = SimpleNamespace(status_code=200, text="Error: invalid query")
         self.assertTrue(is_error_response(response))
 
+    def test_successful_json_values_and_column_names_are_not_protocol_errors(self) -> None:
+        for value in ("Error: an ordinary value", {"Error": "reported by client"},
+                      {"message": "SQL Error: saved text"},
+                      {"message": "first line\nSCM Error: saved text"}):
+            with self.subTest(value=value):
+                response = SimpleNamespace(status_code=200, text=json.dumps(value), headers={})
+                self.assertFalse(is_error_response(response))
+                runner = SQLTestRunner("http://localhost:1")
+                self.assertTrue(runner.validate_expectation(
+                    {"expect": {"rows": 1, "data": [value]}}, response, [value]))
+                self.assertFalse(runner.validate_expectation(
+                    {"expect": {"error": True}}, response, [value]))
+
+    def test_a_protocol_error_after_streamed_rows_cannot_satisfy_a_result(self) -> None:
+        runner = SQLTestRunner("http://localhost:1")
+        for marker in ("Error: failed", "SQL Error: failed", "SCM Error: failed",
+                       "500 Internal Server Error: failed"):
+            with self.subTest(marker=marker):
+                response = SimpleNamespace(
+                    status_code=200, text='{"value": 1}\n' + marker, headers={})
+                self.assertTrue(is_error_response(response))
+                self.assertFalse(runner.validate_expectation(
+                    {"expect": {"rows": 1, "data": [{"value": 1}]}}, response, [{"value": 1}]))
+                self.assertTrue(runner.validate_expectation(
+                    {"expect": {"error": True, "contains": "failed"}}, response, [{"value": 1}]))
+
+    def test_successful_error_text_cannot_satisfy_an_expected_sql_failure(self) -> None:
+        result = {"message": "Error: previously recorded"}
+        response = SimpleNamespace(status_code=200, text=json.dumps(result), headers={})
+        runner = SQLTestRunner("http://localhost:1")
+        self.assertFalse(runner.validate_expectation(
+            {"expect": {"error": True}}, response, [result]))
+
+    def test_indented_protocol_errors_retain_their_existing_error_contract(self) -> None:
+        for body in ("\n  SQL Error: failed", "\tSCM Error: failed", "Error in query evaluation", "Error\r\n"):
+            with self.subTest(body=body):
+                self.assertTrue(is_error_response(SimpleNamespace(status_code=200, text=body)))
+
+    def test_setup_paths_classify_the_protocol_instead_of_error_looking_data(self) -> None:
+        for kind in ("sql", "scm"):
+            for inline in (False, True):
+                for expected_error in (False, True):
+                    for actual_error in (False, True):
+                        with self.subTest(kind=kind, inline=inline, expected=expected_error, actual=actual_error):
+                            runner = SQLTestRunner("http://localhost:1")
+                            payload = "SQL Error: failed" if actual_error else json.dumps({"Error": "saved text"})
+                            response = SimpleNamespace(status_code=200, text=payload, headers={})
+                            success = SimpleNamespace(status_code=200, text='{"n":1}', headers={})
+                            step = {kind: "setup", "expect": {"error": expected_error}}
+                            def execute(_database, query, *args, **kwargs):
+                                return response if query == "setup" else success
+                            with mock.patch.object(runner, "execute_sql", side_effect=execute), \
+                                    mock.patch("run_sql_tests.requests.post", return_value=response), \
+                                    redirect_stdout(io.StringIO()):
+                                if inline:
+                                    result = runner.run_test_case({
+                                        "sql": "SELECT 1 AS n", "setup": [step],
+                                        "max_plan_size": 0, "max_planner_time_ms": 0,
+                                        "expect": {"rows": 1, "data": [{"n": 1}]},
+                                    }, "memcp-tests")
+                                else:
+                                    result = runner.run_setup([step], "memcp-tests")
+                            self.assertEqual(result, expected_error == actual_error)
+
+    def test_compile_metrics_can_have_an_error_looking_label_without_suppressing_failures(self) -> None:
+        for actual_error in (False, True):
+            with self.subTest(actual_error=actual_error):
+                runner = SQLTestRunner("http://localhost:1")
+                metrics = SimpleNamespace(status_code=200, headers={}, text=(
+                    "SQL Error: failed" if actual_error else json.dumps({
+                        "Error": "saved label", "planner_total_ns": 1000000,
+                    })))
+                success = SimpleNamespace(status_code=200, text='{"n":1}', headers={})
+                def execute(_database, query, *args, **kwargs):
+                    return metrics if query.startswith("EXPLAIN COMPILE ") else success
+                with mock.patch.object(runner, "execute_sql", side_effect=execute), \
+                        redirect_stdout(io.StringIO()):
+                    result = runner.run_test_case({
+                        "sql": "SELECT 1 AS n", "max_plan_size": 0,
+                        "max_planner_time_ms": 1000,
+                        "expect": {"rows": 1, "data": [{"n": 1}]},
+                    }, "memcp-tests")
+                self.assertEqual(result, not actual_error)
+
+    def test_error_looking_plan_data_cannot_bypass_the_plan_size_budget(self) -> None:
+        for limit in (10, 1000):
+            with self.subTest(limit=limit):
+                runner = SQLTestRunner("http://localhost:1")
+                plan = SimpleNamespace(status_code=200, text=json.dumps({
+                    "Error": "saved label", "plan": "x" * 100,
+                }), headers={})
+                success = SimpleNamespace(status_code=200, text='{"n":1}', headers={})
+                def execute(_database, query, *args, **kwargs):
+                    return plan if query.startswith("EXPLAIN ") else success
+                with mock.patch.object(runner, "execute_sql", side_effect=execute), \
+                        redirect_stdout(io.StringIO()):
+                    result = runner.run_test_case({
+                        "sql": "SELECT 1 AS n", "max_plan_size": limit,
+                        "max_planner_time_ms": 0,
+                        "expect": {"rows": 1, "data": [{"n": 1}]},
+                    }, "memcp-tests")
+                self.assertEqual(result, limit >= len(plan.text))
+
 
 class InterruptedRequestContractTest(unittest.TestCase):
     def test_only_read_only_sql_is_safe_to_replay(self) -> None:
