@@ -84,3 +84,40 @@ test_cases:
     - {id: 3, code: 33, label: null}
     - {id: 4, code: 44, label: Alpha}
     - {id: 5, code: 55, label: Gamma}
+- name: Uncontended publication works with zero wait and a shared wait budget
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin owner)
+      (define tx (owner "__memcp_tx"))
+      (define t (table "memcp-tests" false "maintained_items" false tx))
+      (define result (list (maintain_indexes t "uq_code" true tx 0)
+        (maintain_indexes t nil true tx 60000)))
+      (tx_commit owner)
+      result)
+  expect: {result: [1, 3]}
+- name: Only rebuilds accept a nonnegative integral publication wait
+  scm: |
+    (begin
+      (define owner (newsession)) (owner "username" "root") (tx_begin owner)
+      (define tx (owner "__memcp_tx"))
+      (define t (table "memcp-tests" false "maintained_items" false tx))
+      (define rejected (lambda (rebuild ms) (try (lambda () (maintain_indexes t nil rebuild tx ms))
+        (lambda (failure) (strlike (concat failure) "%nonnegative millisecond budget%")))))
+      (define result (list (rejected true -1) (rejected false 100) (rejected true 0.1)
+        (rejected true 9223372036855)))
+      (tx_rollback owner)
+      result)
+  expect: {result: [true, true, true, true]}
+- name: The new generation enforces uniqueness against a main value
+  sql: INSERT INTO maintained_items VALUES (6,22,'Duplicate')
+  expect: {error: true}
+- name: The new generation preserves order and every main and delta row
+  sql: SELECT id,code,label FROM maintained_items ORDER BY label DESC,id
+  expect:
+    rows: 5
+    data:
+    - {id: 5, code: 55, label: Gamma}
+    - {id: 1, code: 11, label: Beta}
+    - {id: 2, code: 22, label: Alpha}
+    - {id: 4, code: 44, label: Alpha}
+    - {id: 3, code: 33, label: null}
