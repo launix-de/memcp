@@ -86,35 +86,113 @@ func (s *storageShard) maintainIndex(tx *TxContext, input nativeTableInput, d lo
 	idx := func() *StorageIndex {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-		idx := func() *StorageIndex {
-			s.indexMutex.Lock()
-			defer s.indexMutex.Unlock()
-			for _, old := range s.Indexes {
-				if len(old.Cols) == n && indexDefinitionPrefix(candidate, old) {
-					return old
-				}
+		s.indexMutex.Lock()
+		defer s.indexMutex.Unlock()
+		for _, old := range s.Indexes {
+			if len(old.Cols) == n && indexDefinitionPrefix(candidate, old) {
+				return old
 			}
-			s.Indexes = append(s.Indexes, candidate)
-			return candidate
-		}()
-		cols := idx.buildGetters(tx, nil, input)
-		defer releaseIndexGetters(cols)
-		idx.mu.Lock()
-		defer idx.mu.Unlock()
-		old := idx.baseState
-		if rebuild || old == nil || !old.active {
-			idx.buildIndex(cols, tx, input)
-		} else {
-			// The compressed main permutation is immutable. Repack the mutable
-			// B-tree into a fresh generation without touching in-flight readers.
-			next := &storageIndexState{mainIndexes: old.mainIndexes, mainIndexPositions: old.mainIndexPositions,
-				minVals: old.minVals, maxVals: old.maxVals, collationKeyFns: old.collationKeyFns,
-				collationKeyReverse: old.collationKeyReverse, directDelta: old.directDelta,
-				precomputedDelta: old.precomputedDelta, active: true}
-			idx.buildDeltaIndex(next, cols)
-			idx.baseState = next
 		}
-		return idx
+		s.Indexes = append(s.Indexes, candidate)
+		return candidate
 	}()
-	GlobalCache.AddItem(idx, int64(idx.ComputeSize()), TypeIndex, indexCleanup, indexLastUsed, indexGetScore)
+	ctx := scanQueryContext(tx, context.Background())
+	next := idx.prepareMaintenance(tx, input, rebuild)
+	size := idx.generationSize(next)
+	for {
+		if err := ctx.Err(); err != nil {
+			panic(err)
+		}
+		extent, added := idx.catchUpMaintenance(next)
+		size += added
+		if idx.publishMaintenance(ctx, input, next, extent, size) {
+			break
+		}
+	}
+}
+
+// The caller pins the stored column definitions, main extent and topology.
+// Only immutable permutations and bounds are shared with an older generation.
+func (idx *StorageIndex) prepareMaintenance(tx *TxContext, input nativeTableInput, rebuild bool) *storageIndexState {
+	next := &storageIndexState{directDelta: true, active: true}
+	if !rebuild {
+		func() {
+			idx.mu.Lock()
+			defer idx.mu.Unlock()
+			if old := idx.baseState; old != nil && old.active && old.directDelta {
+				next.mainIndexes, next.mainIndexPositions = old.mainIndexes, old.mainIndexPositions
+				next.minVals, next.maxVals = old.minVals, old.maxVals
+				next.collationKeyFns, next.collationKeyReverse = old.collationKeyFns, old.collationKeyReverse
+			} else {
+				rebuild = true
+			}
+		}()
+	}
+	if rebuild {
+		cols := func() []colGetter {
+			idx.t.mu.RLock()
+			defer idx.t.mu.RUnlock()
+			return idx.buildGetters(tx, nil, input)
+		}()
+		defer releaseIndexGetters(cols)
+		idx.buildMainOrder(next, cols, tx, input)
+	}
+	idx.initDeltaTree(next)
+	return next
+}
+
+// The B-tree contains exactly one entry per physical delta row, even for
+// duplicate keys and rolled-back inserts. Its length is our append cursor.
+func (idx *StorageIndex) catchUpMaintenance(next *storageIndexState) (*deltaStorage, uint) {
+	s := idx.t
+	slots := make(map[string]int, len(idx.Cols))
+	s.mu.RLock()
+	extent := s.insertRows.Load()
+	for _, col := range idx.Cols {
+		if slot, ok := s.deltaColumns[col]; ok {
+			slots[col] = slot
+		}
+	}
+	s.mu.RUnlock()
+	next.buildSlots = slots
+	if extent == nil {
+		return nil, 0
+	}
+	first := next.deltaBtree.Len()
+	return extent, idx.appendIndexRows(next, nil, extent.rows[first:], first)
+}
+
+// Writers publish their row extent before inserting into each registered
+// index, holding the shard writer lock through the last insertion. A changed
+// pointer requires another capture under the shard read lock. Otherwise a
+// later writer must acquire idx.mu and will append to the new generation.
+func (idx *StorageIndex) publishMaintenance(ctx context.Context, input nativeTableInput, next *storageIndexState, extent *deltaStorage, size uint) bool {
+	// The absolute registration must precede every later writer's byte
+	// increment. Queue it in publication order and let the cache owner
+	// examine the index only after unlock, just like other cache owners.
+	idx.mu.Lock()
+	var finish func()
+	defer func() {
+		idx.mu.Unlock()
+		if finish != nil {
+			finish()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		panic(err)
+	}
+	if idx.t.t.topology.Load() != input.topology {
+		panic("index maintenance topology changed; retry")
+	}
+	if idx.t.insertRows.Load() != extent {
+		return false
+	}
+	var ok bool
+	finish, ok = GlobalCache.enqueueIndexLocked(idx, size)
+	if !ok {
+		return false
+	}
+	next.buildSlots = nil
+	idx.baseState = next
+	return true
 }

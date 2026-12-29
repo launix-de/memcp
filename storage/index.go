@@ -40,6 +40,9 @@ type indexPair struct {
 }
 
 type storageIndexState struct {
+	// Private maintenance captures the physical key positions with each
+	// immutable row extent. Published readers use the shard layout as usual.
+	buildSlots  map[string]int
 	mainIndexes StorageInt
 	// mainIndexPositions is the compressed inverse permutation of mainIndexes:
 	// record ID -> position in this index. It is built only when a sparse RecSet
@@ -187,6 +190,7 @@ type StorageIndex struct {
 	lastHit      atomic.Uint32 // last search position for sorted access pattern optimization
 	mu           sync.Mutex
 	baseState    *storageIndexState
+	cacheEpoch   uint64 // under mu, identifies the latest queued absolute charge
 }
 
 func orderRelationMeta(order func(...scm.Scmer) scm.Scmer) string {
@@ -509,6 +513,55 @@ func (idx *StorageIndex) storeSavings(value float64) {
 	idx.savings.Store(math.Float64bits(value))
 }
 
+// A delayed registration from a cold scan must not overwrite the size of
+// an index rebuilt in the meantime. Order the snapshot and queue insertion
+// under the same lock as the generation swap. Cache admission runs after
+// release, including when a full queue requires taking a new snapshot.
+// Scans and unpublished builders already own the row extent. After
+// repartition the shard is live, so sample under its reader lock to avoid
+// counting a writer both in this snapshot and in its queued increment.
+func (idx *StorageIndex) registerCurrentGeneration(ownsExtent bool) {
+	for {
+		finish, queued := func() (func(), bool) {
+			if !ownsExtent {
+				idx.t.mu.RLock()
+				defer idx.t.mu.RUnlock()
+			}
+			idx.mu.Lock()
+			defer idx.mu.Unlock()
+			if idx.baseState == nil {
+				return nil, true
+			}
+			return GlobalCache.enqueueIndexLocked(idx, idx.computeSizeLocked())
+		}()
+		if finish != nil {
+			finish()
+		}
+		if queued {
+			return
+		}
+	}
+}
+
+// Like the blob and computed-column owners, make the item eligible for
+// eviction only when its publishing lock has been released.
+func (cm *CacheManager) enqueueIndexLocked(idx *StorageIndex, size uint) (func(), bool) {
+	if cm.opChan == nil || cm.stopped.Load() {
+		return nil, true
+	}
+	ready, done := make(chan struct{}), make(chan struct{})
+	item := newSoftItem(idx, int64(size), TypeIndex, indexCleanup, indexLastUsed, indexGetScore, 0, 0)
+	next := idx.cacheEpoch + 1
+	item.object = indexRegistration{idx, next}
+	select {
+	case cm.opChan <- cacheOp{add: item, ready: ready, done: done}:
+		idx.cacheEpoch = next
+		return func() { close(ready); <-done }, true
+	default:
+		return func() { cm.CheckPressure(0) }, false
+	}
+}
+
 func (idx *StorageIndex) ComputeSize() uint {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
@@ -519,7 +572,10 @@ func (idx *StorageIndex) ComputeSize() uint {
 // by bounds/revisions are borrowed, not recursively owned by the index. This
 // walk runs at publication and explicit diagnostics, never per matched row.
 func (idx *StorageIndex) computeSizeLocked() uint {
-	state := idx.baseState
+	return idx.generationSize(idx.baseState)
+}
+
+func (idx *StorageIndex) generationSize(state *storageIndexState) uint {
 	sz := uint(unsafe.Sizeof(*idx))
 	sz += uint(cap(idx.Cols)+cap(idx.ColOrderMeta)) * uint(unsafe.Sizeof(""))
 	sz += uint(cap(idx.ColMapCols)) * uint(unsafe.Sizeof([]string{}))
@@ -550,12 +606,28 @@ func (idx *StorageIndex) evictionOffer(currentSize int64) evictionOffer {
 	return evictionOffer{fullBytes: currentSize}
 }
 
-func (idx *StorageIndex) evict(mode evictionMode, currentSize int64, _ *[numEvictableTypes]int64) evictionResult {
+// An older pressure pass can still have the previous item when a new
+// registration has been queued. It may not evict the replacement between
+// unlocking the index and the manager consuming the new charge.
+type indexRegistration struct {
+	*StorageIndex
+	number uint64
+}
+
+func (item indexRegistration) evict(mode evictionMode, size int64, _ *[numEvictableTypes]int64) evictionResult {
+	return item.evictRegistration(mode, size, item.number)
+}
+
+func (idx *StorageIndex) evict(mode evictionMode, size int64, _ *[numEvictableTypes]int64) evictionResult {
+	return idx.evictRegistration(mode, size, 0)
+}
+
+func (idx *StorageIndex) evictRegistration(mode evictionMode, currentSize int64, number uint64) evictionResult {
 	if !idx.mu.TryLock() {
 		return evictionResult{}
 	}
 	defer idx.mu.Unlock()
-	if mode == evictPartial {
+	if mode == evictPartial || (number != 0 && number != idx.cacheEpoch) {
 		return evictionResult{}
 	}
 	idx.baseState = nil
@@ -570,18 +642,19 @@ func (idx *StorageIndex) computeDeltaBtreeSize(state *storageIndexState) uint {
 	// indexPair.data points at shard inserts that are already counted by the
 	// shard; count only the slice header there. Computed delta keys instead
 	// own their prepared tuples and are charged separately below.
-	var sz uint = 64 + uint(state.deltaBtree.Len())*64
+	var sz uint = 64
 	state.deltaBtree.Ascend(func(item indexPair) bool {
 		if state.precomputedDelta {
-			sz += scm.ComputeSize(scm.NewAny(item.data))
+			sz += 64 + indexPairCollationKeyBytes(item) + scm.ComputeSize(scm.NewAny(item.data))
 		} else {
-			sz += 24
+			sz += storedIndexPairBytes(item)
 		}
-		sz += indexPairCollationKeyBytes(item)
 		return true
 	})
 	return sz
 }
+
+func storedIndexPairBytes(item indexPair) uint { return 64 + 24 + indexPairCollationKeyBytes(item) }
 
 func indexPairCollationKeyBytes(item indexPair) uint {
 	sz := uint(cap(item.collationKeys)) * uint(unsafe.Sizeof(""))
@@ -610,12 +683,16 @@ func (idx *StorageIndex) String() string {
 }
 
 // getDeltaValue returns the raw column value for a delta row.
-func (s *StorageIndex) getDeltaValue(data []scm.Scmer, col string, recid int) scm.Scmer {
+func (s *StorageIndex) getDeltaValue(state *storageIndexState, data []scm.Scmer, col string, recid int) scm.Scmer {
 	if value, ok := initialColumnValue(s.columnInput, col, recid-int(s.t.main_count)); ok {
 		return value
 	}
 
-	colpos, ok := s.t.deltaColumns[col]
+	slots := state.buildSlots
+	if slots == nil {
+		slots = s.t.deltaColumns
+	}
+	colpos, ok := slots[col]
 	if ok && colpos < len(data) {
 		return data[colpos]
 	}
@@ -762,7 +839,7 @@ func (s *StorageIndex) compareMainAndDelta(state *storageIndexState, mainRecid u
 		if state.precomputedDelta {
 			deltaVal = delta.data[i]
 		} else {
-			deltaVal = s.getDeltaValue(delta.data, s.Cols[i], delta.itemid)
+			deltaVal = s.getDeltaValue(state, delta.data, s.Cols[i], delta.itemid)
 		}
 		if s.lessAt(i, mainVal, deltaVal) {
 			return -1
@@ -805,7 +882,7 @@ func (s *StorageIndex) prepareCollationKeys(state *storageIndexState, pair index
 			if state.precomputedDelta {
 				value = pair.data[colIdx]
 			} else {
-				value = s.getDeltaValue(pair.data, s.Cols[colIdx], pair.itemid)
+				value = s.getDeltaValue(state, pair.data, s.Cols[colIdx], pair.itemid)
 			}
 		} else if pair.reference == nil {
 			value = pair.data[colIdx]
@@ -1508,8 +1585,25 @@ func (s *StorageIndex) fullScan(maxInsertIndex int, buf []uint32, matchers []Ind
 // The caller must hold s.mu.Lock() or have exclusive access.
 func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext, columnInput nativeTableInput) {
 	state := new(storageIndexState)
-	// Build privately. A panic leaves the published state untouched; all
-	// unpublished allocations are reclaimed through ordinary Go ownership.
+	startRevisions := s.computedRevisionsRLocked(tx)
+	state.directDelta = len(startRevisions) == 0
+	for _, col := range cols {
+		state.directDelta = state.directDelta && col.mapFn == nil
+	}
+	state.precomputedDelta = !state.directDelta
+
+	s.buildMainOrder(state, cols, tx, columnInput)
+	s.deployIndexHooks(state, cols)
+	s.buildDeltaIndex(state, cols)
+	endRevisions := s.computedRevisionsRLocked(tx)
+	state.computedRevisions = endRevisions
+	state.active = sameComputedRevisions(startRevisions, endRevisions)
+	s.baseState = state
+}
+
+// Build only from captured readers and the immutable main extent. Declared
+// stored keys can therefore prepare the permutation outside publication locks.
+func (s *StorageIndex) buildMainOrder(state *storageIndexState, cols []colGetter, tx *TxContext, columnInput nativeTableInput) {
 	state.collationKeyFns = make([]scm.CollationKeyFunc, len(s.Cols))
 	state.collationKeyReverse = make([]bool, len(s.Cols))
 	for colIdx := range s.Cols {
@@ -1521,13 +1615,6 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext, columnInput n
 			state.collationKeyReverse[colIdx] = reverse
 		}
 	}
-	startRevisions := s.computedRevisionsRLocked(tx)
-	state.directDelta = len(startRevisions) == 0
-	for _, col := range cols {
-		state.directDelta = state.directDelta && col.mapFn == nil
-	}
-	state.precomputedDelta = !state.directDelta
-
 	if !s.Native {
 		// main storage: build sort-order index
 		tmp := make([]uint32, s.t.main_count)
@@ -1708,6 +1795,9 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext, columnInput n
 		}
 	}
 
+}
+
+func (s *StorageIndex) deployIndexHooks(state *storageIndexState, cols []colGetter) {
 	// Deploy query-independent, shard-local custom indexes once. Their concrete
 	// caches remain hidden behind IndexHook; the scan only sees bound matchers.
 	state.indexHooks = make([]IndexHook, len(s.ColMatchers))
@@ -1749,17 +1839,14 @@ func (s *StorageIndex) buildIndex(cols []colGetter, tx *TxContext, columnInput n
 		}
 	}
 	state.indexHookBytes.Store(indexHookBytes)
-	// (previously: else: Native index comment)
-
-	s.buildDeltaIndex(state, cols)
-
-	endRevisions := s.computedRevisionsRLocked(tx)
-	state.computedRevisions = endRevisions
-	state.active = sameComputedRevisions(startRevisions, endRevisions)
-	s.baseState = state
 }
 
 func (s *StorageIndex) buildDeltaIndex(state *storageIndexState, cols []colGetter) {
+	s.initDeltaTree(state)
+	s.appendIndexRows(state, cols, s.t.deltaRows(), 0)
+}
+
+func (s *StorageIndex) initDeltaTree(state *storageIndexState) {
 	// Delta storage is inserted one row at a time. Cache Unicode collation keys
 	// on each B-tree item so its O(log N) insertion comparisons do not recreate
 	// an allocating x/text collator frame for the same value. Seek probes receive
@@ -1794,7 +1881,7 @@ func (s *StorageIndex) buildDeltaIndex(state *storageIndexState, cols []colGette
 			} else if state.precomputedDelta {
 				av = a.data[colIdx]
 			} else {
-				av = s.getDeltaValue(a.data, s.Cols[colIdx], a.itemid)
+				av = s.getDeltaValue(state, a.data, s.Cols[colIdx], a.itemid)
 			}
 			if b.itemid == -1 {
 				if b.reference == nil {
@@ -1805,7 +1892,7 @@ func (s *StorageIndex) buildDeltaIndex(state *storageIndexState, cols []colGette
 			} else if state.precomputedDelta {
 				bv = b.data[colIdx]
 			} else {
-				bv = s.getDeltaValue(b.data, s.Cols[colIdx], b.itemid)
+				bv = s.getDeltaValue(state, b.data, s.Cols[colIdx], b.itemid)
 			}
 			if colIdx < 64 && state.collationKeyFns[colIdx] != nil {
 				keyBit := uint64(1) << uint(colIdx)
@@ -1831,10 +1918,15 @@ func (s *StorageIndex) buildDeltaIndex(state *storageIndexState, cols []colGette
 		// (prevents ReplaceOrInsert from dropping rows with same key)
 		return a.itemid < b.itemid
 	})
-	// fill deltaBtree with global record IDs
-	for i, entry := range s.t.deltaRows() {
+}
+
+// Every physical coordinate participates. Transactional deletion and
+// visibility remain with the scan, including for writes pending rollback.
+func (s *StorageIndex) appendIndexRows(state *storageIndexState, cols []colGetter, rows []scm.Scmer, first int) uint {
+	var added uint
+	for i, entry := range rows {
 		data := entry.Slice()
-		recid := s.t.main_count + uint32(i)
+		recid := s.t.main_count + uint32(first+i)
 		pair := indexPair{itemid: int(recid), data: data}
 		if state.precomputedDelta {
 			pair.data = make([]scm.Scmer, len(cols))
@@ -1851,7 +1943,11 @@ func (s *StorageIndex) buildDeltaIndex(state *storageIndexState, cols []colGette
 		}
 		pair = s.prepareCollationKeys(state, pair)
 		state.deltaBtree.ReplaceOrInsert(pair)
+		if state.buildSlots != nil {
+			added += storedIndexPairBytes(pair)
+		}
 	}
+	return added
 }
 
 // CONTRACT: insertDelta maintains only keys derived from stored row values. The caller
@@ -1873,7 +1969,7 @@ func (s *StorageIndex) insertDelta(recid uint32, row []scm.Scmer) int64 {
 	}
 	pair := s.prepareCollationKeys(state, indexPair{itemid: int(recid), data: row})
 	state.deltaBtree.ReplaceOrInsert(pair)
-	return 32 + int64(indexPairCollationKeyBytes(pair))
+	return int64(storedIndexPairBytes(pair))
 }
 
 // buildMainIndexPositionsLocked lazily constructs the inverse of mainIndexes
@@ -2424,7 +2520,7 @@ func (s *StorageIndex) iterate(tx *TxContext, bounds scanAccess, indexBoundsValu
 				s.buildIndex(cols, tx, bounds.columnInput)
 			}()
 			// register with CacheManager
-			GlobalCache.AddItem(s, int64(s.ComputeSize()), TypeIndex, indexCleanup, indexLastUsed, indexGetScore)
+			s.registerCurrentGeneration(true)
 		}
 	}
 start_scan:
@@ -2726,14 +2822,23 @@ start_scan:
 		}
 	}
 	runRecSetKernel := func(start, end int, target func([]uint32) bool) {
-		var inverseBytes uint
+		// Queue the inverse charge before a replacement can register its
+		// absolute size. If saturated, remeasure the current owner outside
+		// this section rather than applying a stale delta after the swap.
+		remeasure := false
 		s.mu.Lock()
 		if options != nil {
-			inverseBytes = s.buildMainIndexPositionsLocked(state)
+			if added := s.buildMainIndexPositionsLocked(state); added > 0 && GlobalCache.opChan != nil && !GlobalCache.stopped.Load() {
+				select {
+				case GlobalCache.opChan <- cacheOp{updatePtr: s, updateDelta: int64(added)}:
+				default:
+					remeasure = true
+				}
+			}
 		}
 		s.mu.Unlock()
-		if inverseBytes > 0 {
-			GlobalCache.UpdateSizeAsync(s, int64(inverseBytes))
+		if remeasure {
+			s.registerCurrentGeneration(true)
 		}
 		s.iterateRecSetFirst(tx, state, recsetPart, bounds, indexBounds,
 			upperInclusive, start, end, maxInsertIndex, buf, cols, true, options != nil, rangeNullsExcluded, exactMain, target)
@@ -2836,7 +2941,7 @@ start_scan:
 				if state.precomputedDelta {
 					return p.data[i]
 				}
-				return s.getDeltaValue(p.data, s.Cols[i], p.itemid)
+				return s.getDeltaValue(state, p.data, s.Cols[i], p.itemid)
 			})
 			if !inRange {
 				return !beyond

@@ -4683,8 +4683,12 @@ func (t *storageShard) insertDataset(columns []string, values [][]scm.Scmer, onF
 	// size; insert must not traverse an ever-growing shard or index here.
 	if t.t.isEphemeralQueryTable() {
 		GlobalCache.UpdateSize(t.t, insertedBytes)
-	} else if t.t.PersistencyMode != Memory {
-		GlobalCache.UpdateSizeAsync(t, insertedBytes)
+	} else {
+		if t.t.PersistencyMode != Memory {
+			GlobalCache.UpdateSizeAsync(t, insertedBytes)
+		}
+		// A MEMORY table owns its rows permanently, but its secondary
+		// indexes have independent evictable allocations.
 		for index, delta := range indexDeltaBytes {
 			GlobalCache.UpdateSizeAsync(index, delta)
 		}
@@ -5990,7 +5994,7 @@ func (t *storageShard) rebuild(all bool, options ...shardRebuildOptions) *storag
 						defer releaseIndexGetters(getters)
 						idx.buildIndex(getters, nil, idx.t.t.bindColumnInput(nil))
 					}()
-					GlobalCache.AddItem(idx, int64(idx.ComputeSize()), TypeIndex, indexCleanup, indexLastUsed, indexGetScore)
+					idx.registerCurrentGeneration(true)
 				}
 			}
 		}

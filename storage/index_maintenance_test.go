@@ -5,6 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 package storage
 
 import (
+	"context"
 	"testing"
 
 	"github.com/launix-de/memcp/scm"
@@ -102,5 +103,113 @@ func TestDeclaredIndexMaintenanceGenerations(t *testing.T) {
 	}
 	if got := tbl.maintainIndexes(tx, nil, false); got != 2 || current(up) == untouched || current(down) == third {
 		t.Fatal("ALL did not visit both indexes")
+	}
+
+	// Interleave at the actual publication boundary, without relying on
+	// timing or a test hook. The writer must still reach the serving tree.
+	read, input, finish := tbl.readDataContext(tx, scanAccess{})
+	defer finish.release()
+	access := shard.GetRead(read, false)
+	defer access.Release()
+	serving := current(down)
+	next := down.prepareMaintenance(read, input, true)
+	size := down.generationSize(next)
+	before, added := down.catchUpMaintenance(next)
+	size += added
+	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{
+		{scm.NewInt(52), scm.NewString("tail")},
+		{scm.NewInt(51), scm.NewString("tail")},
+	}, nil, scm.NewNil(), false, nil)
+	if down.publishMaintenance(context.Background(), input, next, before, size) || down.baseState != serving || serving.deltaBtree.Len() != 3 || next.deltaBtree.Len() != 1 {
+		t.Fatal("stale capture replaced the serving index or missed a concurrent insert")
+	}
+	after, added := down.catchUpMaintenance(next)
+	size += added
+	if next.deltaBtree.Len() != 3 || size != down.generationSize(next) {
+		t.Fatal("suffix replay lost entries or charged a different generation size")
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	requirePanic(t, func() { down.publishMaintenance(cancelled, input, next, after, size) })
+	if down.baseState != serving {
+		t.Fatal("cancelled publication replaced the serving index")
+	}
+	if !down.publishMaintenance(context.Background(), input, next, after, size) || down.baseState != next || next.buildSlots != nil {
+		t.Fatal("complete generation did not become the serving index")
+	}
+	tbl.Insert([]string{"id", "payload"}, [][]scm.Scmer{{scm.NewInt(53), scm.NewString("post")}}, nil, scm.NewNil(), false, nil)
+	if serving.deltaBtree.Len() != 3 || next.deltaBtree.Len() != 4 {
+		t.Fatal("post-publication insert reached the wrong generation")
+	}
+}
+
+func TestIndexGenerationAccountingOrder(t *testing.T) {
+	// An unrelated operation occupies the last slot. The publisher must
+	// return immediately and leave that operation undisturbed.
+	idx := &StorageIndex{t: new(storageShard)}
+	full := &CacheManager{opChan: make(chan cacheOp, 1)}
+	full.opChan <- cacheOp{updatePtr: idx, updateDelta: 13}
+	if retry, ok := full.enqueueIndexLocked(idx, 7); ok || retry == nil {
+		t.Fatal("full accounting queue admitted a replacement")
+	}
+	if first := <-full.opChan; first.updatePtr != idx || first.updateDelta != 13 {
+		t.Fatal("displaced an earlier update")
+	}
+
+	var manager CacheManager
+	manager.Init(1<<20, 1<<20, 0)
+	defer manager.Stop()
+	for _, size := range []uint{100, 64} {
+		idx.mu.Lock()
+		finish, ok := manager.enqueueIndexLocked(idx, size)
+		idx.mu.Unlock()
+		if !ok || finish == nil {
+			t.Fatal("empty accounting queue refused publication")
+		}
+		manager.UpdateSizeAsync(idx, 11)
+		finish()
+		usage := manager.Stat()
+		if usage.CountByType[TypeIndex] != 1 || usage.SizeByType[TypeIndex] != int64(size)+11 {
+			t.Fatalf("generation %d lost or duplicated its following insert: %+v", size, usage)
+		}
+	}
+}
+
+func TestOldIndexPressureCannotDetachQueuedReplacement(t *testing.T) {
+	// Drive the two real queue entries manually to put eviction precisely
+	// between handover and consumption of the second registration.
+	manager := &CacheManager{opChan: make(chan cacheOp, 1)}
+	idx := &StorageIndex{t: new(storageShard)}
+	queue := func(size uint) cacheOp {
+		idx.mu.Lock()
+		finish, ok := manager.enqueueIndexLocked(idx, size)
+		idx.mu.Unlock()
+		if !ok || finish == nil {
+			t.Fatal("registration refused")
+		}
+		op := <-manager.opChan
+		close(op.done)
+		finish()
+		return op
+	}
+	old := queue(1024)
+	next := &storageIndexState{directDelta: true, active: true}
+	idx.baseState = next
+	replacement := queue(512)
+	if old.add.object.evict(evictFull, old.add.size, nil).success || idx.baseState != next {
+		t.Fatal("prior pressure pass detached replacement")
+	}
+	if !replacement.add.object.evict(evictFull, replacement.add.size, nil).success || idx.baseState != nil {
+		t.Fatal("replacement became unevictable")
+	}
+}
+
+func TestStoredIndexInsertChargeMatchesRemeasurement(t *testing.T) {
+	idx := &StorageIndex{t: new(storageShard), baseState: &storageIndexState{directDelta: true, active: true}}
+	idx.initDeltaTree(idx.baseState)
+	before := idx.ComputeSize()
+	delta := idx.insertDelta(0, []scm.Scmer{scm.NewInt(3)})
+	if got := idx.ComputeSize() - before; got == 0 || int64(got) != delta {
+		t.Fatalf("insert charge %d differs from owned bytes %d", delta, got)
 	}
 }

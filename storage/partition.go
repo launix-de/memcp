@@ -1538,17 +1538,17 @@ func (t *table) repartitionDDLReadLocked(shardCandidates []shardDimension, maint
 		oldshardsLocked[i].mu.Unlock()
 	}
 	for _, shard := range newshards {
-		indexes := func() []*StorageIndex {
-			release := shard.GetRead(nil, false)
-			shard = release.shard
-			defer release.Release()
-			shard.mu.RLock()
-			defer shard.mu.RUnlock()
-			return append([]*StorageIndex(nil), shard.indexDirectorySnapshot()...)
+		func() {
+			read := shard.GetRead(nil, false)
+			defer read.Release()
+			active := read.shard
+			active.mu.RLock()
+			indexes := append([]*StorageIndex(nil), active.indexDirectorySnapshot()...)
+			active.mu.RUnlock()
+			for _, index := range indexes {
+				index.registerCurrentGeneration(false)
+			}
 		}()
-		for _, index := range indexes {
-			GlobalCache.AddItem(index, int64(index.ComputeSize()), TypeIndex, indexCleanup, indexLastUsed, indexGetScore)
-		}
 	}
 
 	finishRetirement := func() {
