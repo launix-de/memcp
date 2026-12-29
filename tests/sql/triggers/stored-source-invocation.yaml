@@ -163,13 +163,17 @@ test_cases:
 - name: Retire the first trigger before distinct callback controls
   sql: DROP TRIGGER stored_invoker_before
   expect:
-    rows: 0
+    rows: 1
+    data:
+    - affected_rows: 0
 - name: Install mixed distinct and ordered scalar source consumers
   sql: CREATE TRIGGER stored_invoker_distinct BEFORE INSERT ON stored_invoker_source FOR EACH ROW BEGIN SET NEW.v=(SELECT
     COUNT(DISTINCT label) FROM stored_invoker_lookup WHERE id<=NEW.id); SET NEW.note=(SELECT GROUP_CONCAT(DISTINCT label ORDER
     BY label SEPARATOR ',') FROM stored_invoker_lookup WHERE id<=NEW.id); END
   expect:
-    rows: 0
+    rows: 1
+    data:
+    - affected_rows: 0
 - name: Fire both distinct consumers on the same invocation inputs
   sql: INSERT INTO stored_invoker_source VALUES(4,999,NULL)
   expect:
