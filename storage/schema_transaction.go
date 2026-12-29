@@ -1017,6 +1017,16 @@ func (tx *TxContext) releaseSchemaAuthority() {
 	// predecessor header under that same writer after publication or undo.
 	// Resource cleanup still owns pending decisions and Close is idempotent.
 	if !tx.decisionPending() {
+		// Once the definition writer unlocks, a new reader can resolve the
+		// committed name. Clear its private CREATE marker under that writer,
+		// before resource closers or lifecycle callbacks can observe the slot.
+		if tx.State == TxCommitted && scope.creationSource.Load() != nil {
+			for _, change := range scope.undo {
+				if change.created && change.table != nil {
+					change.table.creator.CompareAndSwap(tx.transactionState, nil)
+				}
+			}
+		}
 		for _, input := range scope.compatibleHeaders {
 			input.Close()
 		}
