@@ -34,6 +34,17 @@ ordering. The inherited value is stored, so ADD COLUMN and restart agree. */
 					(sql_column_collation_defaults typ attributes (get_assoc options "collation")))
 				_ definition))) options ifnotexists tx)))
 
+/* A single-table TRUNCATE is refused for incoming references even if
+the other table has no rows. Inspect the execution transaction's declarations
+on each invocation, before the row operation could trigger a cascade.
+https://www.postgresql.org/docs/current/sql-truncate.html
+https://mariadb.com/docs/server/reference/sql-statements/table-statements/truncate-table */
+(define sql_truncate_relation (lambda (schema name tx restart folded session_checks) (begin
+	(checktablemaintenance schema name "truncate")
+	(define target (table schema false name folded tx))
+	(if (nil? target) (error "Unknown table: " name) true)
+	(truncate_table target tx restart session_checks))))
+
 (define sql_create_column (lambda (relation name typ dimensions attributes tx)
 	(createcolumn relation name typ dimensions
 		(sql_column_collation_defaults typ attributes

@@ -1,0 +1,40 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Public fresh schema callers use the released backend generation and retain complete native row values
+setup:
+- sql: CREATE DATABASE maintenance_wait_sql
+- sql: CREATE TABLE maintenance_wait_sql.stable(id INT PRIMARY KEY,payload TEXT)
+- sql: INSERT INTO maintenance_wait_sql.stable VALUES(1,'kept'),(2,'untouched')
+cleanup:
+- sql: DROP DATABASE IF EXISTS maintenance_wait_sql
+test_cases:
+- name: A complete backend operation releases native schema admission for the next fresh caller
+  sql: ALTER DATABASE maintenance_wait_sql SET STORAGE backend='filesystem'
+  max_time: 5
+- name: The public frontend creates the next complete table after backend publication
+  sql: CREATE TABLE maintenance_wait_sql.fresh(id INT PRIMARY KEY,note TEXT)
+  max_time: 5
+- name: Fresh row producers retain both nonnull and null native values
+  sql: INSERT INTO maintenance_wait_sql.fresh VALUES(1,'one'),(2,NULL)
+  max_time: 5
+- name: Released schema admission preserves every stable and newly created row
+  sql: SELECT s.id,s.payload,f.note FROM maintenance_wait_sql.stable s LEFT JOIN maintenance_wait_sql.fresh f ON f.id=s.id ORDER BY s.id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - {id: 1, payload: kept, note: one}
+    - {id: 2, payload: untouched, note: null}
+- name: A later fresh mutation receives its own current original context
+  sql: UPDATE maintenance_wait_sql.fresh SET note='later' WHERE id=1
+  max_time: 5
+- name: Complete rows remain fresh after the next public mutation
+  sql: SELECT s.id,s.payload,f.note FROM maintenance_wait_sql.stable s LEFT JOIN maintenance_wait_sql.fresh f ON f.id=s.id ORDER BY s.id
+  max_time: 5
+  expect:
+    rows: 2
+    data:
+    - {id: 1, payload: kept, note: later}
+    - {id: 2, payload: untouched, note: null}
