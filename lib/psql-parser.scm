@@ -1054,11 +1054,16 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 false))
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
 			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) false))
-			(physical_mutation_producer (list (list (quote table) (coalesce schema2 schema) false tbl false (quote tx))) (list "insert" (list)) '('begin
-				'('set 'resultrow '('lambda '('item) '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (cons list '((cons list (map (produceN (count coldesc)) (lambda (i) '('nth 'item (+ (* i 2) 1))))))) (cons list updatecols) (if ignoreexists '('lambda '() true) (if (nil? updaterows) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))) false '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx))))
-				(build_mutation_source_plan (sql_expand_views inner policy tx) planning_session tx)
-			))
-	)))
+			(physical_mutation_producer (list (list (quote table) (coalesce schema2 schema) false tbl false (quote tx))) (list "insert"
+				(list))
+				(physical_insert_select_count
+					(build_mutation_source_plan (sql_expand_views inner policy tx) planning_session tx)
+					(list (quote insert) (list (quote table) (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (cons list
+						(list (cons list (map (produceN (count coldesc)) (lambda (i) (list (quote nth) (quote item) (+ (* i 2) 1))))))) (cons list updatecols)
+						(if ignoreexists (list (quote lambda) (list) true) (if (nil? updaterows) nil (list (quote lambda) (map updatecols (lambda
+							(c) (symbol c))) (list (quote $update) (cons (quote list) (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))) false
+						(list (quote lambda) (list (quote id)) (list (quote session) "last_insert_id" (quote id)))
+						(quote tx)))))))
 
 	(define psql_foreign_key_mode (parser (or
 		(parser (atom "RESTRICT" true) "restrict")

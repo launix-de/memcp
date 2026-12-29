@@ -12753,6 +12753,23 @@ The executing original remains explicit; shared helper code keeps its existing c
 (define physical_insert_producer (lambda (body)
 	(physical_mutation_producer (list (cadr body)) (list "insert" '()) body)))
 
+(define physical_insert_select_count (lambda (plan insert_expr) (begin
+	(define emit_count (symbol "__insert_select_emit_count"))
+	(define inserted_var (symbol "__insert_select_inserted"))
+	/* SELECT owns row production, not an affected-row reduction. Consume the
+	actual INSERT count once after each mutation, outside the stream reducer's
+	serial boundary. Preserve that row callback's value for its producer, and
+	ignore the producer's independent completion value. No session RMW is safe
+	for an unordered producer which fans out across shards. */
+	(list (quote stream_window_reduce) 0 -1 (quote +)
+		(list (quote lambda) '() 0)
+		(list (quote lambda) (list emit_count)
+			(list (list (quote lambda) (list (quote resultrow)) plan)
+				(list (quote lambda) (list (quote item))
+					(list (quote match) insert_expr inserted_var
+						(list (quote begin) (list emit_count inserted_var) inserted_var))))))
+)))
+
 (define physical_dml_target_source (lambda (block target_schema target_tbl)
 	(if (query_block? block) (begin
 		(define target (dml_target_source (qb_sources block) target_schema target_tbl

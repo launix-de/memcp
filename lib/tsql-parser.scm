@@ -3726,7 +3726,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 								(list (quote lambda) (list (quote item))
 									(list (quote begin) (list (quote __tsql_emit) row_expr) 1))))
 						(list (quote lambda) (list (quote __tsql_batch) (quote __tsql_batch_size)) insert_expr))
-					source_plan))
+					(physical_insert_select_count source_plan insert_expr)))
 				/* Completion is once per statement, outside the parallel row sink. */
 				(define plan (list (quote match) native_plan (quote __tsql_stream_result)
 					(list (quote begin)
@@ -3738,21 +3738,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 								(list (quote tsql_unresolved_identity) (quote session) "explicit streaming IDENTITY insertion")
 								(list (quote session) "__tsql_identity" nil)))
 						(quote __tsql_stream_result))))
-				(define ordered (or
-					(and (query_block? query) (not (empty_list? (coalesceNil (qb_order query) '()))))
-					(and (union_block? query) (not (empty_list? (coalesceNil (union_order query) '()))))))
-				(tsql_identity_insert_statement database tbl identity explicit_columns columns (if generated plan ordered
-					(list (quote begin)
-						(list (quote set) (quote __insert_count) (list (quote newsession)))
-						(list (quote __insert_count) "count" 0)
-						(list (quote set) (quote resultrow) (list (quote lambda) (list (quote item))
-							(list (quote begin)
-								(list (quote set) (quote __inserted) insert_expr)
-								(list (quote __insert_count) "count" (list (quote +) (list (quote __insert_count) "count") (quote __inserted)))
-								(quote __inserted))))
-						plan (list (quote __insert_count) "count"))
-					(list (quote begin)
-						(list (quote set) (quote resultrow) (list (quote lambda) (list (quote item)) insert_expr)) plan))))))
+				(tsql_identity_insert_statement database tbl identity explicit_columns columns plan))))
 	))
 	/* INSERT TOP constrains the existing source query's final window. It does
 	not count, materialize, or reserve IDs for rows which the planner will skip. */

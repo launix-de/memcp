@@ -1530,7 +1530,8 @@ class SQLResultPresenceContractTest(unittest.TestCase):
 
 class ResponseExpectationContractTest(unittest.TestCase):
     def matches(self, expect, results) -> bool:
-        response = SimpleNamespace(status_code=200, text=json.dumps(results), headers={})
+        response = SimpleNamespace(status_code=200,
+            text="\n".join(json.dumps(row) for row in results), headers={})
         return SQLTestRunner("http://unused").validate_expectation(
             {"expect": expect}, response, results)
 
@@ -1559,6 +1560,34 @@ class ResponseExpectationContractTest(unittest.TestCase):
             with self.subTest(count=count):
                 self.assertTrue(self.matches({"affected_rows": count}, [{"affected_rows": count}]))
                 self.assertFalse(self.matches({"affected_rows": count + 1}, [{"affected_rows": count}]))
+
+    def test_explicit_dml_completion_rejects_missing_or_mixed_results(self) -> None:
+        runner = SQLTestRunner("http://unused")
+        case = {"expect": {"affected_rows": 0, "rows": 1,
+                           "data": [{"affected_rows": 0}]}}
+        for text, wanted in (
+                ("", True), (" \n", True), ('{"affected_rows":0}', True),
+                ("not JSON", False), ("[]", False), ("null", False),
+                ('{"other":0}', False), ('{"affected_rows":1}', False),
+                ('{"affected_rows":false}', False), ('{"affected_rows":0.0}', False),
+                ('{"affected_rows":0,"other":1}', False),
+                ('{"affected_rows":1,"affected_rows":0}', False),
+                ('{"affected_rows":0}\n{"affected_rows":0}', False),
+                ('{"affected_rows":0}\ninvalid', False),
+                ('[{"affected_rows":0}]', False)):
+            with self.subTest(text=text):
+                response = SimpleNamespace(status_code=200, text=text, headers={})
+                self.assertEqual(runner.validate_expectation(
+                    case, response, runner.parse_jsonl_response(response)), wanted)
+        response = SimpleNamespace(status_code=200, text='{"affected_rows":0}', headers={})
+        for expect in ({"affected_rows": 0, "rows": 0},
+                       {"affected_rows": 0, "data": [{"affected_rows": 1}]},
+                       {"affected_rows": 1}, {"affected_rows": False}):
+            self.assertFalse(runner.validate_expectation(
+                {"expect": expect}, response, [{"affected_rows": 0}]))
+        self.assertFalse(runner.validate_expectation(
+            {"expect": {"affected_rows": 1, "rows": 1}},
+            SimpleNamespace(status_code=200, text="", headers={}), []))
 
     def test_expected_null_requires_the_named_field(self) -> None:
         self.assertTrue(self.matches({"data": [{"nullable": None}]}, [{"nullable": None}]))
