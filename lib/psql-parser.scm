@@ -668,6 +668,24 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		(parser '((define l tabledef) (atom "RIGHT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledefs) (atom "ON" true) (define e psql_expression)) (match l '(id schema tbl _ nil declarations) (cons '(id schema tbl true e declarations) r)))
 		(parser (define t tabledef) '(t))
 	)))
+	/* Derived VALUES follows UNION ALL typing and preserves duplicate rows.
+	The usual derived-column alias handler can then rename any prefix. */
+	(define psql_derived_query (parser (or
+		(parser '((atom "VALUES" true)
+			(define rows (+ (parser '("(" (define fields (+ psql_expression ",")) ")") fields) ",")))
+			(begin
+				(define width (count (car rows)))
+				(define branches (map rows (lambda (row) (begin
+					(if (equal? (count row) width) true (error "VALUES rows must have equal width"))
+					(make_query_block schema '()
+						(merge (mapIndex row (lambda (i expr) (list (concat "column" (+ i 1)) expr))))
+						true nil nil nil nil nil '() '() '())))))
+				(match branches
+					(cons only '()) only
+					_ (make_union_block 'all branches '() nil nil '()))))
+		psql_select
+	)))
+
 	(define tabledef (parser (or
 		/* PostgreSQL set-returning JSON functions remain logical relation
 		descriptors until physical lowering binds their invocation inputs. */
@@ -712,12 +730,12 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		(parser '((or (atom "JSON_TO_RECORDSET" true) (atom "JSONB_TO_RECORDSET" true)) "(" (define doc psql_expression) ")"
 			(atom "AS" true) (define id psql_identifier) "(" (define definitions (+ (parser '((define name psql_identifier) psql_type) name) ",")) ")")
 			(list id schema (list (quote table-function) "recordset" (list doc (list (quote quote) definitions)) definitions) false nil nil))
-		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (atom "AS" true) (define id psql_identifier) "(" (define aliases (+ psql_identifier ",")) ")")
+		(parser '((atom "(" true) (define query psql_derived_query) (atom ")" true) (atom "AS" true) (define id psql_identifier) "(" (define aliases (+ psql_identifier ",")) ")")
 			(list id schema (psql_apply_derived_column_aliases query aliases) false nil nil)) /* inner select with relation and column aliases */
-		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (define id psql_identifier) "(" (define aliases (+ psql_identifier ",")) ")")
+		(parser '((atom "(" true) (define query psql_derived_query) (atom ")" true) (define id psql_identifier) "(" (define aliases (+ psql_identifier ",")) ")")
 			(list id schema (psql_apply_derived_column_aliases query aliases) false nil nil)) /* AS is optional */
-		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (atom "AS" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
-		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
+		(parser '((atom "(" true) (define query psql_derived_query) (atom ")" true) (atom "AS" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
+		(parser '((atom "(" true) (define query psql_derived_query) (atom ")" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
 		/* TODO: case insensititive table search */
 		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
 		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
