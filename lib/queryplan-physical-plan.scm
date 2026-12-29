@@ -14467,6 +14467,17 @@ session; direct source recipes collect only their declaration/name contracts. */
 		(define query (sql_bind_catalog_declarations query tx compile_session))
 		(define schema (qb_schema query))
 		(define all_defs (qb_sources query))
+		/* A qualified target belongs to its bound source. Keep the query's
+		caller schema for unqualified inputs, including correlated subqueries. */
+		(define target_schema (if (nil? tblalias) schema (begin
+			(define target (source_for_alias all_defs nil tblalias false))
+			(if (nil? target)
+				(neumann_fail "build_queryplan" "DML target relation mismatch")
+				(begin
+					(define database (source_schema target))
+					(if (nil? (dml_target_source (list target) database tbl tblalias))
+						(neumann_fail "build_queryplan" "DML target relation mismatch")
+						database))))))
 		(define condition (qb_where query))
 		(define comparison_declarations (filter (sql_mutation_contract_declarations all_defs (cons (coalesceNil condition true) (source_join_exprs all_defs))) (lambda (item) (not (nil? item)))))
 		/* SELECT, UPDATE and DELETE carry the same logical query block into the
@@ -14486,7 +14497,7 @@ session; direct source recipes collect only their declaration/name contracts. */
 			(qb_group query) (qb_having query) (qb_order query) (qb_limit query) (qb_offset query)
 			(qb_hidden query) (qb_stages query) facts))
 		(define formula (neumann_compile_ir_pipeline
-			(ir_with_return (decorrelate_logical_query query compile_session) (list (quote dml) schema tbl))
+			(ir_with_return (decorrelate_logical_query query compile_session) (list (quote dml) target_schema tbl))
 			planning_session tx))
 		(if collected formula
 			(begin

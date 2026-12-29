@@ -1665,7 +1665,7 @@ assignments. The conflict callback always uses the same physical names. */
 			(define tbl (match first_def '(_ _ t _ _ _declarations) t))
 			(define tblalias (match first_def '(id _ _ _ _ _declarations) id))
 			/* policy: write access check */
-			(if policy (policy schema tbl true) true)
+			(if policy (policy (source_schema first_def) tbl true) true)
 			/* Route ALL UPDATE (single + multi-table) through the query planner.
 			The planner handles column resolution, inner_selects, joins. */
 			(define assignments (sql_canonical_assignments (sql_write_column_declarations (source_schema first_def) tbl planning_session tx) (merge cols) true))
