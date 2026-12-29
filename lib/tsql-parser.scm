@@ -2130,6 +2130,8 @@ dimensions are metadata only and are absent from the executable plan. */
 	((symbol sql_compile_expr) ((symbol tsql_dateadd_compiler) _unit _months _seconds) _amount value)
 	(tsql_result_dimensions sources value parameters)
 	((symbol sql_compile_expr) ((symbol tsql_text_compiler) length _national _fixed) _value) (list length)
+	(cons (symbol sql_compile_expr) (cons ((symbol tsql_builtin_compiler) "CHAR") _arguments)) '(1)
+	((symbol tsql_char) _value _money) '(1)
 	(cons (symbol sql_compile_expr) (cons ((symbol tsql_builtin_compiler) name) (cons value _arguments)))
 	(if (has? '("UPPER" "LOWER" "LTRIM" "RTRIM" "TRIM" "LEFT" "RIGHT" "SUBSTRING") name)
 		(tsql_result_dimensions sources value parameters) nil)
@@ -2573,10 +2575,25 @@ No character list, decoder, relation or runtime SQL type is constructed here. */
 		(equal? encoding "utf-8") (utf8_prefix value (strlen value))
 		(single_byte_decode value encoding))))
 
+/* Byte/code-point interpretation is selected from SQL declarations here. The
+runtime primitives know only explicit encodings and raw byte coordinates. */
+(define tsql_char (lambda (value money) (if (nil? value) nil (begin
+	(define code (tsql_cast_integer (if money (round value) value) -2147483648 2147483647))
+	(single_byte_decode (byte_char code) "windows-1252")))))
+(define tsql_compile_char (lambda (infos) (begin
+	(if (equal? (count infos) 1) true (error "CHAR requires one argument"))
+	(define input (car infos))
+	(define type (tsql_addition_type (sql_info_type input)))
+	(if (has? '("NULL" "BIT" "TINYINT" "SMALLINT" "INT" "BIGINT" "REAL" "FLOAT" "DECIMAL" "MONEY" "SMALLMONEY" "CHAR" "VARCHAR" "NCHAR" "NVARCHAR") type)
+		true (error "CHAR requires an implicitly convertible integer expression"))
+	(sql_info (list tsql_char (sql_info_formula input) (has? '("MONEY" "SMALLMONEY") type))
+		(list "CHAR" '(1)) '("utf8mb4_general_ci" 4)))))
+
 (define tsql_builtin_compiler (lambda (name) (lambda (infos)
 	(if (has? '("NEWID" "UUIDV7") name) (begin
 		(if (empty_list? infos) true (error name " takes no arguments"))
 		(sql_info (list (if (equal? name "NEWID") (quote uuid_v4) (quote uuid_v7))) "UNIQUEIDENTIFIER" nil))
+		(equal? name "CHAR") (tsql_compile_char infos)
 		(equal? name "ROUND") (tsql_compile_round infos)
 		(has? '("ABS" "FLOOR" "CEILING") name) (tsql_compile_numeric_scalar name infos)
 		(has? '("SQUARE" "SQRT") name) (tsql_compile_floating_scalar name infos)
@@ -2780,6 +2797,7 @@ frontend. Runtime operators receive plain strings and explicit coordinates. */
 	"LEFT" tsql_left
 	"RIGHT" tsql_right
 	"SUBSTRING" (lambda (value start amount) (tsql_substring value start amount false))
+	"CHAR" tsql_char
 	"LEN" (lambda (value) (if (nil? value) nil (strlen (sql_rtrim value))))
 	"SQUARE" tsql_square
 	"SQRT" tsql_square_root
