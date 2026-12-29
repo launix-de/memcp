@@ -9390,7 +9390,8 @@ topology inequality by bounded binary search and guard that crossover. */
 	(begin
 		(define predicate (qassoc_get candidate (quote predicate) true))
 		(define pattern_expr (expr_text_pattern_expr predicate))
-		(define estimate_expr (query_scoped_source_filter_estimate_expr src predicate 512))
+		(define estimate_expr (query_scoped_source_filter_estimate_expr src predicate 512
+			(qassoc_get candidate 'estimate nil)))
 		(list (quote planner_estimated_matching_rows)
 			(if (nil? pattern_expr)
 				estimate_expr

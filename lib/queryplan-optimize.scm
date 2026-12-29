@@ -3892,9 +3892,9 @@ quantity proves membership: the residual predicate is always retained. */
 						(qassoc_get estimate (quote input) nil)))))
 					(define sampled_rows (planner_add_estimates (map available (lambda (estimate)
 						(qassoc_get estimate (quote sampled) nil)))))
-					(define estimated_rows (planner_add_estimates (map available (lambda (estimate)
-						(qassoc_get estimate (quote estimated_rows)
-							(qassoc_get estimate (quote rows) nil))))))
+					(define estimated_rows (planner_add_estimates (mapIndex branch_estimates (lambda (i estimate)
+						(if (nil? estimate) (planner_stage_input_rows (nth (union_branches input) i))
+							(qassoc_get estimate 'estimated_rows (qassoc_get estimate 'rows nil)))))))
 					(define capped (or (>= rows max_rows)
 						(reduce available (lambda (found estimate)
 							(or found (qassoc_get estimate (quote capped) false)))
@@ -3909,7 +3909,10 @@ quantity proves membership: the residual predicate is always retained. */
 								(planner_filter_input_rows estimate (qassoc_get estimate (quote input) nil))))))
 						(list (quote estimated_rows) estimated_rows)
 						(list (quote population) (planner_merge_estimate_population available))
-						(list (quote coverage) (planner_merge_estimate_coverage available))))))
+						(list (quote coverage) (planner_merge_estimate_coverage available))
+						(list 'filter_cost_observation (list (list 'branch_cost_observations
+							(map branch_estimates (lambda (estimate)
+								(qassoc_get estimate 'filter_cost_observation nil))))))))))
 		(if (query_block? input)
 			(if (single_source? (qb_sources input))
 				(begin
@@ -4257,6 +4260,10 @@ carrier crossover. */
 				(qassoc_get driver_estimate (quote capped) false))
 			(list (quote membership_candidate_input_rows) candidate_rows)
 			(list (quote membership_candidate_estimated_rows) estimate_rows)
+			(list 'membership_candidate_filter_cost_observation
+				(qassoc_get candidate_estimate 'filter_cost_observation nil))
+			(list 'membership_driver_filter_cost_observation
+				(qassoc_get driver_estimate 'filter_cost_observation nil))
 			(list (quote membership_candidate_matching_rows) estimate_matching_rows)
 			(list (quote membership_candidate_estimate_capped) estimate_capped)
 			(list (quote membership_candidate_estimate_input) estimate_input)
@@ -4933,6 +4940,10 @@ ordered batch is executable and what its actual driver workload is. */
 			(list
 				(list (quote membership_candidate_input_rows) candidate_input_rows)
 				(list (quote membership_candidate_estimated_rows) candidate_rows)
+				(list 'membership_candidate_filter_cost_observation
+					(qassoc_get candidate_estimate 'filter_cost_observation nil))
+				(list 'membership_driver_filter_cost_observation
+					(qassoc_get driver_estimate 'filter_cost_observation nil))
 				(list (quote membership_candidate_matching_rows)
 					(qassoc_get candidate_estimate (quote rows) nil))
 				(list (quote membership_candidate_estimate_capped)
