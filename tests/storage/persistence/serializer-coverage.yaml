@@ -17,7 +17,9 @@ test_cases:
   - name: "Create table for roundtrip test"
     sql: "CREATE TABLE ser_test (id INT, data VARCHAR(200))"
     expect:
-      rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
 
   - name: "Insert JSON-encoded data into table"
     scm: |
@@ -104,6 +106,13 @@ test_cases:
   - name: "Drop roundtrip table"
     sql: "DROP TABLE IF EXISTS ser_test"
     expect:
-      rows: 0
+      rows: 1
+      data: [{affected_rows: 0}]
+      result_contains: '"affected_rows"'
+
+  - name: "MySQL declaration state after completion: Drop roundtrip table"
+    syntax: mysql
+    sql: "SHOW CREATE TABLE ser_test"
+    expect: {error: true}
 
 cleanup: []

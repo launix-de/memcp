@@ -725,11 +725,11 @@ values by ordinal because a SELECT may project the same title twice. */
 			nil (error err)))))
 	(if trigger_runtime_inputs
 		compiled
-		(list (quote createtrigger) (list (quote table) schema false tbl false) name timing (car body) "sql"
+		(list (quote !begin) (list (quote createtrigger) (list (quote table) schema false tbl false) name timing (car body) "sql"
 			(list (quote sql_trigger_source_compile) (car body)
 				(list (quote list) "schema" schema "table" tbl "name" name "timing" timing "schema_only" false
 					"columns" (list (quote sql_trigger_semantic_columns)
-						(list (quote show) (list (quote table) schema false tbl false (quote tx)) "columns" (quote tx))))) true nil))
+						(list (quote show) (list (quote table) schema false tbl false (quote tx)) "columns" (quote tx))))) true nil) 0))
 )))
 
 (define mysql_update_column_symbols (lambda (expr) (match expr
@@ -1978,6 +1978,10 @@ assignments. The conflict callback always uses the same physical names. */
 				view_schema id "sql" (nth captured 0) (list (quote quote) query)
 				(if replace "replace" (if ifnotexists "ignore" "error")))))))
 
+	/* Ordinary MySQL table/trigger DDL completes with zero affected rows,
+	even when it changes a declaration. Native errors still propagate before
+	the numeric completion. Both HTTP and MySQL execute these same formulas.
+	https://dev.mysql.com/doc/refman/8.0/en/information-functions.html#function_row-count */
 	(define sql_create_table (parser '(
 		(atom "CREATE" true)
 		(atom "TABLE" true)
@@ -2034,9 +2038,9 @@ assignments. The conflict callback always uses the same physical names. */
 	) (match target '(schema2 id) (begin
 			(define database (coalesce schema2 schema))
 			(if policy (policy database id true) true)
-			'((quote sql_create_table) database id
+			'((quote !begin) '((quote sql_create_table) database id
 				(cons (quote list) (mysql_primary_columns (mysql_foreign_columns id cols)))
-				(cons (quote list) (merge options)) ifnotexists (quote tx))))))
+				(cons (quote list) (merge options)) ifnotexists (quote tx)) 0)))))
 
 	(define sql_alter_table (parser '(
 		(atom "ALTER" true)
@@ -2398,8 +2402,11 @@ assignments. The conflict callback always uses the same physical names. */
 		(parser '((atom "DROP" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define id sql_identifier))
 			(begin (if policy (policy "system" true true) true)
 				(list (quote drop_sql_database) (list (quote session) "__memcp_tx") id (if if_exists true false))))
-		(parser '((atom "DROP" true) (atom "TABLE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define schema sql_identifier) (atom "." true) (define id sql_identifier)) '((quote droptable) schema id (if if_exists true false) (quote tx)))
-		(parser '((atom "DROP" true) (atom "TABLE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define id sql_identifier)) '((quote droptable) schema id (if if_exists true false) (quote tx)))
+		(parser (list (atom "DROP" true) (atom "TABLE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true)))
+			(define schema sql_identifier) (atom "." true) (define id sql_identifier)) (list (quote !begin) (list (quote droptable) schema id
+				(if if_exists true false) (quote tx)) 0))
+		(parser (list (atom "DROP" true) (atom "TABLE" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true)))
+			(define id sql_identifier)) (list (quote !begin) (list (quote droptable) schema id (if if_exists true false) (quote tx)) 0))
 		(parser '((atom "DROP" true) (atom "VIEW" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true)))
 			(define target (or
 				(parser '((define schema2 sql_identifier) "." (define id sql_identifier)) '(schema2 id))
@@ -2503,8 +2510,9 @@ assignments. The conflict callback always uses the same physical names. */
 			(define body sql_trigger_body)
 		) (mysql_trigger_plan schema policy planning_session tx name timing tbl body))
 		/* DROP TRIGGER syntax */
-		(parser '((atom "DROP" true) (atom "TRIGGER" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define name sql_identifier))
-			'((quote droptrigger) schema name (if if_exists true false)))
+		(parser (list (atom "DROP" true) (atom "TRIGGER" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true)))
+			(define name sql_identifier))
+			(list (quote !begin) (list (quote droptrigger) schema name (if if_exists true false) (quote tx)) 0))
 
 		/* USE database - change current schema */
 		(parser '((atom "USE" true) (define db sql_identifier)) (list (quote session) "schema" db))

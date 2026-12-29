@@ -23,7 +23,6 @@ test_cases:
 
   - name: "Create float table"
     sql: "CREATE TABLE fdc_float (id INT, val DOUBLE)"
-    noncritical: true
     expect:
       rows: 1
       data: [{affected_rows: 0}]
@@ -106,7 +105,6 @@ test_cases:
 
   - name: "Create decimal table"
     sql: "CREATE TABLE fdc_decimal (id INT, price DECIMAL(10,2), qty DECIMAL(8,0))"
-    noncritical: true
     expect:
       rows: 1
       data: [{affected_rows: 0}]
@@ -137,7 +135,6 @@ test_cases:
 
   - name: "Create decimal expression table"
     sql: "CREATE TABLE fdc_decimal_expr (price DECIMAL(10,2), discount DECIMAL(5,2), tax DECIMAL(5,2), sample DOUBLE)"
-    noncritical: true
     expect:
       rows: 1
       data: [{affected_rows: 0}]
@@ -223,7 +220,6 @@ test_cases:
 
   - name: "Create mixed type table"
     sql: "CREATE TABLE fdc_mixed (id INT, ival INT, fval DOUBLE)"
-    noncritical: true
     expect:
       rows: 1
       data: [{affected_rows: 0}]
@@ -272,7 +268,6 @@ test_cases:
 
   - name: "Create empty table"
     sql: "CREATE TABLE fdc_empty (id INT, val DOUBLE)"
-    noncritical: true
     expect:
       rows: 1
       data: [{affected_rows: 0}]
@@ -321,7 +316,6 @@ test_cases:
 
   - name: "Create all-null table"
     sql: "CREATE TABLE fdc_allnull (id INT, val DOUBLE)"
-    noncritical: true
     expect:
       rows: 1
       data: [{affected_rows: 0}]

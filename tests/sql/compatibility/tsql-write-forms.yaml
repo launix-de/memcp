@@ -866,18 +866,36 @@ test_cases:
     error: true
 - name: A language-defined trigger retains its joined source contract
   syntax: mysql
-  sql: CREATE TRIGGER write_guard_trigger_mutation AFTER INSERT ON write_guard_trigger_event
-    FOR EACH ROW BEGIN UPDATE write_guard_trigger_target t JOIN write_guard_trigger_source
-    s ON t.id=s.code SET value=t.value+s.amount; END
+  sql: CREATE TRIGGER write_guard_trigger_mutation AFTER INSERT ON write_guard_trigger_event FOR EACH ROW BEGIN UPDATE write_guard_trigger_target
+    t JOIN write_guard_trigger_source s ON t.id=s.code SET value=t.value+s.amount; END
   expect:
-    affected_rows: 1
+    result_contains: '"affected_rows"'
+    rows: 1
+    data: [{affected_rows: 0}]
+
+- name: 'Completed MySQL declaration is present: A language-defined trigger retains its joined source contract'
+  syntax: mysql
+  sql: SHOW CREATE TRIGGER write_guard_trigger_mutation
+  expect:
+    rows: 1
+    data:
+    - Trigger: write_guard_trigger_mutation
 - name: Record actual trigger target mutations
   syntax: mysql
-  sql: CREATE TRIGGER write_guard_trigger_changes AFTER UPDATE ON write_guard_trigger_target
-    FOR EACH ROW BEGIN INSERT INTO write_guard_trigger_audit (`value`) VALUES(NEW.`value`);
-    END
+  sql: CREATE TRIGGER write_guard_trigger_changes AFTER UPDATE ON write_guard_trigger_target FOR EACH ROW BEGIN INSERT INTO
+    write_guard_trigger_audit (`value`) VALUES(NEW.`value`); END
   expect:
-    affected_rows: 1
+    result_contains: '"affected_rows"'
+    rows: 1
+    data: [{affected_rows: 0}]
+
+- name: 'Completed MySQL declaration is present: Record actual trigger target mutations'
+  syntax: mysql
+  sql: SHOW CREATE TRIGGER write_guard_trigger_changes
+  expect:
+    rows: 1
+    data:
+    - Trigger: write_guard_trigger_changes
 - name: Refresh source statistics without changing the declaration contract
   scm: "(rebuild (table \"memcp-tests\" false \"write_guard_trigger_source\" false nil) true false)"
 - name: Refresh target statistics without invalidating inline mutation contracts
