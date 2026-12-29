@@ -3395,24 +3395,16 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(define unnamed_output (not (nil? (find cols (lambda (column) (equal? (count column) 3)) nil))))
 			(define projected_exprs (extract_assoc fields (lambda (_title expr) expr)))
 			(define sources (if (nil? from) '() (merge from)))
-			(define distinct_preserved_by_group (and distinct
-				(or
-					(and (empty_list? group)
-						(reduce projected_exprs (lambda (found expr)
-							(or found (expr_has_local_aggregates? expr))) false))
-					(and (not (nil? group))
-						(and (not (empty_list? group))
-							(reduce group (lambda (preserved expr)
-								(and preserved (contains? projected_exprs expr))) true))))))
+			(define mode (if distinct (projection_distinct_mode group projected_exprs) nil))
 			(list (quote query-block) schema sources fields condition
-				(if (and distinct (not distinct_preserved_by_group)) projected_exprs group)
+				(if (equal? mode 'distinct_projection_group) projected_exprs group)
 				having
 				nil prefix_limit nil '() '()
 				(merge (list
 					/* The common name binder resolves all joined/derived sources.
 					HAVING names belong to the input scope in this frontend. */
-					(list (list (quote having_input_scope) true))
-					(if distinct (list (list (quote select_distinct) true)) '())
+					(list (list (quote having_input_scope) true) (list 'order_alias_standalone true))
+					(if distinct (projection_distinct_facts mode) '())
 					(if unnamed_output (list (list (quote tsql_parser_unnamed_output) true)) '())))))))
 	/* Parentheses delimit query expressions. Keep this parser-only bit until
 	the trailing window has been attached; it never enters logical planning. */

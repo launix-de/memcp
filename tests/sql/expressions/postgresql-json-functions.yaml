@@ -524,5 +524,29 @@ test_cases:
         - {ord: 1, name: "Ada"}
         - {ord: 2, name: "Bob"}
 
+  - name: PostgreSQL JSON_TABLE column paths are literal descriptors
+    sql: |
+      SELECT jt.label, jt.kind
+      FROM JSON_TABLE(
+        '[{"item":{"name":"A","kind":"x"}},{"item":{"name":"B","kind":"y"}}]',
+        'lax $[*]' COLUMNS (
+          label TEXT PATH 'lax $.item.name',
+          kind TEXT PATH 'lax $.item.kind'
+        )
+      ) AS jt
+      ORDER BY jt.label
+    expect:
+      rows: 2
+      data:
+        - {label: A, kind: x}
+        - {label: B, kind: y}
+
+  - name: PostgreSQL JSON_TABLE column paths reject runtime expressions
+    sql: |
+      SELECT jt.label FROM JSON_TABLE('[{"name":"Ada"}]', 'lax $[*]'
+        COLUMNS (label TEXT PATH lower('$.NAME'))) AS jt
+    expect:
+      error: true
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS pg_json_docs"

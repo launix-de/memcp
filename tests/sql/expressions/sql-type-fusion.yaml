@@ -710,6 +710,38 @@ test_cases:
       rows: 1
       data:
       - separate: true
+  - name: Derived unions preserve identical complete declarations beside NULL
+    scm: |
+      (begin
+        (define branch (lambda (datatype)
+          (make_query_block "memcp-tests" '()
+            (list "value" (list 'sql_type_expr nil datatype nil))
+            true '() nil '() nil nil '() '() '())))
+        (reduce (list (list "NVARCHAR" (list 128)) (list "CHAR" (list 2))
+          (list "FLOAT" (list 24)) (list "TIME" (list 3)) (list "DECIMAL" (list 9 2)))
+          (lambda (ok datatype)
+            (and ok (expression_equal? datatype
+              (sql_info_datatype (sql_projection_info_at
+                (make_union_block 'all (list (branch datatype) (branch "NULL") (branch datatype)) nil nil nil nil)
+                0 '()))))) true))
+    expect:
+      result: true
+  - name: A derived NULL occupies its declared position and a missing export has no contract
+    scm: |
+      (begin
+        (define formula (list 'get_column "q" false "v" false))
+        (define relation (make_query_block "memcp-tests" (list)
+          (list "V" nil "v" 17) true (list) nil (list) nil nil (list) (list) (list)))
+        (define resolve (lambda (title folded)
+          (sql_projection_column_info_using relation formula title folded (list)
+            (lambda (_scope value)
+              (sql_info value (if (nil? value) "NULL" "INT") nil)))))
+        (list (sql_info_datatype (resolve "v" false))
+              (sql_info_datatype (resolve "v" true))
+              (sql_info_datatype (resolve "absent" false))
+              (expression_equal? (sql_info_formula (resolve "v" false)) formula)))
+    expect:
+      result: ["INT", "NULL", "any", true]
 
 cleanup:
   - sql: DROP TABLE IF EXISTS stf_bin_compare

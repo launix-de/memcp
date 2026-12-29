@@ -522,11 +522,24 @@ domains (for example dashboard time windows). */
 	(and (not (symbol? expr))
 		(not (and (list? expr) (not (empty_list? expr)))))))
 
+/* Lists are syntax/data containers, not scalar operator or boolean names.
+Use structural scalar equality: SQL UNKNOWN must not compare as FALSE through
+Scheme truth coercion. Do not render whole nested logical inputs. */
+(define logical_scalar_equal? (lambda (value literal)
+	(and (not (list? value)) (expression_equal? value literal))))
+
 (define logical_sql_null_literal? (lambda (expr)
 	(and (list? expr)
 		(and (equal? (count expr) 1)
-			(or (equal? (car expr) (sql_builtins "SQL_NULL"))
-				(equal? (serialize (car expr)) "(lambda () nil)"))))))
+			(if (list? (car expr))
+				/* A literal lambda AST is also a supported zero-argument thunk.
+				Do not serialize unrelated relation/source/quoted data here. */
+				(match (car expr)
+					((symbol lambda) '() body)
+					(or (expression_equal? body nil) (expression_equal? body (quote nil)))
+					_ false)
+				(or (equal? (car expr) (sql_builtins "SQL_NULL"))
+					(equal? (serialize (car expr)) "(lambda () nil)")))))))
 
 (define logical_expr_contains_null_literal? (lambda (expr)
 	(or (logical_sql_null_literal? expr)
@@ -536,29 +549,32 @@ domains (for example dashboard time windows). */
 					(or found (logical_expr_contains_null_literal? item))) false))
 			_ false))))
 
-(define fold_literal_is? (lambda (item value)
-	(if (and (list? item) (not (empty_list? item))) false (equal? item value))))
-
-(define fold_literal_and (lambda (items)
-	(match items
-		(cons item rest) (begin
-			(define folded_item (fold_single_literal_expr '() item))
+/* These connective kernels consume operands already folded bottom-up by
+fold_single_literal_expr. Re-entering that traversal on a folded child visits
+nested AND/OR operands twice per level and makes long predicates exponential.
+Folded UNKNOWN must regain its SQL node inside syntax: raw nil is absence. */
+(define fold_literal_and (lambda (folded_items)
+	(match folded_items
+		(cons folded_item rest) (begin
 			(define folded_rest (fold_literal_and rest))
-			(if (or (fold_literal_is? folded_item false) (fold_literal_is? folded_rest false)) false
-				(if (fold_literal_is? folded_item true) folded_rest
-					(if (fold_literal_is? folded_rest true) folded_item
-						(list (quote and) folded_item folded_rest)))))
+			(if (or (logical_scalar_equal? folded_item false) (logical_scalar_equal? folded_rest false)) false
+				(if (logical_scalar_equal? folded_item true) folded_rest
+					(if (logical_scalar_equal? folded_rest true) folded_item
+						(list (quote and)
+							(if (nil? folded_item) (sql_null_literal) folded_item)
+							(if (nil? folded_rest) (sql_null_literal) folded_rest))))))
 		_ true)))
 
-(define fold_literal_or (lambda (items)
-	(match items
-		(cons item rest) (begin
-			(define folded_item (fold_single_literal_expr '() item))
+(define fold_literal_or (lambda (folded_items)
+	(match folded_items
+		(cons folded_item rest) (begin
 			(define folded_rest (fold_literal_or rest))
-			(if (or (fold_literal_is? folded_item true) (fold_literal_is? folded_rest true)) true
-				(if (fold_literal_is? folded_item false) folded_rest
-					(if (fold_literal_is? folded_rest false) folded_item
-						(list (quote or) folded_item folded_rest)))))
+			(if (or (logical_scalar_equal? folded_item true) (logical_scalar_equal? folded_rest true)) true
+				(if (logical_scalar_equal? folded_item false) folded_rest
+					(if (logical_scalar_equal? folded_rest false) folded_item
+						(list (quote or)
+							(if (nil? folded_item) (sql_null_literal) folded_item)
+							(if (nil? folded_rest) (sql_null_literal) folded_rest))))))
 		_ false)))
 
 (define fold_single_literal_expr (lambda (bindings expr)
@@ -569,6 +585,7 @@ domains (for example dashboard time windows). */
 	(if (logical_sql_null_literal? expr)
 		nil
 		(match expr
+			((symbol quote) _literal) expr
 			((symbol get_column) alias _alias_ic column _column_ic)
 			(literal_binding_value bindings alias column expr)
 			((quote get_column) alias alias_ic column column_ic)
@@ -590,12 +607,23 @@ domains (for example dashboard time windows). */
 					(list (quote nil?) folded)))
 			((quote nil?) value)
 			(fold_single_literal_expr bindings (list (symbol "nil?") value))
+			((symbol sql_not) value) (begin
+				(define folded (fold_single_literal_expr bindings value))
+				(if (logical_literal_value? folded) (sql_not folded)
+					(list (quote sql_not) folded)))
+			((quote sql_not) value)
+			(fold_single_literal_expr bindings (list (symbol "sql_not") value))
 			((symbol equal??) left right) (begin
 				(define folded_left (fold_single_literal_expr bindings left))
 				(define folded_right (fold_single_literal_expr bindings right))
 				(if (and (logical_literal_value? folded_left) (logical_literal_value? folded_right))
 					(equal?? folded_left folded_right)
-					(list (quote equal??) folded_left folded_right)))
+					(begin
+						/* A typed or row-dependent operand still needs binding.
+						Keep the other operand's SQL NULL explicit until then. */
+						(list (quote equal??)
+							(if (nil? folded_left) (sql_null_literal) folded_left)
+							(if (nil? folded_right) (sql_null_literal) folded_right)))))
 			((quote equal??) left right)
 			(fold_single_literal_expr bindings (list (symbol "equal??") left right))
 			((symbol hex2bin) value) (if (string? value) (hex2bin value) expr)
@@ -603,12 +631,18 @@ domains (for example dashboard time windows). */
 			(cons head tail) (begin
 				(define folded_tail (map tail (lambda (item)
 					(fold_single_literal_expr bindings item))))
-				(if (or (equal? head (quote and)) (equal? head (symbol "and")))
+				(if (or (logical_scalar_equal? head (quote and)) (logical_scalar_equal? head (symbol "and")))
 					(fold_literal_and folded_tail)
-					(if (or (equal? head (quote or)) (equal? head (symbol "or")))
+					(if (or (logical_scalar_equal? head (quote or)) (logical_scalar_equal? head (symbol "or")))
 						(fold_literal_or folded_tail)
 						(cons head folded_tail))))
 			_ expr))))
+
+/* At syntax boundaries UNKNOWN is an explicit expression, never the nil
+sentinel used for an absent projection, clause, group key or order expression. */
+(define fold_single_literal_ast (lambda (bindings expr) (begin
+	(define folded (fold_single_literal_expr bindings expr))
+	(if (and (not (nil? expr)) (nil? folded)) (sql_null_literal) folded))))
 
 (define fold_single_literal_fields (lambda (bindings fields)
 	(map_assoc fields (lambda (_title expr)
@@ -616,25 +650,28 @@ domains (for example dashboard time windows). */
 		assoc projection means "missing" to field_expr_by_title and therefore
 		cannot be propagated into correlated consumers. */
 		(if (logical_sql_null_literal? expr) expr
-			(fold_single_literal_expr bindings expr))))))
+			(fold_single_literal_ast bindings expr))))))
 
 (define fold_single_literal_order (lambda (bindings order_items)
 	(map order_items (lambda (item)
 		(match item
-			'(expr dir) (list (fold_single_literal_expr bindings expr) dir)
+			'(expr dir) (list (fold_single_literal_ast bindings expr) dir)
 			_ item)))))
 
 (define fold_single_literal_source_join (lambda (bindings src)
 	(list (source_alias src) (source_schema src) (source_relation src)
 		(source_outer? src)
-		(fold_single_literal_expr bindings (source_join_expr src)) (source_declarations src))))
+		(fold_single_literal_ast bindings (source_join_expr src))
+		(source_declarations src))))
 
 /* A derived projection can mix a literal guard with bound session values.
 Fold after rewriting its references even when the other projected fields are
-dynamic. Leave unrelated query blocks alone so their plan keys stay stable. */
+dynamic. Leave unrelated query blocks alone so their plan keys stay stable.
+A present expression folded to UNKNOWN remains present; optional nil inputs
+retain their original absence convention. */
 (define apply_single_literal_expr (lambda (bindings literal_rewrite expr)
 	(if (and (empty_list? bindings) (not literal_rewrite)) expr
-		(fold_single_literal_expr bindings expr))))
+		(fold_single_literal_ast bindings expr))))
 
 (define apply_single_literal_fields (lambda (bindings literal_rewrite fields)
 	(if (and (empty_list? bindings) (not literal_rewrite)) fields
@@ -5145,7 +5182,14 @@ until the existing dependency-demand pass removes unused work. */
 		(define normalized (normalize_query_ast subquery))
 		(define sub_ctx (make_uctx ctx (list (list (quote outer-sources) outer_sources))))
 		(define pending_info (uctx_get ctx (quote btw2025-current-info) nil))
-		(define inner (untangle_query normalized sub_ctx))
+		(define producer (untangle_query normalized sub_ctx))
+		/* Scalar cardinality applies to completed DISTINCT tuples. Let the
+		ordinary derived-source path publish them before counting rows. */
+		(define inner (if (and (query_block? normalized)
+			(qassoc_get (qb_facts normalized) 'distinct_after_group false)
+			(not (grouped_scalar_top_supported? producer outer_sources)))
+			(untangle_query (logical_relation_projection_query producer outer_sources) sub_ctx)
+			producer))
 		(if (query_block_no_from? inner)
 			(list (untangle_zero_domain_subquery (quote inner_select) nil subquery ctx) '() '())
 			(if (grouped_scalar_top_supported? inner outer_sources)
@@ -5404,9 +5448,9 @@ membership_truth rather than adding another physical lowering path. */
 (define untangle_if_expr_with_stages (lambda (head args outer_sources ctx)
 	(match args
 		(cons condition (cons branch rest))
-		(if (equal? condition true)
+		(if (and (not (list? condition)) (equal? condition true))
 			(untangle_expr_with_stages branch outer_sources ctx)
-			(if (or (equal? condition false) (nil? condition))
+			(if (or (and (not (list? condition)) (equal? condition false)) (nil? condition))
 				(match rest
 					(cons fallback '()) (untangle_expr_with_stages fallback outer_sources ctx)
 					_ (untangle_if_expr_with_stages head rest outer_sources ctx))
@@ -6017,6 +6061,15 @@ its original source scope; never infer it from the alias spelling. */
 /* Star expansion must use each source's SQL-visible exported columns. A source
 may be a base table, table function, query block, or union; consulting only the
 base-table schema silently produces empty result metadata for derived.*. */
+(define public_native_star_column_names (lambda (names)
+	(filter names (lambda (name) (not (internal_column_name? name))))))
+
+(define source_star_column_names (lambda (src)
+	(begin
+		(define names (binding_source_columns src))
+		(if (string? (normalize_query_ast (source_relation src)))
+			(public_native_star_column_names names) names))))
+
 (define expand_star_for_sources (lambda (sources expr)
 	(match expr
 		((symbol sql_compile_column) compiler column)
@@ -6024,7 +6077,7 @@ base-table schema silently produces empty result metadata for derived.*. */
 			(list (quote sql_compile_column) compiler reference)))
 		_ (merge (map (coalesceNil sources '()) (lambda (src)
 			(if (star_expr_matches_source? expr src)
-				(merge (map (binding_source_columns src) (lambda (col)
+				(merge (map (source_star_column_names src) (lambda (col)
 					(list col (list (quote get_column) (source_alias src) false col false)))))
 				'())))))))
 
@@ -6039,13 +6092,17 @@ star never adds an enclosing query's columns to this block's export directory. *
 		(not (empty_list? (filter sources (lambda (source) (star_expr_matches_source? expression source))))))
 		sources outer_sources)))
 
+/* Keep an explicit projection intact. If it contains stars, expand
+them in export order and concatenate once, preserving duplicate titles. */
 (define expand_query_block_fields (lambda (sources fields outer_sources)
-	(match (coalesceNil fields '())
-		(cons title (cons expr rest)) (begin
-			(if (star_expr? expr)
-				(merge (list (expand_star_for_sources (star_sources_in_scope sources outer_sources expr) expr) (expand_query_block_fields sources rest outer_sources)))
-				(cons title (cons expr (expand_query_block_fields sources rest outer_sources)))))
-		_ '())))
+	(begin
+		(define projection (coalesceNil fields '()))
+		(if (nil? (find_assoc projection (lambda (_title expr) (star_expr? expr))))
+			projection
+			(merge (extract_assoc projection (lambda (title expr)
+				(if (star_expr? expr)
+					(expand_star_for_sources (star_sources_in_scope sources outer_sources expr) expr)
+					(list title expr)))))))))
 
 /* Derived relations expose their projection, not every column of the base
 sources that replace them during logical flattening. Expand stars before the
@@ -6088,8 +6145,7 @@ source alias is the stable identity consumed by all later planner phases. */
 which do not exist yet. Guard that declaration through the ordinary compile
 accumulator: point-column guards cannot detect a later ADD. Neither shard
 topology nor statistics participate in this contract. */
-(define planner_star_column_names (lambda (schema tbl tx)
-	(map (get_schema schema tbl tx) (lambda (column) (column "Field")))))
+(define planner_star_column_names (lambda (schema tbl tx) (public_native_star_column_names (map (get_schema schema tbl tx) (lambda (column) (column "Field"))))))
 
 (define planner_guard_star_columns (lambda (query planning_session)
 	(begin
@@ -6103,9 +6159,8 @@ topology nor statistics participate in this contract. */
 								(lambda (found expr) (or found (star_expr_matches_source? expr src))) false))
 							(planner_record_guard_condition
 								(list (quote expression_equal?)
-									(list (quote planner_star_column_names) (source_schema src) (source_relation src) 'tx)
-									(list (quote quote) (binding_source_columns src))) planning_session "semantic")
-							nil)
+									(list (quote planner_star_column_names) (source_schema src) (source_relation src) (quote tx))
+									(list (quote quote) (source_star_column_names src))) planning_session "semantic") nil)
 						(if (string? (source_relation src)) nil
 							(planner_guard_star_columns (source_relation src) planning_session)))) nil))
 			(if (union_block? node)
@@ -6491,12 +6546,16 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 				(binding_fresh_alias ((nth all_strings 0))
 					(concat "__binding:" (concat (binding_path path "source" index) (concat ":" sql_alias))))
 				sql_alias))
-			(define internal_source (list
-				internal_alias
-				(source_schema src)
-				(source_relation src)
-				(source_outer? src)
-				(source_join_expr src) (source_declarations src)))
+			/* A runtime producer is one logical source invocation. Keep its pure
+			binding path through UNION distribution and repeated physical scans.
+			Rebinding a stored/view tree assigns the current instance path anew;
+			separate aliases/branches must not merge volatile function calls. */
+			(define declarations (source_declarations src))
+			(define declarations (if (table_function_relation? (source_relation src))
+				(set_assoc (coalesceNil declarations (list "columns" (source_columns src)
+					"constraints" '("Unique" () "ForeignKeys" ()))) "invocation_source_identity"
+					(binding_path path "source" index)) declarations))
+			(define internal_source (list internal_alias (source_schema src) (source_relation src) (source_outer? src) (source_join_expr src) declarations))
 			(cons
 				(begin
 					(define columns (binding_source_columns internal_source))
@@ -6532,7 +6591,29 @@ subqueries and operator stages keep separate namespaces and canonical names. */
 		(coalesceNil (field_expr_by_title fields col col_ignorecase) expr)
 		((quote get_column) nil _tbl_ignorecase col col_ignorecase)
 		(coalesceNil (field_expr_by_title fields col col_ignorecase) expr)
+		/* An aggregate consumes input rows, not this SELECT's output aliases.
+		Replacing its operand can manufacture a nested aggregate when an
+		output title happens to be the input column's name. */
+		((symbol aggregate) _value _reducer _neutral) expr
+		((quote aggregate) _value _reducer _neutral) expr
+		((symbol count_distinct) _value) expr
+		((quote count_distinct) _value) expr
 		(cons head tail) (cons head (map tail (lambda (item) (bind_output_alias_refs fields item))))
+		_ expr)))
+
+/* Some frontends permit an output alias only as the complete ORDER item.
+Column compiler wrappers preserve that syntactic coordinate; other expressions
+remain in the input scope. */
+(define bind_standalone_output_alias (lambda (fields expr)
+	(match expr
+		((symbol sql_compile_column) compiler column)
+		(list 'sql_compile_column compiler (bind_standalone_output_alias fields column))
+		((quote sql_compile_column) compiler column)
+		(list 'sql_compile_column compiler (bind_standalone_output_alias fields column))
+		((symbol get_column) nil _tbl_ignorecase col col_ignorecase)
+		(coalesceNil (field_expr_by_title fields col col_ignorecase) expr)
+		((quote get_column) nil _tbl_ignorecase col col_ignorecase)
+		(coalesceNil (field_expr_by_title fields col col_ignorecase) expr)
 		_ expr)))
 
 /* Unqualified * exports only this block's local sources, in FROM order.
@@ -6568,15 +6649,17 @@ can therefore export a preceding source without exposing unrelated ancestors. */
 				(bind_query_fields rest scopes path all_strings (+ index 1)))))
 		_ '())))
 
-(define bind_query_order (lambda (items scopes fields alias_first path all_strings index)
+(define bind_query_order (lambda (items scopes fields alias_first standalone_alias path all_strings index)
 	(match (coalesceNil items '())
 		(cons item rest) (cons
 			(match item
 				'(expr dir) (begin
-					(define prepared (if alias_first (bind_output_alias_refs fields expr) expr))
+					(define prepared (if alias_first
+						(if standalone_alias (bind_standalone_output_alias fields expr)
+							(bind_output_alias_refs fields expr)) expr))
 					(list (bind_query_expr scopes prepared (binding_path path "order" index) all_strings) dir))
 				_ item)
-			(bind_query_order rest scopes fields alias_first path all_strings (+ index 1)))
+			(bind_query_order rest scopes fields alias_first standalone_alias path all_strings (+ index 1)))
 		_ '())))
 
 /* Result formatting does not change the value of a SELECT-list alias used
@@ -6631,6 +6714,7 @@ expressions are values in their own right and stay untouched. */
 		(define sources (bind_query_source_joins entries outer_scopes '() path all_strings 0))
 		(define scopes (cons entries outer_scopes))
 		(define fields (bind_query_fields (qb_fields block) scopes path all_strings 0))
+		(define distinct_projection_group (qassoc_get (qb_facts block) 'distinct_projection_group false))
 		(define bind_alias_first_expr (lambda (expr)
 			(bind_query_expr scopes (bind_output_alias_refs fields expr)
 				(binding_path path "output" 0) all_strings)))
@@ -6642,19 +6726,26 @@ expressions are values in their own right and stay untouched. */
 			/* MariaDB resolves GROUP BY against input columns first, while
 			HAVING defaults to SELECT-list aliases unless the frontend declares
 			input-scope ownership; ORDER BY prefers SELECT-list aliases. */
-			(map (coalesceNil (qb_group block) '()) (lambda (expr)
-				(bind_group_expr scopes fields expr (binding_path path "group" 0) all_strings)))
+			/* A parser-generated projection group owns the entire visible
+			tuple after star expansion. Exclude hidden ORDER BY values. */
+			(if distinct_projection_group
+				(extract_assoc fields (lambda (_title expr) expr))
+				(map (coalesceNil (qb_group block) '()) (lambda (expr)
+					(bind_group_expr scopes fields expr (binding_path path "group" 0) all_strings))))
 			/* Name ownership is a frontend fact, not a separate planner. */
 			(if (qassoc_get (qb_facts block) (quote having_input_scope) false)
 				(bind_query_expr scopes (qb_having block) (binding_path path "having" 0) all_strings)
 				(bind_alias_first_expr (qb_having block)))
 			(bind_query_order (qb_order block) scopes
-				(if (empty_list? (qb_order block)) fields (order_value_fields fields)) true path all_strings 0)
+				(if (empty_list? (qb_order block)) fields (order_value_fields fields)) true
+				(qassoc_get (qb_facts block) 'order_alias_standalone false) path all_strings 0)
 			(qb_limit block)
 			(qb_offset block)
 			(bind_query_fields (qb_hidden block) scopes (binding_path path "hidden" 0) all_strings 0)
 			(qb_stages block)
-			(qb_facts block)))))
+			(if distinct_projection_group
+				(filter (qb_facts block) (lambda (entry) (not (equal? (car entry) 'distinct_projection_group))))
+				(qb_facts block))))))
 
 (define bind_query_branches (lambda (branches outer_scopes path all_strings index)
 	(match (coalesceNil branches '())
@@ -6901,6 +6992,8 @@ contribution. More expression families require an explicit purity contract. */
 			/* SQL builtin resolution may retain either its symbol or procedure.
 			The zero-argument timestamp overload reads the clock and stays out. */
 			((symbol unix_timestamp) value) (contribution_pure_expr? value)
+			/* A protected NULL operand is a literal, not an arbitrary call. */
+			(cons _head '()) (expression_equal? expr (sql_null_literal))
 			(cons head tail) (and
 				(or (and (symbol? head)
 					(contains? '("and" "or" "not" "equal?" "equal??" "<" "<=" ">" ">="
@@ -7833,9 +7926,90 @@ Do not generalize this proof to joins, nullable UNIQUE keys or partial PKs. */
 				block))
 		block)))
 
+/* A consumer of completed result rows keeps the original relational producer
+as one logical source. Its GROUP/HAVING/ORDER/LIMIT remain inside that source;
+this identity QB adds neither materialization nor a second row-window owner.
+Column declarations are compile-time SQL facts, never sampled row values. */
+(define logical_relation_projection_query (lambda (relation outer_sources)
+	(begin
+		(define alias (binding_fresh_alias (binding_collect_string_catalog (list relation (map outer_sources source_alias)) '())
+			(concat "__result_relation:" (stable_structural_hash relation true))))
+		(define database (qb_schema relation))
+		(define declarations (logical_relation_declarations relation outer_sources))
+		(define source (list alias database relation false nil declarations))
+		(define fields (merge (map (queryplan_result_titles relation) (lambda (title)
+			(list title (list (quote get_column) alias false title false))))))
+		(make_query_block database (list source) fields true '() nil '() nil nil '() '()
+			(list (list (quote default_alias) alias))))))
+
+(define logical_relation_declarations (lambda (relation outer_sources)
+	(begin
+		(define names (queryplan_result_titles relation))
+		(define columns (mapIndex names (lambda (index name)
+			(begin
+				(define info (sql_projection_info_at relation index outer_sources))
+				(list "Field" name "RawType" (sql_info_type info) "Type" (sql_info_type info)
+					"Dimensions" (sql_info_dimensions info) "Null" true "Key" ""
+					"Collation" (sql_collation_name info))))))
+		(list "columns" columns "constraints" (list "Unique"
+			'()
+			"ForeignKeys" '()) "references" '()))))
+
+/* A global aggregate already returns at most one row. An explicit
+group is unique in the output only if every key survives projection.
+Otherwise DISTINCT needs its own boundary after the original HAVING. */
+(define projection_distinct_mode (lambda (group projected)
+	(if (empty_list? group)
+		(if (reduce projected (lambda (found expr)
+			(or found (expr_has_local_aggregates? expr))) false)
+			nil 'distinct_projection_group)
+		(if (reduce group (lambda (preserved expr)
+			(and preserved (contains? projected expr))) true)
+			nil 'distinct_after_group))))
+
+(define projection_distinct_facts (lambda (mode)
+	(if (nil? mode) (list (list 'select_distinct true))
+		(list (list 'select_distinct true) (list mode true)))))
+
+/* DISTINCT applies to completed visible tuples after explicit GROUP/HAVING.
+The parsers retain that original group; this bound logical owner introduces the
+ordinary outer group boundary. ORDER and its row window belong after dedup,
+while the producer keeps its own input scope and aggregate expressions. */
+(define normalize_grouped_distinct_result (lambda (block outer_sources)
+	(if (if (query_block? block) (qassoc_get (qb_facts block) 'distinct_after_group false) false)
+		(begin
+			(define facts (filter (qb_facts block) (lambda (entry)
+				(not (equal? (car entry) 'distinct_after_group)))))
+			(define inner_facts (filter facts (lambda (entry)
+				(not (has? (list 'select_distinct 'sql_calc_found_rows 'tsql_select_assignments 'tsql_parser_top_all) (car entry))))))
+			(define producer (make_query_block (qb_schema block) (qb_sources block)
+				(qb_fields block) (qb_where block) (qb_group block) (qb_having block)
+				'() nil nil (qb_hidden block) (qb_stages block) inner_facts))
+			(define projection (logical_relation_projection_query producer outer_sources))
+			(define alias (source_alias (car (qb_sources projection))))
+			(define input_alias (if (empty_list? (qb_sources block)) nil (source_alias (car (qb_sources block)))))
+			(define original_fields (extract_assoc (qb_fields block) (lambda (_title expr)
+				(canonical_column_expr_for_alias input_alias (sql_type_formula (qb_sources block) expr)))))
+			(define titles (queryplan_result_titles block))
+			(define rewrite (lambda (expr)
+				/* Fields retain their complete declared type above. Match order
+				values through the same SQL formula owner, so a typed projection
+				and its bare aggregate ORDER expression address one output slot. */
+				(replace_group_order_expr block input_alias alias original_fields titles nil
+					(sql_type_formula (qb_sources block) expr))))
+			(make_query_block (qb_schema block) (qb_sources projection) (qb_fields projection) true
+				(extract_assoc (qb_fields projection) (lambda (_title expr) expr)) nil
+				(map (coalesceNil (qb_order block) '()) (lambda (item) (list (rewrite (car item)) (cadr item))))
+				(qb_limit block) (qb_offset block)
+				(map_assoc (qb_hidden block) (lambda (_title expr) (rewrite expr))) '()
+				(qassoc_set facts 'default_alias alias)))
+		block)))
+
 (define untangle_query (lambda (query ctx)
 	(begin
-		(define normalized (remove_identity_primary_key_group (normalize_query_ast query)))
+		(define normalized (remove_identity_primary_key_group
+			(normalize_grouped_distinct_result (normalize_query_ast query)
+				(uctx_get ctx (quote outer-sources) '()))))
 		(match (logical_op normalized)
 			(symbol query-block) (untangle_query_block normalized ctx)
 			(symbol union-block) (untangle_union_block normalized ctx)

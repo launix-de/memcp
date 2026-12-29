@@ -193,7 +193,7 @@ an unbound symbol in the callback when costing selects the probe alternative. */
 			(list (symbol "coalesceNil") inner default) probe_work_rows)
 		((symbol get_column) tblvar tbl_ignorecase col col_ignorecase) (scan_callback_symbol_for_alias (resolve_column_alias tblvar (source_alias src)) (resolve_physical_column_name src col col_ignorecase))
 		((quote get_column) tblvar tbl_ignorecase col col_ignorecase) (scan_callback_symbol_for_alias (resolve_column_alias tblvar (source_alias src)) (resolve_physical_column_name src col col_ignorecase))
-		(cons head tail) (cons head (map tail (lambda (item)
+		(cons head tail) (sql_bound_scalar_call head (map tail (lambda (item)
 			(lower_column_expr_for_alias_in_context src item probe_work_rows))))
 		_ expr)))
 
@@ -9664,7 +9664,7 @@ aggregate scan. Keep every ambiguous outer-join shape on the shared group cache.
 		(define aggregates (stage_aggregates_for_fields (gs_output stage)))
 		(define needs_presence (reduce aggregates
 			(lambda (needed ag)
-				(or needed (and (not (aggregate_count_like? ag))
+				(or needed (and (not (expression_equal? ag aggregate_count_descriptor))
 					(not (nil? (nth ag 2)))))) false))
 		(if needs_presence
 			(dedupe_aggregates_by_col

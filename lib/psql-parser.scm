@@ -567,7 +567,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		(parser '((atom "CONVERT" true) "(" (define p psql_expression) "," (atom "INTEGER" true) ")") '('simplify p))
 		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (atom "UUID" true) ")") '('uuid_parse p))
 		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (atom "UNSIGNED" true) ")") (sql_cast_expr p "BIGINT" '())) /* TODO: proper implement CAST; for now make vscode work */
-		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (atom "INTEGER" true) ")") (sql_cast_expr p "BIGINT" '())) /* TODO: proper implement CAST; for now make vscode work */
+		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (or (atom "INTEGER" true) (atom "INT" true)) ")") (sql_cast_expr p "BIGINT" '())) /* TODO: proper implement CAST; for now make vscode work */
 		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (atom "VARCHAR" true) "(" psql_int ")" ")") (sql_cast_expr p "VARCHAR" '()))
 		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (atom "VARCHAR" true) ")") (sql_cast_expr p "VARCHAR" '()))
 		(parser '((atom "CAST" true) "(" (define p psql_expression) (atom "AS" true) (atom "CHAR" true) (atom "CHARACTER" true) (atom "SET" true) (atom "utf8" true) ")") (sql_cast_expr p "VARCHAR" '())) /* TODO: proper implement CAST; for now make vscode work */
@@ -589,7 +589,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		(parser '((atom "pg_catalog" true) "." (atom "setval" true) "(" (define seq_name psql_string) "," (define val psql_expression) "," (define is_called psql_expression) ")")
 			(psql_setval_command seq_name val is_called))
 
-		(parser (atom "NULL" true) 'nil)
+		(parser (atom "NULL" true) (sql_null_literal))
 		(parser (atom "TRUE" true) true)
 		(parser (atom "FALSE" true) false)
 		(parser (atom "ON" true) true)
@@ -670,11 +670,11 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 	)))
 	(define tabledef (parser (or
 		/* PostgreSQL set-returning JSON functions remain logical relation
-		descriptors until physical lowering streams their row lists. */
+		descriptors until physical lowering binds their invocation inputs. */
 		(parser '((atom "JSON_TABLE" true) "(" (define doc psql_expression) "," (define row_path psql_expression)
 			(atom "COLUMNS" true) "(" (define definitions (+ (parser (or
 				(parser '((define name psql_identifier) (atom "FOR" true) (atom "ORDINALITY" true)) (list name "ordinality" nil))
-				(parser '((define name psql_identifier) (define typ psql_type) (atom "PATH" true) (define path psql_expression)) (list name "path" path typ)))) ",")) ")" ")"
+				(parser '((define name psql_identifier) (define typ psql_type) (atom "PATH" true) (define path psql_string)) (list name "path" path typ)))) ",")) ")" ")"
 			(atom "AS" true) (define id psql_identifier))
 			(begin
 				(define columns (map definitions (lambda (definition) (car definition))))
@@ -752,7 +752,8 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 	)))
 	(define psql_select_clear_stage (lambda (query) (match query
 		((symbol query-block) schema tables fields condition group having order limit offset hidden stages facts)
-		(list (quote query-block) schema tables fields condition group having nil nil nil '() '() '())
+		(list (quote query-block) schema tables fields condition group having nil nil nil '() '()
+			(filter facts (lambda (entry) (has? (list 'distinct_after_group 'distinct_projection_group) (car entry)))))
 		'(schema tables fields condition group having order limit offset) (list schema tables fields condition group having nil nil nil)
 		_ query
 	)))
@@ -794,7 +795,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 	)))
 	(define psql_select_core (parser '(
 		(atom "SELECT" true)
-		(? (atom "DISTINCT" true))
+		(define distinct (? (atom "DISTINCT" true)))
 		(define cols (+ (or
 			(parser "*" '("*" '((quote get_column) nil false "*" false)))
 			(parser '((define tbl psql_identifier_quoted) "." "*") '("*" '((quote get_column) tbl false "*" false)))
@@ -850,7 +851,13 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 				'((define limit psql_expression))
 			)
 		)
-	) (list (quote query-block) schema (if (nil? from) '() (merge from)) (merge cols) condition group having order limit offset '() '() '())))
+	) (begin
+			(define fields (merge cols))
+			(define projected (if distinct (extract_assoc fields (lambda (_title expr) expr)) '()))
+			(define mode (if distinct (projection_distinct_mode group projected) nil))
+			(list (quote query-block) schema (if (nil? from) '() (merge from)) fields condition
+				(if (equal? mode 'distinct_projection_group) projected group)
+				having order limit offset '() '() (if distinct (projection_distinct_facts mode) '())))))
 	(define psql_select (parser (or
 		(parser '(
 			(define left psql_select_core)

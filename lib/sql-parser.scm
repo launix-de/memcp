@@ -1398,7 +1398,8 @@ assignments. The conflict callback always uses the same physical names. */
 	)))
 	(define sql_select_clear_stage (lambda (query) (match query
 		((symbol query-block) schema tables fields condition group having order limit offset hidden stages facts)
-		(list (quote query-block) schema tables fields condition group having nil nil nil '() '() '())
+		(list (quote query-block) schema tables fields condition group having nil nil nil '() '()
+			(filter facts (lambda (entry) (has? (list 'distinct_after_group 'distinct_projection_group) (car entry)))))
 		'(schema tables fields condition group having order limit offset) (list schema tables fields condition group having nil nil nil)
 		_ query
 	)))
@@ -1592,20 +1593,9 @@ assignments. The conflict callback always uses the same physical names. */
 	) (begin
 			(define projected_exprs (extract_assoc (merge cols) (lambda (_title expr) expr)))
 			(define sources (if (nil? from) '() (merge from)))
-			/* GROUP BY already makes the result unique when every grouping key is
-			projected. Preserve that explicit group instead of replacing it with the
-			DISTINCT projection (which may contain aggregate expressions). */
-			(define distinct_preserved_by_group (and distinct
-				(or
-					(and (empty_list? group)
-						(reduce projected_exprs (lambda (found expr)
-							(or found (expr_has_local_aggregates? expr))) false))
-					(and (not (nil? group))
-						(and (not (empty_list? group))
-							(reduce group (lambda (preserved expr)
-								(and preserved (contains? projected_exprs expr))) true))))))
+			(define mode (if distinct (projection_distinct_mode group projected_exprs) nil))
 			(list (quote query-block) schema sources (merge cols) condition
-				(if (and distinct (not distinct_preserved_by_group)) projected_exprs group)
+				(if (equal? mode 'distinct_projection_group) projected_exprs group)
 				having order limit offset '() '()
 				(merge (list
 					/* Relaxed grouping is relevant only to an aggregating block.
@@ -1616,7 +1606,7 @@ assignments. The conflict callback always uses the same physical names. */
 						(list (list (quote group_projection_mode) (quote representative)))
 						'())
 					(if calc_found_rows (list (list (quote sql_calc_found_rows) true)) '())
-					(if distinct (list (list (quote select_distinct) true)) '())))))))
+					(if distinct (projection_distinct_facts mode) '())))))))
 	(define sql_select (parser (or
 		(parser '(
 			(define left sql_select_core)

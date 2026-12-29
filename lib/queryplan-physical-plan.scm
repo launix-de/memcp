@@ -1822,7 +1822,7 @@ outer joins. */
 					(select_nested_scalar_recmap_candidate
 						(group_stage_nested_scalar_recmap_candidate stage_lookup stage)
 						(lowering_catalog_planning_session lookup_stages)) nil))
-				(if (and (not (union_block? src)) (and (not (query_block? src)) (not (source_is_base_table? src))))
+				(if (and (not (union_block? src)) (and (not (query_block? src)) (not (source_is_scan_relation? src))))
 					(neumann_fail "build_queryplan" "group-stage lowering expects a base table, query-block, or union-block input")
 					true)
 				(define cache (group_stage_cache stage))
@@ -2354,7 +2354,7 @@ outer joins. */
 (define lower_group_stage (lambda (stage)
 	(begin
 		(define src (gs_input stage))
-		(if (and (not (query_block? src)) (not (source_is_base_table? src)))
+		(if (and (not (query_block? src)) (not (source_is_scan_relation? src)))
 			(neumann_fail "build_queryplan" "group-stage lowering expects a base table or query-block input")
 			true)
 		(define tbl (group_stage_input_name stage))
@@ -3055,6 +3055,32 @@ kinds inherit the global aggregate consumer without expression-specific code. */
 		'()
 		(qb_facts block))))
 
+/* The logical descriptor is shared by every frontend. String kinds retain
+PostgreSQL JSON's tuple contract; callable kinds are explicit SCM producers.
+SQL column declarations remain on the source, independently of row values. */
+(define table_function_runtime_rows (lambda (producer arguments _source_identity)
+	(if (string? producer)
+		(apply pg_json_table_rows (cons producer arguments))
+		(apply producer arguments))))
+
+(define table_function_source_expr (lambda (src)
+	(match (source_relation src)
+		((symbol table-function) producer arguments columns) (begin
+			(define identity (get_assoc (coalesceNil (source_declarations src) '()) "invocation_source_identity" nil))
+			(if (nil? identity) (neumann_fail "build_queryplan" "table-function source requires a bound invocation identity") true)
+			(if (empty_list? (merge (map arguments sql_column_refs))) true
+				(neumann_fail "build_queryplan" "correlated table-function arguments require a decorrelated invocation domain"))
+			(list 'runtime_generated_source (source_schema src)
+				(list 'quote columns)
+				(list 'quote (map columns (lambda (name) (begin
+					(define column (source_column_declaration src name false))
+					(if (nil? column) nil (column "Collation"))))))
+				(list 'table_function_runtime_rows producer
+					(cons 'list (map arguments (lambda (argument)
+						(lower_column_expr_for_join '() nil argument)))) identity)
+				(physical_query_session_symbol) (physical_query_tx_symbol) '__invocation_group_scopes))
+		_ (neumann_fail "build_queryplan" "invalid table-function relation"))))
+
 /* A table-function relation is a logical source descriptor. Its physical
 lowering streams the produced row lists directly through the ordinary bound
 column expressions, without creating a temporary storage table. */
@@ -3076,9 +3102,6 @@ column expressions, without creating a temporary storage table. */
 (define lower_table_function_query_block (lambda (block src)
 	(match (source_relation src)
 		((symbol table-function) kind args columns) (begin
-			(if (or (not (empty_list? (qb_group block)))
-				(or (not (nil? (qb_having block))) (query_block_has_aggregates? block)))
-				(neumann_fail "build_queryplan" "aggregate over table function is not implemented") true)
 			(define fields (expand_query_block_fields (list src) (qb_fields block) '()))
 			(define row (quote __table_function_row))
 			(define condition (lower_table_function_expr src columns row
@@ -3097,7 +3120,14 @@ column expressions, without creating a temporary storage table. */
 			(if (or (query_block? (source_relation (car (qb_sources block))))
 				(union_block? (source_relation (car (qb_sources block)))))
 				(lower_multi_source_query_block block)
-				(if (table_function_relation? (source_relation (car (qb_sources block))))
+				/* Keep the existing direct JSON producer for streaming projections.
+				Ordering, grouping and windows require ordinary scan semantics. */
+				(if (and (table_function_relation? (source_relation (car (qb_sources block))))
+					(string? (cadr (source_relation (car (qb_sources block)))))
+					(empty_list? (qb_order block)) (empty_list? (qb_group block))
+					(empty_list? (qb_stages block)) (nil? (qb_having block))
+					(not (query_limit_active? (qb_offset block) (qb_limit block)))
+					(not (query_block_has_aggregates? block)))
 					(lower_table_function_query_block block (car (qb_sources block)))
 					(lower_single_source_query_block block)))
 			(lower_multi_source_query_block block)))))
@@ -4346,16 +4376,17 @@ that projects the selected value back by the driver's record identity. */
 	(and (not (list? expr)) (not (symbol? expr)))))
 
 /* Fold only pure literal boolean expressions. In particular, a column or
-session read is never evaluated while building the plan. */
+session read is never evaluated while building the plan. Preserve explicit SQL
+NULL nodes so later conjunction splitting cannot interpret UNKNOWN as absence. */
 (define group_simplify_literal_expr (lambda (expr)
-	(if (group_literal_nil_thunk? expr) nil
+	(if (group_literal_nil_thunk? expr) expr
 		(if (not (list? expr)) expr
 			(begin
 				(define rewritten (map expr group_simplify_literal_expr))
 				(match rewritten
 					((symbol if) condition then_expr else_expr)
-					(if (equal? condition true) then_expr
-						(if (equal? condition false) else_expr rewritten))
+					(if (literal_true? condition) then_expr
+						(if (literal_false? condition) else_expr rewritten))
 					((symbol equal??) left right)
 					(if (and (group_literal_value? left) (group_literal_value? right))
 						(equal?? left right) rewritten)
@@ -4365,17 +4396,17 @@ session read is never evaluated while building the plan. */
 					((symbol nil?) value)
 					(if (group_literal_value? value) (nil? value) rewritten)
 					((symbol not) value)
-					(if (or (equal? value true) (equal? value false)) (not value) rewritten)
+					(if (or (literal_true? value) (literal_false? value)) (not value) rewritten)
 					(cons (symbol and) terms)
-					(if (contains? terms false) false
+					(if (reduce terms (lambda (found item) (or found (literal_false? item))) false) false
 						(begin
-							(define kept (filter terms (lambda (item) (not (equal? item true)))))
+							(define kept (filter terms (lambda (item) (not (literal_true? item)))))
 							(if (empty_list? kept) true
 								(if (single_source? kept) (car kept) (cons (symbol "and") kept)))))
 					(cons (symbol or) terms)
-					(if (contains? terms true) true
+					(if (reduce terms (lambda (found item) (or found (literal_true? item))) false) true
 						(begin
-							(define kept (filter terms (lambda (item) (not (equal? item false)))))
+							(define kept (filter terms (lambda (item) (not (literal_false? item)))))
 							(if (empty_list? kept) false
 								(if (single_source? kept) (car kept) (cons (symbol "or") kept)))))
 					_ rewritten))))))
@@ -4385,21 +4416,33 @@ session read is never evaluated while building the plan. */
 		(stage_output_relation? (source_relation src))))) block
 		(begin
 			(define observed_where (planner_bind_session_values (qb_where block) planning_session))
-			(define simplified_where (group_simplify_literal_expr observed_where))
+			(define simplified_where (constant_domain_truth_clause observed_where
+				(group_simplify_literal_expr observed_where)))
 			(if (equal? simplified_where (qb_where block)) nil
 				(planner_record_session_value_guards (qb_where block) planning_session))
 			(define sources (qb_sources block))
+			(define catalog (query_block_stage_lookup block))
+			(define default_alias (qassoc_get (qb_facts block) 'default_alias
+				(if (empty_list? sources) nil (source_alias (car sources)))))
 			(define referenced (list (qb_fields block) simplified_where
 				(qb_group block) (qb_having block) (qb_order block) (qb_hidden block)
 				(gs_keys stage) (gs_aggregates stage)
 				(qassoc_get (gs_facts stage) (quote condition) true)))
 			(define unused (filter sources (lambda (src)
 				(and (stage_output_relation? (source_relation src))
+					/* Unused payload does not make a row domain irrelevant. Only
+					an optional, at-most-one lookup preserves the caller's bag when
+					removed; an INNER source can still filter or multiply rows. */
+					(source_outer? src)
+					(not (equal? (source_alias src) (source_alias (car sources))))
 					(empty_list? (group_range_recmap_columns (source_alias src)
 						(list referenced
 							(map (filter sources (lambda (other)
 								(not (equal? (source_alias other) (source_alias src)))))
-								source_join_expr))))))))
+								source_join_expr))))
+					(source_is_unique_lookup_from_sources? sources default_alias
+						(filter sources (lambda (other) (not (equal? (source_alias other) (source_alias src)))))
+						src catalog simplified_where planning_session false '())))))
 			(define aliases (map unused source_alias))
 			(make_query_block (qb_schema block)
 				(filter sources (lambda (src)
@@ -5852,6 +5895,11 @@ Rank the qualifying rows in producer order before ordering the output. */
 	(or (scoped_stage_table_relation? (source_relation src))
 		(string? (source_relation src)))))
 
+/* A generated input becomes a scan handle only inside its invocation.
+It has no native table address for compile-time statistics or DML. */
+(define source_is_scan_relation? (lambda (src)
+	(or (source_is_base_table? src) (table_function_relation? (source_relation src)))))
+
 (define information_schema_source? (lambda (schema relation)
 	(and (string? schema)
 		(and (string? relation)
@@ -5868,7 +5916,8 @@ are not yet accepted into a literal-rows relation at all -- see the NOTE on
 plain_literal_expr? for why (group-stage/domain scoping gap, not a narrow
 fix). */
 (define source_table_expr (lambda (src)
-	(if (scoped_stage_table_relation? (source_relation src))
+	(if (table_function_relation? (source_relation src)) (table_function_source_expr src)
+		(scoped_stage_table_relation? (source_relation src))
 		(list 'cadr (invocation_group_packet_symbol (scoped_stage_table_id (source_relation src))))
 		(if (literal_rows_relation? (source_relation src))
 			(list (quote quote) (literal_rows_data (source_relation src)))
@@ -7026,7 +7075,7 @@ scalar comparison work rather than an uncalibrated multiplier. */
 		(define src (car (qb_sources block)))
 		(define fields (expand_query_block_fields (qb_sources block) (qb_fields block) '()))
 		(define grouped_block (expand_grouped_query_block block))
-		(if (not (or (source_is_base_table? src) (row_domain_relation? (source_relation src))))
+		(if (not (or (source_is_scan_relation? src) (row_domain_relation? (source_relation src))))
 			(neumann_fail "build_queryplan" "single-source query-block lowering only supports base tables")
 			true)
 		(if (not (empty_list? (qb_stages block)))
@@ -9998,11 +10047,13 @@ carrier remains on the measured direct path and is never built eagerly. */
 				(lambda (_name stage) stage)))
 			(map unique_stages direct_group_join_warm_prepare_expr)))))
 
+/* COUNT(nullable expression) may be zero for a real group. Only the
+row count distinguishes that group from an absent LEFT JOIN input. */
 (define direct_group_join_presence_index (lambda (ags)
 	(reduce (produceN (count ags)) (lambda (found index)
 		(if (>= found 0)
 			found
-			(if (aggregate_count_like? (nth ags index)) index -1))) -1)))
+			(if (expression_equal? (nth ags index) aggregate_count_descriptor) index -1))) -1)))
 
 (define build_direct_group_join_leaf_using_recipe (lambda (schema all_sources leaf future_aliases default_alias needed_exprs final_condition row_expr order_items offset_value limit_value allow_membership_recset column_recipe stages result_mode probe_context scalar_plan continuation outer_scan stage facts)
 	(begin
@@ -10546,7 +10597,7 @@ keeps one ON-match bit and the caller's accumulator, including NULL extension. *
 				stages result_mode probe_context scalar_plan continuation outer_scan direct_group_stage facts)
 			(begin
 				(define future_sources (join_optimizer_sources_for_order all_sources future_aliases))
-				(if (not (or (source_is_base_table? src) (row_domain_relation? (source_relation src))))
+				(if (not (or (source_is_scan_relation? src) (row_domain_relation? (source_relation src))))
 					(neumann_fail "build_queryplan" "multi-source query-block lowering only supports base tables after untangle")
 					true)
 				(define group_lookup (qassoc_get probe_context 'group_lookup stages))
@@ -14151,6 +14202,261 @@ that can escape is rewritten independently and contributes no outer bindings. */
 							(extract_assoc bindings (lambda (name expr) (list (quote define) name expr)))
 							complete)))))))))
 
+/* These physical source constructors have fixed names and one invocation's
+transaction. Reuse their existing handle/list, never a filtered relational
+result. Nonliteral selectors and runtime parameter rows keep their own owner. */
+
+
+(define scan_source_invocation_argument? (lambda (expression)
+	(if (symbol? expression) (has? (list 'session 'tx '__invocation_group_scopes) expression)
+		(match expression
+			((symbol quote) _datum) true
+			((symbol session) key) (string? key)
+			(cons head arguments)
+			(and (or (not (symbol? head)) (has? (list 'list 'table_function_runtime_rows) head))
+				(reduce arguments (lambda (independent value)
+					(and independent (scan_source_invocation_argument? value))) true))
+			_ true))))
+/* Only classify immutable constructor syntax here. The native TABLE owner
+still validates version, UUID, incarnation and visibility under the original Tx.
+Addressed user sources use the existing lazy invocation binder, not an eager
+handle definition: a source which no scan enters remains unresolved. Cache
+addresses retain their original preparation ordering and are never admitted by
+this new arm. Legacy string constructors keep their existing binder contract. */
+(define invocation_literal_table_argument? (lambda (argument)
+	(if (string? argument) true
+		(match argument
+			((symbol quote) address)
+			(and (list? address) (equal? (count address) 4)
+				(reduce address (lambda (literal field) (and literal (string? field))) true)
+				(or (equal? (car address) "native-table-v1") (equal? (car address) "native-table-v2"))
+				(not (equal? (substr (nth address 3) 0 1) ".")))
+			_ false))))
+
+(define invocation_scan_source? (lambda (expr)
+	(match expr
+		((symbol table) database database_ic name name_ic tx)
+		(and (string? database) (invocation_literal_table_argument? name)
+			(or (expression_equal? database_ic true) (expression_equal? database_ic false))
+			(or (expression_equal? name_ic true) (expression_equal? name_ic false))
+			(expression_equal? tx (physical_query_tx_symbol)))
+		((symbol runtime_generated_source) database names collations rows session tx scopes)
+		(and (string? database) (expression_equal? session (physical_query_session_symbol))
+			(expression_equal? tx (physical_query_tx_symbol))
+			(expression_equal? scopes '__invocation_group_scopes)
+			(scan_source_invocation_argument? rows))
+		_ false)))
+/* Check all declarations of the current frame, including later bindings
+visible to its closures. Nested lambdas own separate frames; their parameters
+and declarations are checked before crossing each individual callback. */
+(define scan_source_quote_head? (lambda (head)
+	(or (expression_equal? head (quote quote)) (expression_equal? head quote))))
+(define scan_source_lambda_head? (lambda (head)
+	(or (expression_equal? head (quote lambda)) (expression_equal? head lambda))))
+(define scan_source_free_binding? (lambda (name)
+	(has? (list 'tx 'table 'runtime_generated_source 'table_function_runtime_rows '__invocation_group_scopes 'session 'once 'list 'quote 'lambda 'define '!begin) name)))
+(define scan_source_match_head? (lambda (head)
+	(has? (list 'match match 'match_mut match_mut) head)))
+(define scan_source_match_pattern_index? (lambda (index size)
+	(and (> index 0) (< index (- size 1)) (equal? (mod index 2) 1))))
+(define scan_source_pattern_binds? (lambda (pattern)
+	(if (symbol? pattern) (scan_source_free_binding? pattern)
+		(match pattern
+			(cons head tail) (reduce (if (scan_source_quote_head? head) tail pattern)
+				(lambda (found item) (or found (scan_source_pattern_binds? item))) false)
+			_ false))))
+(define scan_source_binding_barrier? (lambda (expr)
+	(match expr
+		(cons head tail)
+		(if (not (list? expr)) true
+			(scan_source_quote_head? head) false
+			(scan_source_lambda_head? head) false
+			(or (has? (list 'eval eval 'parser parser 'import import 'scheme scheme 'setN setN) head)
+				(and (has? (list 'define define 'set set) head)
+					(not (nil? (find (queryplan_code_symbols (car tail)) scan_source_free_binding? nil))))
+				(reduce expr (lambda (blocked item)
+					(or blocked (scan_source_binding_barrier? item))) false)))
+		_ false)))
+/* A nested binder cannot shadow sibling sources. Stop only at the lexical
+owner which binds a constructor input; never walk parameters or match data. */
+(define scan_source_child_blocked? (lambda (expr index)
+	(begin
+		(define head (car expr))
+		(define tail (cdr expr))
+		(if (scan_source_lambda_head? head)
+			(or (not (equal? index 2))
+				(not (nil? (find (queryplan_code_symbols (car tail)) scan_source_free_binding? nil)))
+				(scan_source_binding_barrier? (cadr tail)))
+			(scan_source_match_head? head)
+			(or (and (> index 0) (scan_source_match_pattern_index? (- index 1) (count tail)))
+				(and (> index 1) (scan_source_match_pattern_index? (- index 2) (count tail))
+					(scan_source_pattern_binds? (nth expr (- index 1)))))
+			false))))
+/* Track only direct-lambda inputs already proved invocation-local. The native
+variadic ONCE receives original captured VALUES; provenance is never reread. */
+(define scan_source_frame_declarations (lambda (expr)
+	(match expr
+		(cons head tail)
+		(if (or (scan_source_quote_head? head) (scan_source_lambda_head? head)) '()
+			(and (has? (list 'define define 'set set) head) (not (empty_list? tail)) (symbol? (car tail)))
+			(cons (car tail) (merge (map (cdr tail) scan_source_frame_declarations)))
+			(merge (map expr scan_source_frame_declarations)))
+		_ '())))
+(define scan_source_mask_bindings (lambda (environment names)
+	(reduce (if (symbol? names) (list names) names)
+		(lambda (scope name) (qassoc_set scope name nil)) environment)))
+(define scan_source_resolve_argument (lambda (expression environment)
+	(if (symbol? expression) (begin
+		(define binding (qassoc_get environment expression nil))
+		(if (nil? binding) expression (car binding)))
+		(match expression
+			(cons head tail) (if (scan_source_quote_head? head) expression
+				(map expression (lambda (item) (scan_source_resolve_argument item environment))))
+			_ expression))))
+/* Constructor helpers may contain declared native calls, but an actual
+lambda input is invariant only when its own value is a literal, a retained
+invocation binding, or a literal-key session read. An arbitrary call can be
+volatile even when all its operands are constant. */
+(define scan_source_domain_binding (lambda (expression environment)
+	(if (symbol? expression)
+		(coalesceNil (qassoc_get environment expression nil)
+			(if (has? (list 'session 'tx '__invocation_group_scopes) expression) (list expression) nil))
+		(match expression
+			((symbol quote) _datum) (list expression)
+			((symbol session) key) (if (string? key) (list expression) nil)
+			(cons (symbol list) arguments) (begin
+				(define values (map arguments (lambda (argument) (scan_source_domain_binding argument environment))))
+				(if (reduce values (lambda (valid value) (and valid (not (nil? value)))) true)
+					(list (cons 'list (map values car))) nil))
+			/* Do not traverse an unrelated producer program only to discover its
+			head cannot prove invocation invariance. */
+			(cons _head _arguments) nil
+			_ (list expression)))))
+/* Declarations only mask known invocation values. With no inherited or
+supplied values there is nothing to shadow. The lexical barrier check still
+rejects bindings of the constructor or its implicit inputs. */
+(define scan_source_lambda_environment (lambda (parameters body arguments environment)
+	(if (and (empty_list? environment) (empty_list? arguments)) '()
+		(begin
+			(define masked (scan_source_mask_bindings environment parameters))
+			(define bound (if (nil? arguments) masked
+				(reduce (zip parameters arguments) (lambda (scope item)
+					(qassoc_set scope (car item) (scan_source_domain_binding (cadr item) environment))) masked)))
+			/* Only frame declarations can mask an existing input. Nested
+			callback scopes are checked independently by the lexical walk. */
+			(if (or (empty_list? bound)
+				(equal? (expression_call_depth body (list 'define define 'set set) 1) 0))
+				bound (scan_source_mask_bindings bound (scan_source_frame_declarations body)))))))
+(define scan_source_direct_lambda? (lambda (expr)
+	(and (list? expr) (not (empty_list? expr)) (list? (car expr))
+		(equal? (count (car expr)) 3) (scan_source_lambda_head? (car (car expr)))
+		(list? (cadr (car expr))) (equal? (count (cadr (car expr))) (count (cdr expr)))
+		(reduce (cadr (car expr)) (lambda (valid parameter) (and valid (symbol? parameter))) true)
+		(equal? (count (merge_unique (list (cadr (car expr))))) (count (cadr (car expr)))))))
+(define invocation_scan_source_recipe (lambda (expr environment)
+	(if (and (list? expr) (not (empty_list? expr))
+		(has? (list 'table 'runtime_generated_source) (car expr)))
+		(begin
+			/* Without inherited bindings the constructor already is its
+			resolved form and its capture vector is empty. */
+			(define closed (empty_list? environment))
+			(define resolved (if closed expr (scan_source_resolve_argument expr environment)))
+			(if (invocation_scan_source? resolved) (begin
+				(define names (if closed '() (filter (merge_unique (list (queryplan_code_symbols expr)))
+					(lambda (name) (not (nil? (qassoc_get environment name nil)))))))
+				/* Keep capture positions as well as provenance: distinct earlier
+				reads cannot collapse merely because their expressions match. */
+				(list (serialize (list expr (map names (lambda (name) (qassoc_get environment name nil))))) expr names)) nil)) nil)))
+/* Both visitors only transform calls to these constructors. Rule out
+source-free subtrees before inspecting callback frames or copying code.
+A positive match still needs the full lexical and lifetime proof. */
+(define invocation_scan_source_heads (list 'table 'runtime_generated_source))
+(define contains_scan_constructor? (lambda (expr)
+	(and (list? expr) (> (expression_call_depth expr invocation_scan_source_heads 1) 0))))
+
+/* Discover source uses and their lexical operands together. Keep the
+rewriter local to this compilation so publication never has to resolve a
+callback frame a second time. An absent edit retains the original subtree. */
+(define apply_scan_source_edit (lambda (edit expr bindings)
+	(if (nil? edit) expr ((cadr edit) bindings))))
+
+(define scan_source_children_edit (lambda (expr edits)
+	(begin
+		(define uses (merge (map edits (lambda (edit) (if (nil? edit) '() (car edit))))))
+		(if (empty_list? uses) nil
+			(list uses (lambda (bindings)
+				(mapIndex expr (lambda (index item)
+					(apply_scan_source_edit (nth edits index) item bindings)))))))))
+
+(define scan_source_lambda_edit (lambda (expr arguments environment)
+	(if (or (< (count expr) 3) (not (contains_scan_constructor? (nth expr 2)))
+		(scan_source_child_blocked? expr 2)) nil
+		(begin
+			(define body (nth expr 2))
+			(define edit (plan_invocation_scan_sources body true
+				(scan_source_lambda_environment (cadr expr) body arguments environment)))
+			(if (nil? edit) nil (list (car edit) (lambda (bindings)
+				(cons (car expr) (cons (cadr expr) (cons
+					((cadr edit) bindings) (cdr (cdr (cdr expr)))))))))))))
+
+(define plan_invocation_scan_sources (lambda (expr nested environment)
+	(if (not (contains_scan_constructor? expr)) nil (begin
+		(define recipe (invocation_scan_source_recipe expr environment))
+		(if recipe
+			(list (list (list recipe nested))
+				(lambda (bindings) (begin
+					(define binding (get_assoc bindings (car recipe) nil))
+					(if (nil? binding) expr (cons binding (nth recipe 2))))))
+			(match expr
+				(cons head tail) (if (scan_source_quote_head? head) nil
+					(scan_source_direct_lambda? expr)
+					(begin
+						(define arguments (map tail (lambda (item)
+							(plan_invocation_scan_sources item nested environment))))
+						(define body (scan_source_lambda_edit head tail environment))
+						/* Direct arguments precede their consumer in binding order. */
+						(define parts (scan_source_children_edit tail arguments))
+						(if (and (nil? body) (nil? parts)) nil
+							(list (merge (list (if (nil? parts) '() (car parts)) (if (nil? body) '() (car body))))
+								(lambda (bindings)
+									(cons (apply_scan_source_edit body head bindings)
+										(apply_scan_source_edit parts tail bindings))))))
+					(scan_source_lambda_head? head) (scan_source_lambda_edit expr nil environment)
+					(scan_source_match_head? head)
+					(scan_source_children_edit expr (mapIndex expr (lambda (index item)
+						(if (scan_source_child_blocked? expr index) nil
+							(plan_invocation_scan_sources item nested '())))))
+					(scan_source_children_edit expr (map expr (lambda (item)
+						(plan_invocation_scan_sources item nested environment)))))
+				_ nil))))))
+
+(define scan_source_record_use (lambda (entries occurrence) (begin
+	(define recipe (car occurrence))
+	(define key (car recipe))
+	(define prior (get_assoc entries key nil))
+	(set_assoc entries key (list (cadr recipe) (nth recipe 2)
+		(+ 1 (if (nil? prior) 0 (nth prior 2)))
+		(or (cadr occurrence) (if (nil? prior) false (nth prior 3))))))))
+
+(define bind_invocation_scan_sources (lambda (plan)
+	(if (or (not (contains_scan_constructor? plan)) (scan_source_binding_barrier? plan)) plan (begin
+		(define edit (plan_invocation_scan_sources plan false '()))
+		(define entries (filter (extract_assoc
+			(reduce (if (nil? edit) '() (car edit)) scan_source_record_use '())
+			(lambda (key entry) (if (or (> (nth entry 2) 1) (nth entry 3))
+				(list key (car entry) (cadr entry)) nil))) (lambda (entry) (not (nil? entry)))))
+		(if (empty_list? entries) plan (begin
+			(define allocation (reduce entries (lambda (state entry) (begin
+				(define helper (queryplan_callable_parameter (nth state 1) 0))
+				(list (set_assoc (car state) (car entry) helper)
+					(cons helper (nth state 1))
+					(append (nth state 2) (list 'define helper
+						(list 'once (list 'lambda (nth entry 2) (cadr entry))))))))
+				(list '() (queryplan_code_symbols plan) '())))
+			/* Every helper remains lazy and belongs to this query invocation. */
+			(cons '!begin (append (nth allocation 2)
+				((cadr edit) (car allocation))))))))))
+
 (define emit_physical_queryplan (lambda (ir)
 	(bind_invocation_group_lifetimes
 		(begin
@@ -15252,8 +15558,8 @@ It is as stable as its symbolic form; other procedures remain unproven. */
 		((symbol quote) value) true
 		((symbol get_column) alias ci col cci) true
 		(cons head tail)
-		(and (or (equal? head list)
-			(contains? '("list" "and" "or" "equal??" "sql_not" "sql_in" "<" ">" "<=" ">=" "simplify" "intdiv") (string head)))
+		(and (or (equal? head list) (identical? head sql_cast_integer_value)
+			(contains? '("list" "and" "or" "equal??" "sql_not" "sql_in" "<" ">" "<=" ">=" "simplify" "intdiv" "sql_cast_integer_value") (string head)))
 			(reduce tail (lambda (ok item) (and ok (semijoin_stable_expr? item))) true))
 		_ (or (nil? expr) (or (number? expr) (or (string? expr) (or (equal? expr true) (equal? expr false))))))))
 
