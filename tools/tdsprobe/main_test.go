@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -87,5 +88,57 @@ func TestTemporalExpectationsRequireTypedCalendarValues(t *testing.T) {
 	}
 	if equalValue(time.Time{}, map[string]any{"temporal_type": "unknown", "value": "0001-01-01"}) || equalValue(time.Time{}, map[string]any{"temporal_type": "date", "value": "invalid"}) {
 		t.Fatal("invalid temporal expectation accepted")
+	}
+}
+
+func TestOrdinalResultsRequireEveryValueInOrder(t *testing.T) {
+	actual := [][]any{{int64(1), nil, int64(2)}}
+	one, two := json.Number("1"), json.Number("2")
+	if err := checkResultRowValues(actual, [][]any{{one, nil, two}}); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string][][]any{
+		"omitted first column": {{nil, two}},
+		"swapped":              {{two, nil, one}},
+		"null replaced":        {{one, one, two}},
+		"missing row":          {},
+		"extra row":            {{one, nil, two}, {one, nil, two}},
+	} {
+		if checkResultRowValues(actual, want) == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
+func TestEarlyErrorCannotSatisfyUnobservedTokens(t *testing.T) {
+	failure := errors.New("conversion failed")
+	want := expectation{Error: true, Contains: []string{"conversion failed"}}
+	if err := checkEarlyError(want, failure); err != nil {
+		t.Fatal(err)
+	}
+	for _, partial := range []expectation{
+		{Messages: []map[string]any{}},
+		{ResultSets: []resultSetExpectation{}},
+		{RowValues: [][]any{}},
+	} {
+		partial.Error = true
+		partial.Contains = want.Contains
+		if err := checkEarlyError(partial, failure); !errors.Is(err, failure) {
+			t.Errorf("missing early driver failure for %+v: %v", partial, err)
+		}
+	}
+}
+
+func TestDecimalResultUsesWireTypeAndExactDigits(t *testing.T) {
+	const text = "9007199254740993.1250"
+	exact := json.Number("9007199254740993.125")
+	if !equalValue(decimalWireValue(text), exact) || !equalValue(decimalWireValue(text), text) {
+		t.Fatal("lost numeric value or original scale")
+	}
+	if equalValue(decimalWireValue(text), json.Number("9007199254740993.1251")) {
+		t.Fatal("accepted a different fractional part")
+	}
+	if equalValue([]byte(text), exact) || equalValue(text, exact) {
+		t.Fatal("accepted a numeric assertion without numeric metadata")
 	}
 }
