@@ -34,9 +34,10 @@ const (
 // multiple transaction-pinned shards up to the node-wide shard budget. Query
 // reads keep the per-table reserve for secondary and tertiary scan inputs.
 type shardReadOptions struct {
-	borrowedDefinition *table              // exact public input pinned by the delegating schema writer
-	scanTopology       *tableShardTopology // borrowed from the admitted operator input
-	sampling           *filterSampleInput  // positive-budget loaded-only costing; ordinary readers nil
+	indexWait          *indexMaintenanceWait // only serial low-priority index builds
+	borrowedDefinition *table                // exact public input pinned by the delegating schema writer
+	scanTopology       *tableShardTopology   // borrowed from the admitted operator input
+	sampling           *filterSampleInput    // positive-budget loaded-only costing; ordinary readers nil
 	snapshot           bool
 	mayDelegate        bool
 	mutation           bool

@@ -6,11 +6,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 package storage
 
 import (
+	"context"
 	"fmt"
 	"github.com/google/uuid"
 	"github.com/launix-de/memcp/scm"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -501,7 +503,7 @@ func sameUniqueKeys(a, b []uniqueKey) bool {
 
 func initLogicalIndexes(en *scm.Env) {
 	scm.Declare(en, &scm.Declaration{Name: "maintain_indexes", Fn: func(a ...scm.Scmer) scm.Scmer {
-		if len(a) != 4 || (!a[1].IsNil() && !a[1].IsString()) || !a[2].IsBool() {
+		if (len(a) != 4 && len(a) != 5) || (!a[1].IsNil() && !a[1].IsString()) || !a[2].IsBool() {
 			panic("maintain_indexes expects table, index name or nil, rebuild flag and transaction")
 		}
 		var name *string
@@ -509,9 +511,17 @@ func initLogicalIndexes(en *scm.Env) {
 			value := a[1].String()
 			name = &value
 		}
-		return scm.NewInt(int64(TableFromScmer(a[0]).maintainIndexes(scmerToTxContext(a[3]), name, a[2].Bool())))
-	}, Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true, Description: "Rebuild full sorted access paths or repack their delta trees. A nil name selects all declared keys. Returns the number of selected declarations.", Params: []*scm.TypeDescriptor{
-		{Kind: "table", Label: "table"}, {Kind: "any", Label: "name"}, {Kind: "bool", Label: "rebuild"}, {Kind: "any", Label: "tx"},
+		tx := scmerToTxContext(a[3])
+		var wait *indexMaintenanceWait
+		if len(a) == 5 {
+			if !a[2].Bool() || !a[4].IsInt() || a[4].Int() < 0 || a[4].Int() > int64((1<<63-1)/time.Millisecond) {
+				panic("low-priority rebuild requires a nonnegative millisecond budget")
+			}
+			wait = &indexMaintenanceWait{scanQueryContext(tx, context.Background()), time.Duration(a[4].Int()) * time.Millisecond}
+		}
+		return scm.NewInt(int64(TableFromScmer(a[0]).maintainIndexes(tx, name, a[2].Bool(), wait)))
+	}, Type: &scm.TypeDescriptor{Kind: "func", HasSideEffects: true, Description: "Rebuild full sorted access paths or repack their delta trees. A nil name selects all declared keys. An optional millisecond budget limits low-priority rebuild lock waits. Returns the number of selected declarations.", Params: []*scm.TypeDescriptor{
+		{Kind: "table", Label: "table"}, {Kind: "any", Label: "name"}, {Kind: "bool", Label: "rebuild"}, {Kind: "any", Label: "tx"}, {Kind: "int", Label: "low_priority_wait_ms", Optional: true},
 	}, Return: &scm.TypeDescriptor{Kind: "int"}}})
 
 	scm.Declare(en, &scm.Declaration{Name: "create_index", Fn: func(a ...scm.Scmer) scm.Scmer {
