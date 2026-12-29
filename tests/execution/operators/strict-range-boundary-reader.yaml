@@ -104,5 +104,37 @@ test_cases:
     - *id004
     - *id005
     - *id004
+
+- name: Transferring a mapped range through Scheme retains its input columns and value slot
+  scm: "(begin\n  (define original (scan_boundary \"range\" \"mapped\" 0 -1 true false \"\" false 1 (list \"k\"\
+    \ \"amount\")))\n  (define restored (eval (scheme (serialize original))))\n  (equal? (json_encode original)\
+    \ (json_encode restored)))\n"
+  expect:
+    result: true
+- name: Transferring a strict range through Scheme retains descending collation and mandatory access
+  scm: "(begin\n  (define original (scan_comparison_boundary \"range\" \"k\" -1 0 false true \"unicode-string\"\
+    \ false\n    -1 (list) (collate \"unicode-string\" true) \"unicode-string:desc\" true))\n  (define restored\
+    \ (eval (scheme (serialize original))))\n  (equal? (json_encode original) (json_encode restored)))\n"
+  expect:
+    result: true
+- name: A mandatory equality still requires an access path after Scheme transfer
+  scm: "(begin\n  (define original (scan_boundary \"equal\" \"k\" 0 0 true true \"\" false -1 (list) nil \"\"\
+    \ true))\n  (define restored (eval (scheme (serialize original))))\n  (equal? (json_encode original) (json_encode\
+    \ restored)))\n"
+  expect:
+    result: true
+- name: A restored computed boundary scans the expression with its original input
+  scm: "(begin\n  (define tbl (table \"memcp-tests\" false \"reader_a_range_values\" false nil))\n  (define compiled\
+    \ (eval (compile_scan_access '(\"id\") (scheme \"(lambda (id) (<= (+ id 1) 4))\"))))\n  (define schema (car\
+    \ compiled))\n  (define restored (eval (scheme (serialize (cadr schema)))))\n  (define access (cons (car schema)\
+    \ (cons restored (cdr (cdr schema)))))\n  (define rows (scan nil tbl access (cadr compiled) (list) (lambda\
+    \ () true)\n    '(\"id\") (lambda (rows id) (cons id rows))\n    (lambda () (list)) (lambda (a b) (merge (list\
+    \ a b))) false))\n  (sort rows <))\n"
+  expect:
+    result:
+    - 1
+    - 2
+    - 3
+
 cleanup:
 - sql: DROP TABLE IF EXISTS reader_a_range_values
