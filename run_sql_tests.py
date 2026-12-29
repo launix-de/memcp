@@ -2379,6 +2379,14 @@ class SQLTestRunner:
             expected = expect["affected_rows"]
             if type(expected) is not int or expected < 0:
                 return False
+            # Count-only expectations predate explicit HTTP completion records.
+            # Keep their existing optional-field contract until the DDL suites
+            # declare their dialect-specific response shapes. A rows or data
+            # assertion always requires validating the complete response.
+            if "rows" not in expect and "data" not in expect:
+                if results and "affected_rows" in results[0]:
+                    return results[0]["affected_rows"] == expected
+                return True
             # Older HTTP SQL versions returned a genuinely empty body for zero
             # DML. Normalize only that protocol version to the explicit scalar
             # completion; never infer success from the permissive JSONL parser

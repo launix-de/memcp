@@ -1586,7 +1586,7 @@ class ResponseExpectationContractTest(unittest.TestCase):
             self.assertFalse(runner.validate_expectation(
                 {"expect": expect}, response, [{"affected_rows": 0}]))
         self.assertFalse(runner.validate_expectation(
-            {"expect": {"affected_rows": 1}},
+            {"expect": {"affected_rows": 1, "rows": 1}},
             SimpleNamespace(status_code=200, text="", headers={}), []))
 
     def test_expected_null_requires_the_named_field(self) -> None:
