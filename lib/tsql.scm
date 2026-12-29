@@ -1716,12 +1716,14 @@ path as the other frontends. Wire actions are interpreted here, never in scm/. *
 				(payload "parameters"))
 			(tsql_execute_batches (payload "database") (payload "text")
 				(if info (tsql_message_session session info) session) statement
-				(lambda (values) (row (map (output "descriptors") (lambda (descriptor) (begin
-					(define value (values (descriptor "name")))
-					(tds_result_value descriptor value))))))
+				/* Values alternate names and payloads. Column aliases need not be unique. */
+				(lambda (values) (row (mapIndex (output "descriptors") (lambda (index descriptor)
+					(tds_result_value descriptor (nth values (+ 1 (* 2 index))))))))
 				(lambda (_names descriptors) (begin
+					(define completion (if (output "descriptors")
+						(list "count_rows" true "more" true "no_count" (coalesceNil (session "__tsql_nocount") false)) nil))
 					(output "descriptors" descriptors)
-					(fields descriptors))))))))))
+					(if completion (fields descriptors completion) (fields descriptors)))))))))))
 		/* NOCOUNT changes protocol completion only; native DML still computes
 		its affected-row count and result rows follow the shared planner. */
 		(if (session "__tsql_nocount")
