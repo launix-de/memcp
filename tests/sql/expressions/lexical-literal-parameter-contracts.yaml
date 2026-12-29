@@ -901,6 +901,25 @@ test_cases:
   expect:
     error: true
     contains: invalid SQL literal parameter profile
+- name: Parameter rows preserve the second column declaration after a leading NULL
+  syntax: tsql
+  sql: SELECT COUNT(*) AS n, SUM(v.Amount) AS total, MIN(v.Amount) AS smallest FROM (VALUES(11,NULL),(12,2),(13,3)) v(id,amount)
+  critical: true
+  max_time: 5
+  expect: {rows: 1, data: [{n: 3, total: 5, smallest: 2}]}
+- name: Parameter row declarations retain width and collation without reading session values
+  scm: |
+    (begin
+      (define row (lambda (key)
+        (list "id" 1 "label" (list (quote sql_type_expr) (list (quote session) key)
+          (list "VARCHAR" (list 12)) (list "utf8mb4_general_ci" 4)))))
+      (define source (list (quote parameter-rows) (list "id" "label")
+        (list (row "v0") (row "v1")) (quote all)))
+      (define info (sql_projection_column_info source nil "LABEL" true (list)))
+      (list (sql_info_datatype info) (sql_info_collation info)))
+  critical: true
+  max_time: 5
+  expect: {result: [[VARCHAR, [12]], [utf8mb4_general_ci, 4]]}
 cleanup:
 - sql: ROLLBACK
   session_id: lp-original-t
