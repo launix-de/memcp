@@ -6430,9 +6430,18 @@ Keep that extra traversal out of the per-row reduction. */
 				(list (quote filter) arg
 					(list (quote lambda) (list (quote value)) (list (quote not) (list (quote nil?) (quote value))))))
 			(list (quote if) (list (quote nil?) arg) (list (quote list)) (list (quote list) arg)))))
+	/* A local state starts empty or as a mapped singleton. Its prefix is
+	already unique. Only new values can introduce duplicates. Independently
+	produced partials still require normalization on both sides. */
 	(list (quote lambda) (list (quote a) (quote b))
-		(list (quote merge_unique)
-			(list (quote list) (values (quote a) (not combine)) (values (quote b) false)))))))
+		(if combine
+			(list (quote merge_unique)
+				(list (quote list) (values (quote a) false) (values (quote b) false)))
+			(list (quote reduce) (values (quote b) false)
+				(list (quote lambda) (list (quote acc) (quote value))
+					(list (quote if) (list (quote has?) (quote acc) (quote value))
+						(quote acc) (list (quote append) (quote acc) (quote value))))
+				(values (quote a) true)))))))
 
 (define count_distinct_reduce (lambda ()
 	(count_distinct_merge false)))
