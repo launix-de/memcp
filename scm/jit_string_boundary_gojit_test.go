@@ -247,6 +247,9 @@ func TestJITReservedPairHasValidPointerBeforeProducer(t *testing.T) {
 
 func TestJITSQLParameterizationSurvivesGC(t *testing.T) {
 	environment := &Env{Vars: make(Vars), Outer: &Globalenv}
+	// This fresh test Env has no planner publisher. Stub only registration;
+	// terminal typing itself is loaded unchanged from the real SQL type owner.
+	EvalAllJIT("test-callable-registration", `(define register_queryplan_callables (lambda (values) true))`, environment)
 	for _, module := range []string{"sql-types.scm", "sql-parameters.scm"} {
 		source, err := os.ReadFile("../lib/" + module)
 		if err != nil {
