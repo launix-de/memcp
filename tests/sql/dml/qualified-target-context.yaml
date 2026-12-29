@@ -218,3 +218,31 @@ test_cases:
     data:
     - id: 99
       payload: 999
+- name: PostgreSQL truncates only the qualified sibling
+  syntax: psql
+  sql: TRUNCATE TABLE qualified_dml_right.qualified_dml_rows
+  expect: {}
+- name: The selected sibling is empty
+  sql: SELECT id,payload FROM qualified_dml_right.qualified_dml_rows
+  expect: {rows: 0, data: []}
+- name: PostgreSQL preserved every row in the other database
+  sql: SELECT id,payload FROM qualified_dml_left.qualified_dml_rows ORDER BY id
+  expect: {rows: 3, data: [{id: 1, payload: 123}, {id: 2, payload: null}, {id: 3, payload: 9}]}
+- name: The caller still has its original row
+  sql: SELECT id,payload FROM qualified_dml_rows
+  expect: {rows: 1, data: [{id: 99, payload: 999}]}
+- name: Repopulate the sibling before switching targets
+  sql: INSERT INTO qualified_dml_right.qualified_dml_rows VALUES(6,600)
+  expect: {affected_rows: 1}
+- name: MySQL clears the other qualified target
+  sql: TRUNCATE qualified_dml_left.qualified_dml_rows
+  expect: {affected_rows: 3}
+- name: MySQL cleared the selected target
+  sql: SELECT id,payload FROM qualified_dml_left.qualified_dml_rows
+  expect: {rows: 0, data: []}
+- name: The repopulated sibling survives the second truncation
+  sql: SELECT id,payload FROM qualified_dml_right.qualified_dml_rows
+  expect: {rows: 1, data: [{id: 6, payload: 600}]}
+- name: Neither dialect cleared the caller's table
+  sql: SELECT id,payload FROM qualified_dml_rows
+  expect: {rows: 1, data: [{id: 99, payload: 999}]}

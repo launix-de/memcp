@@ -1,6 +1,6 @@
 # Copyright (C) 2026  Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
-# TRUNCATE TABLE — alias for DELETE FROM without WHERE
+# TRUNCATE TABLE checks maintenance access and incoming references before clearing rows.
 
 metadata:
   version: "1.0"
