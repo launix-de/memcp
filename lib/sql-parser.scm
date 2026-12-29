@@ -332,6 +332,29 @@ frontend expression contracts before publishing executable assignment code. */
 		'('get_column nil _ name _) name
 		_ value))))
 
+(define mysql_create_index (lambda (target name columns tx)
+	(if (create_index target name columns false tx) true (error "index already exists: " name))))
+
+/* Inline declarations bind against the columns being created, before
+the table is visible. IF NOT EXISTS must leave an existing table alone. */
+(define mysql_create_indexed_table (lambda (database name definitions options ifnotexists tx) (begin
+	(define indexes (filter definitions (lambda (d) (and (not (empty_list? d)) (equal? (car d) "index")))))
+	(define columns (filter definitions (lambda (d) (or (empty_list? d) (not (equal? (car d) "index"))))))
+	(define declarations (merge (map columns (lambda (d) (match d
+		(cons "column" tail) (list (list "Field" (car tail)))
+		_ '())))))
+	(define bound (map indexes (lambda (index)
+		(list (cadr index) (sql_storage_column_names declarations (nth index 2) true)))))
+	(if (sql_create_table database name columns options ifnotexists tx) (begin
+		(define target (table database false name false tx))
+		(map bound (lambda (entry) (mysql_create_index target (car entry) (cadr entry) tx)))
+		true) false))))
+
+(define mysql_drop_index (lambda (target name tx)
+	(if (find (show target "logical_indexes" tx) (lambda (entry) (equal?? (entry "Id") name)) nil)
+		(drop_index target name tx)
+		(sql_constraint_drop_result (dropkey target name tx) name false))))
+
 /* MySQL PRIMARY KEY declarations imply NOT NULL, including an explicit NULL
 spelling. Normalize only newly parsed MySQL declarations; native schemas and
 other dialect owners retain their own contracts.
@@ -1365,13 +1388,15 @@ assignments. The conflict callback always uses the same physical names. */
 				(merge r '('(id schema tbl true e declarations)))))
 		(parser (define t tabledef) '(t))
 	)))
-	/* Index hints name physical indexes; MemCP chooses automatic indexes. */
+	/* Parse index hints without opening tables or binding access paths. */
 	(define sql_index_hint (parser '(
-		(or (atom "FORCE" true) (atom "IGNORE" true) (atom "USE" true))
+		(define mode (or (atom "FORCE" true) (atom "IGNORE" true) (atom "USE" true)))
 		(or (atom "INDEX" true) (atom "KEY" true))
 		(? (atom "FOR" true) (or (atom "JOIN" true)
 			'((atom "ORDER" true) (atom "BY" true)) '((atom "GROUP" true) (atom "BY" true))))
-		"(" (* sql_identifier ",") ")") true))
+		"(" (define names (* sql_identifier ",")) ")")
+		(if (and (empty_list? names) (not (equal?? mode "USE")))
+			(error "Missing index name for " mode) mode)))
 	(define tabledef (parser '((define relation (or
 		(parser '((atom "JSON_TABLE" true) "(" (define doc sql_expression) "," (define row_path sql_expression)
 			(atom "COLUMNS" true) "(" (define definitions (+ (parser (or
@@ -1395,7 +1420,10 @@ assignments. The conflict callback always uses the same physical names. */
 		(parser '((define tbl sql_identifier) (atom "AS" true) (define id sql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
 		(parser '((define tbl sql_identifier) (define id sql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
 		(parser '((define tbl sql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil nil)))
-	)) (* sql_index_hint)) relation))
+	)) (define hints (* sql_index_hint)))
+		(if (and (find hints (lambda (h) (equal?? h "USE")) nil)
+			(find hints (lambda (h) (equal?? h "FORCE")) nil))
+			(error "Incorrect usage of USE INDEX and FORCE INDEX") relation)))
 
 	/* bring those variables into a defined state */
 	(define from nil)
@@ -1973,7 +2001,8 @@ assignments. The conflict callback always uses the same physical names. */
 			(parser '((atom "UNIQUE" true) (or (atom "KEY" true) (atom "INDEX" true)) (define id sql_identifier) "(" (define cols (+ (parser '((define col sql_identifier) (? "(" sql_int ")")) col) ",")) ")" (? (atom "USING" true) (atom "BTREE" true))) '((quote list) "unique" id (cons (quote list) cols) '((quote list) "nulls_not_distinct" false)))
 			(parser '((atom "CONSTRAINT" true) (define id (? sql_identifier)) (atom "FOREIGN" true) (atom "KEY" true) "(" (define cols1 (+ sql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 sql_identifier) "(" (define cols2 (+ sql_identifier ",")) ")" (? (atom "ON" true) (atom "DELETE" true) (define deletemode sql_foreign_key_mode)) (? (atom "ON" true) (atom "UPDATE" true) (define updatemode sql_foreign_key_mode))) '((quote list) "foreign" id (cons (quote list) cols1) tbl2 (cons (quote list) cols2) updatemode deletemode))
 			(parser '((atom "FOREIGN" true) (atom "KEY" true) (define id (? sql_identifier)) "(" (define cols1 (+ sql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 sql_identifier) "(" (define cols2 (+ sql_identifier ",")) ")" (? (atom "ON" true) (atom "DELETE" true) (define deletemode sql_foreign_key_mode)) (? (atom "ON" true) (atom "UPDATE" true) (define updatemode sql_foreign_key_mode))) '((quote list) "foreign" id (cons (quote list) cols1) tbl2 (cons (quote list) cols2) updatemode deletemode))
-			(parser '((or (atom "KEY" true) (atom "INDEX" true)) sql_identifier "(" (+ (parser '((define col sql_identifier) (? "(" sql_int ")")) col) ",") ")" (? (atom "USING" true) (atom "BTREE" true))) '((quote list))) /* ignore index definitions */
+			(parser '((or (atom "KEY" true) (atom "INDEX" true)) (define index sql_identifier) "(" (define names (+ sql_index_column ",")) ")" (? (atom "USING" true) (atom "BTREE" true)))
+				(list 'list "index" index (cons 'list names)))
 			/* ENUM labels remain declaration metadata, not numeric dimensions. */
 			(parser '((define col sql_identifier) (atom "ENUM" true)
 				"(" (define labels (+ sql_string ",")) ")"
@@ -2016,7 +2045,8 @@ assignments. The conflict callback always uses the same physical names. */
 	) (match target '(schema2 id) (begin
 			(define database (coalesce schema2 schema))
 			(if policy (policy database id true) true)
-			'((quote !begin) '((quote sql_create_table) database id
+			'((quote !begin) '((if (find cols (lambda (d) (match d
+				((symbol list) "index" _ _) true _ false)) nil) 'mysql_create_indexed_table 'sql_create_table) database id
 				(cons (quote list) (mysql_primary_columns (mysql_foreign_columns id cols)))
 				(cons (quote list) (merge options)) ifnotexists (quote tx)) 0)))))
 
@@ -2029,15 +2059,16 @@ assignments. The conflict callback always uses the same physical names. */
 			(parser '((atom "ADD" true) (atom "PRIMARY" true) (atom "KEY" true) "(" (define cols (+ sql_identifier ",")) ")") '((quote list) "unique" "PRIMARY" (cons (quote list) cols)))
 			(parser '((atom "ADD" true) (atom "UNIQUE" true) (atom "KEY" true) (define id sql_identifier) "(" (define cols (+ sql_identifier ",")) ")" (? (atom "USING" true) (atom "BTREE" true))) '((quote list) "unique" id (cons (quote list) cols)))
 			(parser '((atom "ADD" true) (atom "FOREIGN" true) (atom "KEY" true) (define id (? sql_identifier)) "(" (define cols1 (+ sql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 sql_identifier) "(" (define cols2 (+ sql_identifier ",")) ")" (? (atom "ON" true) (atom "DELETE" true) (or (atom "RESTRICT" true) (atom "CASCADE" true) (atom "SET NULL" true))) (? (atom "ON" true) (atom "UPDATE" true) (or (atom "RESTRICT" true) (atom "CASCADE" true) (atom "SET NULL" true)))) '((quote list) "foreign" id (cons (quote list) cols1) tbl2 (cons (quote list) cols2))) */
-			(parser '((atom "ADD" true) (or (atom "KEY" true) (atom "INDEX" true)) sql_identifier "(" (+ (parser '((define col sql_identifier) (? "(" sql_int ")")) col) ",") ")" (? (atom "USING" true) (atom "BTREE" true))) (lambda (id) true)) /* ignore index definitions */
+			(parser '((atom "ADD" true) (or (atom "KEY" true) (atom "INDEX" true)) (define index sql_identifier) "(" (define names (+ sql_index_column ",")) ")" (? (atom "USING" true) (atom "BTREE" true)))
+				(lambda (id) (list 'mysql_create_index (list 'table schema false id false 'tx) index
+					(cons 'list (sql_storage_column_names (sql_write_column_declarations schema id planning_session tx) names true)) 'tx)))
 			(parser '((atom "ADD" true) (atom "FULLTEXT" true) (? (atom "INDEX" true)) (? sql_identifier) "(" (+ sql_identifier ",") ")") (lambda (id) true)) /* ignore fulltext index */
 			(parser '((atom "ADD" true) (? (atom "CONSTRAINT" true) (define cname (? sql_identifier))) (atom "FOREIGN" true) (atom "KEY" true) (? (define fkname sql_identifier)) "(" (define cols1 (+ sql_identifier ",")) ")" (atom "REFERENCES" true) (define tbl2 sql_identifier) "(" (define cols2 (+ sql_identifier ",")) ")" (? (atom "ON" true) (atom "UPDATE" true) (define updatemode sql_foreign_key_mode)) (? (atom "ON" true) (atom "DELETE" true) (define deletemode sql_foreign_key_mode))) (lambda (id) '('createforeignkey '('table schema false id false) (coalesce cname fkname (concat id "_" (car cols1) "_fk")) (cons (quote list) cols1) '('table schema false tbl2 false) (cons (quote list) cols2) updatemode deletemode)))
 			(parser '((atom "DROP" true) (atom "FOREIGN" true) (atom "KEY" true) (define fk sql_identifier)) (lambda (id) '('sql_constraint_drop_result '('dropforeignkey '('table schema false id false (quote tx)) fk (quote tx)) fk false)))
 			(parser '((atom "DROP" true) (atom "CONSTRAINT" true) (define fk sql_identifier)) (lambda (id) '('sql_constraint_drop_result '('or '('dropforeignkey '('table schema false id false (quote tx)) fk (quote tx)) '('dropkey '('table schema false id false (quote tx)) fk (quote tx))) fk false)))
 			(parser '((atom "DROP" true) (atom "PRIMARY" true) (atom "KEY" true)) (lambda (id) true))
 			(parser '((atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier))
-				(lambda (id) (list (quote sql_constraint_drop_result)
-					(list (quote dropkey) (list (quote table) schema false id false (quote tx)) idx (quote tx)) idx false)))
+				(lambda (id) (list (quote mysql_drop_index) (list (quote table) schema false id false (quote tx)) idx (quote tx))))
 			(parser '((atom "ADD" true) (?(atom "COLUMN" true))
 				(define col sql_identifier)
 				(define type sql_column_type)
@@ -2416,7 +2447,7 @@ assignments. The conflict callback always uses the same physical names. */
 				(quote tx)))
 		(parser '((atom "UNLOCK" true) (or (atom "TABLES" true) (atom "TABLE" true))) '((quote unlocktables) (quote tx)))
 
-		/* CREATE INDEX syntax acceptance (no-op unless UNIQUE; MemCP auto-indexes) */
+		/* Named secondary indexes are catalog declarations. Storage chooses the physical access path. */
 		(parser '((atom "CREATE" true)
 			(atom "UNIQUE" true) (atom "INDEX" true)
 			(define idx sql_identifier)
@@ -2432,17 +2463,18 @@ assignments. The conflict callback always uses the same physical names. */
 					idx true (cons (quote list) (sql_storage_column_names
 						(sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true))
 					(quote tx) (list (quote list) "nulls_not_distinct" false)))))
-		(parser '((atom "CREATE" true)
+		(parser (list (atom "CREATE" true)
 			(atom "INDEX" true)
 			(define idx sql_identifier)
 			(atom "ON" true)
 			(define tbl (or
-				(parser '((define schema2 sql_identifier) (atom "." true) (define t sql_identifier)) '(schema2 t))
-				(parser (define t sql_identifier) '(nil t))
-			))
-			"(" (define cols (+ sql_index_column ",")) ")"
-			(? (atom "USING" true) (atom "BTREE" true))
-		) "ignore")
+				(parser (list (define schema2 sql_identifier) (atom "." true) (define t sql_identifier)) (list schema2 t))
+				(parser (define t sql_identifier) (list nil t))))
+			"(" (define cols (+ sql_index_column ",")) ")" (? (atom "USING" true) (atom "BTREE" true))) (match tbl (list schema2 name) (begin
+				(define database (coalesce schema2 schema))
+				(if policy (policy database name true) true) (define bound (sql_storage_column_names (sql_write_column_declarations database name planning_session tx) cols true))
+				(list (quote mysql_create_index) (list (quote table) database false name false (quote tx)) idx (cons (quote list) bound)
+					(quote tx)))))
 		(parser '((atom "CREATE" true)
 			(atom "UNIQUE" true) (atom "INDEX" true)
 			(define idx sql_identifier)
@@ -2458,15 +2490,13 @@ assignments. The conflict callback always uses the same physical names. */
 					idx true (cons (quote list) (sql_storage_column_names
 						(sql_write_column_declarations (coalesce schema2 schema) t planning_session tx) cols true))
 					(quote tx) (list (quote list) "nulls_not_distinct" false)))))
-		(parser '((atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier)
+		(parser (list (atom "DROP" true) (atom "INDEX" true) (define idx sql_identifier)
 			(atom "ON" true)
 			(define target (or
-				(parser '((define schema2 sql_identifier) "." (define tbl sql_identifier)) '(schema2 tbl))
-				(parser (define tbl sql_identifier) '(nil tbl)))))
-			(match target '(schema2 tbl) (begin
-				(if policy (policy (coalesce schema2 schema) tbl true) true)
-				(list (quote sql_constraint_drop_result)
-					(list (quote dropkey) (list (quote table) (coalesce schema2 schema) false tbl false (quote tx)) idx (quote tx)) idx false))))
+				(parser (list (define schema2 sql_identifier) "." (define tbl sql_identifier)) (list schema2 tbl))
+				(parser (define tbl sql_identifier) (list nil tbl)))))
+			(match target (list schema2 tbl) (begin (if policy (policy (coalesce schema2 schema) tbl true) true)
+				(list (quote mysql_drop_index) (list (quote table) (coalesce schema2 schema) false tbl false (quote tx)) idx (quote tx)))))
 
 		/* CREATE TRIGGER syntax */
 		/* body from sql_trigger_body is (raw_sql parsed_body) due to capture wrapper */
