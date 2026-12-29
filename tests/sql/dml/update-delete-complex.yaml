@@ -22,10 +22,13 @@ test_cases:
 
   # === Multi-column UPDATE ===
 
-  - name: "Create main table"
-    sql: "CREATE TABLE ud_main (id INT, name VARCHAR(50), score INT, active INT)"
+  - name: Create main table
+    sql: CREATE TABLE ud_main (id INT, name VARCHAR(50), score INT, active INT)
     expect:
-      rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
 
   - name: "Insert test data"
     sql: |
@@ -109,10 +112,13 @@ test_cases:
 
   # === Type changes during UPDATE ===
 
-  - name: "Create type table"
-    sql: "CREATE TABLE ud_types (id INT, val VARCHAR(50))"
+  - name: Create type table
+    sql: CREATE TABLE ud_types (id INT, val VARCHAR(50))
     expect:
-      rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
 
   - name: "Insert string data"
     sql: "INSERT INTO ud_types VALUES (1, 'hello'), (2, 'world'), (3, NULL)"
@@ -145,10 +151,13 @@ test_cases:
 
   # === Single-row table edge case ===
 
-  - name: "Create single-row table"
-    sql: "CREATE TABLE ud_single (id INT, val INT)"
+  - name: Create single-row table
+    sql: CREATE TABLE ud_single (id INT, val INT)
     expect:
-      rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
 
   - name: "Insert one row"
     sql: "INSERT INTO ud_single VALUES (1, 42)"

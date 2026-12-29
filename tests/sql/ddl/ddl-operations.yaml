@@ -26,32 +26,67 @@ setup:
 test_cases:
 
   # === CREATE TABLE OPERATIONS ===
-  - name: "CREATE TABLE basic structure"
-    sql: "CREATE TABLE users (id INT, name VARCHAR(50))"
+  - name: CREATE TABLE basic structure
+    sql: CREATE TABLE users (id INT, name VARCHAR(50))
     expect:
-      affected_rows: 1
+      result_contains: '"affected_rows"'
+      rows: 1
+      data: [{affected_rows: 0}]
 
-  - name: "CREATE TABLE with multiple columns"
-    sql: "CREATE TABLE products (id INT, name VARCHAR(100), price DECIMAL(10,2), description TEXT)"
+  - name: "Completed MySQL declaration is present: CREATE TABLE basic structure"
+    syntax: mysql
+    sql: "SHOW CREATE TABLE users"
+    expect: {rows: 1,data: [{Table: "users"}]}
+
+  - name: CREATE TABLE with multiple columns
+    sql: CREATE TABLE products (id INT, name VARCHAR(100), price DECIMAL(10,2), description TEXT)
     expect:
-      affected_rows: 1
+      result_contains: '"affected_rows"'
+      rows: 1
+      data: [{affected_rows: 0}]
 
-  - name: "CREATE TABLE with constraints"
-    sql: "CREATE TABLE orders (id INT PRIMARY KEY, user_id INT, total DECIMAL(10,2), status VARCHAR(20))"
+  - name: "Completed MySQL declaration is present: CREATE TABLE with multiple columns"
+    syntax: mysql
+    sql: "SHOW CREATE TABLE products"
+    expect: {rows: 1,data: [{Table: "products"}]}
+
+  - name: CREATE TABLE with constraints
+    sql: CREATE TABLE orders (id INT PRIMARY KEY, user_id INT, total DECIMAL(10,2), status VARCHAR(20))
     expect:
-      affected_rows: 1
+      result_contains: '"affected_rows"'
+      rows: 1
+      data: [{affected_rows: 0}]
 
-  - name: "CREATE TABLE with IF NOT EXISTS"
-    sql: "CREATE TABLE IF NOT EXISTS customers (id INT, name VARCHAR(100))"
+  - name: "Completed MySQL declaration is present: CREATE TABLE with constraints"
+    syntax: mysql
+    sql: "SHOW CREATE TABLE orders"
+    expect: {rows: 1,data: [{Table: "orders"}]}
+
+  - name: CREATE TABLE with IF NOT EXISTS
+    sql: CREATE TABLE IF NOT EXISTS customers (id INT, name VARCHAR(100))
     expect:
-      affected_rows: 1
+      result_contains: '"affected_rows"'
+      rows: 1
+      data: [{affected_rows: 0}]
 
-  - name: "CREATE TABLE with IF NOT EXISTS (already exists)"
-    sql: "CREATE TABLE IF NOT EXISTS users (id INT, email VARCHAR(200))"
+  - name: "Completed MySQL declaration is present: CREATE TABLE with IF NOT EXISTS"
+    syntax: mysql
+    sql: "SHOW CREATE TABLE customers"
+    expect: {rows: 1,data: [{Table: "customers"}]}
+
+  - name: CREATE TABLE with IF NOT EXISTS (already exists)
+    sql: CREATE TABLE IF NOT EXISTS users (id INT, email VARCHAR(200))
     expect:
-      affected_rows: 1
+      result_contains: '"affected_rows"'
+      rows: 1
+      data: [{affected_rows: 0}]
 
-  - name: "CREATE TABLE with various data types"
+  - name: "Completed MySQL declaration is present: CREATE TABLE with IF NOT EXISTS (already exists)"
+    syntax: mysql
+    sql: "SHOW CREATE TABLE users"
+    expect: {rows: 1,data: [{Table: "users"}]}
+
+  - name: CREATE TABLE with various data types
     sql: |
       CREATE TABLE test_types (
         id INT,
@@ -62,12 +97,26 @@ test_cases:
         notes TEXT
       )
     expect:
-      affected_rows: 1
+      result_contains: '"affected_rows"'
+      rows: 1
+      data: [{affected_rows: 0}]
 
-  - name: "CREATE TABLE with ENGINE specification"
-    sql: "CREATE TABLE memory_table (id INT, data VARCHAR(100)) ENGINE=MEMORY"
+  - name: "Completed MySQL declaration is present: CREATE TABLE with various data types"
+    syntax: mysql
+    sql: "SHOW CREATE TABLE test_types"
+    expect: {rows: 1,data: [{Table: "test_types"}]}
+
+  - name: CREATE TABLE with ENGINE specification
+    sql: CREATE TABLE memory_table (id INT, data VARCHAR(100)) ENGINE=MEMORY
     expect:
-      affected_rows: 1
+      result_contains: '"affected_rows"'
+      rows: 1
+      data: [{affected_rows: 0}]
+
+  - name: "Completed MySQL declaration is present: CREATE TABLE with ENGINE specification"
+    syntax: mysql
+    sql: "SHOW CREATE TABLE memory_table"
+    expect: {rows: 1,data: [{Table: "memory_table"}]}
 
   # === SHOW OPERATIONS ===
   - name: "SHOW DATABASES"

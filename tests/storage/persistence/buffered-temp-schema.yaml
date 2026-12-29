@@ -138,10 +138,13 @@ test_cases:
       data:
         - value: 11
 
-  - name: "Durable DDL flushes the complete buffered schema"
-    sql: "CREATE TABLE buffered_schema_flush (id INT) ENGINE=SAFE"
+  - name: Durable DDL flushes the complete buffered schema
+    sql: CREATE TABLE buffered_schema_flush (id INT) ENGINE=SAFE
     expect:
-      rows: 0
+      rows: 1
+      data:
+      - affected_rows: 0
+      result_contains: '"affected_rows"'
 
   - name: "Crash after the later durable schema publication"
     scm: "(crash)"
