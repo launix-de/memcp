@@ -6954,14 +6954,14 @@ mistaken for an index's candidate population. */
 		(define indexed (combine_where_terms (filter terms covered?) true))
 		(define residual (combine_where_terms (filter terms (lambda (term) (not (covered? term)))) true))
 		(define total (planner_source_row_count src))
-		(define candidates (if (equal? indexed true) total
-			(coalesceNil (qassoc_get (planner_source_filter_estimate src indexed 512 tx planning_session)
-				(quote estimated_rows) nil) total)))
 		(define work (physical_expression_work_profile src residual planning_session))
 		/* The sampling budget caps matches, not visits. Sampling a broad
-		text residual can scan every payload once per alternative before the
-		actual scan. Price those residuals from guarded metadata instead. */
+		text residual or its access prefix can scan every row per alternative
+		before execution. Price those alternatives from guarded metadata. */
 		(define budget (if (> (qassoc_get work 'broad_text_matches 0) 0) 0 512))
+		(define candidates (if (equal? indexed true) total
+			(coalesceNil (qassoc_get (planner_source_filter_estimate src indexed budget tx planning_session)
+				(quote estimated_rows) nil) total)))
 		(define estimate (if (equal? residual true) nil
 			(planner_source_filter_estimate src condition budget tx planning_session)))
 		(define matches (coalesceNil (qassoc_get estimate 'estimated_rows nil) candidates))
