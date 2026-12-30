@@ -42,7 +42,7 @@ func (t *table) retainCacheMutationTarget(tx *TxContext) *nativeCacheMutationTar
 	operation := tx.mutationOperation
 	var schema *schemaLease
 	if operation != nil {
-		schema = operation.runningSchemaLease()
+		schema = operation.runningSchemaLease(t)
 	}
 	if operation == nil || schema == nil && !operation.localOrigin || tx.remoteObject != nil || tx.remoteInvocation || tx.coordinator != nil {
 		panic("cache maintenance requires its original local native producer")
