@@ -6,59 +6,59 @@ metadata:
   isolated: true
   description: Persistent HTTP capabilities are scoped to credentials and immutable account incarnations
 setup:
-- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS session_scope_reader" nil))
-- scm: (eval (parse_sql "memcp-tests" "CREATE USER session_scope_reader IDENTIFIED BY 'pw'" nil))
-- scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO session_scope_reader" nil))
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS http_binding_reader" nil))
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER http_binding_reader IDENTIFIED BY 'pw'" nil))
+- scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO http_binding_reader" nil))
 cleanup:
-- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS session_scope_reader" nil))
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS http_binding_reader" nil))
 test_cases:
 - name: Owner and reader use the same client id
-  session_id: authority-shared-client-id
+  session_id: binding-shared-client-id
   sql: SELECT 6 AS value
   expect: {rows: 1, data: [{value: 6}]}
 - name: Another authenticated account using the same client id remains functional
-  username: session_scope_reader
+  username: http_binding_reader
   password: pw
-  session_id: authority-shared-client-id
+  session_id: binding-shared-client-id
   sql: SELECT 7 AS value
   expect: {rows: 1, data: [{value: 7}]}
-- name: Wrong credentials cannot consume the owner's session capabilities
+- name: Wrong credentials are rejected on the same client id
   username: root
   password: invalid-session-password
-  session_id: authority-shared-client-id
+  session_id: binding-shared-client-id
   sql: |
     SELECT 8 AS value
   expect: {error: true, contains: Unauthorized}
 - name: Original reader incarnation is replaced without changing its credentials
   scm: |
     (begin
-      (eval (parse_sql "memcp-tests" "DROP USER session_scope_reader" nil))
-      (eval (parse_sql "memcp-tests" "CREATE USER session_scope_reader IDENTIFIED BY 'pw'" nil))
-      (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO session_scope_reader" nil)))
+      (eval (parse_sql "memcp-tests" "DROP USER http_binding_reader" nil))
+      (eval (parse_sql "memcp-tests" "CREATE USER http_binding_reader IDENTIFIED BY 'pw'" nil))
+      (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO http_binding_reader" nil)))
 - name: Recreated account cannot inherit the previous incarnation's session
-  username: session_scope_reader
+  username: http_binding_reader
   password: pw
-  session_id: authority-shared-client-id
+  session_id: binding-shared-client-id
   sql: |
     SELECT 8 AS value
   expect: {error: true, contains: 'session authority changed'}
 - name: Recreated account can authenticate with a fresh logical session
-  username: session_scope_reader
+  username: http_binding_reader
   password: pw
-  session_id: authority-fresh-client-id
+  session_id: binding-fresh-client-id
   sql: SELECT 9 AS value
   expect: {rows: 1, data: [{value: 9}]}
 - name: MySQL rejects a recycled session authority before evaluation
-  username: session_scope_reader
+  username: http_binding_reader
   password: pw
-  session_id: authority-shared-client-id
+  session_id: binding-shared-client-id
   sql: SELECT 1 AS value
   syntax: mysql
   expect: {error: true, contains: 'session authority changed'}
 - name: PostgreSQL requests cannot reuse a previous account incarnation
-  username: session_scope_reader
+  username: http_binding_reader
   password: pw
-  session_id: authority-shared-client-id
+  session_id: binding-shared-client-id
   sql: SELECT 1 AS value
   syntax: psql
   expect: {error: true, contains: 'session authority changed'}
@@ -80,7 +80,7 @@ test_cases:
     (begin
       (define result (http_request "POST"
         (concat "http://127.0.0.1:" (arg "api-port" "4321") "/rdf/memcp-tests")
-        '("Authorization" "Basic c2Vzc2lvbl9zY29wZV9yZWFkZXI6cHc=" "X-Session-Id" "authority-shared-client-id")
+        '("Authorization" "Basic aHR0cF9iaW5kaW5nX3JlYWRlcjpwdw==" "X-Session-Id" "binding-shared-client-id")
         "SELECT ?s WHERE {?s ?p ?o}"))
       (and (equal? (result "status") 500) (regexp_test (result "body") "session authority changed")))
   expect: {result: true}
@@ -89,7 +89,7 @@ test_cases:
     (begin
       (define result (http_request "POST"
         (concat "http://127.0.0.1:" (arg "api-port" "4321") "/scm")
-        '("Authorization" "Basic c2Vzc2lvbl9zY29wZV9yZWFkZXI6cHc=" "X-Session-Id" "authority-shared-client-id")
+        '("Authorization" "Basic aHR0cF9iaW5kaW5nX3JlYWRlcjpwdw==" "X-Session-Id" "binding-shared-client-id")
         "(error \"must not execute\")"))
       (equal? (result "status") 401))
   expect: {result: true}
@@ -98,7 +98,7 @@ test_cases:
     (begin
       (define result (http_request "GET"
         (concat "http://127.0.0.1:" (arg "api-port" "4321") "/dashboard/api/users")
-        '("Authorization" "Basic c2Vzc2lvbl9zY29wZV9yZWFkZXI6cHc=" "X-Session-Id" "authority-shared-client-id") ""))
+        '("Authorization" "Basic aHR0cF9iaW5kaW5nX3JlYWRlcjpwdw==" "X-Session-Id" "binding-shared-client-id") ""))
       (equal? (result "status") 500))
   expect: {result: true}
 - name: RDF loading binds authority before any graph mutation
@@ -106,7 +106,7 @@ test_cases:
     (begin
       (define result (http_request "POST"
         (concat "http://127.0.0.1:" (arg "api-port" "4321") "/rdf/memcp-tests/load_ttl")
-        '("Authorization" "Basic c2Vzc2lvbl9zY29wZV9yZWFkZXI6cHc=" "X-Session-Id" "authority-shared-client-id")
+        '("Authorization" "Basic aHR0cF9iaW5kaW5nX3JlYWRlcjpwdw==" "X-Session-Id" "binding-shared-client-id")
         "<urn:forbidden-subject> <urn:predicate> <urn:object> ."))
       (and (equal? (result "status") 500) (regexp_test (result "body") "session authority changed")))
   expect: {result: true}
