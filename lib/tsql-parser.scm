@@ -29,7 +29,15 @@ The negative accumulator also represents the minimum int64 without overflow. */
 		The shared scalar equality considers these equal to Boolean values. */
 		(list (quote sql_type_expr) number
 			(if integer (if (and (>= number -2147483648) (<= number 2147483647)) "INT" "BIGINT")
-				(if (regexp_test value "[eE]") "FLOAT" "DECIMAL")) nil))))
+				(if (regexp_test value "[eE]") "FLOAT" (begin
+					/* Literal syntax owns precision/scale before the ordinary
+					carrier can lose leading/trailing zeros. No value conversion.
+					Leave the pre-existing >38-digit unknown profile unchanged. */
+					(define parts (split value "."))
+					(define integral (regexp_replace (car parts) "^-?0*" ""))
+					(define scale (strlen (cadr parts)))
+					(define precision (max 1 (+ (strlen integral) scale)))
+					(if (<= precision 38) (list "DECIMAL" (list precision scale)) "DECIMAL")))) nil))))
 (define tsql_security_context_name (lambda (name)
 	(if (nil? name) nil
 		(and (string? name) (<= (utf16_length name) 128)) name
@@ -245,6 +253,22 @@ escaping here. Consume it as one token so whitespace cannot split the name. */
 	(define value (regex "(?:''|[^'])*" false false)) (atom "'" false false))
 	(list (replace value "''" "'") national)))
 (define tsql_string (parser (define token tsql_string_token) (car token)))
+/* Narrowing from national text to the default non-SC CP1252 code page:
+unrepresentable UTF16 units become question marks. Keep that SQL policy here;
+the native charset codec remains strict. Derive its repertoire once from the
+codec rather than maintaining a second copy of its character mapping.
+Best-fit transliterations beyond that repertoire remain unsupported.
+https://learn.microsoft.com/sql/t-sql/data-types/constants-transact-sql */
+(define tsql_cp1252_text (close_procedure ((lambda (unsupported)
+	(lambda (text limit) (if (nil? text) nil (begin
+		/* Every scalar contributes at least one byte. Bound work before
+		replacement, then let the encoder apply the exact byte limit. */
+		(define prefix (if (or (< limit 0) (<= (strlen text) limit)) text (text_prefix text limit "rune")))
+		(regexp_replace
+			(regexp_replace prefix "[\\x{10000}-\\x{10ffff}]" "??") unsupported "?")))))
+	(concat "[^\\x00-\\x7f" (apply concat (filter
+		(map (produceN 128) (lambda (code) (single_byte_decode (byte_char (+ 128 code)) "windows-1252")))
+		string?)) "]"))))
 (define tsql_text_literal (parser (define token tsql_string_token)
 	(list (quote sql_type_expr) (car token) (if (cadr token) "NVARCHAR" "VARCHAR") nil)))
 (define tsql_column (parser (or
@@ -545,7 +569,7 @@ numeric representation. Split before taking absolute values so the signed
 	(define text (tsql_money_text value style))
 	(if (and (not (equal? length -1)) (> (strlen text) length))
 		(tsql_raise_error 8115 "currency character conversion overflow" 1) true)
-	((if fixed tsql_cast_fixed_text tsql_cast_text) text length national)))))
+	((if fixed tsql_cast_fixed_text tsql_cast_text) text length national "windows-1252")))))
 (define tsql_cast_binary (lambda (value length fixed) (if (nil? value) nil (begin
 	(if (string? value) true (error "numeric binary conversion is not implemented"))
 	(define bytes (if (or (equal? length -1) (<= (strlen value) length)) value (substr value 0 length)))
@@ -599,22 +623,36 @@ Complementing the nonnegative magnitude avoids negating the int64 minimum. */
 		(if (and (string? value) (equal? (toUpper (sql_trim value)) "TRUE")) true
 			(if (and (string? value) (equal? (toUpper (sql_trim value)) "FALSE")) false
 				(not (equal? (tsql_numeric_input value) 0)))))))
+/* Select lossy conversion only for declared national input to the
+non-SC database code page. Comparisons, stored values, binary and UTF8
+inputs retain their own strict encoders. */
+(define tsql_narrow_text_formula (lambda (info formula encoding limit) (begin
+	(define collation (sql_info_collation info))
+	(if (and (equal? encoding "windows-1252") (has? '("NCHAR" "NVARCHAR" "NTEXT") (sql_info_type info))
+		(if (nil? collation) true (not (regexp_test (car collation) "(?i)_sc(_|$)"))))
+		(list tsql_cp1252_text formula limit) formula))))
+(define tsql_encode_character (lambda (value encoding limit)
+	(if (nil? value) nil
+		(equal? encoding "utf-8") (utf8_prefix value (if (equal? limit -1) (strlen value) limit))
+		(single_byte_encode value encoding limit))))
+(define tsql_decode_character (lambda (value encoding)
+	(if (nil? value) nil
+		(equal? encoding "utf-8") (utf8_prefix value (strlen value))
+		(single_byte_decode value encoding))))
+
 /* Character casts own their width semantics in the frontend. National text
 counts UTF-16 units and never returns half of a supplementary character. The
 fast path avoids splitting the ordinary short numeric/text conversions. */
-(define tsql_cast_text (lambda (value length national) (if (nil? value) nil (begin
+(define tsql_cast_text (close_procedure ((lambda (tsql_encode_character tsql_decode_character) (lambda (value length national encoding) (if (nil? value) nil (begin
 	(define text (string value))
-	(if (or (equal? length -1) (<= (strlen text) length)) text
-		national (utf16_prefix text length)
-		(cadr (reduce (split text "") (lambda (prefix character) (begin
-			(define units (strlen character))
-			(if (< (car prefix) units) (list 0 (cadr prefix))
-				(list (- (car prefix) units) (concat (cadr prefix) character)))))
-			(list length ""))))))))
-(define tsql_cast_fixed_text (lambda (value length national) (if (nil? value) nil (begin
-	(define text (tsql_cast_text value length national))
-	(define units (if national (utf16_length text) (strlen text)))
-	(concat text (string_repeat " " (- length units)))))))
+	(if national
+		(if (or (equal? length -1) (<= (strlen text) length)) text (utf16_prefix text length))
+		(tsql_decode_character (tsql_encode_character text encoding length) encoding)))))) tsql_encode_character tsql_decode_character)))
+(define tsql_cast_fixed_text (close_procedure ((lambda (tsql_cast_text tsql_encode_character) (lambda (value length national encoding) (if (nil? value) nil (begin
+	(define text (tsql_cast_text value length national encoding))
+	(define units (if national (utf16_length text) (strlen (tsql_encode_character text encoding -1))))
+	(concat text (string_repeat " " (- length units))))))) tsql_cast_text tsql_encode_character)))
+
 /* A cast keeps its syntax-declared SQL type until the shared expression
 compiler consumes the (expr, type, collation) contract. Runtime values do not
 select that type, and no arithmetic operation is needed merely to mark it. */
@@ -655,7 +693,8 @@ select that type, and no arithmetic operation is needed merely to mark it. */
 		_ (error "unsupported conversion to " name)))
 	/* Keep declared decimal, text, binary and temporal dimensions visible to enclosing expressions. */
 	(if (or (tsql_temporal_type? name) (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "BINARY" "VARBINARY" "DECIMAL" "NUMERIC") name)) formula
-		(list (quote sql_type_expr) formula name nil)))))
+		(list (quote sql_type_expr) formula
+			(if (empty_list? dimensions) name (list name (tsql_decl_dimensions name dimensions))) nil)))))
 (define tsql_decimal_compiler (lambda (type dims) (lambda (infos) (begin
 	(define input (car infos))
 	(define input_type (sql_info_type input))
@@ -830,7 +869,7 @@ national text retain their conversion error. Runtime carriers select no type. */
 		(define text (string (if boolean (if value 1 0) value)))
 		(define text (if (and (not (equal? length -1)) (> (strlen text) length))
 			(if asterisk "*" (tsql_raise_error 8115 "numeric character conversion overflow" 1)) text))
-		((if fixed tsql_cast_fixed_text tsql_cast_text) text length national)))))
+		((if fixed tsql_cast_fixed_text tsql_cast_text) text length national "windows-1252")))))
 (define tsql_text_compiler (lambda (length national fixed) (lambda (infos) (begin
 	(define info (car infos))
 	(define source (sql_info_type info))
@@ -845,7 +884,10 @@ national text retain their conversion error. Runtime carriers select no type. */
 		(list (quote tsql_cast_numeric_text) formula length national fixed
 			(and (not national) (has? '("TINYINT" "SMALLINT" "INT" "INTEGER") source))
 			(has? '("BIT" "BOOL" "BOOLEAN") source))
-		(list (if fixed (quote tsql_cast_fixed_text) (quote tsql_cast_text)) formula length national)))
+		(begin
+			(define encoding (if national "windows-1252" (tsql_character_encoding info)))
+			(list (if fixed (quote tsql_cast_fixed_text) (quote tsql_cast_text))
+				(if national formula (tsql_narrow_text_formula info formula encoding length)) length national encoding))))
 	(sql_info converted
 		(list (if (and national fixed) "NCHAR" national "NVARCHAR" fixed "CHAR" "VARCHAR") (list length))
 		(sql_info_collation info))))))
@@ -889,7 +931,7 @@ syntax selects a source-dependent style through the separate factory below. */
 	(define input (car infos))
 	(define formula (list format_date (tsql_calendar_difference_formula input) pattern))
 	(sql_info (list (if (has? '("CHAR" "NCHAR") type) (quote tsql_cast_fixed_text) (quote tsql_cast_text))
-		formula (if (empty_list? dimensions) 30 (car dimensions)) (has? '("NVARCHAR" "NCHAR") type)) type nil)))))
+		formula (if (empty_list? dimensions) 30 (car dimensions)) (has? '("NVARCHAR" "NCHAR") type) "windows-1252") type nil)))))
 (define tsql_convert_text_compiler (lambda (style type dimensions) (lambda (infos) (begin
 	(define input (car infos))
 	(define source (sql_info_type input))
@@ -907,14 +949,14 @@ syntax selects a source-dependent style through the separate factory below. */
 			(error "date-only output style requires a calendar date")
 			(has? '(21 121 126) style)
 			(sql_info (list (if fixed tsql_cast_fixed_text tsql_cast_text)
-				(tsql_temporal_style_expr input style (equal? style 126)) length national)
+				(tsql_temporal_style_expr input style (equal? style 126)) length national "windows-1252")
 				(list type (list length)) nil)
 			((tsql_styled_text_compiler (tsql_temporal_style_pattern style true) type dimensions) infos))
 		(tsql_binary_type? source) (begin
 			(if (has? '(1 2) style) true (error "unsupported binary conversion style"))
 			(sql_info (list (if fixed (quote tsql_cast_fixed_text) (quote tsql_cast_text))
 				(list (quote tsql_binary_to_hex) (sql_info_formula input) (equal? style 1) length)
-				length national) type nil))
+				length national "windows-1252") type nil))
 		((tsql_text_compiler length national fixed) infos))))))
 (define tsql_convert_expr (lambda (value type dimensions style) (begin
 	(tsql_decl_dimensions type dimensions)
@@ -1954,7 +1996,7 @@ character dimensions retain the existing unbounded text conversion contract. */
 	(define converted (if (or (equal? source "NULL") (equal? source target)) formula
 		(and (has? tsql_addition_text_types target) (has? tsql_addition_text_types source)) formula
 		(and (has? tsql_addition_text_types target) (has? tsql_addition_numeric_types source))
-		(list (quote tsql_cast_text) formula -1 (has? '("NVARCHAR" "NCHAR") target))
+		(list (quote tsql_cast_text) formula -1 (has? '("NVARCHAR" "NCHAR") target) "windows-1252")
 		(and (has? tsql_addition_numeric_types target)
 			(or (has? tsql_addition_numeric_types source) (has? tsql_addition_text_types source)
 				/* The existing integer cast selects byte decoding from the SQL
@@ -2180,8 +2222,8 @@ dimensions are metadata only and are absent from the executable plan. */
 	((symbol tsql_read_identity) _state) '(38 0)
 	((symbol tsql_cast_binary) _value length _fixed) (list length)
 	((symbol tsql_integer_to_binary) _value _width length _fixed) (list length)
-	((symbol tsql_cast_text) _value length _national) (list length)
-	((symbol tsql_cast_fixed_text) _value length _national) (list length)
+	((symbol tsql_cast_text) _value length _national _encoding) (list length)
+	((symbol tsql_cast_fixed_text) _value length _national _encoding) (list length)
 	((symbol tsql_cast_money_text) _value _style length _national _fixed) (list length)
 	((symbol tsql_cast_numeric_text) _value length _national _fixed _asterisk _boolean) (list length)
 	((symbol hex2bin) hex) (if (string? hex) (list (intdiv (strlen hex) 2)) nil)
@@ -2584,15 +2626,6 @@ No character list, decoder, relation or runtime SQL type is constructed here. */
 		(regexp_test name "^latin1_general(_|$)") "windows-1252"
 		(regexp_test name "^sql_latin1_general_cp1(_|$)") "windows-1252"
 		(error "unsupported T-SQL character code page for collation: " name)))))
-(define tsql_encode_character (lambda (value encoding limit)
-	(if (nil? value) nil
-		(equal? encoding "utf-8") (utf8_prefix value (if (equal? limit -1) (strlen value) limit))
-		(single_byte_encode value encoding limit))))
-(define tsql_decode_character (lambda (value encoding)
-	(if (nil? value) nil
-		(equal? encoding "utf-8") (utf8_prefix value (strlen value))
-		(single_byte_decode value encoding))))
-
 /* Byte/code-point interpretation is selected from SQL declarations here. The
 runtime primitives know only explicit encodings and raw byte coordinates. */
 (define tsql_char (lambda (value money) (if (nil? value) nil (begin
@@ -2713,11 +2746,75 @@ The frontend chooses accepted declarations and every SQL return contract. */
 		(if integer (if (equal? type "BIGINT") "BIGINT" "INT")
 			monetary "MONEY" decimal (list "DECIMAL" (list 38 scale)) "FLOAT") nil))))
 
+(define tsql_ascii (lambda (value encoding binary)
+	(if (nil? value) nil
+		(byte_value (if (or binary (equal? encoding "utf-8")) value
+			(tsql_encode_character value encoding 1)) 0))))
+(define tsql_compile_ascii (lambda (infos) (begin
+	(if (equal? (count infos) 1) true (error "ASCII requires one argument"))
+	(define input (car infos))
+	(define binary (tsql_binary_type? (sql_info_type input)))
+	(if (has? '("TEXT" "NTEXT" "IMAGE") (sql_info_type input))
+		(error "ASCII requires a convertible character or binary declaration") true)
+	(define converted (if (or binary (has? '("NULL" "CHAR" "VARCHAR" "NCHAR" "NVARCHAR") (sql_info_type input))) input
+		((tsql_text_compiler -1 false false) infos)))
+	(define encoding (if binary "windows-1252" (tsql_character_encoding converted)))
+	(sql_info (list tsql_ascii (tsql_narrow_text_formula converted (sql_info_formula converted) encoding 1) encoding binary) "INT" nil))))
+(define tsql_fixed_datalength (lambda (value width) (if (nil? value) nil width)))
+(define tsql_encoded_datalength (lambda (value encoding)
+	(if (nil? value) nil (strlen (tsql_encode_character value encoding -1)))))
+(define tsql_national_datalength (lambda (value) (if (nil? value) nil (* 2 (utf16_length value)))))
+(define tsql_binary_datalength (lambda (value) (if (nil? value) nil (strlen value))))
+(define tsql_compile_datalength (lambda (infos) (begin
+	(if (equal? (count infos) 1) true (error "DATALENGTH requires one argument"))
+	(define input (car infos))
+	(define type (sql_info_type input))
+	(define dimensions (sql_info_dimensions input))
+	(define formula (sql_info_formula input))
+	(if (and (has? '("DECIMAL" "NUMERIC") type) (empty_list? dimensions))
+		(error "DATALENGTH requires a declared precision for this decimal expression") true)
+	(define result_type (if (and (has? '("VARCHAR" "NVARCHAR" "VARBINARY") type) (equal? dimensions '(-1))) "BIGINT" "INT"))
+	(define expression (if (has? '("VARCHAR" "TEXT") type)
+		(list tsql_encoded_datalength formula (tsql_character_encoding input))
+		(has? '("NVARCHAR" "NTEXT") type) (list tsql_national_datalength formula)
+		(has? '("VARBINARY" "IMAGE") type) (list tsql_binary_datalength formula)
+		(equal? type "NULL") (list tsql_fixed_datalength formula 0)
+		(begin
+			(define width (tsql_declared_byte_length (list "RawType" type "Dimensions" dimensions)))
+			(if width (list tsql_fixed_datalength formula width)
+				(error "DATALENGTH requires a supported SQL declaration; got " type)))))
+	(sql_info expression result_type nil))))
+(define tsql_len (lambda (value unit encoding) (if (nil? value) nil (begin
+	(define text (tsql_rtrim value))
+	(match unit
+		"utf16" (utf16_length text)
+		"rune" (text_length text "rune")
+		_ (strlen (if encoding (tsql_encode_character text encoding -1) text)))))))
+(define tsql_compile_len (lambda (infos) (begin
+	(if (equal? (count infos) 1) true (error "LEN requires one argument"))
+	(define input (car infos))
+	(define type (sql_info_type input))
+	(if (has? '("TEXT" "NTEXT" "IMAGE") type) (error "LEN requires a convertible character or binary declaration") true)
+	(define binary (tsql_binary_type? type))
+	(define national (has? '("NCHAR" "NVARCHAR") type))
+	(define converted (if (or binary national (has? '("CHAR" "VARCHAR" "NULL") type)) input
+		((tsql_text_compiler -1 false false) infos)))
+	(define encoding (if (or national binary) nil (tsql_character_encoding converted)))
+	(define collation (sql_info_collation input))
+	(define supplementary (if national
+		(if (nil? collation) false (regexp_test (car collation) "(?i)_sc(_|$)")) false))
+	(define unit (if (or (equal? encoding "utf-8") supplementary) "rune" national "utf16" "byte"))
+	(sql_info (list tsql_len (sql_info_formula converted) unit encoding)
+		(if (and (has? '("VARCHAR" "NVARCHAR" "VARBINARY") type) (equal? (sql_info_dimensions input) '(-1))) "BIGINT" "INT") nil))))
+
 (define tsql_builtin_compiler (lambda (name) (lambda (infos)
 	(if (has? '("NEWID" "UUIDV7") name) (begin
 		(if (empty_list? infos) true (error name " takes no arguments"))
 		(sql_info (list (if (equal? name "NEWID") (quote uuid_v4) (quote uuid_v7))) "UNIQUEIDENTIFIER" nil))
 		(equal? name "CHAR") (tsql_compile_char infos)
+		(equal? name "ASCII") (tsql_compile_ascii infos)
+		(equal? name "DATALENGTH") (tsql_compile_datalength infos)
+		(equal? name "LEN") (tsql_compile_len infos)
 		(equal? name "ISNUMERIC") (tsql_compile_isnumeric infos)
 		(equal? name "SIGN") (tsql_compile_sign infos)
 		(equal? name "POWER") (tsql_compile_power infos)
@@ -2926,7 +3023,9 @@ frontend. Runtime operators receive plain strings and explicit coordinates. */
 	"RIGHT" tsql_right
 	"SUBSTRING" (lambda (value start amount) (tsql_substring value start amount false))
 	"CHAR" tsql_char
-	"LEN" (lambda (value) (if (nil? value) nil (strlen (sql_rtrim value))))
+	"ASCII" tsql_ascii
+	"DATALENGTH" tsql_binary_datalength
+	"LEN" (lambda (value) (tsql_len value "byte" "windows-1252"))
 	"ISNUMERIC" tsql_isnumeric_text
 	"SIGN" tsql_sign
 	"POWER" tsql_power
