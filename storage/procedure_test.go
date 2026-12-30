@@ -364,3 +364,39 @@ func TestProcedureDeclarationSnapshotSurvivesConcurrentReplacement(t *testing.T)
 	}()
 	Procedure(schema, "p", true)
 }
+
+func TestFirstProcedureAfterEmptyCatalogScan(t *testing.T) {
+	previous := Basepath
+	Basepath = t.TempDir()
+	defer func() { Basepath = previous }()
+	Init(scm.Globalenv)
+	LoadDatabases()
+	const schema = "first-procedure-after-scan"
+	CreateDatabase(schema, false)
+	defer DropDatabase(schema, true)
+	sourceReceiptLanguage(schema)
+	defer func() {
+		triggerLanguageCompilers.Lock()
+		delete(triggerLanguageCompilers.byName, schema)
+		triggerLanguageCompilers.Unlock()
+	}()
+
+	// No user table, previous DDL or restart can have initialized the directory.
+	reader := NewTxContext(TxACID)
+	defer reader.Rollback()
+	value := scm.NewString(schema)
+	access := runtimeScanAccess(analyzedBoundaries{{col: "schema_name", matcher: EqualMatcher,
+		lower: value, upper: value, lowerInclusive: true, upperInclusive: true}})
+	systemSchemaTables[catalogProcedures].scanTopology(reader, access)
+	func() {
+		writer := NewTxContext(TxACID)
+		defer writer.Rollback()
+		CreateProcedure(schema, "p", schema, "body", scm.NewNil(), false, sourceProcedureOptions{transaction: writer})
+		if describeProcedure(writer, schema, "p").IsNil() || !describeProcedure(reader, schema, "p").IsNil() {
+			t.Fatal("first procedure must remain visible only to its writer")
+		}
+	}()
+	if !describeProcedure(reader, schema, "p").IsNil() {
+		t.Fatal("rollback left a procedure in the empty catalog")
+	}
+}
