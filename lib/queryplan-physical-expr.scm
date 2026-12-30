@@ -1094,13 +1094,11 @@ preparing nested stages; no free caller SQL column may enter an inner program. *
 			(not (expression_equal? (logical_stage_key candidate) root_key)))))
 		/* Publish original output names before removing lookup aids or binding
 		coordinates. Only the established three catalog facts are compacted. */
-		(define compact (scalar_query_probe_compact_stages owner
+		(define bases (scalar_query_probe_compact_bases
 			(freeze_group_stage_aggregate_outputs stage)
 			(map nested (lambda (candidate)
 				(if (group_stage? candidate) (freeze_group_stage_aggregate_outputs candidate) candidate)))))
-		(define stage (car compact))
-		(define all_stages (coalesceNil (group_stage_lowering_catalog stage)
-			(qassoc_get (gs_facts stage) 'stage_catalog '())))
+		(define stage (stage_by_id bases (gs_id stage)))
 		(define parameters (mapIndex lookup_keys (lambda (index _key)
 			(symbol (concat "__aggregate_query_domain_" index)))))
 		(define logical_lookup (qassoc_get (gs_facts stage) (quote lookup-keys) '()))
@@ -1109,14 +1107,18 @@ preparing nested stages; no free caller SQL column may enter an inner program. *
 		(define bind_domain (scalar_query_probe_param_projector parameter_index))
 		/* Prove which keys select inner rows while the caller columns still
 		have lexical owners. Apply the same parameter projection to that proof. */
-		(define stage (if (or (empty_list? (range_stage_domains stage))
-			(nil? (qassoc_get (gs_facts stage) 'contribution-domain nil))) stage
-			(group_stage_with_facts stage (qassoc_set (gs_facts stage) 'snapshot-selection-keys
-				(contribution_stage_selection_keys stage)))))
-		(define body (lower_scalar_aggregate_query_probe_expr_using
-			(lowering_catalog_rebind all_stages
-				(map (lowering_catalog_stages all_stages) bind_domain))
-			(bind_domain stage) (bind_domain value_expr) (map keys bind_domain) parameters
+		(define selection (if (or (empty_list? (range_stage_domains stage))
+			(nil? (qassoc_get (gs_facts stage) 'contribution-domain nil))) nil
+			(contribution_stage_selection_keys stage)))
+		/* Project each compact stage once, then attach the resulting catalog to
+		its root. Keep the root's selection proof local to this invocation. */
+		(define catalog (lowering_catalog_rebind owner (map bases bind_domain)))
+		(define root (group_stage_with_lowering_catalog (stage_by_id catalog (gs_id stage)) catalog))
+		(define root (if (nil? selection) root
+			(group_stage_with_facts root (qassoc_set (gs_facts root) 'snapshot-selection-keys
+				(bind_domain selection)))))
+		(define body (lower_scalar_aggregate_query_probe_expr_using catalog
+			root (bind_domain value_expr) (map keys bind_domain) parameters
 			reduce_expr neutral_expr nil))
 		(if (empty_list? parameters) body (cons (list (quote lambda) parameters body) lookup_keys)))))
 
@@ -1728,10 +1730,12 @@ still receives every transitive dependency through this compact catalog. */
 							(not (equal? key (quote probe_catalog)))))
 					_ true)))))))
 
+(define scalar_query_probe_compact_bases (lambda (stage nested_stages)
+	(unique_stages_by_id (map (cons stage nested_stages) scalar_query_probe_stage_without_catalogs))))
+
 (define scalar_query_probe_compact_stages (lambda (stages stage nested_stages)
 	(begin
-		(define bases (unique_stages_by_id
-			(map (cons stage nested_stages) scalar_query_probe_stage_without_catalogs)))
+		(define bases (scalar_query_probe_compact_bases stage nested_stages))
 		(define catalog (lowering_catalog_rebind stages bases))
 		(define cataloged (map bases (lambda (candidate)
 			(if (group_stage? candidate)
