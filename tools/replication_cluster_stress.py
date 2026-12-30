@@ -55,6 +55,21 @@ IO_KEYS = ("cluster_bandwidth_mbps", "cluster_latency_ms", "storage_backend",
            "storage_bandwidth_mbps", "storage_latency_ms")
 
 
+def discover_cluster_suites(directory):
+    return [path for path in sorted(Path(directory).rglob("*.yaml"))
+            if suite_requires_cluster((yaml.safe_load(path.read_text()) or {}).get("metadata", {}))]
+
+
+def select_cluster_suite_shard(suites, index=0, count=1):
+    """Partition complete suites; each keeps its oracle, lifecycle and profile."""
+    if count < 1 or not 0 <= index < count:
+        raise DrillFailure("suite shard count must be positive and index must be in [0, count)")
+    selected = sorted(suites)[index::count]
+    if not selected:
+        raise DrillFailure(f"suite shard {index}/{count} selects no cluster suites")
+    return selected
+
+
 def validate_io_config(config):
     import math
     for key in IO_KEYS:
@@ -2690,6 +2705,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suites", nargs="*", type=Path, help="ordinary YAML suites with metadata.cluster")
     parser.add_argument("--cluster-suites", action="store_true", help="discover every cluster YAML suite under tests/")
+    parser.add_argument("--suite-shard-index", type=int, default=0,
+                        help="zero-based partition of discovered cluster suites (default: 0)")
+    parser.add_argument("--suite-shard-count", type=int, default=1,
+                        help="partition discovered suites into this many complete-suite shards (default: 1)")
     parser.add_argument("--binary", type=Path, default=ROOT / "memcp")
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--rounds", type=int, default=5)
@@ -2724,19 +2743,27 @@ def main():
     parser.add_argument("--storage-latency-ms", type=float, default=None, help="FakeRemote request latency in milliseconds")
     parser.add_argument("--storage-bandwidth-mbps", type=float, default=None, help="aggregate FakeRemote bandwidth per backend instance")
     args = parser.parse_args()
+    if args.suite_shard_count < 1 or not 0 <= args.suite_shard_index < args.suite_shard_count:
+        parser.error("suite shard count must be positive and index must be in [0, count)")
+    if not args.cluster_suites and (args.suite_shard_index != 0 or args.suite_shard_count != 1):
+        parser.error("suite sharding requires --cluster-suites discovery")
     cli_io = {key: ("FakeRemote" if key == "storage_backend" else 0) for key in IO_KEYS}
     cli_io.update({key: getattr(args, key) for key in IO_KEYS if getattr(args, key) is not None})
     try:
         validate_io_config(cli_io)
     except DrillFailure as error:
         parser.error(str(error))
+    discovered_suites = []
     if args.cluster_suites:
         if args.suites:
             parser.error("--cluster-suites discovers its suites; do not pass paths")
-        args.suites = [path for path in sorted((ROOT / "tests").rglob("*.yaml"))
-                       if suite_requires_cluster((yaml.safe_load(path.read_text()) or {}).get("metadata", {}))]
-        if not args.suites:
+        discovered_suites = discover_cluster_suites(ROOT / "tests")
+        if not discovered_suites:
             parser.error("no cluster suites found")
+        try:
+            args.suites = select_cluster_suite_shard(discovered_suites, args.suite_shard_index, args.suite_shard_count)
+        except DrillFailure as error:
+            parser.error(str(error))
     for path in args.suites:
         effective_cluster_config(args, path)
     if args.suites and any((args.cluster_only, args.remote_scans_only, args.cluster_inserts_only,
@@ -2767,6 +2794,14 @@ def main():
                 "timeout": args.timeout, "startup_timeout": args.startup_timeout,
                 "dedicated_replication_port": args.dedicated_replication_port,
                 "io_overrides": {key: getattr(args, key) for key in IO_KEYS}}]
+    if args.cluster_suites:
+        journal[0]["suite_selection"] = {
+            "index": args.suite_shard_index, "count": args.suite_shard_count,
+            "discovered": [str(path.relative_to(ROOT)) for path in discovered_suites],
+            "selected": [str(path.relative_to(ROOT)) for path in args.suites],
+        }
+    # Retain the selected coverage even if CI cancels a fixture mid-run.
+    write_manifest(artifacts / "manifest.json", args.seed, "running", journal)
     print(f"Replication cluster stress artifacts: {artifacts}\nSeed: {args.seed}", flush=True)
     try:
         if args.suites:
