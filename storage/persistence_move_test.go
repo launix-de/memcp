@@ -300,7 +300,9 @@ func TestAlterDatabaseStorageFailureKeepsSourceActive(t *testing.T) {
 	if _, err := os.Stat(root + "/" + databaseName + ".json"); !os.IsNotExist(err) {
 		t.Fatalf("backend descriptor was published after failed move: %v", err)
 	}
-	got := table.scanLookup(NewTxContext(TxCursorStability), testLookupAccess([]string{"id"}, []scm.Scmer{scm.NewInt(1)}), "value", true)
+	reader := NewTxContext(TxCursorStability)
+	got := table.scanLookup(reader, testLookupAccess([]string{"id"}, []scm.Scmer{scm.NewInt(1)}), "value", true)
+	reader.Rollback() // Release the definition read before DROP takes its schema writer.
 	if !scm.Equal(got, scm.NewString("source")) {
 		t.Fatalf("source row after failed move = %s, want source", scm.String(got))
 	}
