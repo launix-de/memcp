@@ -1420,10 +1420,11 @@ assignments. The conflict callback always uses the same physical names. */
 		(parser '((define tbl sql_identifier) (atom "AS" true) (define id sql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
 		(parser '((define tbl sql_identifier) (define id sql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
 		(parser '((define tbl sql_identifier)) (begin (if policy (policy schema tbl false) true) '(tbl schema tbl false nil nil)))
-	)) (define hints (* sql_index_hint)))
+	)) (? (parser (define hints (+ sql_index_hint))
 		(if (and (find hints (lambda (h) (equal?? h "USE")) nil)
 			(find hints (lambda (h) (equal?? h "FORCE")) nil))
-			(error "Incorrect usage of USE INDEX and FORCE INDEX") relation)))
+			(error "Incorrect usage of USE INDEX and FORCE INDEX") true))))
+		relation))
 
 	/* bring those variables into a defined state */
 	(define from nil)
