@@ -2494,8 +2494,11 @@ func CreateDatabase(schema string, ignoreexists bool /*, persistence Persistence
 		panic("destination storage already contains a database schema")
 	}
 	db.tables = NonLockingReadMap.NewReadMap[string, *table]()
-	// Newly created database is live for writes
+	// Fresh databases bypass the recovery loader. Publish their empty
+	// namespace before registration so the first catalog scan can use
+	// versioned rows even before the first table is created.
 	db.srState = WRITE
+	db.publishTableNamesLocked()
 
 	last := databases.Set(schema, db)
 	if last != nil {
@@ -2556,6 +2559,7 @@ func CreateDatabaseWithBackend(schema string, ignoreexists bool, options map[str
 	db.persistence = persistence
 	db.tables = NonLockingReadMap.NewReadMap[string, *table]()
 	db.srState = WRITE
+	db.publishTableNamesLocked()
 
 	last := databases.Set(schema, db)
 	if last != nil {
@@ -2724,6 +2728,7 @@ func CreateDatabaseFrom(schema string, ignoreexists bool, sourceDB string) bool 
 	db.persistence = persistence
 	db.tables = NonLockingReadMap.NewReadMap[string, *table]()
 	db.srState = WRITE
+	db.publishTableNamesLocked()
 
 	last := databases.Set(schema, db)
 	if last != nil {
