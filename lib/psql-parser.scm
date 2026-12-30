@@ -101,11 +101,27 @@ https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/commands/ind
 				_ (list (car state) (cons definition (cadr state))))) (list '() '())))
 			(reverse (cadr result))))))
 
+/* PostgreSQL index names belong to the schema. Only declaration metadata
+participates in lookup. Adaptive indexes have no SQL identity.
+https://www.postgresql.org/docs/18/sql-createindex.html */
+(define psql_index_owner (lambda (database name tx) (begin
+	(schema_read tx database)
+	(define named (lambda (entry) (equal? (entry "Id") name)))
+	(define owners (filter (show database false tx) (lambda (relation) (begin
+		(define target (table database false relation false tx))
+		(or (not (nil? (find (show target "logical_indexes" tx) named nil)))
+			(not (nil? (find ((show target "constraints" tx) "Unique") named nil))))))))
+	(if (empty_list? owners) nil (equal? 1 (count owners)) (car owners)
+		(error "ambiguous index name: " name)))))
+
 (define psql_create_relation (lambda (schema name definitions options ifnotexists tx)
 	/* Preserve the native IF NOT EXISTS fast path, including its initialization
 	barrier, without preparing declarations for a relation already present. */
-	(createtable schema name
-		(if (and ifnotexists (not (nil? (table schema false name false tx)))) definitions
+	(if (if ifnotexists (not (nil? (table schema false name false tx))) false)
+		(createtable schema name definitions options ifnotexists tx)
+		(psql_index_owner schema name tx)
+		(if ifnotexists false (error "relation already exists: " name))
+		(createtable schema name
 			/* Child parser actions have their own lexical scope. Complete omitted
 			UNIQUE names here, where the actual target relation is available, before
 			foreign-name allocation reserves all declaration names in this CREATE. */
@@ -115,7 +131,7 @@ https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/commands/ind
 					(if (nil? key)
 						(cons "unique" (cons (reduce columns (lambda (a b) (concat a "_" b)) name)
 							(cons columns rest))) definition)
-					_ definition))) tx)) options ifnotexists tx)))
+					_ definition))) tx) options ifnotexists tx))))
 
 (define psql_identifier_unquoted (parser (not
 	(regex "[a-zA-Z_][a-zA-Z0-9_]*")
@@ -283,6 +299,22 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 	(if (and (has? '("COUNT" "SUM" "AVG" "MIN" "MAX") name) (not (empty_list? (cadr spec))))
 		(error "ordered aggregate windows require default-frame support")
 		'('window_func name args spec))))
+
+(define psql_nonindex_relation? (lambda (database name tx)
+	(or (not (nil? (table database false name false tx)))
+		(not (nil? (sql_find_view tx database name))))))
+
+(define psql_create_index (lambda (database relation name columns unique options if_absent tx) (begin
+	(schema_read tx "system")
+	(schema_read tx database)
+	(define target (table database false relation false tx))
+	(if (nil? target) (error "relation does not exist: " relation) true)
+	(if (or (psql_nonindex_relation? database name tx)
+		(not (nil? (psql_index_owner database name tx))))
+		(if if_absent true (error "relation already exists: " name))
+		(if (create_index target name columns unique tx options)
+			true (error "index already exists: " name)))
+	'("psql-command-complete" "CREATE INDEX"))))
 
 (define parse_psql (lambda (schema s policy planning_session tx) (begin
 	(define parse_started_ns (nanotime))
@@ -1081,6 +1113,8 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 	) (match target '(schema2 id) (begin
 			(define view_schema (coalesce schema2 schema))
 			(if policy (policy view_schema id true) true)
+			(sql_guard_schema_definition view_schema tx planning_session)
+			(if (psql_index_owner view_schema id tx) (error "relation already exists: " id) true)
 			(define query (sql_apply_view_column_aliases (nth captured 1) aliases))
 			(list (quote create_sql_view)
 				(list (quote session) "__memcp_tx")
@@ -1206,6 +1240,51 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		) ","))
 	) (begin (if policy (policy schema id true) true)
 		(cons '!begin (map alters (lambda (alter) (alter id)))))))
+
+	(define psql_index_name (parser (or psql_identifier_quoted
+		(parser (define id psql_identifier_unquoted) (toLower id)))))
+	/* Only the key determines uniqueness. INCLUDE has its own declaration
+	list and does not participate in ordering or NULL comparison.
+	https://www.postgresql.org/docs/18/sql-createindex.html */
+	(define psql_index_key (parser '((define column psql_index_name)
+		(? (define direction (or (atom "ASC" true) (atom "DESC" true)))))
+		(list column (equal?? (coalesceNil direction "ASC") "DESC"))))
+	(define psql_create_index_statement (parser '(
+		(atom "CREATE" true) (define unique (? (atom "UNIQUE" true))) (atom "INDEX" true)
+		(define if_absent (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)))
+		(define id psql_index_name) (atom "ON" true)
+		(? (define namespace psql_index_name) ".") (define tbl psql_index_name)
+		(? (atom "USING" true) (atom "BTREE" true))
+		"(" (define keys (+ psql_index_key ",")) ")"
+		(? (atom "INCLUDE" true) "(" (define included (+ psql_index_name ",")) ")")
+		(define equalnulls psql_unique_null_policy))
+		(begin
+			(define database (if (or (nil? namespace) (equal? namespace "public")) schema namespace))
+			(if policy (policy database tbl true) true)
+			(if (and (nil? unique) equalnulls) (error "NULLS NOT DISTINCT requires a unique index") true)
+			(define declarations (sql_write_column_declarations database tbl planning_session tx))
+			(define bound (sql_storage_column_names declarations (map keys car) false))
+			(define payload (sql_storage_column_names declarations (coalesceNil included '()) false))
+			(list 'psql_create_index database tbl id (cons 'list bound) (not (nil? unique))
+				(list 'list "nulls_not_distinct" equalnulls "descending" (cons 'list (map keys cadr))
+					"included" (cons 'list payload))
+				(not (nil? if_absent)) 'tx))))
+	(define psql_drop_index_statement (parser '(
+		(atom "DROP" true) (atom "INDEX" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true)))
+		(? (define namespace psql_index_name) ".") (define id psql_index_name))
+		(begin
+			(define database (if (or (nil? namespace) (equal? namespace "public")) schema namespace))
+			(if policy (policy database true false) true)
+			(sql_guard_schema_definition "system" tx planning_session)
+			(sql_guard_schema_definition database tx planning_session)
+			(if (psql_nonindex_relation? database id tx) (error "relation is not an index: " id) true)
+			(define owner (psql_index_owner database id tx))
+			(list '!begin
+				(if (nil? owner) (if if_exists true (error "index does not exist: " id))
+					(begin
+						(if policy (policy database owner true) true)
+						(list 'drop_index (list 'table database false owner false 'tx) id 'tx (not (nil? if_exists)))))
+				(list 'quote '("psql-command-complete" "DROP INDEX"))))))
 
 	/* TODO: ignore comments wherever they occur --> Lexer */
 	(define p (parser (or
@@ -1411,12 +1490,8 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 					false
 		)))
 
-		(parser '((atom "CREATE" true) (define unique (? (atom "UNIQUE" true))) (atom "INDEX" true) (define id psql_identifier) (atom "ON" true) (define tbl (or (parser '(psql_identifier "." (define id psql_identifier)) id) psql_identifier)) (? (atom "USING" true) psql_identifier) "(" (define cols (+ psql_identifier ",")) ")" (define equalnulls psql_unique_null_policy)) (if unique '('createkey '('table schema false tbl false) id unique (cons (quote list) cols) '(session "__memcp_tx") (list (quote list) "nulls_not_distinct" equalnulls)) (if equalnulls (error "NULLS NOT DISTINCT requires a unique index") true)))
-		/* Preserve acceptance of unsupported physical index hints, but never discard a NULL policy. */
-		(parser (define ignored_index (regex "^[\\r\\n\\t ]*CREATE INDEX (?s:.*)\\z"))
-			(if (empty_list? (regexp_matches ignored_index "(?i)\\bNULLS\\b")) true
-				(error "unsupported index declaration with a NULL comparison policy")))
-		(parser '((atom "DROP" true) (atom "INDEX" true) (define id psql_identifier)) true)
+		psql_create_index_statement
+		psql_drop_index_statement
 
 		/* SHOW CREATE TABLE [schema.]table */
 		(parser '((atom "SHOW" true) (atom "CREATE" true) (atom "TABLE" true) (define schema2 psql_identifier) (atom "." true) (define id psql_identifier))
