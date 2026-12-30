@@ -148,6 +148,11 @@ cache guard by the caller; no captured value enters the result contract. */
 				(if (string? value) "VARCHAR"
 					(if (or (equal? value true) (equal? value false)) "BOOLEAN" "any")))))))
 
+/* Only unconverted SQL equality has this identity. The two arguments
+are evaluated once even when both are NULL. */
+(define sql_not_distinct (lambda (a b)
+	(if (nil? a) (nil? b) (nil? b) false (equal?? a b))))
+
 /* ---- function return contracts ----
 
 Each entry is (HEAD TYPE MODE):
@@ -231,6 +236,8 @@ Each entry is (HEAD TYPE MODE):
 	(list <= "BOOLEAN" "fixed")
 	(list (quote >=) "BOOLEAN" "fixed")
 	(list >= "BOOLEAN" "fixed")
+	(list (quote sql_not_distinct) "BOOLEAN" "fixed")
+	(list sql_not_distinct "BOOLEAN" "fixed")
 	(list (quote sql_not) "BOOLEAN" "fixed")
 	(list sql_not "BOOLEAN" "fixed")
 	(list (quote not) "BOOLEAN" "fixed")
@@ -552,6 +559,39 @@ constants. Resolution stays at compilation; existing callable slots self-evaluat
 			(begin
 				(define comparison (sql_comparison_info (quote equal??) collated_left right))
 				(if negate (sql_call_info (quote sql_not) (list comparison)) comparison)))))))
+
+/* NULL-aware predicates bind both operands exactly once after column
+resolution. Each dialect supplies its normal typed equality compiler. */
+(define sql_null_comparison_compiler (lambda (equal_mode equality) (lambda (infos) (begin
+	(define left (car infos)) (define right (cadr infos))
+	(define typed (lambda (info variable) (sql_info variable (sql_info_datatype info) (sql_info_collation info))))
+	(define normal (equality (list (typed left '__cmp_left) (typed right '__cmp_right))))
+	/* A literal NULL determines the comparison from the other operand alone.
+	Keep its single evaluation and the normal compiler's type/collation checks. */
+	(define compare_null (lambda (value)
+		(if equal_mode (list 'nil? value) (list 'not (list 'nil? value)))))
+	(define lhs (sql_info_formula left))
+	(define rhs (sql_info_formula right))
+	(define both (list 'and (list 'nil? '__cmp_left) (list 'nil? '__cmp_right)))
+	(sql_info (if
+		(logical_sql_null_literal? lhs) (compare_null rhs)
+		(logical_sql_null_literal? rhs) (compare_null lhs)
+		(expression_equal? (sql_info_formula normal) (list 'equal?? '__cmp_left '__cmp_right))
+		(if equal_mode (list 'sql_not_distinct lhs rhs) (list 'sql_not (list 'sql_not_distinct lhs rhs)))
+		(list (list 'lambda (list '__cmp_left '__cmp_right)
+			(list 'if (list 'or (list 'nil? '__cmp_left) (list 'nil? '__cmp_right))
+				(if equal_mode both (list 'not both)) (if equal_mode (sql_info_formula normal) (list 'sql_not (sql_info_formula normal)))))
+			lhs rhs)) "BOOLEAN" (sql_info_collation normal))))))
+
+/* Inside the scalar comparison there is no index to supply the text
+relation. Merge declared collations before emitting the residual. */
+(define sql_bound_equality (lambda (infos) (begin
+	(define left (car infos))
+	(define right (cadr infos))
+	(define collation (if (and (sql_text_type? (sql_info_type left)) (sql_text_type? (sql_info_type right)))
+		(sql_merge_collation (sql_info_collation left) (sql_info_collation right)) nil))
+	(if (nil? collation) (sql_comparison_info 'equal?? left right)
+		((sql_collation_comparison_compiler (car collation) false) infos)))))
 
 /* CAST owns its declared SQL target and consumes the operand triple. Its
 conversion is emitted as plain code; the target descriptor stays at compile time. */
