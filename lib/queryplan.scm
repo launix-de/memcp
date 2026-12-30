@@ -15,17 +15,99 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-/* Select lexical frame parameters without capturing executable caller symbols.
-Quoted data and opaque procedures retain their existing ownership. */
+/* Frontends register immutable callable values that may appear repeatedly in
+emitted expressions. Keep their identity; names in the shared Scheme namespace
+are not portable lexical bindings in compiled or distributed row callbacks. */
+(define queryplan_callable_registry (coalesce queryplan_callable_registry (newsession)))
+(queryplan_callable_registry "values" (coalesceNil (queryplan_callable_registry "values") '()))
+(define register_queryplan_callables (lambda (values)
+	(queryplan_callable_registry "values"
+		(merge (list (queryplan_callable_registry "values") values)))))
+
+/* Only resolved procedures can be registered callbacks. Check the value's
+kind without searching the registry for literal data or expression lists. */
+(define queryplan_registered_callable (lambda (value registered)
+	(if (procedure? value)
+		(find registered (lambda (candidate) (identical? value candidate)) nil) nil)))
+
+/* Programs without registered values need no publication frame or symbol
+catalog. Inspect the same executable positions as the publisher; quoted data
+and opaque procedures keep their existing ownership. */
+(define queryplan_uses_registered_callable? (lambda (expr registered) (begin
+	(define visit (lambda (node) (match node
+		((symbol quote) _value) false
+		(cons head tail) (not (nil? (find node visit nil)))
+		_ (not (nil? (queryplan_registered_callable node registered))))))
+	(visit expr))))
+
 (define queryplan_code_symbols (lambda (expr)
 	(if (symbol? expr) (list expr)
 		(match expr
 			((symbol quote) _value) '()
 			(cons head tail) (merge (map expr queryplan_code_symbols))
 			_ '()))))
+/* Folding admission needs only an existential answer. Avoid collecting every
+symbol beneath each registered call; the full catalog above is still required
+once when choosing a collision-free publication parameter. Quote opacity is
+identical in both traversals. */
+(define queryplan_code_has_symbol? (lambda (expr)
+	(if (symbol? expr) true
+		(match expr
+			((symbol quote) _value) false
+			(cons head tail) (not (nil? (find expr queryplan_code_has_symbol? nil)))
+			_ false))))
 (define queryplan_callable_parameter (lambda (symbols index) (begin
 	(define candidate (symbol (concat "__published_callables_" (string index))))
 	(if (has? symbols candidate) (queryplan_callable_parameter symbols (+ index 1)) candidate))))
+(define queryplan_publish_callable_expression (lambda (expr registered parameter bindings)
+	(match expr
+		((symbol quote) _value) expr
+		(cons head tail) (begin
+			/* Sharing must retain ordinary constant folding. Let the existing
+			purity owner prove closed calls before turning their head into an
+			unknown frame lookup; residual stateful calls remain executable. */
+			(define constant (if (and (queryplan_registered_callable head registered)
+				(not (queryplan_code_has_symbol? tail)))
+				(try (lambda () (list true (tryfold expr))) (lambda (_not_constant) nil)) nil))
+			(if constant (list (quote quote) (cadr constant))
+				(map expr (lambda (item)
+					(queryplan_publish_callable_expression item registered parameter bindings)))))
+		_ (begin
+			(define callable (queryplan_registered_callable expr registered))
+			(if (nil? callable) expr (begin
+				(define values (bindings "values"))
+				(define index (coalesceNil (find (produceN (count values))
+					(lambda (index) (identical? callable (nth values index))) nil) (count values)))
+				(if (equal? index (count values)) (bindings "values" (append values callable)) nil)
+				(list (quote nth) parameter index)))))))
+
+/* Pass shared callables through an ordinary, explicit procedure frame. The
+callee is compiled with an unknown vector parameter, so optimization cannot
+substitute every callable body back into its consumers. apply preserves this
+boundary while the actual immutable function vector remains visible once in
+the emitted program, including EXPLAIN and procedure serialization. */
+(define publish_queryplan_callables (lambda (code invocation_inputs) (begin
+	(define registered (queryplan_callable_registry "values"))
+	(if (not (queryplan_uses_registered_callable? code registered)) code (begin
+		(define bindings (newsession))
+		(bindings "values" '())
+		(define parameter (queryplan_callable_parameter
+			(merge (list (queryplan_code_symbols code) invocation_inputs)) 0))
+		(define rewritten (queryplan_publish_callable_expression code
+			registered parameter bindings))
+		(define values (bindings "values"))
+		(if (empty_list? values) code (begin
+			/* Persistent row callbacks must not gain unused request inputs merely
+			because a callable is shared. Analyze the original complete program:
+			its actual callees still have their ordinary invocation identities,
+			before publication turns them into binding-vector lookup heads. */
+			(define runtime (expression_referenced_bindings code
+				(merge_unique (list
+					(list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_inputs))
+					invocation_inputs))))
+			(define procedure (close_procedure (eval (list (quote lambda) (cons parameter runtime) rewritten))))
+			(list (quote apply) procedure
+				(cons (quote list) (cons (list (quote quote) values) runtime))))))))))
 
 /* Keep planner modules in pipeline order. Definitions are intentionally
 loaded into the shared Scheme namespace for compatibility with existing

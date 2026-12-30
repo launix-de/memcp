@@ -1,0 +1,158 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Declined loaded-only samples retain their actual metadata cost profile and same guard fallback
+setup:
+- sql: DROP TABLE IF EXISTS dfc_nulls
+- sql: DROP TABLE IF EXISTS dfc_items
+- sql: CREATE TABLE dfc_items(id INT PRIMARY KEY,body TEXT COLLATE utf8mb4_general_ci) ENGINE=SAFE
+- scm: "(begin\n  (insert (table \"memcp-tests\" false \"dfc_items\" false nil) (list \"id\" \"body\")\n    (map (produceN\
+    \ 6000) (lambda (i) (list (+ i 1)\n      (if (equal? (mod i 100) 0) \"needle payload\" \"other payload\")))))\n  (rebuild\
+    \ (table \"memcp-tests\" false \"dfc_items\" false nil) true false nil true))"
+- sql: CREATE TABLE dfc_nulls(id INT PRIMARY KEY,body TEXT COLLATE utf8mb4_general_ci)
+- sql: INSERT INTO dfc_nulls VALUES(1,'needle'),(2,'other'),(3,'needle and other'),(4,NULL)
+test_cases:
+- name: A real declined producer selects guarded metadata without runtime sampling
+  critical: true
+  max_time: 5
+  scm: "(begin\n(define actual (newsession))\n(define planning (sql_queryplan_compile_session actual nil))\n(define source\
+    \ (list \"f\" \"memcp-tests\" \"dfc_items\" false nil\n  (sql_relation_declarations \"memcp-tests\" \"dfc_items\" nil)))\n\
+    (define handle (table \"memcp-tests\" false \"dfc_items\" false nil))\n(define condition (list 'strlike (list 'get_column\
+    \ \"f\" false \"body\" false)\n  \"%needle%\" \"utf8mb4_general_ci\"))\n(define cols (extract_columns_for_alias source\
+    \ condition))\n(define callback (list 'lambda (map cols (lambda (col) (symbol (concat \"f.\" col))))\n  (lower_column_expr_for_alias\
+    \ source condition)))\n(define calls (newsession)) (calls \"count\" 0)\n(define observed (planner_filter_feedback_observation\
+    \ source handle nil cols callback 512 planning\n  (lambda (_budget) (begin (calls \"count\" (+ (calls \"count\") 1)) nil))))\n\
+    (define estimate (planner_source_filter_estimate source condition 512 nil planning))\n(define candidate (list (list 'predicate\
+    \ condition)\n  (list 'input_rows (planner_source_row_count source)) (list 'estimate estimate)))\n(define kernel (scan_access_path_runtime_rows_expr\
+    \ source candidate))\n(define runtime_rows ((sql_queryplan_compile_formula nil kernel (list 'session 'tx 'resultrow 'resultfields))\
+    \ actual nil nil nil))\n(define metadata_kernel (query_scoped_source_filter_estimate_expr source condition 512 estimate))\n\
+    (list (equal? (calls \"count\") 1)\n  (expression_equal? (nth observed 2) 'metadata)\n  (expression_equal? (car observed)\
+    \ (cadr observed))\n  (expression_equal? (qassoc_get estimate 'filter_cost_input_profile nil) 'metadata)\n  (and (number?\
+    \ runtime_rows) (equal? runtime_rows (qassoc_get estimate 'estimated_rows nil)))\n  (and (expression_equal? (car metadata_kernel)\
+    \ 'scan_selectivity_estimate)\n       (equal? (nth metadata_kernel 7) 0)\n       (expression_equal? (nth metadata_kernel\
+    \ 5) (list 'quote (list)))\n       (expression_equal? (nth metadata_kernel 6) (list 'lambda (list) true)))\n  ((sql_queryplan_compile_formula\
+    \ nil (sql_queryplan_guard_from_session planning) (list 'session 'tx 'resultrow 'resultfields)) actual nil nil nil)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: The first actual selective LIKE keeps all sixty matches
+  critical: true
+  max_time: 5
+  sql: SELECT COUNT(*) AS n FROM dfc_items WHERE body LIKE '%needle%'
+  expect:
+    rows: 1
+    data:
+    - n: 60
+- name: Selective full values keep the exact population and weighted sum
+  critical: true
+  max_time: 5
+  sql: SELECT COUNT(*) AS n,SUM(id) AS total FROM dfc_items WHERE body LIKE '%needle%'
+  expect:
+    rows: 1
+    data:
+    - n: 60
+      total: 177060
+- name: A valid warm producer keeps its original positive profile and full scalar
+  critical: true
+  max_time: 5
+  scm: "(begin\n(define actual (newsession))\n(define planning (sql_queryplan_compile_session actual nil))\n(define source\
+    \ (list \"f\" \"memcp-tests\" \"dfc_items\" false nil\n  (sql_relation_declarations \"memcp-tests\" \"dfc_items\" nil)))\n\
+    (define handle (table \"memcp-tests\" false \"dfc_items\" false nil))\n(define condition (list 'strlike (list 'get_column\
+    \ \"f\" false \"body\" false)\n  \"%needle%\" \"utf8mb4_general_ci\"))\n(define cols (extract_columns_for_alias source\
+    \ condition))\n(define callback (list 'lambda (map cols (lambda (col) (symbol (concat \"f.\" col))))\n  (lower_column_expr_for_alias\
+    \ source condition)))\n(define access (eval (compile_scan_access cols callback)))\n(define bindings (map (nth access 1)\
+    \ (lambda (value) (eval value))))\n(define warm (lambda () (scan nil handle (nth access 0) bindings cols (eval callback)\n\
+    \  (list) scan_count 0 + false)))\n(if (and (equal? (warm) 60) (equal? (warm) 60)) true (error \"complete warm scans changed\
+    \ full match count\"))\n(define estimate (planner_source_filter_estimate source condition 512 nil planning))\n(define\
+    \ record (planner_filter_feedback_observation source handle nil cols callback 512 planning\n  (lambda (_budget) (error\
+    \ \"ready accepted observation reran its producer\"))))\n(define candidate (list (list 'predicate condition)\n  (list\
+    \ 'input_rows (planner_source_row_count source)) (list 'estimate estimate)))\n(define kernel (scan_access_path_runtime_rows_expr\
+    \ source candidate))\n(define runtime_rows ((sql_queryplan_compile_formula nil kernel (list 'session 'tx 'resultrow 'resultfields))\
+    \ actual nil nil nil))\n(list (expression_equal? (nth record 2) 'producer)\n  (nil? (qassoc_get estimate 'filter_cost_input_profile\
+    \ nil))\n  (equal? (qassoc_get estimate 'estimated_rows nil) 60)\n  (equal? runtime_rows 60)\n  ((sql_queryplan_compile_formula\
+    \ nil (sql_queryplan_guard_from_session planning) (list 'session 'tx 'resultrow 'resultfields)) actual nil nil nil)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+- name: Metadata-first source sealing carries the same metadata profile and fallback
+  critical: true
+  max_time: 5
+  scm: "(begin\n(define actual (newsession))\n(define planning (sql_queryplan_compile_session actual nil))\n(define source\
+    \ (list \"f\" \"memcp-tests\" \"dfc_items\" false nil\n  (sql_relation_declarations \"memcp-tests\" \"dfc_items\" nil)))\n\
+    (define handle (table \"memcp-tests\" false \"dfc_items\" false nil))\n(define condition (list 'strlike (list 'get_column\
+    \ \"f\" false \"body\" false)\n  \"%other%\" \"utf8mb4_general_ci\"))\n(define cols (extract_columns_for_alias source\
+    \ condition))\n(define callback (list 'lambda (map cols (lambda (col) (symbol (concat \"f.\" col))))\n  (lower_column_expr_for_alias\
+    \ source condition)))\n(define first (planner_filter_feedback_observation source handle nil cols callback 0 planning\n\
+    \  (lambda (_budget) (error \"metadata-first observation sampled\"))))\n(define estimate (planner_source_filter_estimate\
+    \ source condition 512 nil planning))\n(define candidate (list (list 'predicate condition)\n  (list 'input_rows (planner_source_row_count\
+    \ source)) (list 'estimate estimate)))\n(define kernel (scan_access_path_runtime_rows_expr source candidate))\n(define\
+    \ runtime_rows ((sql_queryplan_compile_formula nil kernel (list 'session 'tx 'resultrow 'resultfields)) actual nil nil\
+    \ nil))\n(list (expression_equal? (nth first 2) 'metadata)\n  (expression_equal? (qassoc_get estimate 'filter_cost_input_profile\
+    \ nil) 'metadata)\n  (and (number? runtime_rows) (equal? runtime_rows (qassoc_get estimate 'estimated_rows nil)))\n  ((sql_queryplan_compile_formula\
+    \ nil (sql_queryplan_guard_from_session planning) (list 'session 'tx 'resultrow 'resultfields)) actual nil nil nil)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: An accepted unpublished producer is preserved rather than silently discarded
+  critical: true
+  max_time: 5
+  scm: "(begin\n(define actual (newsession))\n(define planning (sql_queryplan_compile_session actual nil))\n(define source\
+    \ (list \"f\" \"memcp-tests\" \"dfc_items\" false nil\n  (sql_relation_declarations \"memcp-tests\" \"dfc_items\" nil)))\n\
+    (define handle (table \"memcp-tests\" false \"dfc_items\" false nil))\n(define condition (list 'strlike (list 'get_column\
+    \ \"f\" false \"body\" false)\n  \"%unmeasured%\" \"utf8mb4_general_ci\"))\n(define cols (extract_columns_for_alias source\
+    \ condition))\n(define callback (list 'lambda (map cols (lambda (col) (symbol (concat \"f.\" col))))\n  (lower_column_expr_for_alias\
+    \ source condition)))\n(define sample (list (list 'rows 123) (list 'sampled 200) (list 'input 6000)\n  (list 'capped true)\
+    \ (list 'population 'table_rows) (list 'coverage 'sampled)))\n(define record (planner_filter_feedback_observation source\
+    \ handle nil cols callback 512 planning\n  (lambda (_budget) sample)))\n(define estimate (planner_source_filter_estimate\
+    \ source condition 512 nil planning))\n(define kernel (query_scoped_source_filter_estimate_expr source condition 512 estimate))\n\
+    (list (identical? (car record) sample)\n  (expression_equal? (nth record 2) 'producer)\n  (nil? (qassoc_get estimate 'filter_cost_input_profile\
+    \ nil))\n  (and (expression_equal? (car kernel) 'session) (equal? (cadr kernel) \"get_or_compute_scoped\"))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+- name: Nullable text retains complete SQL three-valued results
+  critical: true
+  max_time: 5
+  sql: SELECT COUNT(*) AS n,SUM(id) AS total FROM dfc_nulls WHERE body LIKE '%needle%'
+  expect:
+    rows: 1
+    data:
+    - n: 2
+      total: 4
+- name: A changed predicate retains all other matches and their full sum
+  critical: true
+  max_time: 5
+  sql: SELECT COUNT(*) AS n,SUM(id) AS total FROM dfc_items WHERE body LIKE '%other%'
+  expect:
+    rows: 1
+    data:
+    - n: 5940
+      total: 17825940
+- name: A NULL pattern remains a real empty SQL predicate
+  critical: true
+  max_time: 5
+  sql: SELECT COUNT(*) AS n FROM dfc_nulls WHERE body LIKE NULL
+  expect:
+    rows: 1
+    data:
+    - n: 0
+cleanup:
+- sql: DROP TABLE IF EXISTS dfc_nulls
+- sql: DROP TABLE IF EXISTS dfc_items

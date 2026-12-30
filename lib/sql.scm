@@ -115,6 +115,30 @@ __memcp_tx from the executing session, never retain the transaction which
 happened to compile a shared variant. The condition accumulator belongs to
 exactly one compile and substitutes for threading guard state through every
 functional planner return value. */
+(define sql_queryplan_initialize_collector (lambda (planning_session feedback_owner)
+	(begin
+		(planning_session "__memcp_queryplan_filter_observations"
+			(if (nil? feedback_owner) (make_planner_filter_observation_owner) feedback_owner))
+		(planning_session "__memcp_queryplan_filter_observation_profile" (newsession))
+		(planning_session "__memcp_queryplan_guard_conditions" (newsession))
+		(planning_session "__memcp_queryplan_guard_condition_catalog" (make_structural_catalog (quote ast)))
+		(planning_session "__memcp_queryplan_guard_bindings" (newsession))
+		(planning_session "__memcp_queryplan_guard_binding_catalog" (make_structural_catalog (quote ast)))
+		(planning_session "__memcp_queryplan_statistics_dependencies" (newsession))
+		(planning_session "__memcp_queryplan_statistics_dependency_catalog"
+			(make_structural_catalog (quote ast)))
+		(planning_session "__memcp_queryplan_guarded_session_keys" (make_structural_catalog (quote ast)))
+		(planning_session "__memcp_queryplan_observed_session_keys" (newsession))
+		(planning_session "__memcp_queryplan_preparations" (newsession))
+		planning_session)))
+
+(define sql_queryplan_fork_collector (lambda (parent)
+	(if (nil? parent) nil
+		(begin
+			(define branch (newsession))
+			(reduce (parent) (lambda (_ key) (branch key (parent key))) nil)
+			(sql_queryplan_initialize_collector branch (parent "__memcp_queryplan_filter_observations"))))))
+
 (define sql_queryplan_compile_session (lambda (source_session tx)
 	(begin
 		(define planning_session (newsession))
@@ -139,17 +163,7 @@ functional planner return value. */
 					(planning_session key (source_session key))))) nil)
 		(planning_session "__memcp_queryplan_compile_bindings" compile_bindings)
 		(planning_session "__memcp_queryplan_observation_scope" observation_scope)
-		(planning_session "__memcp_queryplan_guard_conditions" (newsession))
-		(planning_session "__memcp_queryplan_guard_condition_catalog" (make_structural_catalog (quote ast)))
-		(planning_session "__memcp_queryplan_guard_bindings" (newsession))
-		(planning_session "__memcp_queryplan_guard_binding_catalog" (make_structural_catalog (quote ast)))
-		(planning_session "__memcp_queryplan_statistics_dependencies" (newsession))
-		(planning_session "__memcp_queryplan_statistics_dependency_catalog"
-			(make_structural_catalog (quote ast)))
-		(planning_session "__memcp_queryplan_guarded_session_keys" (make_structural_catalog (quote ast)))
-		(planning_session "__memcp_queryplan_observed_session_keys" (newsession))
-		(planning_session "__memcp_queryplan_preparations" (newsession))
-		planning_session)))
+		(sql_queryplan_initialize_collector planning_session nil))))
 
 (define sql_queryplan_preparations_from_session (lambda (planning_session)
 	(begin
@@ -295,7 +309,7 @@ semantics for multiple independent cache assumptions. */
 		(cons guard '()) guard
 		_ (cons (quote and) guards))))
 
-(define sql_queryplan_statistics_guard_from_session (lambda (planning_session)
+(define sql_queryplan_statistics_dependencies_guard (lambda (planning_session)
 	(begin
 		(define dependency_session
 			(planning_session "__memcp_queryplan_statistics_dependencies"))
@@ -313,6 +327,27 @@ semantics for multiple independent cache assumptions. */
 				(list (quote table_planner_statistics) (car dependency))
 				(list (quote quote) (cadr dependency))))))
 		(sql_queryplan_conjoin_guards (merge (list dependency_guards feedback_guards))))))
+
+(define sql_queryplan_guard_conditions_from_session (lambda (planning)
+	(begin
+		(define accumulator (planning "__memcp_queryplan_guard_conditions"))
+		(define catalog (planning "__memcp_queryplan_guard_condition_catalog"))
+		(if (nil? catalog)
+			(map (accumulator) (lambda (key) (accumulator key)))
+			(map (produceN (coalesceNil (accumulator "count") 0))
+				(lambda (idx) (accumulator (concat "condition:" idx))))))))
+
+/* EXPLAIN keeps statistics without running candidate preparations. Reuse
+the source identity checks captured by the binder before reading statistics
+from a retained table address. Ordinary plans already check these inputs. */
+(define sql_queryplan_statistics_guard_from_session (lambda (planning_session) (begin
+	(define identities (filter (sql_queryplan_guard_conditions_from_session planning_session)
+		(lambda (condition) (match condition
+			((symbol sql_relation_identity_matches?) _db _name (symbol tx) _generation _address) true
+			((symbol sql_schema_definition_matches?) (symbol tx) _db _revision) true
+			_ false))))
+	(sql_queryplan_conjoin_guards (merge (list identities
+		(list (sql_queryplan_statistics_dependencies_guard planning_session))))))))
 
 /* Bindings are registered producer-first. Walk backwards from surviving
 decision guards to retain their complete dependency closure, not unused cost
@@ -344,13 +379,10 @@ adding a raw value equality would needlessly partition the cache per user. */
 both execution phases share dependency coverage, never evaluated values. */
 (define sql_queryplan_guard_phases (lambda (planning_session)
 	(begin
-		(define condition_accumulator (planning_session "__memcp_queryplan_guard_conditions"))
+		(planner_filter_observation_check planning_session)
 		(define condition_catalog (planning_session "__memcp_queryplan_guard_condition_catalog"))
-		(define conditions (if (nil? condition_catalog)
-			(map (condition_accumulator) (lambda (key) (condition_accumulator key)))
-			(map (produceN (coalesceNil (condition_accumulator "count") 0))
-				(lambda (idx) (condition_accumulator (concat "condition:" idx))))))
-		(define statistics_guard (sql_queryplan_statistics_guard_from_session planning_session))
+		(define conditions (sql_queryplan_guard_conditions_from_session planning_session))
+		(define statistics_guard (sql_queryplan_statistics_dependencies_guard planning_session))
 		(define raw_guard (sql_queryplan_conjoin_guards
 			(merge (list conditions (list statistics_guard)))))
 		(define binding_session (planning_session "__memcp_queryplan_guard_bindings"))

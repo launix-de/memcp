@@ -440,7 +440,7 @@ test_cases:
         (define planning (sql_queryplan_compile_session sess nil))
         (define src (sql_capture_source_declarations (list "f" "memcp-tests" "qfi_frequency" false nil nil) nil nil false nil))
         (define pred (list 'lambda (list 'x) (list 'equal?? 'x (list 'session "owner"))))
-        (planner_record_filter_feedback_guard src '("owner_id") pred planning)
+        (planner_record_filter_feedback_guard src (eval (compile_scan_access '("owner_id") pred true false)) pred planning)
         (define guard (sql_queryplan_compile_formula nil (sql_queryplan_guard_from_session planning) (list (quote session) (quote tx) (quote resultrow) (quote resultfields))))
         (define original (guard sess nil nil nil))
         (sess "owner" 2)

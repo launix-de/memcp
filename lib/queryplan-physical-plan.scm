@@ -6954,31 +6954,39 @@ mistaken for an index's candidate population. */
 		(define indexed (combine_where_terms (filter terms covered?) true))
 		(define residual (combine_where_terms (filter terms (lambda (term) (not (covered? term)))) true))
 		(define total (planner_source_row_count src))
+		(define work (physical_expression_work_profile src residual planning_session))
+		/* The sampling budget caps matches, not visits. Sampling a broad
+		text residual or its access prefix can scan every row per alternative
+		before execution. Price those alternatives from guarded metadata. */
+		(define budget (if (> (qassoc_get work 'broad_text_matches 0) 0) 0 512))
 		(define candidates (if (equal? indexed true) total
-			(coalesceNil (qassoc_get (planner_source_filter_estimate src indexed 512 tx planning_session)
+			(coalesceNil (qassoc_get (planner_source_filter_estimate src indexed budget tx planning_session)
 				(quote estimated_rows) nil) total)))
-		(define matches (if (equal? residual true) candidates
-			(coalesceNil (qassoc_get (planner_source_filter_estimate src condition 512 tx planning_session)
-				(quote estimated_rows) nil) candidates)))
+		(define estimate (if (equal? residual true) nil
+			(planner_source_filter_estimate src condition budget tx planning_session)))
+		(define matches (coalesceNil (qassoc_get estimate 'estimated_rows nil) candidates))
 		(define limit_value (planner_literal_value (qb_limit block) planning_session))
 		(define offset_value (planner_literal_value (coalesceNil (qb_offset block) 0) planning_session))
 		(define window (if (and (number? limit_value) (>= limit_value 0) (number? offset_value))
 			(+ limit_value offset_value) nil))
 		(define ordered (reduce bounds (lambda (ok boundary) (and ok (equal? (boundary "kind") "equal"))) true))
-		(define visited (if (and ordered (number? window) (> matches 0))
+		/* An unknown residual uses the input population as its cost ceiling.
+		That fallback is not evidence that every visited row passes LIMIT. */
+		(define known (or (equal? residual true) (number? (qassoc_get estimate 'rows nil))))
+		(define visited (if (and ordered known (number? window) (> matches 0))
 			(min candidates (* candidates (min 1 (/ window matches)))) candidates))
 		(define output_rows (if (number? window) (min window matches) matches))
-		(define work (physical_expression_work_profile src residual planning_session))
 		(define sort_width (count (coalesceNil (qb_order block) '())))
 		(define sort_units (if ordered 0 (* sort_width (membership_ordered_recset_sort_work matches))))
-		(list 1 visited
-			(* visited (count (extract_columns_for_alias src residual)))
-			(* output_rows (count (merge_unique (map (projection_exprs (expand_query_block_fields (qb_sources block) (qb_fields block) '()))
-				(lambda (expr) (extract_columns_for_alias src expr))))))
-			(+ (* visited (qassoc_get work (quote operations) 0)) sort_units)
-			(* visited (qassoc_get work (quote broad_text_matches) 0))
-			(* visited (qassoc_get work (quote broad_text_average_bytes) 0))
-			output_rows))))
+		(list (if (and ordered (not known) (equal? visited total)) indexed nil)
+			(list 1 visited
+				(* visited (count (extract_columns_for_alias src residual)))
+				(* output_rows (count (merge_unique (map (projection_exprs (expand_query_block_fields (qb_sources block) (qb_fields block) '()))
+					(lambda (expr) (extract_columns_for_alias src expr))))))
+				(+ (* visited (qassoc_get work (quote operations) 0)) sort_units)
+				(* visited (qassoc_get work (quote broad_text_matches) 0))
+				(* visited (qassoc_get work (quote broad_text_average_bytes) 0))
+				output_rows)))))
 
 /* Work vector: ordered invocations, visited rows, filter values, mapped
 values, scalar/comparison operations, text matches, text bytes, output rows.
@@ -6994,16 +7002,26 @@ scalar comparison work rather than an uncalibrated multiplier. */
 			(* (nth work 6) planner_membership_broad_text_match_byte_ns))
 		0 0 0 0 0 0 (nth work 7) 0.65)))
 
-(define ordered_or_merge_work (lambda (block works)
+(define ordered_or_merge_work (lambda (block inputs)
 	(begin
+		(define works (map inputs cadr))
+		/* If every branch priced the complete population, disjoint access
+		prefixes bound their combined visits to one population. Use the most
+		expensive branch for each visit cost. A disjoint residual alone is
+		insufficient. Invocations, mapped rows and merge work remain additive. */
+		(define bounded (and (reduce inputs (lambda (ok entry) (and ok (not (nil? (car entry))))) true)
+			(ordered_or_pairwise_disjoint? (car (qb_sources block)) (map inputs car)
+				(planner_context_session (qb_facts block)))))
 		(define combined (map (produceN 8) (lambda (i)
-			(reduce works (lambda (total work) (+ total (nth work i))) 0))))
+			(if (and bounded (has? (list 1 2 4 5 6) i))
+				(reduce works (lambda (peak work) (max peak (nth work i))) 0)
+				(reduce works (lambda (total work) (+ total (nth work i))) 0)))))
 		(define comparisons (* (nth combined 7)
 			(count (coalesceNil (qb_order block) '()))
 			(membership_integer_log2_ceil_from (count works) 1 0)))
 		(map (produceN 8) (lambda (i) (+ (nth combined i) (if (equal? i 4) comparisons 0)))))))
 
-(define ordered_or_multi_plan (lambda (block branches)
+(define ordered_or_multi_plan (lambda (block branches result_consumer)
 	(begin
 		(define src (car (qb_sources block)))
 		(define alias (source_alias src))
@@ -7054,7 +7072,7 @@ scalar comparison work rather than an uncalibrated multiplier. */
 				(define planning_session (planner_context_session (qb_facts block)))
 				(planner_record_table_statistics_guards (list src) planning_session)
 				(planner_record_session_value_guards (list condition (qb_limit block) (qb_offset block)) planning_session)
-				(define filter_work (ordered_or_scan_work block condition))
+				(define filter_work (cadr (ordered_or_scan_work block condition)))
 				(define multi_work (ordered_or_merge_work block (map branches (lambda (branch) (ordered_or_scan_work block branch)))))
 				(define filter_cost (ordered_or_work_cost filter_work))
 				(define multi_cost (ordered_or_work_cost multi_work))
@@ -7901,6 +7919,9 @@ carrier into thousands of fictional downstream probes. */
 						lookup_input_rows lookup_rows requested_rows work))
 					(define batch_cost (ordered_batch_accept_cost work))
 					(define lookup_cols (extract_columns_for_alias lookup lookup_condition))
+					/* The ordered consumer needs keys only. A shared lookup must
+					project them on its workers instead of exporting row addresses. */
+					(define lookup_keys (quoted_runtime_list (car edge_columns)))
 					(define lookup_recset (compile_scan_plan (quote scan_recset)
 						(physical_query_tx_symbol)
 						(source_table_expr lookup)
@@ -7908,10 +7929,10 @@ carrier into thousands of fictional downstream probes. */
 						(list (quote lambda)
 							(map lookup_cols (lambda (col)
 								(scan_callback_symbol_for_alias (source_alias lookup) col)))
-							(lower_column_expr_for_alias lookup lookup_condition))))
+							(lower_column_expr_for_alias lookup lookup_condition))
+						lookup_keys))
 					(define carrier (list (quote recset_project_join)
-						(physical_query_tx_symbol) lookup_recset
-						(quoted_runtime_list (car edge_columns))
+						(physical_query_tx_symbol) lookup_recset lookup_keys
 						(source_table_expr src)
 						(quoted_runtime_list (cadr edge_columns))))
 					(list carrier candidate_cost driver_cost lookup_rows
@@ -9035,10 +9056,49 @@ partition order columns as one fused physical operator. */
 
 (define join_scan_reduce_skip (quote __join_scan_reduce_skip))
 
+/* Physical scalar reducers share immutable operator values. Keep the logical
+recipe intact: only its exact current spelling selects this implementation;
+custom reducers and persisted older recipes keep their original expressions. */
+
+(define join_scalar_cardinality_recipe (scalar_query_probe_reduce_cardinality))
+
+(define join_scalar_cardinality_reduce (close_procedure
+	((lambda (empty skip failure)
+		(lambda (acc value)
+			(if (and (symbol? value) (equal? value skip)) acc
+				(if (and (symbol? acc) (equal? acc empty)) value
+					(error failure)))))
+		scalar_query_probe_empty join_scan_reduce_skip
+		(cardinality_failure "scalar subselect returned more than one row"))))
+
+(define join_matched_tuple_reducer (lambda (reduce_value)
+	(close_procedure (lambda (acc value)
+		(if (car value) (list true (reduce_value (cadr acc) (cadr value))) acc)))))
+(define join_scalar_cardinality_tuple_reduce (join_matched_tuple_reducer join_scalar_cardinality_reduce))
+(register_queryplan_callables
+	(list join_scalar_cardinality_reduce join_scalar_cardinality_tuple_reduce))
+
+/* Match state records ON matches independently from consumer acceptance. */
+(define join_operand_tuple_reduce_expr (lambda (reduce_expr reduces)
+	(if (and reduces (identical? reduce_expr join_scalar_cardinality_reduce))
+		join_scalar_cardinality_tuple_reduce
+		(list 'lambda (list 'acc 'value)
+			(list 'if (list 'car 'value)
+				(list 'list true (if reduces (list reduce_expr (list 'cadr 'acc) (list 'cadr 'value)) nil))
+				'acc)))))
+
 (define join_scan_skip_expr (lambda (result_mode)
 	(if (join_scan_reduce? result_mode)
 		(list (quote quote) join_scan_reduce_skip)
 		nil)))
+
+/* A binary lambda already owns exactly the two inputs of the fold.
+Keep its parameters and body in the same frame and guard that body directly.
+Opaque callables and compiled frames keep the ordinary application. */
+(define join_scan_guarded_reduce (lambda (acc value body)
+	(list 'lambda (list acc value)
+		(list 'if (list 'and (list 'symbol? value)
+			(list 'equal? value (list 'quote join_scan_reduce_skip))) acc body))))
 
 (define join_scan_reduce_expr (lambda (result_mode combines_state)
 	(if (join_scan_reduce? result_mode)
@@ -9046,13 +9106,16 @@ partition order columns as one fused physical operator. */
 			(define raw_reduce (if combines_state
 				(coalesceNil (nth result_mode 3) (nth result_mode 1))
 				(nth result_mode 1)))
-			(list (quote lambda) (list (quote acc) (quote value))
-				(list (quote if)
-					(list (quote and)
-						(list (quote symbol?) (quote value))
-						(list (quote equal?) (quote value) (list (quote quote) join_scan_reduce_skip)))
-					(quote acc)
-					(list raw_reduce (quote acc) (quote value)))))
+			(if (expression_equal? raw_reduce join_scalar_cardinality_recipe)
+				join_scalar_cardinality_reduce
+				(match raw_reduce
+					((symbol lambda) (list acc value) body)
+					(if (and (symbol? acc) (symbol? value) (not (equal? acc value))
+						(not (has? '(symbol? equal? if and quote) acc))
+						(not (has? '(symbol? equal? if and quote) value)))
+						(join_scan_guarded_reduce acc value body)
+						(join_scan_guarded_reduce 'acc 'value (list raw_reduce 'acc 'value)))
+					_ (join_scan_guarded_reduce 'acc 'value (list raw_reduce 'acc 'value)))))
 		nil)))
 
 (define join_scan_neutral_expr (lambda (result_mode)
@@ -9390,7 +9453,8 @@ topology inequality by bounded binary search and guard that crossover. */
 	(begin
 		(define predicate (qassoc_get candidate (quote predicate) true))
 		(define pattern_expr (expr_text_pattern_expr predicate))
-		(define estimate_expr (query_scoped_source_filter_estimate_expr src predicate 512))
+		(define estimate_expr (query_scoped_source_filter_estimate_expr src predicate 512
+			(qassoc_get candidate 'estimate nil)))
 		(list (quote planner_estimated_matching_rows)
 			(if (nil? pattern_expr)
 				estimate_expr
@@ -10143,7 +10207,7 @@ its ordinary join continuation, including missing-row and NULL semantics. */
 			((symbol error) message)
 			((symbol get_column) value_alias value_ic value_col value_col_ic))
 		(if (and (equal? count_alias value_alias)
-			(and (equal? message "scalar subselect returned more than one row")
+			(and (scalar_cardinality_failure_expr? message)
 				(equal? count_col (aggregate_col_name aggregate_count_descriptor))))
 			(unique_scalar_filter_column stages sources
 				(list (quote get_column) value_alias value_ic value_col value_col_ic)) nil)
@@ -10518,14 +10582,6 @@ key lists as well as the optional-access workload that selects its producer. */
 						(quote __join_truth_carriers)
 						(list (quote cons) (candidate_recset_filter_source src input true)
 							(quote __join_truth_carriers)))))))))
-
-/* One bounded tuple separates ON-match state from the consumer reducer.
-No row bag is retained: row and shard merges use the caller's algebra. */
-(define join_operand_tuple_reduce_expr (lambda (reduce_expr reduces)
-	(list 'lambda (list 'acc 'value)
-		(list 'if (list 'car 'value)
-			(list 'list true (if reduces (list reduce_expr (list 'cadr 'acc) (list 'cadr 'value)) nil))
-			'acc))))
 
 /* A nonlateral, ungrouped query-block owns its complete producer stages and
 window before the enclosing join consumes rows. The existing dataset reducer
@@ -14532,6 +14588,7 @@ callback frame a second time. An absent edit retains the original subtree. */
 			and stage recipes can introduce nested probes. Inspect the emitted plan
 			before deciding whether invocation-local source bindings are needed. */
 			(define checked (bind_physical_table_handles checked))
+			(define checked (publish_queryplan_callables checked '()))
 			(if (and (not (nil? carrier)) (and (not (nth carrier 5))
 				(qassoc_get (qb_facts (ir_root ir)) (quote sql_calc_found_rows) false)))
 				(list (quote found_rows_result) checked) checked)))))

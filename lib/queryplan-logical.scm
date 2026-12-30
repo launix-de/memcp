@@ -2839,6 +2839,19 @@ Leave it exposed for canonical sharing of equivalent closed aggregates. */
 			(quote b)
 			(quote a)))))
 
+/* Scalar cardinality is a common relational fact. Frontends map its typed
+failure to their own diagnostics. Accept the finite old reducer spelling when
+reading persisted derived programs; runtime classification never guesses from
+message text. Both spellings preserve the same cardinality proof. */
+(define scalar_cardinality_failure_expr (lambda ()
+	(list 'quote (cardinality_failure "scalar subselect returned more than one row"))))
+(define scalar_cardinality_failure_expr? (lambda (expression)
+	(or (equal? expression "scalar subselect returned more than one row")
+		(match expression
+			((symbol quote) value) (expression_equal? (failure_value value)
+				(list "cardinality-error" "scalar subselect returned more than one row"))
+			_ false))))
+
 (define scalar_query_probe_reduce_cardinality (lambda ()
 	(begin
 		(define unset (list (quote quote) scalar_query_probe_empty))
@@ -2849,7 +2862,7 @@ Leave it exposed for canonical sharing of equivalent closed aggregates. */
 					(list (quote symbol?) (quote a))
 					(list (quote equal?) (quote a) unset))
 				(quote b)
-				(list (quote error) "scalar subselect returned more than one row"))))))
+				(list (quote error) (scalar_cardinality_failure_expr)))))))
 
 (define scalar_first_payload (lambda (order_key value)
 	(list order_key value)))
@@ -2880,7 +2893,7 @@ Leave it exposed for canonical sharing of equivalent closed aggregates. */
 		(define value_expr (list (quote get_column) stage_alias false (aggregate_col_name_using input value_ag) false))
 		(list (quote if)
 			(list (quote >) count_expr 1)
-			(list (quote error) "scalar subselect returned more than one row")
+			(list (quote error) (scalar_cardinality_failure_expr))
 			value_expr))))
 
 (define scalar_single_aggregates (lambda (value_expr)
@@ -6945,17 +6958,69 @@ already been consumed. Bound alias identities keep nested scopes separate. */
 			(map_assoc (coalesceNil fields '()) (lambda (_title expr)
 				(list (quote if) (list (quote nil?) presence) nil expr)))))))
 
-/* A nullable output is not a row-presence witness. Lateral projections may
-even contain only constants. Use the existing non-null primary key when
-available, including when that key is not exported by the derived relation. */
-(define derived_projection_presence (lambda (src alias fields lateral)
+/* NULL extension needs a declaration-proven row witness. Neither a nullable
+value nor a constant projection distinguishes a real row from a missing one.
+When no witness exists, the caller keeps the complete relational operand. */
+(define derived_projection_presence (lambda (src alias lateral) (begin
+	(define column (if (source_outer? src) nil
+		(find (source_columns src) (lambda (column) (not (column "Null"))) nil)))
+	(if column (list 'get_column alias false (column "Field") false)
+		lateral (neumann_fail "untangle_query" "lateral outer projection needs a non-null row-presence key")
+		nil))))
+
+/* A strict conjunct in ON can also prove presence: a matched row satisfying
+column = value cannot have NULL in column. Inspect the substituted projection,
+not its output name; COALESCE, null-safe equality and OR do not prove this.
+Only a direct column of the preserved base input is a reusable witness. */
+(define derived_join_projection_presence (lambda (src inner lateral) (begin
+	(define base (car (qb_sources inner)))
+	(define alias (source_alias src))
+	(define declared (derived_projection_presence base alias false))
+	(define witness (if (or declared (source_outer? base)) nil
+		(reduce (split_and_terms (source_join_expr src)) (lambda (found term)
+			(if found found
+				(match term
+					((symbol equal??) left right)
+					(find (map (list left right) (lambda (operand)
+						(match operand
+							((symbol get_column) owner _ci _column false)
+							(if (equal? owner alias)
+								(begin
+									(define projected (rewrite_derived_ref alias (qb_fields inner) operand))
+									(match projected
+										((symbol get_column) input _input_ci _input_column false)
+										(if (equal? input (source_alias base)) projected nil)
+										_ nil)) nil)
+							_ nil))) (lambda (column) (not (nil? column))) nil)
+					_ nil))) nil)))
+	(if declared declared
+		witness (requalify_single_source_expr (source_alias base) alias witness)
+		lateral (neumann_fail "untangle_query" "lateral outer projection needs a non-null row-presence key")
+		nil))))
+/* A helper-dependent filter belongs to the complete right operand, before
+LEFT JOIN null extension. Flattening it onto the base source would require that
+source to read a later helper which in turn reads the base: a dependency cycle.
+The ordinary relation-operand lowerer streams this semantic boundary. */
+(define derived_join_requires_operand? (lambda (src inner lateral)
 	(begin
-		(define keys (source_primary_key_columns src))
-		(match keys
-			(cons key _rest) (list (quote get_column) alias false key false)
-			_ (if lateral
-				(neumann_fail "untangle_query" "lateral outer projection needs a non-null row-presence key")
-				(first_projection_expr fields))))))
+		(define sources (qb_sources inner))
+		(if (and (source_outer? src) (not (empty_list? sources)))
+			(if (or (equal? (count sources) 1) (scalar_source_shape_supported? sources))
+				(if (derived_block_needs_operator? inner) false
+					(begin
+						(define base (car sources))
+						(define predicate_aliases (query_exprs_alias_set (source_alias base)
+							(list (qb_where inner) (source_join_expr base)
+								(rewrite_derived_ref (source_alias src) (qb_fields inner) (source_join_expr src)))))
+						/* A mandatory helper filters the right operand even without
+						an explicit predicate above it. Moving it outside the LEFT
+						join would discard unmatched callers after null extension. */
+						(or (nil? (derived_join_projection_presence src inner lateral))
+							(reduce (cdr sources) (lambda (needed helper)
+								(or needed (not (source_outer? helper))
+									(has_assoc? predicate_aliases (source_alias helper)))) false))))
+				false)
+			false))))
 
 (define literal_true? (lambda (expr)
 	(match expr
@@ -7107,7 +7172,10 @@ bindings are stable here, unlike mutable SQL session variables. */
 							(neumann_fail "untangle_query" "lateral ORDER/LIMIT or windows need partitioned domain lowering") true)
 						(define inner (untangle_query relation (if lateral
 							(make_uctx ctx (list (list (quote outer-sources) lateral_sources))) ctx)))
-						(if (derived_block_needs_operator? inner)
+						(if (derived_join_requires_operand? src inner lateral)
+							(list (cons (source_with_relation src inner) tail_sources)
+								tail_rewrites tail_wheres tail_stages)
+							(derived_block_needs_operator? inner)
 							(if (grouped_derived_relation? inner)
 								(begin
 									(define staged (if lateral
@@ -7164,7 +7232,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 												(requalify_single_source_fields inner_alias alias (qb_fields inner))))
 											(define effective_projection (if (source_outer? src)
 												(null_extend_projection_fields projection
-													(derived_projection_presence only_inner alias projection lateral))
+													(derived_join_projection_presence src inner lateral))
 												projection))
 											(define inner_where (rebind_derived_stage_expr stage_rebinding
 												(requalify_single_source_expr inner_alias alias
@@ -7208,7 +7276,7 @@ bindings are stable here, unlike mutable SQL session variables. */
 														(requalify_single_source_fields inner_alias alias (qb_fields inner))))
 													(define effective_projection (if (source_outer? src)
 														(null_extend_projection_fields projection
-															(derived_projection_presence only_inner alias projection lateral))
+															(derived_join_projection_presence src inner lateral))
 														projection))
 													(define inner_where (rebind_derived_stage_expr stage_rebinding
 														(requalify_single_source_expr inner_alias alias

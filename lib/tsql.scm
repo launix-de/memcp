@@ -729,6 +729,13 @@ batch completes. Modules and dynamic batches borrow that request owner. */
 		doomed (tsql_raise_error 3998 "Uncommittable transaction detected at batch end; rolled back." 1)
 		(cadr outcome)))))
 
+/* Diagnose a typed scalar failure at the frontend boundary. A user error
+with the same message keeps its own number. */
+(define tsql_diagnostic_failure_value (lambda (cause)
+	(match (failure_value cause)
+		'("cardinality-error" message) (list "tsql-error" 512 message 1 16)
+		other other)))
+
 (define tsql_run_try (lambda (body recovery statement session resultrow resultfields)
 	(try (lambda () (tsql_run_commands body statement (tsql_try_session session) resultrow resultfields))
 		(lambda (err) (begin
@@ -738,7 +745,7 @@ batch completes. Modules and dynamic batches borrow that request owner. */
 			(define previous (session "__tsql_error_context"))
 			(define diagnostic (if (transaction_rollback_only_failure? err)
 				(list "tsql-error" 3930 "The transaction is uncommittable; only reads and full rollback are allowed." 1)
-				(failure_value err)))
+				(tsql_diagnostic_failure_value err)))
 			(define context (match diagnostic
 				'("tsql-error" number message state severity)
 				(list "error" err "number" number "message" message "state" state "severity" severity)

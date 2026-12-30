@@ -3787,7 +3787,7 @@ probe. */
 						(list (quote if)
 							(list (quote equal?) (quote acc) unset)
 							(lower_column_expr_for_alias src value_expr)
-							(list (quote error) "scalar subselect returned more than one row")))
+							(list (quote error) (scalar_cardinality_failure_expr))))
 					unset
 					false
 					nil))
@@ -5793,66 +5793,80 @@ request. Source-local sampling is invariant across those alternatives: the
 table snapshot and request bindings are unchanged. Pin that observation in the
 query scope so a broad/no-hit predicate is sampled once, while a later request
 still rechecks current data and autoindex statistics. */
-(define query_scoped_source_filter_estimate_expr (lambda (src condition max_rows)
-	(begin
-		(define alias (source_alias src))
-		(define cols (extract_columns_for_alias src condition))
-		(define estimate_expr (compile_scan_plan (quote scan_selectivity_estimate)
-			(physical_query_tx_symbol)
-			(list (quote table) (source_schema src) false (source_relation src) false)
-			(cons (quote list) cols)
-			(list (quote lambda)
-				(map cols (lambda (col) (scan_callback_symbol_for_alias alias col)))
-				(lower_column_expr_for_alias src condition))
-			max_rows))
-		(define key (concat "__source_filter_estimate_"
-			(stable_structural_hash (list
-				(source_schema src) (source_relation src) cols condition max_rows) true)))
-		(list
-			(quote session)
-			"get_or_compute_scoped"
-			(list (quote tx_query) (quote tx))
-			key
-			(quote tx)
-			(list (quote lambda) (list (quote tx)) estimate_expr)))))
+(define query_scoped_source_filter_estimate_expr (lambda (src condition max_rows estimate)
+	(if (not (source_is_native_table? src)) nil
+		(if (expression_equal? (qassoc_get estimate 'filter_cost_input_profile nil) 'metadata)
+			(begin
+				(define cols (extract_columns_for_alias src condition))
+				(define callback (list 'lambda
+					(map cols (lambda (col) (symbol (concat (source_alias src) "." col))))
+					(lower_column_expr_for_alias src condition)))
+				/* This is the SAME metadata entrance recorded by the observation.
+				No random sample, callback execution, acquisition or private Tx escapes. */
+				(planner_filter_feedback_read_expr src cols callback))
+			(begin
+				(define alias (source_alias src))
+				(define cols (extract_columns_for_alias src condition))
+				(define estimate_expr (compile_scan_plan (quote scan_selectivity_estimate)
+					(physical_query_tx_symbol)
+					(list (quote table) (source_schema src) false (source_relation src) false (quote tx))
+					(cons (quote list) cols)
+					(list (quote lambda)
+						(map cols (lambda (col) (scan_callback_symbol_for_alias alias col)))
+						(lower_column_expr_for_alias src condition))
+					max_rows))
+				(define key (concat "__source_filter_estimate_"
+					(stable_structural_hash (list
+						(source_schema src) (source_relation src) cols condition max_rows) true)))
+				(list
+					(quote session)
+					"get_or_compute_scoped"
+					(list (quote tx_query) (quote tx))
+					key
+					(quote tx)
+					(list (quote lambda) (list (quote tx)) estimate_expr)))))))
 
-/* Recreate only the source-local statistic read used for carrier costing. The
-expression is emitted into the cache guard and evaluated against the current
-request bindings and current autoindex statistics. It never builds the
-candidate RecSet. */
-(define membership_runtime_source_rows_expr (lambda (src condition fallback_rows)
+/* Producer observations belong to the compile which already paid for them.
+Metadata observations use only the existing current-binding metadata reader.
+No guard chooses a new producer or samples a formerly unknown observation. */
+(define membership_runtime_source_estimate_expr (lambda (src condition observation)
 	(begin
-		/* Repeat the cost input, not a different heuristic: a learned zero must
-		remain zero in the guard. Using a word-length prior here after costing
-		used feedback makes the newly compiled plan reject itself forever.
-		Budget zero also forbids scans/index builds inside cache validation. */
-		(define estimate_expr (query_scoped_source_filter_estimate_expr src condition 0))
-		(define text_prior (expr_text_pattern_expr condition))
-		(define fallback (if (nil? text_prior) fallback_rows
-			(list (quote max) 1
-				(list (quote *) fallback_rows
-					(list (quote text_pattern_selectivity_prior) text_prior)))))
-		(list (quote planner_estimated_matching_rows)
-			estimate_expr fallback_rows fallback))))
+		(define profile (qassoc_get observation 'filter_cost_input_profile nil))
+		(define estimate (if (expression_equal? profile 'metadata)
+			(query_scoped_source_filter_estimate_expr src condition 0 observation)
+			(if (expression_equal? profile 'producer) (planner_quoted_value observation) nil)))
+		(list 'planner_filter_estimate_with_prior estimate
+			(qassoc_get observation 'fallback_selectivity nil)))))
 
-(define membership_runtime_stage_rows_expr (lambda (input fallback_rows)
+(define membership_runtime_source_work_rows_expr (lambda (src condition fallback_rows observation)
+	(list 'membership_estimated_work_rows
+		(membership_runtime_source_estimate_expr src condition observation) fallback_rows)))
+
+(define membership_runtime_source_rows_expr (lambda (src condition fallback_rows observation)
+	(list 'planner_estimated_matching_rows
+		(membership_runtime_source_estimate_expr src condition observation)
+		fallback_rows fallback_rows)))
+
+(define membership_runtime_stage_rows_expr (lambda (input fallback_rows observation)
 	(if (union_block? input)
 		(begin
-			(define branch_exprs (map (union_branches input) (lambda (branch)
-				(membership_runtime_stage_rows_expr branch fallback_rows))))
+			(define profiles (qassoc_get observation 'branch_cost_observations nil))
+			(if (and (not (nil? profiles)) (not (equal? (count profiles) (count (union_branches input)))))
+				(error "membership cost observation does not match its branch input") true)
+			(define branch_exprs (mapIndex (union_branches input) (lambda (i branch)
+				(membership_runtime_stage_rows_expr branch (planner_stage_input_rows branch)
+					(if (nil? profiles) nil (nth profiles i))))))
 			(if (reduce branch_exprs (lambda (missing expr) (or missing (nil? expr))) false)
 				nil
-				(list (quote planner_add_estimates) (cons (quote list) branch_exprs))))
+				(list 'planner_add_estimates (cons 'list branch_exprs))))
 		(if (and (query_block? input) (single_source? (qb_sources input)))
 			(begin
 				(define src (car (qb_sources input)))
 				(define condition (combine_where (qb_where input) (source_join_expr src)))
 				(define source_rows (coalesceNil (planner_source_row_count src) fallback_rows))
-				(define rows_expr (membership_runtime_source_rows_expr src condition source_rows))
-				(if (join_optimizer_source_constant_unique_point?
-					(list src) (source_alias src) src condition)
-					(list (quote min) 1 rows_expr)
-					rows_expr))
+				(define rows_expr (membership_runtime_source_rows_expr src condition source_rows observation))
+				(if (join_optimizer_source_constant_unique_point? (list src) (source_alias src) src condition)
+					(list 'min 1 rows_expr) rows_expr))
 			nil))))
 
 (define membership_record_stage_source_row_guards (lambda (input planning_session)
@@ -6168,7 +6182,9 @@ filter; they must not reconstruct the choice from enclosing block facts. */
 				the cache guard. This is intentionally outside the adaptive scan kernel:
 				it protects genuinely different physical trees. */
 				(define runtime_candidate_rows_expr
-					(membership_runtime_stage_rows_expr stage_input candidate_input_rows))
+					(membership_runtime_stage_rows_expr stage_input candidate_input_rows
+						(coalesceNil (qassoc_get facts 'membership_candidate_filter_cost_observation nil)
+							(qassoc_get measured_estimate 'filter_cost_observation nil))))
 				(membership_record_stage_source_row_guards stage_input planning_session)
 				(define estimate_sampled_rows (coalesceNil
 					(qassoc_get facts (quote membership_candidate_estimate_sampled) nil)
@@ -6196,7 +6212,8 @@ filter; they must not reconstruct the choice from enclosing block facts. */
 					full-source estimate would reject every freshly compiled variant. */
 					driver_rows
 					(if (and (source_is_base_table? src) driver_condition_source_local)
-						(membership_runtime_source_rows_expr src driver_condition source_rows)
+						(membership_runtime_source_work_rows_expr src driver_condition source_rows
+							(qassoc_get facts 'membership_driver_filter_cost_observation nil))
 						driver_rows)))
 				(define runtime_guard_costs (filter
 					(list candidate_cost driver_cost batch_cost prefiltered_cost)
@@ -9872,7 +9889,7 @@ aggregate scan. Keep every ambiguous outer-join shape on the shared group cache.
 			(define entry (probe_stage_entry_for_alias_using_index index default_alias count_alias count_tbl_ic))
 			(if (or (nil? entry)
 				(or (not (equal?? count_alias value_alias))
-					(or (not (equal? message "scalar subselect returned more than one row"))
+					(or (not (scalar_cardinality_failure_expr? message))
 						(not (equal? count_col (aggregate_col_name aggregate_count_descriptor))))))
 				expr
 				(begin
