@@ -6970,43 +6970,32 @@ and declarations are checked before crossing each individual callback. */
 			(cons head tail) (reduce (if (scan_source_quote_head? head) tail pattern)
 				(lambda (found item) (or found (scan_source_pattern_binds? item))) false)
 			_ false))))
-(define scan_source_binding_barrier? (lambda (expr)
-	(match expr
-		(cons head tail)
-		(if (not (list? expr)) true
-			(scan_source_quote_head? head) false
-			(scan_source_lambda_head? head) false
-			(or (has? (list 'eval eval 'parser parser 'import import 'scheme scheme 'setN setN) head)
-				(and (has? (list 'define define 'set set) head)
-					(not (nil? (find (queryplan_code_symbols (car tail)) scan_source_free_binding? nil))))
-				(reduce expr (lambda (blocked item)
-					(or blocked (scan_source_binding_barrier? item))) false)))
-		_ false)))
-/* A nested binder cannot shadow sibling sources. Stop only at the lexical
-owner which binds a constructor input; never walk parameters or match data. */
-(define scan_source_child_blocked? (lambda (expr index)
+/* Visit a frame once, including declarations after the source use. An
+empty list means no shadowing; nil rejects the frame. Nested lambdas own
+their own declarations and are inspected only when entering the callback. */
+(define scan_source_dynamic_heads (list 'eval eval 'parser parser 'import import 'scheme scheme 'setN setN))
+(define scan_source_declaration_heads (list 'define define 'set set))
+(define scan_source_frame_declarations (lambda (names expr)
+	(if (nil? names) nil
+		(match expr
+			(cons head tail)
+			(if (not (list? expr)) nil
+				(or (scan_source_quote_head? head) (scan_source_lambda_head? head)) names
+				(has? scan_source_dynamic_heads head) nil
+				(has? scan_source_declaration_heads head) (begin
+					(define target (car tail))
+					(if (not (nil? (find (queryplan_code_symbols target) scan_source_free_binding? nil))) nil
+						(symbol? target) (reduce (cdr tail) scan_source_frame_declarations (cons target names))
+						(reduce expr scan_source_frame_declarations names)))
+				(reduce expr scan_source_frame_declarations names))
+			_ names))))
+/* Match patterns bind only in their corresponding result expression. */
+(define scan_source_match_child_blocked? (lambda (expr index)
 	(begin
-		(define head (car expr))
-		(define tail (cdr expr))
-		(if (scan_source_lambda_head? head)
-			(or (not (equal? index 2))
-				(not (nil? (find (queryplan_code_symbols (car tail)) scan_source_free_binding? nil)))
-				(scan_source_binding_barrier? (cadr tail)))
-			(scan_source_match_head? head)
-			(or (and (> index 0) (scan_source_match_pattern_index? (- index 1) (count tail)))
-				(and (> index 1) (scan_source_match_pattern_index? (- index 2) (count tail))
-					(scan_source_pattern_binds? (nth expr (- index 1)))))
-			false))))
-/* Track only direct-lambda inputs already proved invocation-local. The native
-variadic ONCE receives original captured VALUES; provenance is never reread. */
-(define scan_source_frame_declarations (lambda (expr)
-	(match expr
-		(cons head tail)
-		(if (or (scan_source_quote_head? head) (scan_source_lambda_head? head)) '()
-			(and (has? (list 'define define 'set set) head) (not (empty_list? tail)) (symbol? (car tail)))
-			(cons (car tail) (merge (map (cdr tail) scan_source_frame_declarations)))
-			(merge (map expr scan_source_frame_declarations)))
-		_ '())))
+		(define size (count (cdr expr)))
+		(or (and (> index 0) (scan_source_match_pattern_index? (- index 1) size))
+			(and (> index 1) (scan_source_match_pattern_index? (- index 2) size)
+				(scan_source_pattern_binds? (nth expr (- index 1))))))))
 (define scan_source_mask_bindings (lambda (environment names)
 	(reduce (if (symbol? names) (list names) names)
 		(lambda (scope name) (qassoc_set scope name nil)) environment)))
@@ -7040,7 +7029,7 @@ volatile even when all its operands are constant. */
 /* Declarations only mask known invocation values. With no inherited or
 supplied values there is nothing to shadow. The lexical barrier check still
 rejects bindings of the constructor or its implicit inputs. */
-(define scan_source_lambda_environment (lambda (parameters body arguments environment)
+(define scan_source_lambda_environment (lambda (parameters declarations arguments environment)
 	(if (and (empty_list? environment) (empty_list? arguments)) '()
 		(begin
 			(define masked (scan_source_mask_bindings environment parameters))
@@ -7049,9 +7038,7 @@ rejects bindings of the constructor or its implicit inputs. */
 					(qassoc_set scope (car item) (scan_source_domain_binding (cadr item) environment))) masked)))
 			/* Only frame declarations can mask an existing input. Nested
 			callback scopes are checked independently by the lexical walk. */
-			(if (or (empty_list? bound)
-				(equal? (expression_call_depth body (list 'define define 'set set) 1) 0))
-				bound (scan_source_mask_bindings bound (scan_source_frame_declarations body)))))))
+			(if (empty_list? bound) bound (scan_source_mask_bindings bound declarations))))))
 (define scan_source_direct_lambda? (lambda (expr)
 	(and (list? expr) (not (empty_list? expr)) (list? (car expr))
 		(equal? (count (car expr)) 3) (scan_source_lambda_head? (car (car expr)))
@@ -7095,11 +7082,13 @@ callback frame a second time. An absent edit retains the original subtree. */
 
 (define scan_source_lambda_edit (lambda (expr arguments environment)
 	(if (or (< (count expr) 3) (not (contains_scan_constructor? (nth expr 2)))
-		(scan_source_child_blocked? expr 2)) nil
+		(not (nil? (find (queryplan_code_symbols (cadr expr)) scan_source_free_binding? nil)))) nil
 		(begin
 			(define body (nth expr 2))
-			(define edit (plan_invocation_scan_sources body true
-				(scan_source_lambda_environment (cadr expr) body arguments environment)))
+			(define declarations (scan_source_frame_declarations '() body))
+			(define edit (if (nil? declarations) nil
+				(plan_invocation_scan_sources body true
+					(scan_source_lambda_environment (cadr expr) declarations arguments environment))))
 			(if (nil? edit) nil (list (car edit) (lambda (bindings)
 				(cons (car expr) (cons (cadr expr) (cons
 					((cadr edit) bindings) (cdr (cdr (cdr expr)))))))))))))
@@ -7129,7 +7118,7 @@ callback frame a second time. An absent edit retains the original subtree. */
 					(scan_source_lambda_head? head) (scan_source_lambda_edit expr nil environment)
 					(scan_source_match_head? head)
 					(scan_source_children_edit expr (mapIndex expr (lambda (index item)
-						(if (scan_source_child_blocked? expr index) nil
+						(if (scan_source_match_child_blocked? expr index) nil
 							(plan_invocation_scan_sources item nested '())))))
 					(scan_source_children_edit expr (map expr (lambda (item)
 						(plan_invocation_scan_sources item nested environment)))))
@@ -7144,7 +7133,7 @@ callback frame a second time. An absent edit retains the original subtree. */
 		(or (cadr occurrence) (if (nil? prior) false (nth prior 3))))))))
 
 (define bind_invocation_scan_sources (lambda (plan)
-	(if (or (not (contains_scan_constructor? plan)) (scan_source_binding_barrier? plan)) plan (begin
+	(if (or (not (contains_scan_constructor? plan)) (nil? (scan_source_frame_declarations '() plan))) plan (begin
 		(define edit (plan_invocation_scan_sources plan false '()))
 		(define entries (filter (extract_assoc
 			(reduce (if (nil? edit) '() (car edit)) scan_source_record_use '())
