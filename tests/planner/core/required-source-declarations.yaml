@@ -45,7 +45,8 @@ test_cases:
         (define missing_column (try (lambda () (begin
           (bind_query_expr (list (list entry)) (list 'get_column nil false "id" false)
             "required-zero" context) false))
-          (lambda (failure) (strlike (string failure) "%bind_query_names: Column does not exist: id%"))))
+          (lambda (failure) (expression_equal? (failure_value failure)
+            (list "sql-binding-error" "missing-column" "Column does not exist: id")))))
         (list true (and (expression_equal? (source_declarations passive) (source_declarations required))
           (empty_list? (source_columns required)) (binding_entry_catalog_known? entry) missing_column))))
         (lambda (failure) (list false failure))))
