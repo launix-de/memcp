@@ -43,3 +43,32 @@ test_cases:
     data:
     - {id: 1, note: first, active: true}
     - {id: 2, note: second, active: false}
+- name: Inline COPY rejects a stale target before accepting its first row
+  scm: |
+    (load_psql "memcp-tests"
+      (streamString "COPY public.copy_renamed (id, previous_flag) FROM stdin;\n2000\tt\n\\.\n")
+      (sql_policy "root"))
+  expect:
+    error: true
+    contains: previous_flag
+- name: A full batch and its final partial batch share the same target binding
+  scm: |
+    (psql_copy_insert_stream "memcp-tests" "copy_renamed" '("id" "active")
+      (streamString (reduce (produceN 1001) (lambda (text i)
+        (concat text (+ i 3) "\t" (if (equal? (mod i 2) 0) "t" "f") "\n")) "")))
+- name: Every input row retained the requested boolean and no stale row was inserted
+  sql: |
+    SELECT COUNT(*) AS n, MIN(id) AS first_id, MAX(id) AS last_id,
+           SUM(CASE WHEN active = (id % 2 = 1) THEN 1 ELSE 0 END) AS correct
+    FROM copy_renamed
+  expect:
+    rows: 1
+    data:
+    - {n: 1003, first_id: 1, last_id: 1003, correct: 1003}
+- name: The last row of the first batch and first row of the next are distinct
+  sql: SELECT id, active FROM copy_renamed WHERE id IN (1002,1003) ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - {id: 1002, active: false}
+    - {id: 1003, active: true}
