@@ -211,7 +211,7 @@ func (s *storageShard) checkRowWriteLocked(tx *TxContext, id uint32) {
 
 // DELETE drops its source writer before mirroring to ready generations.
 // Publish this short-lived coordinate before checking those successors. A
-// reader already inside a successor finishes first or forces a retry. Later
+// reservation writer in a successor finishes first or forces a retry. Later
 // readers see the marker even if another rebuild completes before forwarding.
 func (s *storageShard) beginForwardedDeleteLocked(tx *TxContext, id uint32) *recMapTarget {
 	s.checkRowWriteLocked(tx, id)
@@ -235,11 +235,13 @@ func (s *storageShard) beginForwardedDeleteLocked(tx *TxContext, id uint32) *rec
 		if !ok {
 			staleLockTarget()
 		}
-		if !next.mu.TryLock() {
+		// Exclude reservation writers, but not ordinary readers such as cache
+		// accounting. Never wait here: commit can lock shards in UUID order.
+		if !next.mu.TryRLock() {
 			staleLockTarget()
 		}
 		conflict := next.hasRowIntents.Load() && next.rowConflict(tx, mapped, false)
-		next.mu.Unlock()
+		next.mu.RUnlock()
 		if conflict {
 			rowLockConflict()
 		}
