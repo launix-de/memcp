@@ -77,7 +77,6 @@ test_cases:
     rows: 1
     data:
     - value: null
-  noncritical: true
 - name: TDS formatting type and width do not depend on result rows
   tds:
     statements:

@@ -2611,8 +2611,7 @@ runtime primitives know only explicit encodings and raw byte coordinates. */
 The runtime formatter only renders the already rounded floating value. */
 (define tsql_str (close_procedure ((lambda (tsql_round_real tsql_round_real_factor) (lambda (value width places)
 	(if (or (nil? value) (nil? width) (nil? places)) nil
-		(or (<= width 0) (< places 0)) nil
-		(> width 8000) (error "STR fields wider than 8000 are unsupported")
+		(or (<= width 0) (> width 8000) (< places 0)) nil
 		(begin
 			(define precision (min places 16))
 			(define rounded (tsql_round_real value precision 0 (tsql_round_real_factor precision)))
@@ -2667,11 +2666,10 @@ The frontend chooses accepted declarations and every SQL return contract. */
 	(if (equal? (count infos) 1) true (error "SIGN requires one argument"))
 	(define input (car infos))
 	(define type (tsql_addition_type (sql_info_type input)))
-	(if (equal? type "BIT") (error "SIGN does not accept BIT") true)
 	(define integer (has? '("NULL" "TINYINT" "SMALLINT" "INT" "BIGINT") type))
 	(define monetary (has? '("MONEY" "SMALLMONEY") type))
 	(define decimal (equal? type "DECIMAL"))
-	(define floating (or (has? '("FLOAT" "REAL") type) (has? tsql_addition_text_types type)))
+	(define floating (or (has? '("FLOAT" "REAL" "BIT") type) (has? tsql_addition_text_types type)))
 	(if (or integer monetary decimal floating) true (error "SIGN requires a numeric declaration"))
 	(define converted (if floating (tsql_convert_value_info input "FLOAT" nil) input))
 	(sql_info (list tsql_sign (sql_info_formula converted))
@@ -2694,7 +2692,6 @@ The frontend chooses accepted declarations and every SQL return contract. */
 	(define input (car infos))
 	(define type (tsql_addition_type (sql_info_type input)))
 	(define exponent (cadr infos))
-	(if (equal? (sql_info_type exponent) "BIT") (error "POWER exponent does not accept BIT") true)
 	(define exponent (tsql_convert_value_info exponent "FLOAT" nil))
 	(define integer (has? '("NULL" "TINYINT" "SMALLINT" "INT" "BIGINT") type))
 	(define monetary (has? '("MONEY" "SMALLMONEY") type))

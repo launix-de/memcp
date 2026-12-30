@@ -49,7 +49,6 @@ test_cases:
     rows: 1
     data:
     - value: 1
-  noncritical: true
 - name: Sign rejects invalid numeric text
   sql: SELECT SIGN(N'invalid')
   expect: {error: true}
@@ -86,7 +85,6 @@ test_cases:
     rows: 1
     data:
     - value: 2
-  noncritical: true
 - name: Numeric functions compose with scans and aggregate projection
   sql: SELECT SUM(POWER(amount,2)) AS squares, SUM(SIGN(amount)) AS signs FROM numeric_samples
   expect: {data: [{squares: 25, signs: 0}]}
