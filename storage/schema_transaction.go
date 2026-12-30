@@ -1756,7 +1756,12 @@ func (tx *TxContext) restoreSchemas(boundary int) {
 					}
 				}
 				t.Collation, t.Charset, t.Comment = before.collation, before.charset, before.comment
-				t.PersistencyMode = before.mode
+				// Eviction reads the engine independently of schema ownership.
+				// Only ChangeEngine owns a mode transition. Even writing the
+				// same value here would race with a concurrent shard offer.
+				if before.engine {
+					t.PersistencyMode = before.mode
+				}
 				t.OnInit.Store(before.initializer)
 				tx.selectSchemaAllocator(t, before.allocatorBranch)
 				t.mu.Lock()

@@ -219,3 +219,44 @@ func TestEnginePreparationRefusesARealForeignFinalizerBeforeWork(t *testing.T) {
 		t.Fatal("foreign finalizer disturbed original engine rollback")
 	}
 }
+
+func TestDefaultRollbackLeavesEvictionModeAlone(t *testing.T) {
+	tbl, _ := createDurabilityTestTable(t, "schema-default-eviction", 1)
+	tbl.ChangeEngine(nil, Memory)
+	tx := NewTxContext(TxCursorStability)
+	defer func() {
+		if tx.State == TxActive {
+			tx.Rollback()
+		}
+	}()
+
+	sp := tx.CreateSavepoint()
+	tbl.AlterColumn(tx, "id", "add_default", scm.NewSlice([]scm.Scmer{
+		scm.NewInt(17), scm.NewString(""), scm.NewString("DF_id"),
+	}))
+	if tbl.Columns[0].DefaultName != "DF_id" {
+		t.Fatal("default was not installed")
+	}
+
+	// Like the cache manager, read the live shard without a schema lease.
+	// Keep the read unordered with respect to the undo for the race detector.
+	shard := tbl.ActiveShards()[0]
+	offer := make(chan evictionOffer, 1)
+	go func() { offer <- shard.evictionOffer(1) }()
+	tx.RollbackToSavepoint(sp)
+	if got := <-offer; got != (evictionOffer{}) {
+		t.Fatalf("MEMORY offered for eviction during default rollback: %+v", got)
+	}
+	if tbl.Columns[0].hasDefault() || tbl.Columns[0].DefaultName != "" || tbl.PersistencyMode != Memory {
+		t.Fatal("default rollback changed the engine or retained the default")
+	}
+
+	tbl.ChangeEngine(tx, Safe)
+	if tbl.PersistencyMode != Safe {
+		t.Fatal("engine change was not installed")
+	}
+	tx.Rollback()
+	if tbl.PersistencyMode != Memory {
+		t.Fatal("rollback failed to restore the previous engine")
+	}
+}
