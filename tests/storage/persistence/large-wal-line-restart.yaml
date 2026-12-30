@@ -38,5 +38,14 @@ test_cases:
   - name: "Restore default shard size"
     scm: (settings "ShardSize" 60000)
 
+  # SHUTDOWN persisted the small shards. A later crash reloads the last checkpoint.
+  - name: "Checkpoint the restored shard size"
+    sql: "SHUTDOWN"
+
+  - name: "Restart restores the default shard size for subsequent transactions"
+    scm: (settings "ShardSize")
+    expect:
+      result: 60000
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS safe_large_log"
