@@ -5744,7 +5744,7 @@ func (t *storageShard) rebuild(all bool, options ...shardRebuildOptions) *storag
 	// The expensive build can now run without blocking source mutations. Their
 	// delta suffix and delete recids are replayed by the bounded final catch-up.
 
-	if needsCheckpoint {
+	{ // Non-checkpointing calls have already returned the original shard.
 		result.uuid, _ = uuid.NewRandom() // new uuid, serialize
 
 		var b strings.Builder
@@ -6064,14 +6064,15 @@ func (t *storageShard) rebuild(all bool, options ...shardRebuildOptions) *storag
 			t.catchUpRebuildLocked(result, maxInsertIndex, initialRecovery, pendingRecovery)
 			result.tempColumnBytes = t.tempColumnBytes
 			t.tempColumnBytes = nil
+			// A forwarded DELETE probes the successor without waiting. Release the
+			// private builder first, while the source still excludes mutations.
+			result.mu.Unlock()
+			resultLocked = false
 			t.nextReady.Store(true)
 			t.mu.Unlock()
 			break
 		}
 	}
-	// Unlock result before registration (ComputeSize needs RLock)
-	result.mu.Unlock()
-	resultLocked = false
 	// Register the new shard with CacheManager
 	result.registerCachedStorage()
 	return result

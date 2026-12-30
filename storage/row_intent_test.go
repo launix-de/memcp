@@ -253,3 +253,33 @@ func TestRowIntentNoWaitSeparatesBookkeepingFromOwnership(t *testing.T) {
 	defer a.ExitShardWrite(s)
 	expectRowLockError(t, "borrowed mutation writer", func() { a.lockRow(row, true) })
 }
+
+func TestForwardedDeleteAllowsSuccessorReaders(t *testing.T) {
+	table, _ := createDurabilityTestTable(t, "intentforwardread", 2)
+	source := table.ActiveShards()[0]
+	next := source.rebuild(true)
+	mapped, ok := source.translateNextRecid(1)
+	if !ok {
+		t.Fatal("missing mapping for surviving row")
+	}
+	writer, holder := NewTxContext(TxCursorStability), NewTxContext(TxACID)
+	defer writer.Rollback()
+	defer holder.Rollback()
+	probe := func() {
+		source.mu.Lock()
+		defer source.mu.Unlock()
+		next.mu.RLock()
+		defer next.mu.RUnlock()
+		marker := source.beginForwardedDeleteLocked(writer, 1)
+		if marker == nil {
+			t.Fatal("forwarding marker missing")
+		}
+		table.forwardingDeletes.Delete(marker)
+	}
+	probe()
+	lockTestRow(holder, next, mapped)
+	expectRowLockError(t, "Lock wait timeout", probe)
+	if next.forwardInProgress(mapped) {
+		t.Fatal("rejected delete retained its forwarding marker")
+	}
+}
