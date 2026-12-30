@@ -1579,12 +1579,17 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		)
 )))
 
-(define psql_copy_column_types (lambda (schema tbl columns) (begin
-	(define table_info (show schema tbl))
-	(map columns (lambda (col) (begin
-		(define col_info (find table_info (lambda (info) (equal?? (info "Field") col)) nil))
-		(toLower (coalesce (if col_info (col_info "RawType") nil) (if col_info (col_info "Type") nil) ""))
-	)))
+/* Resolve the public target list once, before reading any rows. Decode
+fields and address each batch using the same ordered column declarations. */
+(define psql_copy_begin (lambda (schema tbl columns state) (begin
+	(define declarations (get_schema schema tbl nil))
+	(define bound (map columns (lambda (name) (sql_bound_column declarations name false))))
+	(state "copy_tbl" tbl)
+	(state "copy_cols" (map bound sql_column_storage_name))
+	(state "copy_types" (map bound (lambda (column)
+		(toLower (coalesce (column "RawType") (column "Type") "")))))
+	(state "copy_rows" '())
+	(state "copy_rows_count" 0)
 )))
 
 (define psql_copy_decode_row (lambda (fields column_types)
@@ -1599,24 +1604,22 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		line)
 ))
 
-(define psql_copy_flush_rows (lambda (schema tbl columns state) (begin
+(define psql_copy_flush_rows (lambda (schema state) (begin
 	(define rows (state "copy_rows"))
 	(if (empty_list? rows)
 		false
 		(begin
-			(insert (table schema false tbl false nil) columns (reverse rows))
+			(insert (table schema false (state "copy_tbl") false nil) (state "copy_cols") (reverse rows))
 			(state "copy_rows" '())
 			(state "copy_rows_count" 0)
 			true))
 )))
 
 (define psql_copy_stdin_line (lambda (schema state line) (begin
-	(define tbl (state "copy_tbl"))
-	(define columns (state "copy_cols"))
 	(define column_types (state "copy_types"))
 	(if (equal? (psql_copy_line_payload line) "\\.")
 		(begin
-			(psql_copy_flush_rows schema tbl columns state)
+			(psql_copy_flush_rows schema state)
 			(state "copy_tbl" nil)
 			(state "copy_cols" nil)
 			(state "copy_types" nil)
@@ -1627,22 +1630,18 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 				(state "copy_rows")))
 			(state "copy_rows_count" (+ (state "copy_rows_count") 1))
 			(if (>= (state "copy_rows_count") 1000)
-				(psql_copy_flush_rows schema tbl columns state)
+				(psql_copy_flush_rows schema state)
 				false)))
 )))
 
 (define psql_copy_insert_stream (lambda (schema tbl columns source) (begin
 	(define state (newsession))
-	(state "copy_tbl" tbl)
-	(state "copy_cols" columns)
-	(state "copy_types" (psql_copy_column_types schema tbl columns))
-	(state "copy_rows" '())
-	(state "copy_rows_count" 0)
+	(psql_copy_begin schema tbl columns state)
 	(load source (lambda (line)
 		(if (equal? (psql_copy_line_payload line) "")
 			false
 			(psql_copy_stdin_line schema state line))) "\n")
-	(psql_copy_flush_rows schema tbl columns state)
+	(psql_copy_flush_rows schema state)
 )))
 
 (define psql_skip_function_line (lambda (state psql_line line)
@@ -1743,12 +1742,8 @@ substring replace (which is the historical behaviour). */
 				(state "line" (lambda (line)
 					(psql_skip_function_line state psql_line line)))
 				(concat "COPY " def " FROM stdin;\n")
-				(match (psql_copy_def def) '(tbl columns) (begin
-					(state "copy_tbl" tbl)
-					(state "copy_cols" columns)
-					(state "copy_types" (psql_copy_column_types schema tbl columns))
-					(state "copy_rows" '())
-					(state "copy_rows_count" 0)))
+				(match (psql_copy_def def) '(tbl columns)
+					(psql_copy_begin schema tbl columns state))
 				(concat "COPY " def " FROM '" path "';\n") (psql_handle_copy_path schema source_dir def path)
 				(concat start ";" rest) (begin
 					(state "dump_schema" (psql_eval_import_command
