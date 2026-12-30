@@ -1494,4 +1494,15 @@ test_cases:
     - column count
   cleanup:
   - sql: DROP TABLE tsql_implicit_version
+- name: WHILE rejects a direct aggregate before executing the body
+  sql: WHILE COUNT(*)=1 BEGIN BREAK END
+  expect:
+    error: true
+    contains: aggregate in control predicate
+- name: IF accepts COUNT owned by a scalar subquery
+  sql: IF (SELECT COUNT(*) FROM (SELECT 1 AS id UNION ALL SELECT 2) d)=2 SELECT 7 AS n
+  expect: {rows: 1, data: [{n: 7}]}
+- name: WHILE accepts an aggregate inside a scalar subquery
+  sql: DECLARE @i INT=0; WHILE @i < (SELECT MAX(n) FROM (SELECT 2 AS n) d) SET @i=@i+1; SELECT @i AS n
+  expect: {rows: 1, data: [{n: 2}]}
 cleanup: []
