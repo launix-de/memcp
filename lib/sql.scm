@@ -139,7 +139,6 @@ functional planner return value. */
 			(reduce (parent) (lambda (_ key) (branch key (parent key))) nil)
 			(sql_queryplan_initialize_collector branch (parent "__memcp_queryplan_filter_observations"))
 			(define records (newsession))
-			(records "dispatch_owner" (sql_queryplan_input_dispatch_owner parent))
 			(branch "__memcp_queryplan_input_alternatives" records)
 			branch))))
 
@@ -171,39 +170,6 @@ functional planner return value. */
 		metadata/producer records with the same guard and preparation stores. */
 		(sql_queryplan_initialize_collector planning_session nil))))
 
-
-/* Physical records are compile-only. Existing ordinary declaration eligibility
-stays outside source resolution; actual input mode is an immutable execution
-parameter, never a Session freshness/authority flag. */
-/* Only the actual cache dispatcher supplies this compile-only provenance.
-Direct compilers and DML collectors explicitly leave it absent. */
-/* Explicit lexical compile view for one builtin frontend's root SELECT.
-Every ordinary collector write still reaches the SAME guard/work/record stores.
-This view is compile-only; no new registry or runtime Session mode is emitted. */
-(define sql_queryplan_read_dispatch_session (lambda (planning parser_owner)
-	(if (nil? planning) nil
-		(begin
-			(define records (planning "__memcp_queryplan_input_alternatives"))
-			(define owner (if (nil? records) nil (records "read_parser_owner")))
-			(if (or (nil? owner) (not (identical? (records "read_parser") parser_owner))) planning
-				(begin
-					(define read_records (lambda args (match args
-						'(key) (if (equal? key "dispatch_owner") owner (records key))
-						_ (apply records args))))
-					(lambda args (match args
-						'(key) (if (equal? key "__memcp_queryplan_input_alternatives") read_records (planning key))
-						_ (apply planning args)))))))))
-
-/* Procedure identity certifies the complete frontend owner, not a SQL prefix.
-A custom parser can wrap transaction controls around several SELECT builders;
-it deliberately receives no sole-query grant even if it calls a builtin. */
-
-
-(define sql_queryplan_input_dispatch_owner (lambda (planning)
-	(if (nil? planning) nil
-		(begin
-			(define records (planning "__memcp_queryplan_input_alternatives"))
-			(if (nil? records) nil (records "dispatch_owner"))))))
 (define sql_queryplan_input_record_dispatched? (lambda (record)
 	(and (> (count record) 4) (not (nil? (nth record 4))))))
 (define sql_queryplan_input_admission (lambda (records)
@@ -276,36 +242,10 @@ Finalize its guard together with that arm, never with the other arm's inputs. */
 		producers, independently of the context passed to the selected program. */
 		(sql_queryplan_conjoin_guards (cons (sql_queryplan_input_admission records)
 			(filter conditions (lambda (condition) (not (expression_equal? condition true)))))))))
-/* Keep each original observation ID. Only the chosen producer/metric runs;
-request-local native observations retain their existing once semantics. */
-(define sql_queryplan_input_preparations (lambda (records ordinary)
-	(merge (list
-		(merge (map records (lambda (record) (begin
-			(define public (nth (nth record 2) 1))
-			(define caller (nth (nth record 3) 1))
-			(if (sql_queryplan_input_record_dispatched? record)
-				(merge (list (nth (nth record 1) 1) (if (car (nth record 4)) caller public)))
-				(begin
-					(define ids (merge_unique (list (map public car) (map caller car))))
-					(merge (list (nth (nth record 1) 1)
-						(map ids (lambda (id) (begin
-							(define caller_input (find caller (lambda (item) (equal? (car item) id)) nil))
-							(define public_input (find public (lambda (item) (equal? (car item) id)) nil))
-							(if (expression_equal? caller_input public_input) public_input
-								(list id (list 'physical-input-preparation caller_input public_input) nil)))))))))))))
-		ordinary))))
+
 (define sql_queryplan_input_profiled? (lambda (variant)
 	(qassoc_get (nth variant 3) 'physical_input_profile false)))
-/* The public compiled callable still has four request arguments. Guarded entry
-execution borrows its explicit fifth-input kernel instead; the direct callable
-owns one complete invocation lifetime without retaining runtime objects. */
 
-(define sql_queryplan_program_kernel (lambda (variant)
-	(if (sql_queryplan_input_profiled? variant)
-		(qassoc_get (nth variant 3) 'input_program nil) (cadr variant))))
-(define sql_queryplan_guard_kernel (lambda (variant)
-	(if (sql_queryplan_input_profiled? variant)
-		(qassoc_get (nth variant 3) 'input_guard true) (car variant))))
 (define sql_queryplan_eligibility_kernel (lambda (variant)
 	(qassoc_get (nth variant 3) (quote source_eligibility) true)))
 
@@ -313,12 +253,6 @@ owns one complete invocation lifetime without retaining runtime objects. */
 	(if (not (sql_queryplan_input_profiled? variant)) nil
 		(list (or (tx_requires_query_local_cache tx)
 			(qassoc_get (nth variant 3) 'caller_lifetime false)) (car lifetime) (cadr lifetime) (nth lifetime 2)))))
-/* A guard/preparation/program receives the same actual profile and the existing
-query-owned registry suppliers. This adds no read permission or native Tx. */
-(define sql_queryplan_apply_input (lambda (kernel_fn variant session tx resultrow resultfields context)
-	(if (sql_queryplan_input_profiled? variant)
-		(kernel_fn session tx resultrow resultfields context)
-		(kernel_fn session tx resultrow resultfields))))
 
 (define sql_queryplan_preparations_from_session (lambda (planning_session)
 	(begin
@@ -782,40 +716,12 @@ SQL value type or captured request object enters the resulting plan. */
 			(list rewritten))))
 )))
 
-/* This exact existing observation input is part of the physical emitted-code
-contract. Only the caller nil-Tx arm borrows the explicit dispatch resource;
-public nil-Tx and every original-T native observation keep their old owner. */
-(define sql_queryplan_bind_input_observations (lambda (expression)
-	(match expression
-		((symbol quote) _datum) expression
-		(cons head tail)
-		(if (and (expression_equal? head 'session)
-			(and (equal? (count tail) 5) (equal? (car tail) "get_or_compute_scoped")
-				(equal? (nth tail 2) "__memcp_queryplan_observations"))
-			(expression_equal? expression (planner_queryplan_observation_session_expr)))
-			(list 'if (list 'and (list 'car '__physical_input_context) (list 'nil? 'tx))
-				(list (list 'nth '__physical_input_context 3)) expression)
-			(map expression sql_queryplan_bind_input_observations))
-		_ expression)))
-
 (define sql_queryplan_compile_formula (lambda (compile_tx formula parameters)
 	(begin
 		(jit (close_procedure (eval (optimize (list
 			(quote lambda)
 			parameters
 			(source "SQL Query" 1 1 (sql_queryplan_prepare_search formula)))))) compile_tx))))
-
-/* Preparations remain original (id,producer,metric) records. Bind actual
-executable operands after physical profile selection, leaving the profile
-container and decision identity under their existing owner. */
-(define sql_queryplan_bind_preparation_inputs (lambda (preparation input_binding)
-	(if (nil? input_binding) preparation
-		(match preparation '(decision_id producer metric_expr)
-			(if (match producer ((symbol physical-input-preparation) _caller _public) true _ false)
-				(list decision_id (list 'physical-input-preparation
-					(if (nil? (cadr producer)) nil (sql_queryplan_bind_preparation_inputs (cadr producer) input_binding))
-					(if (nil? (nth producer 2)) nil (sql_queryplan_bind_preparation_inputs (nth producer 2) input_binding))) metric_expr)
-				(list decision_id (input_binding producer) (input_binding metric_expr)))))))
 
 (define sql_queryplan_unconditional_guard (lambda (_session _tx _row _fields _policy _inputs) true))
 
