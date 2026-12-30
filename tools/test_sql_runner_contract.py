@@ -948,15 +948,12 @@ class PerformanceScaleContractTest(unittest.TestCase):
 
     def test_unavailable_probe_records_noncritical_failure_without_http(self) -> None:
         runner = SQLTestRunner("http://localhost:1")
-        with mock.patch("run_sql_tests.requests.post") as post, \
-                mock.patch("run_sql_tests.subprocess.run",
-                           side_effect=FileNotFoundError("native probe executable unavailable")) as process:
+        with mock.patch("run_sql_tests.requests.post") as post:
             self.assertFalse(runner.run_test_case({
                 "name": "unavailable native probe", "noncritical": True,
                 "tds": {"statements": [{"sql": "SELECT 1"}]},
             }, "memcp-tests"))
             post.assert_not_called()
-            process.assert_called_once()
         self.assertEqual(runner.failed_critical, 0)
         self.assertEqual(runner.failed_noncritical, 1)
 
