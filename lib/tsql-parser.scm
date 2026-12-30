@@ -30,6 +30,10 @@ The negative accumulator also represents the minimum int64 without overflow. */
 		(list (quote sql_type_expr) number
 			(if integer (if (and (>= number -2147483648) (<= number 2147483647)) "INT" "BIGINT")
 				(if (regexp_test value "[eE]") "FLOAT" "DECIMAL")) nil))))
+(define tsql_security_context_name (lambda (name)
+	(if (nil? name) nil
+		(and (string? name) (<= (utf16_length name) 128)) name
+		(error "login name is outside the supported NVARCHAR(128) domain"))))
 (define tsql_identifier_unquoted (parser (not
 	(regex "[a-zA-Z_][a-zA-Z0-9_]*")
 	(atom "NOT" true)
@@ -3247,6 +3251,9 @@ that context explicitly; stored views refuse this scalar before publication. */
 		Its SQL declaration is independent of the session value carrier. */
 		(parser '((atom "DB_NAME" true) "(" ")")
 			(list (quote sql_type_expr) (list (quote session) "schema") "NVARCHAR" '("utf8mb4_general_ci" 4)))
+		(parser '((atom "SUSER_SNAME" true) "(" ")")
+			(list 'sql_type_expr (list tsql_security_context_name (list 'session "username"))
+				(list "NVARCHAR" '(128)) '("utf8mb4_general_ci" 4)))
 		(parser '((atom "HAS_DBACCESS" true) "(" (define name tsql_expression) ")")
 			(list (quote sql_type_expr)
 				(list (quote tsql_has_dbaccess) (tsql_cast_expr name "NVARCHAR" '(128))
