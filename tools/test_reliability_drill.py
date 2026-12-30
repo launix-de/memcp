@@ -289,10 +289,10 @@ class ReplicationCatalogTests(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as directory:
 			node = mock.Mock(spec=replication.Node)
 			node.data_dir, node.database, node.name = Path(directory), "db", "named"
-			node.database_dir = node.data_dir / node.database
 			node.snapshot.return_value = snapshot
 			path = node.data_dir / "db"
 			path.mkdir()
+			node.database_directory.return_value = path
 			(path / "schema.json").write_text(replication.json.dumps(schema))
 			self.assertEqual(replication.Node.records(node, "empty"), [{"resource": current}])
 
@@ -732,8 +732,8 @@ class SharedFilesystemFixtureTests(unittest.TestCase):
 		private.mkdir()
 		shared = root / "shared" / "db"
 		shared.mkdir(parents=True)
-		node = SimpleNamespace(data_dir=private, database="db", node_args=[],
-			database_dir=private / "db")
+		node = object.__new__(replication.Node)
+		node.data_dir, node.database, node.node_args = private, "db", []
 		config = {"storage_backend": "filesystem", "cluster_bandwidth_mbps": 0,
 			"cluster_latency_ms": 0, "storage_latency_ms": 0, "storage_bandwidth_mbps": 0}
 		return node, config, shared
@@ -744,7 +744,7 @@ class SharedFilesystemFixtureTests(unittest.TestCase):
 			replication.configure_cluster_io(node, config, shared)
 			backend = json.loads((node.data_dir / "db.json").read_text())
 			self.assertEqual(backend, {"backend": "filesystem", "root": str(shared.parent.resolve())})
-			self.assertEqual(node.database_dir, shared.resolve())
+			self.assertEqual(node.database_directory(), shared.resolve())
 			self.assertFalse((node.data_dir / "db").exists())
 			self.assertFalse((node.data_dir / "db").is_symlink())
 
@@ -757,16 +757,17 @@ class SharedFilesystemFixtureTests(unittest.TestCase):
 			self.assertEqual(json.loads((node.data_dir / "db.json").read_text()),
 				{"backend": "FakeRemote", "prefix": str(shared.resolve()),
 				 "latency_ms": 7, "bandwidth_mbps": 23})
-			self.assertEqual(node.database_dir, shared.resolve())
+			self.assertEqual(node.database_directory(), shared.resolve())
 			self.assertEqual(node.node_args, ["--cluster-bandwidth-mbps=29", "--cluster-latency-ms=11"])
 
 	def test_filesystem_child_must_match_native_database_component(self):
 		with tempfile.TemporaryDirectory() as directory:
 			node, config, shared = self.fixture(directory)
-			with self.assertRaisesRegex(replication.DrillFailure, "logical database component"):
+			with self.assertRaisesRegex(replication.DrillFailure, "native database name"):
 				replication.configure_cluster_io(node, config, shared.parent / "different")
 			self.assertFalse((node.data_dir / "db.json").exists())
-			self.assertEqual(node.database_dir, node.data_dir / "db")
+			self.assertEqual(node.database_directory(), node.data_dir / "db")
+
 
 if __name__ == "__main__":
 	unittest.main()
