@@ -195,7 +195,7 @@ func (s *storageShard) rowConflict(tx *TxContext, id uint32, read bool) bool {
 		}
 		return !conflict
 	})
-	// The shard writer excludes new reservations. Restore the fast path
+	// The shard lock excludes new reservation writers. Restore the fast path
 	// lazily after the last holder leaves, without taking any lock on commit.
 	if !read && !hasReservations {
 		s.hasRowIntents.Store(false)
