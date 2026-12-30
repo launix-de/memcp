@@ -2757,7 +2757,9 @@ def main():
         args.fixture_binary = args.fixture_binary.expanduser().resolve()
         if not args.fixture_binary.is_file() or not os.access(args.fixture_binary, os.X_OK):
             parser.error(f"invalid fixture builder: {args.fixture_binary}")
-    if not shutil.which("mysql"):
+    # Only the replication scenarios perform a native client login.
+    # Shared-storage placement, insert and YAML runs use the HTTP runner.
+    if not (args.suites or args.cluster_only or args.cluster_inserts_only) and not shutil.which("mysql"):
         parser.error("mysql client required (mariadb-client)")
     artifacts = make_artifact_dir(args.artifacts)
     journal = [{"scenario": "configuration", "rounds": args.rounds, "workers": args.workers,

@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import sys
 import json
 from pathlib import Path
 import tempfile
@@ -333,6 +335,36 @@ class ClusterSQLContextRunnerTests(unittest.TestCase):
 
 
 class ClusterSuiteTests(unittest.TestCase):
+	def test_replication_drill_still_requires_mysql_before_startup(self):
+		with mock.patch.object(sys, "argv", ["runner", "--binary", sys.executable]), \
+				mock.patch.object(replication.shutil, "which", return_value=None), \
+				mock.patch.object(replication, "make_artifact_dir") as create, \
+				mock.patch.object(sys, "stderr", new_callable=io.StringIO) as errors:
+			with self.assertRaises(SystemExit) as failure:
+				replication.main()
+			self.assertEqual(failure.exception.code, 2)
+			self.assertIn("mysql client required", errors.getvalue())
+			create.assert_not_called()
+
+	def test_http_cluster_modes_dispatch_without_an_external_sql_client(self):
+		for mode, scenario, count in (
+			("--cluster-only", "run_cluster_placement", 1),
+			("--cluster-context-only", "run_cluster_placement", 1),
+			("--cluster-inserts-only", "run_cluster_inserts", 2),
+			("--cluster-suites", "run_cluster_suite", 1),
+		):
+			with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
+				root = Path(temp)
+				(root / "tests").mkdir()
+				(root / "tests/operator.yaml").write_text("metadata: {cluster: true}\n")
+				argv = ["runner", mode, "--binary", sys.executable, "--artifacts", str(root / "out")]
+				with mock.patch.object(sys, "argv", argv), mock.patch.object(replication, "ROOT", root), \
+						mock.patch.object(replication.shutil, "which", return_value=None), \
+						mock.patch.object(replication, scenario) as dispatch, \
+						mock.patch.object(sys, "stderr", new_callable=io.StringIO), mock.patch("builtins.print"):
+					self.assertEqual(replication.main(), 0)
+					self.assertEqual(dispatch.call_count, count)
+
 	def snapshot(self, index, received=0, delegated=0, ram=100):
 		return {"state": {"self": {"id": f"node-{index}"}, "received": received,
 			"delegated": delegated}, "budget": {"MemoryBudget": ram}}

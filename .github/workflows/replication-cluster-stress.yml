@@ -108,10 +108,17 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
-      - name: Install SQL client
+      - name: Check HTTP runner dependencies
+        id: http-deps
+        run: |
+          if ! python3 -c 'import requests, yaml'; then
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install missing HTTP runner dependencies
+        if: steps.http-deps.outputs.missing == 'true'
         uses: ./.github/actions/setup-apt
         with:
-          packages: mariadb-client python3-requests python3-yaml
+          packages: python3-requests python3-yaml
       - name: Build servers
         id: build_cluster
         run: go build -tags=nophp -o "$RUNNER_TEMP/memcp-cluster" .
@@ -243,10 +250,17 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
-      - name: Install SQL client
+      - name: Check HTTP runner dependencies
+        id: http-deps
+        run: |
+          if ! python3 -c 'import requests, yaml'; then
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install missing HTTP runner dependencies
+        if: steps.http-deps.outputs.missing == 'true'
         uses: ./.github/actions/setup-apt
         with:
-          packages: mariadb-client python3-requests python3-yaml
+          packages: python3-requests python3-yaml
       - name: Build standalone fixture builder and servers
         run: go build -tags=nophp -o "$RUNNER_TEMP/memcp-cluster-operators" .
       - name: Compare SQL operator results with mandatory remote execution
