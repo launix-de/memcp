@@ -6957,8 +6957,13 @@ mistaken for an index's candidate population. */
 		(define candidates (if (equal? indexed true) total
 			(coalesceNil (qassoc_get (planner_source_filter_estimate src indexed 512 tx planning_session)
 				(quote estimated_rows) nil) total)))
+		(define work (physical_expression_work_profile src residual planning_session))
+		/* The sampling budget caps matches, not visits. Sampling a broad
+		text residual can scan every payload once per alternative before the
+		actual scan. Price those residuals from guarded metadata instead. */
+		(define budget (if (> (qassoc_get work 'broad_text_matches 0) 0) 0 512))
 		(define estimate (if (equal? residual true) nil
-			(planner_source_filter_estimate src condition 512 tx planning_session)))
+			(planner_source_filter_estimate src condition budget tx planning_session)))
 		(define matches (coalesceNil (qassoc_get estimate 'estimated_rows nil) candidates))
 		(define limit_value (planner_literal_value (qb_limit block) planning_session))
 		(define offset_value (planner_literal_value (coalesceNil (qb_offset block) 0) planning_session))
@@ -6971,7 +6976,6 @@ mistaken for an index's candidate population. */
 		(define visited (if (and ordered known (number? window) (> matches 0))
 			(min candidates (* candidates (min 1 (/ window matches)))) candidates))
 		(define output_rows (if (number? window) (min window matches) matches))
-		(define work (physical_expression_work_profile src residual planning_session))
 		(define sort_width (count (coalesceNil (qb_order block) '())))
 		(define sort_units (if ordered 0 (* sort_width (membership_ordered_recset_sort_work matches))))
 		(list (if (and ordered (not known) (equal? visited total)) indexed nil)
