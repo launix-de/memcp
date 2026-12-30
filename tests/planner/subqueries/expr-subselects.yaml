@@ -200,19 +200,22 @@ test_cases:
       (begin
         (define source (sql_capture_source_declarations (list "e" "memcp-tests" "es_cache_tx" false nil nil) nil nil false nil))
         (define ag (list (list (quote get_column) "e" false "amount" false) (quote +) 0))
+        (define stage (make_group_stage "scalar-lifecycle" source (list) '(1) (list ag)
+          nil (list) (list) nil nil (list)))
         (define fill (sql_queryplan_compile_formula nil
-          (build_base_group_into_plan "memcp-tests" "es_cache_tx" "e" source ".cache-scalar-lifecycle" '(1) '("k0") true (list ag) (list)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs))))
+          (build_base_group_into_plan stage ".cache-scalar-lifecycle" '(1) '("k0") true (list ag)) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs))))
         (define consumer (newsession))
         (with_autocommit consumer nil 0 "scalar cache consumer" (lambda (tx)
           (begin
-            (initialize_cache_table tx (table "memcp-tests" false ".cache-scalar-lifecycle" false nil)
-              (list (table "memcp-tests" false "es_cache_tx" false nil))
+            (initialize_cache_table tx (table "memcp-tests" false ".cache-scalar-lifecycle" false tx)
+              (list (table "memcp-tests" false "es_cache_tx" false tx))
               (lambda (_tx) true)
               (lambda (tx) (sql_execute_formula consumer tx fill (lambda (_row) true) (lambda (_fields) true) '()))
               (lambda (_tx) true))
             (error "consumer failed after canonical scalar initialization")))))
     expect:
       error: true
+      contains: ["consumer failed after canonical scalar initialization"]
   - sql: SELECT k0 FROM `.cache-scalar-lifecycle`
     expect:
       rows: 1

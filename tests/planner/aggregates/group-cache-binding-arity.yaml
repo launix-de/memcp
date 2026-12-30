@@ -1,0 +1,120 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: Necessary list-width admission preserves canonical cache binding equality and source ownership
+setup:
+- scm: "(globalvars \"__gcb_legacy_rewriter\" (lambda (stage signatures)\n\t(begin\n\t\t(define input (gs_input\
+    \ stage))\n\t\t(define sources (canonical_helper_sources input))\n\t\t(define bindings (make_structural_catalog))\n\
+    \t\t(map (group_cache_identity_bindings stage) (lambda (entry)\n\t\t\t(if (nil? (bindings (car entry))) (bindings\
+    \ (car entry) (cadr entry)) nil)))\n\t\t(define source_recipes (make_structural_catalog))\n\t\t(define outer\
+    \ (filter (merge_unique (list\n\t\t\t(stage_semantic_expr_aliases (list (map sources source_join_expr)\n\t\t\
+    \t\t(if (query_block? input)\n\t\t\t\t\t(list (qb_where input) (qb_group input) (qb_having input) (qb_order\
+    \ input)) '())))\n\t\t\t(stage_semantic_expr_aliases (gs_domain stage))\n\t\t\t(stage_semantic_expr_aliases\
+    \ (gs_keys stage))\n\t\t\t(stage_semantic_expr_aliases (qassoc_get (gs_facts stage) (quote condition) true))))\n\
+    \t\t\t(lambda (alias) (not (contains? (source_aliases sources) alias)))))\n\t\t(define aliases (merge (list\n\
+    \t\t\t(mapIndex sources (lambda (i src) (list (source_alias src)\n\t\t\t\t(list (quote cache-source) i (source_schema\
+    \ src)\n\t\t\t\t\t(source_storage_relation src)))))\n\t\t\t(stage_semantic_alias_entries outer \"__cache_input_\"\
+    ))))\n\t\t(define context (list sources signatures bindings source_recipes aliases))\n\t\t(lambda (node) (group_cache_rewrite_identity\
+    \ context node)))))"
+- scm: "(globalvars \"__gcb_stage\" (lambda (domain) (make_group_stage \"gcb-stage\"\n (list \"local\" \"memcp-tests\"\
+    \ \"gcb_pure_owner\" false nil nil)\n domain domain (list aggregate_count_descriptor) nil (list \"n\") '() nil\
+    \ nil\n (list (list 'condition true)))))"
+test_cases:
+- name: Exact bound lists retain values and first duplicate ownership
+  scm: "(begin\n (define key (list '+ 1 2))\n (define lookup (group_cache_identity_binding_lookup\n  (list (list\
+    \ key (list 'cache-point 0)) (list key (list 'cache-point 1))) nil))\n (and (expression_equal? (lookup key)\
+    \ (list 'cache-point 0))\n  (nil? (lookup (list '+ 1 3))) (nil? (lookup (list '+ 1))) (nil? (lookup (list '+\
+    \ 1 2 3)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Different actual binding widths all retain their matches
+  scm: "(begin\n (define a (list 'a 1)) (define b (list 'b 1 2)) (define c (list 'c))\n (define lookup (group_cache_identity_binding_lookup\
+    \ (list (list a 10) (list b 20) (list c 30)) nil))\n (and (equal? (lookup a) 10) (equal? (lookup b) 20) (equal?\
+    \ (lookup c) 30)\n  (nil? (lookup '())) (nil? (lookup (list 'a 1 2 3)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Forced collisions preserve full native equality and reject false matches
+  scm: "(begin\n (define seed (map (produceN 8) (lambda (i) (list (list '+ i 100) (+ i 10)))))\n (define lookup\
+    \ (group_cache_identity_binding_lookup seed true))\n (and (reduce (produceN 8) (lambda (ok i) (and ok (equal?\
+    \ (lookup (list '+ i 100)) (+ i 10)))) true)\n  (nil? (lookup (list '- 3 100))) (nil? (lookup (list '+ 3 100\
+    \ 0)))\n  (nil? (lookup (list '+ 3 101)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Native numeric equality is unchanged inside an admitted list width
+  scm: "(begin\n (define lookup (group_cache_identity_binding_lookup\n  (list (list (list '+ 1 2) 17) (list (list\
+    \ '+ 1.0 2.0) 99)) true))\n (and (equal? (lookup (list '+ 1.0 2)) 17) (equal? (lookup (list '+ 1 2.0)) 17)\n\
+    \  (nil? (lookup (list '+ 2 1)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: SourceInfo wrapped seed keys retain the original transparent lookup
+  scm: "(begin\n (define key (list '+ 8 9))\n (define wrapped (source \"gcb-source\" 1 1 key))\n (define seed (cons\
+    \ (list wrapped 71)\n  (map (produceN 7) (lambda (i) (list (list '- i 0) i)))))\n (define lookup (group_cache_identity_binding_lookup\
+    \ seed nil))\n (and (not (list? wrapped)) (equal? (lookup key) 71)\n  (nil? (lookup (list '+ 8 9 10)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Non-list seed entries conservatively keep actual list matches
+  scm: "(begin\n (define key (list 'k 4))\n (define lookup (group_cache_identity_binding_lookup\n  (list (list 'non_list_key\
+    \ 33) (list key 44)) nil))\n (and (equal? (lookup key) 44) (nil? (lookup (list 'k 5)))\n  (nil? (lookup (list\
+    \ 'k 4 0))) (nil? (lookup 'non_list_key))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Opaque callable keys remain native equality values and are never executed
+  scm: "(begin\n (define observed (newsession)) (observed \"calls\" 0)\n (define opaque (lambda (x) (begin (observed\
+    \ \"calls\" (+ (observed \"calls\") 1)) x)))\n (define lookup (group_cache_identity_binding_lookup\n  (list\
+    \ (list (list opaque 7) 81) (list (list '+ 1 2) 82)) true))\n (and (equal? (lookup (list opaque 7)) 81)\n  (nil?\
+    \ (lookup (list opaque 7 8))) (equal? (observed \"calls\") 0)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: A changed immutable binding seed gets an independent exact context
+  scm: "(begin\n (define left_key (list '+ 1 2)) (define right_key (list '+ 1 3))\n (define stage ((globalvars \"\
+    __gcb_stage\") (list left_key)))\n (define changed (group_stage_with_facts stage\n  (qassoc_set (gs_facts stage)\
+    \ 'range-point-domain (list right_key))))\n (define left (group_cache_identity_rewriter stage '()))\n (define\
+    \ right (group_cache_identity_rewriter changed '()))\n (and (expression_equal? (left left_key) (list 'cache-point\
+    \ 0))\n  (expression_equal? (right right_key) (list 'cache-point 0))\n  (expression_equal? (right left_key)\
+    \ left_key)\n  (expression_equal? (left right_key) right_key)\n  (expression_equal? (left left_key) (list 'cache-point\
+    \ 0))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Canonical recipes names and coordinate layouts retain the original binding owner
+  scm: "(begin\n (define domain (map (produceN 8) (lambda (i) (list '+ i 100))))\n (define stage ((globalvars \"\
+    __gcb_stage\") domain))\n (define old ((globalvars \"__gcb_legacy_rewriter\") stage '()))\n (define new (group_cache_identity_rewriter\
+    \ stage '()))\n (define expr (list 'list (car domain) (list '+ 900 901) (nth domain 7)))\n (define old_cache\
+    \ (canonical_group_stage_cache stage old))\n (define new_cache (canonical_group_stage_cache stage new))\n (and\
+    \ (expression_equal? (old expr) (new expr))\n  (expression_equal? (slice old_cache 0 3) (slice new_cache 0 3))\n\
+    \  (equal? (group_cache_relation old_cache) (group_cache_relation new_cache))\n  (expression_equal? (group_cache_dimension_names\
+    \ old_cache) (group_cache_dimension_names new_cache))\n  (equal? (json_encode (group_cache_access old_cache))\
+    \ (json_encode (group_cache_access new_cache)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Empty bindings leave the complete original rewriting semantics intact
+  scm: "(begin\n (define stage ((globalvars \"__gcb_stage\") '()))\n (define old ((globalvars \"__gcb_legacy_rewriter\"\
+    ) stage '())) (define new (group_cache_identity_rewriter stage '()))\n (define expressions (list (list '+ 1\
+    \ 2) (list 'quote (list 'x 7)) (list 'list 1 nil true)))\n (and (nil? ((group_cache_identity_binding_lookup\
+    \ '() nil) (list '+ 1 2)))\n  (expression_equal? (map expressions old) (map expressions new))\n  (equal? (json_encode\
+    \ (canonical_group_stage_cache stage old)) (json_encode (canonical_group_stage_cache stage new)))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+cleanup:
+- scm: (globalvars "__gcb_legacy_rewriter" nil)
+- scm: (globalvars "__gcb_stage" nil)

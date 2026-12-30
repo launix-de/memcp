@@ -28,10 +28,11 @@ test_cases:
         (define check (lambda (keys rows condition) (begin
           (define stage (make_group_stage "completed" nil (list) keys (list) nil
             (list "value" 1) (list) nil nil
-            (list (list 'fresh_invocation true) (list 'result_max_rows_per_partition rows))))
+            (list (list 'null_semantics 'scalar) (list 'lookup-keys (list))
+              (list 'fresh_invocation true) (list 'result_max_rows_per_partition rows))))
           (define input (list "s" "memcp-tests" "unused" false true nil))
           (define output (list "g" "memcp-tests" (list 'scoped-stage-table "completed") true condition nil))
-          (group_query_constant_source? (list stage) output (list input output) "s" (list grouped)))))
+          (group_source_fixed? (list stage) (list input output) output (list grouped)))))
         (list (check (list 1) 1 true)
           (check (list coordinate) 1 true)
           (check (list (list 'uuid)) 1 true)

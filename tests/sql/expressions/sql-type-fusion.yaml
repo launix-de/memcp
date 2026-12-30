@@ -261,9 +261,9 @@ test_cases:
       (begin
         (define src (sql_capture_source_declarations (list "d" "memcp-tests" "stf_ci" false true nil) nil nil false nil))
         (define computed (sql_type_order_item (list src)
-          (list (list (quote sql_substr) (list (quote get_column) "d" true "nm" true) 1 5) <)))
+          (list (list (quote sql_substr) (list (quote get_column) "d" true "nm" true) 1 5) <) true))
         (define bare (sql_type_order_item (list src)
-          (list (list (quote get_column) "d" true "nm" true) <)))
+          (list (list (quote get_column) "d" true "nm" true) <) true))
         (define checks (list
           /* computed key: direction replaced by a resolved callback */
           (not (or (equal? (cadr computed) <) (equal? (cadr computed) >)))
@@ -539,7 +539,7 @@ test_cases:
         (define source (sql_capture_source_declarations (list "c" "memcp-tests" "stf_ci" false nil nil) nil nil false nil))
         (define column (list (quote sql_type_expr)
           (list (quote get_column) "c" false "nm" false) "VARCHAR" (list "bin" 0)))
-        (define order (sql_type_order_item (list source) (list column (quote <))))
+        (define order (sql_type_order_item (list source) (list column (quote <)) true))
         (and (expression_equal? (car order) (sql_info_formula (sql_expr_info (map (list source) (lambda (source) (sql_capture_source_declarations source nil nil false nil))) column)))
           ((cadr order) "A" "a")
           (not ((cadr order) "a" "A"))))

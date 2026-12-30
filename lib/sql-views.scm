@@ -104,7 +104,7 @@ original. It compares declaration data, never executes or decodes a view. */
 																		(if (nil? declarations) '() (coalesceNil (declarations "view-bindings") '()))
 																		(list (list source_schema relation view))))))))))))
 									(list (expand_node relation stack) declarations)))
-							(list alias source_schema (car expanded) outer (expand_node join_condition stack) (cadr expanded)))
+							(list alias (if (nil? catalog_view) source_schema query_schema) (car expanded) outer (expand_node join_condition stack) (cadr expanded)))
 						_ (error "invalid query source while expanding views"))))
 				(expand_node fields stack)
 				(expand_node condition stack)

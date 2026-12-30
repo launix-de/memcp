@@ -1,0 +1,168 @@
+# Copyright (C) 2026 MemCP Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Nested aggregate payloads preserve each caller range
+  isolated: true
+setup:
+- sql: CREATE TABLE nra_offer (id INT PRIMARY KEY, created INT)
+- sql: CREATE TABLE nra_item (offer_id INT, quantity INT, unit_price INT)
+- sql: INSERT INTO nra_offer VALUES (1,5),(2,15),(3,25)
+- sql: INSERT INTO nra_item VALUES (1,1,10),(1,2,5),(2,3,10),(3,1,40)
+- sql: CREATE TABLE nra_history (offer_id INT, stamp INT, qty INT, cutoff INT, UNIQUE KEY offer_time (offer_id, stamp))
+- sql: INSERT INTO nra_history VALUES (1,0,3,10),(1,20,7,10),(1,40,9,40),(2,0,100,NULL),(3,20,8,10)
+test_cases:
+- name: Nested range SUM and AVG retain item payloads and empty periods
+  sql: |
+    SELECT history.period,
+      (SELECT COUNT(1) FROM nra_offer counted
+        WHERE counted.created BETWEEN history.start_time AND history.end_time LIMIT 1) AS offer_count,
+      COALESCE((SELECT SUM((SELECT SUM(item.quantity*item.unit_price)
+        FROM nra_item item WHERE item.offer_id=summed.id LIMIT 1))
+        FROM nra_offer summed
+        WHERE summed.created BETWEEN history.start_time AND history.end_time LIMIT 1),0) AS offer_sum,
+      COALESCE((SELECT AVG((SELECT SUM(item.quantity*item.unit_price)
+        FROM nra_item item WHERE item.offer_id=averaged.id LIMIT 1))
+        FROM nra_offer averaged
+        WHERE averaged.created BETWEEN history.start_time AND history.end_time LIMIT 1),0) AS offer_average
+    FROM (SELECT 0 AS period,0 AS start_time,19 AS end_time
+      UNION SELECT 1,20,29 UNION SELECT 2,90,99 UNION SELECT 3,0,29) history
+    ORDER BY history.period
+  expect:
+    rows: 4
+    data:
+    - {period: 0, offer_count: 2, offer_sum: 50, offer_average: 25}
+    - {period: 1, offer_count: 1, offer_sum: 40, offer_average: 40}
+    - {period: 2, offer_count: 0, offer_sum: 0, offer_average: 0}
+    - {period: 3, offer_count: 3, offer_sum: 90, offer_average: 30}
+- name: Each inner aggregate retains its equality key and numeric value
+  sql: |
+    SELECT o.id,(SELECT SUM(i.quantity*i.unit_price) FROM nra_item i
+      WHERE i.offer_id=o.id LIMIT 1) AS amount FROM nra_offer o ORDER BY o.id
+  expect: {rows: 3, data: [{id: 1, amount: 20}, {id: 2, amount: 30}, {id: 3, amount: 40}]}
+- name: Nested aggregate payloads work without an outer range predicate
+  sql: |
+    SELECT SUM((SELECT SUM(i.quantity*i.unit_price) FROM nra_item i
+      WHERE i.offer_id=o.id LIMIT 1)) AS amount FROM nra_offer o
+  expect: {rows: 1, data: [{amount: 90}]}
+- name: The latest cutoff selects a possibly earlier quantity and preserves missing rows
+  sql: |
+    SELECT d.x, COALESCE((SELECT SUM((SELECT h.qty FROM nra_history h
+      WHERE h.offer_id=o.id AND h.stamp<=LEAST(d.x,COALESCE(
+        (SELECT b.cutoff FROM nra_history b WHERE b.offer_id=o.id AND b.stamp<=d.x
+          ORDER BY b.stamp DESC LIMIT 1),0))
+      ORDER BY h.stamp DESC LIMIT 1))
+      FROM nra_offer o WHERE (SELECT f.cutoff FROM nra_history f
+        WHERE f.offer_id=o.id AND f.stamp<=d.x ORDER BY f.stamp DESC LIMIT 1)
+        BETWEEN 10 AND d.x),0) AS total
+    FROM (SELECT 40 AS x UNION ALL SELECT 20 UNION ALL SELECT 10 UNION ALL SELECT 5) d
+    ORDER BY d.x
+  expect:
+    rows: 4
+    data:
+    - {x: 5, total: 0}
+    - {x: 10, total: 3}
+    - {x: 20, total: 3}
+    - {x: 40, total: 9}
+- name: Change one cutoff while retaining the other history rows
+  sql: UPDATE nra_history SET cutoff=20 WHERE offer_id=1 AND stamp=20
+  expect: {affected_rows: 1}
+- name: The same dependent lookup sees a changed cutoff at the matching coordinate
+  sql: |
+    SELECT d.x, COALESCE((SELECT SUM((SELECT h.qty FROM nra_history h
+      WHERE h.offer_id=o.id AND h.stamp<=LEAST(d.x,COALESCE(
+        (SELECT b.cutoff FROM nra_history b WHERE b.offer_id=o.id AND b.stamp<=d.x
+          ORDER BY b.stamp DESC LIMIT 1),0))
+      ORDER BY h.stamp DESC LIMIT 1))
+      FROM nra_offer o WHERE (SELECT f.cutoff FROM nra_history f
+        WHERE f.offer_id=o.id AND f.stamp<=d.x ORDER BY f.stamp DESC LIMIT 1)
+        BETWEEN 10 AND d.x),0) AS total
+    FROM (SELECT 40 AS x UNION ALL SELECT 20 UNION ALL SELECT 10 UNION ALL SELECT 5) d
+    ORDER BY d.x
+  expect:
+    rows: 4
+    data:
+    - {x: 5, total: 0}
+    - {x: 10, total: 3}
+    - {x: 20, total: 7}
+    - {x: 40, total: 9}
+- name: A filtered cutoff remains distinct from the latest unfiltered selection
+  sql: |
+    SELECT d.x, COALESCE((SELECT SUM((SELECT h.qty FROM nra_history h
+      WHERE h.offer_id=o.id AND h.stamp<=LEAST(d.x,COALESCE(
+        (SELECT b.cutoff FROM nra_history b WHERE b.offer_id=o.id AND b.stamp<=d.x AND b.qty<5
+          ORDER BY b.stamp DESC LIMIT 1),0))
+      ORDER BY h.stamp DESC LIMIT 1))
+      FROM nra_offer o WHERE (SELECT f.cutoff FROM nra_history f
+        WHERE f.offer_id=o.id AND f.stamp<=d.x ORDER BY f.stamp DESC LIMIT 1)
+        BETWEEN 10 AND d.x),0) AS total
+    FROM (SELECT 40 AS x UNION ALL SELECT 20 UNION ALL SELECT 10 UNION ALL SELECT 5) d
+    ORDER BY d.x
+  expect:
+    rows: 4
+    data:
+    - {x: 5, total: 0}
+    - {x: 10, total: 3}
+    - {x: 20, total: 3}
+    - {x: 40, total: 3}
+- name: Add a zero amount, a NULL amount and an offer without items
+  sql: INSERT INTO nra_offer VALUES (4,30),(5,30),(6,40)
+  expect: {affected_rows: 3}
+- name: Only a non-NULL item total contributes to the denominator
+  sql: INSERT INTO nra_item VALUES (4,0,10),(5,NULL,10)
+  expect: {affected_rows: 2}
+- name: Populate the driver outside the selected periods
+  scm: |
+    (begin
+      (insert (table "memcp-tests" false "nra_offer" false nil) '("id" "created")
+        (map (produceN 2000) (lambda (i) (list (+ i 100) 1000))))
+      true)
+  expect: {result: true}
+- name: Nested counts distinguish zero from NULL, missing items and empty periods
+  sql: &nested_period_counts |
+    SELECT p.period,
+      (SELECT COUNT((SELECT SUM(i.quantity*i.unit_price) FROM nra_item i WHERE i.offer_id=o.id))
+        FROM nra_offer o WHERE o.created BETWEEN p.lo AND p.hi) AS amounts,
+      (SELECT AVG((SELECT SUM(i.quantity*i.unit_price) FROM nra_item i WHERE i.offer_id=o.id))
+        FROM nra_offer o WHERE o.created BETWEEN p.lo AND p.hi) AS mean_amount
+    FROM (SELECT 1 AS period,20 AS lo,30 AS hi UNION SELECT 2,30,40
+      UNION SELECT 3,40,49 UNION SELECT 4,50,59) p
+    ORDER BY p.period
+  expect: &initial_period_counts
+    rows: 4
+    data:
+    - {period: 1, amounts: 2, mean_amount: 20}
+    - {period: 2, amounts: 1, mean_amount: 0}
+    - {period: 3, amounts: 0, mean_amount: null}
+    - {period: 4, amounts: 0, mean_amount: null}
+- name: Warm nested counts retain each exact range
+  sql: *nested_period_counts
+  expect: *initial_period_counts
+- name: Change a NULL inner result to a number
+  sql: UPDATE nra_item SET quantity=2 WHERE offer_id=5
+  expect: {affected_rows: 1}
+- name: Both overlapping periods observe the additional non-NULL result
+  sql: *nested_period_counts
+  expect:
+    rows: 4
+    data:
+    - {period: 1, amounts: 3, mean_amount: 20}
+    - {period: 2, amounts: 2, mean_amount: 10}
+    - {period: 3, amounts: 0, mean_amount: null}
+    - {period: 4, amounts: 0, mean_amount: null}
+- name: Move the zero amount to another period
+  sql: UPDATE nra_offer SET created=55 WHERE id=4
+  expect: {affected_rows: 1}
+- name: Changing the driver updates old and new denominators
+  sql: *nested_period_counts
+  expect:
+    rows: 4
+    data:
+    - {period: 1, amounts: 2, mean_amount: 30}
+    - {period: 2, amounts: 1, mean_amount: 20}
+    - {period: 3, amounts: 0, mean_amount: null}
+    - {period: 4, amounts: 1, mean_amount: 0}
+cleanup:
+- sql: DROP TABLE IF EXISTS nra_history
+- sql: DROP TABLE IF EXISTS nra_item
+- sql: DROP TABLE IF EXISTS nra_offer

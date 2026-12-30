@@ -721,8 +721,11 @@ values by ordinal because a SELECT may project the same title twice. */
 	callback; current source variants are selected when the trigger fires. */
 	(define compiled (try (lambda () (compile_trigger_body schema timing (car (cdr body))))
 		(lambda (err) (if (and (not trigger_runtime_inputs)
-			(or (equal? err "table does not exist")
-				(match err (regex "^bind_query_names: (unknown relation alias:|Column does not exist:)" _ _) true _ false)))
+			(match err
+				'("sql-binding-error" kind _message)
+				(or (equal? kind "missing-relation") (equal? kind "missing-column"))
+				"table does not exist" true
+				_ false))
 			nil (error err)))))
 	(if trigger_runtime_inputs
 		compiled
@@ -1042,43 +1045,46 @@ assignments. The conflict callback always uses the same physical names. */
 		(parser '((atom "NOT" true) (atom "EXISTS" true) "(" (define sub sql_select) ")") (list (quote not) (list (quote inner_select_exists) sub)))
 		(parser '((atom "NOT" true) (define expr sql_expression2)) '('sql_not expr))
 
-		(parser '((define value sql_expression3) (atom "MEMBER" true) (atom "OF" true) "(" (define array sql_expression) ")") '('json_member_of value array))
-		/* IN (SELECT ...) and NOT IN (SELECT ...) -> pseudo operator, planner will lower or reject */
-		(parser '((define a sql_expression3) (atom "IN" true) "(" (define sub sql_select) ")") '('inner_select_in a sub))
-		(parser '((define a sql_expression3) (atom "NOT" true) (atom "IN" true) "(" (define sub sql_select) ")") (list (quote not) (list (quote inner_select_in) a sub)))
-		/* Collation-aware comparisons (MySQL): enforce given collation on string comparisons */
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "<=>" (define b sql_expression2))
-			(list 'sql_compile_expr (list 'sql_null_comparison_compiler true (list 'sql_collation_comparison_compiler collation false)) a b))
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "=" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation false) a b))
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "==" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation false) a b))
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "<>" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation true) a b))
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "!=" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation true) a b))
-		(parser '((define a sql_expression3) (define op (or
-			(parser "==" "eq")
-			(parser "=" "eq")
-			(parser "<>" "ne")
-			(parser "!=" "ne")
-			(parser "<=>" "not_distinct")
-			(parser "<=" "le")
-			(parser ">=" "ge")
-			(parser "<" "lt")
-			(parser ">" "gt")
-		)) (define b sql_expression2)) (sql_comparison_expr op a b))
-		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) (atom "LIKE" true) (define b sql_expression2) (define escape (? (parser '((atom "ESCAPE" true) (define value sql_expression3)) (list value))))) '('strlike a b collation (if escape (car escape) "\\")))
-		/* MySQL default collation is case-insensitive in this project (utf8mb4_general_ci). */
-		(parser '((define a sql_expression3) (atom "LIKE" true) (define b sql_expression2) (define escape (? (parser '((atom "ESCAPE" true) (define value sql_expression3)) (list value))))) '('strlike a b "utf8mb4_general_ci" (if escape (car escape) "\\")))
-		(parser '((define a sql_expression3) (atom "NOT" true) (atom "LIKE" true) (define b sql_expression2) (define escape (? (parser '((atom "ESCAPE" true) (define value sql_expression3)) (list value))))) '('sql_not '('strlike a b "utf8mb4_general_ci" (if escape (car escape) "\\"))))
-		/* REGEXP/RLIKE operator: expr REGEXP 'pattern' -> regexp_test(expr, pattern) */
-		(parser '((define a sql_expression3) (atom "REGEXP" true) (define b sql_expression2)) '('regexp_test a b))
-		(parser '((define a sql_expression3) (atom "RLIKE" true) (define b sql_expression2)) '('regexp_test a b))
-		(parser '((define a sql_expression3) (atom "NOT" true) (atom "REGEXP" true) (define b sql_expression2)) '('sql_not '('regexp_test a b)))
-		(parser '((define a sql_expression3) (atom "NOT" true) (atom "RLIKE" true) (define b sql_expression2)) '('sql_not '('regexp_test a b)))
-		(parser '((define a sql_expression3) (atom "IN" true) (define b sql_in_values)) '('sql_in b a))
-		(parser '((define a sql_expression3) (atom "NOT" true) (atom "IN" true) (define b sql_in_values)) (list (quote sql_not) (list (quote sql_in) b a)))
-		/* BETWEEN operator: expr BETWEEN low AND high -> a >= low AND a <= high */
-		(parser '((define a sql_expression3) (atom "BETWEEN" true) (define low sql_expression3) (atom "AND" true) (define high sql_expression3)) (list (quote and) (list (quote >=) a low) (list (quote <=) a high)))
-		(parser '((define a sql_expression3) (atom "NOT" true) (atom "BETWEEN" true) (define low sql_expression3) (atom "AND" true) (define high sql_expression3)) (list (quote sql_not) (list (quote and) (list (quote >=) a low) (list (quote <=) a high))))
-		sql_expression3
+		/* Parse the left operand once. Alternatives start at the operator,
+		so a bare arithmetic expression needs no repeated prefix attempts.
+		Keep the optional outside the choice so an absent suffix restores the
+		position before whitespace consumed by operator lookahead. */
+		(parser '((define a sql_expression3) (define suffix (? (or
+			(parser '((define op (or
+				(parser "==" "eq") (parser "=" "eq") (parser "<>" "ne") (parser "!=" "ne")
+				(parser "<=>" "not_distinct") (parser "<=" "le") (parser ">=" "ge") (parser "<" "lt") (parser ">" "gt")))
+				(define b sql_expression2)) (list "compare" op b))
+			(parser '((atom "MEMBER" true) (atom "OF" true) "(" (define array sql_expression) ")") (list "member" array))
+			(parser '((define neg (? (atom "NOT" true))) (atom "IN" true) "(" (define sub sql_select) ")") (list "sub" neg sub))
+			(parser '((atom "COLLATE" true) (define collation sql_identifier)
+				(define op (or "<=>" "==" "=" "<>" "!=")) (define b sql_expression2)) (list "collate" collation op b))
+			(parser '((or '((atom "COLLATE" true) (define collation sql_identifier))
+				(? (define neg (atom "NOT" true))))
+				(atom "LIKE" true) (define b sql_expression2)
+				(define escape (? (parser '((atom "ESCAPE" true) (define value sql_expression3)) (list value)))))
+				(list "like" neg b (coalesceNil collation "utf8mb4_general_ci") (if escape (car escape) "\\")))
+			(parser '((define neg (? (atom "NOT" true))) (or (atom "REGEXP" true) (atom "RLIKE" true))
+				(define b sql_expression2)) (list "regexp" neg b))
+			(parser '((define neg (? (atom "NOT" true))) (atom "IN" true) (define b sql_in_values)) (list "in" neg b))
+			(parser '((define neg (? (atom "NOT" true))) (atom "BETWEEN" true) (define low sql_expression3)
+				(atom "AND" true) (define high sql_expression3)) (list "between" neg low high))))))
+			(match suffix
+				'("compare" op b) (sql_comparison_expr op a b)
+				'("member" array) (list 'json_member_of a array)
+				'("sub" neg sub) (if neg (list 'not (list 'inner_select_in a sub)) (list 'inner_select_in a sub))
+				'("collate" collation op b) (list 'sql_compile_expr
+					(if (equal? op "<=>")
+						(list 'sql_null_comparison_compiler true (list 'sql_collation_comparison_compiler collation false))
+						(list 'sql_collation_comparison_compiler collation (or (equal? op "<>") (equal? op "!=")))) a b)
+				'("like" neg b collation escape) (begin
+					(define expr (list 'strlike a b collation escape))
+					(if neg (list 'sql_not expr) expr))
+				'("regexp" neg b) (if neg (list 'sql_not (list 'regexp_test a b)) (list 'regexp_test a b))
+				'("in" neg b) (if neg (list 'sql_not (list 'sql_in b a)) (list 'sql_in b a))
+				'("between" neg low high) (begin
+					(define expr (list 'and (list '>= a low) (list '<= a high)))
+					(if neg (list 'sql_not expr) expr))
+				_ a))
 	)))
 
 	(define sql_expression3 (parser '(

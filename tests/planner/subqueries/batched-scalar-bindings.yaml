@@ -1,0 +1,104 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Ordered scalar chains preserve the caller key and all remaining filters
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS bsb_drivers
+- sql: DROP TABLE IF EXISTS bsb_links
+- sql: DROP TABLE IF EXISTS bsb_accounts
+- sql: DROP TABLE IF EXISTS bsb_grants
+- sql: CREATE TABLE bsb_drivers (id INT PRIMARY KEY, ref INT, kind INT)
+- sql: CREATE TABLE bsb_links (ref INT, account INT)
+- sql: CREATE TABLE bsb_accounts (id INT PRIMARY KEY, person INT, enabled INT)
+- sql: CREATE TABLE bsb_grants (id INT PRIMARY KEY, kind INT, recipient INT, substitute INT)
+- sql: INSERT INTO bsb_drivers VALUES (1,11,1),(2,12,1),(3,11,2),(4,11,1),(5,NULL,1),(6,13,1),(7,99,1),(8,11,NULL)
+- sql: INSERT INTO bsb_links VALUES (11,21),(12,22),(13,NULL),(NULL,21)
+- sql: INSERT INTO bsb_accounts VALUES (21,31,1),(22,32,0)
+- sql: INSERT INTO bsb_grants VALUES (41,1,31,NULL),(42,1,NULL,32),(43,2,31,31),(44,NULL,31,NULL)
+test_cases:
+- name: Both alternatives preserve duplicate callers and reject NULL keys
+  sql: |
+    SELECT d.id, (SELECT g.id FROM bsb_grants g
+      WHERE (g.recipient = (SELECT a.person FROM bsb_accounts a
+               WHERE a.id = (SELECT l.account FROM bsb_links l WHERE l.ref = d.ref LIMIT 1) LIMIT 1)
+          OR g.substitute = (SELECT a.person FROM bsb_accounts a
+               WHERE a.id = (SELECT l.account FROM bsb_links l WHERE l.ref = d.ref LIMIT 1) LIMIT 1))
+        AND g.kind = d.kind LIMIT 1) AS chosen
+    FROM bsb_drivers d ORDER BY d.id LIMIT 8
+  expect:
+    rows: 8
+    data:
+    - {id: 1, chosen: 41}
+    - {id: 2, chosen: 42}
+    - {id: 3, chosen: 43}
+    - {id: 4, chosen: 41}
+    - {id: 5, chosen: null}
+    - {id: 6, chosen: null}
+    - {id: 7, chosen: null}
+    - {id: 8, chosen: null}
+- name: A filter on the middle lookup excludes the disabled account
+  sql: |
+    SELECT d.id, (SELECT g.id FROM bsb_grants g
+      WHERE (g.recipient = (SELECT a.person FROM bsb_accounts a
+               WHERE a.id = (SELECT l.account FROM bsb_links l WHERE l.ref = d.ref LIMIT 1) AND a.enabled = 1 LIMIT 1)
+          OR g.substitute = (SELECT a.person FROM bsb_accounts a
+               WHERE a.id = (SELECT l.account FROM bsb_links l WHERE l.ref = d.ref LIMIT 1) AND a.enabled = 1 LIMIT 1))
+        AND g.kind = d.kind LIMIT 1) AS chosen
+    FROM bsb_drivers d ORDER BY d.id LIMIT 8
+  expect:
+    rows: 8
+    data:
+    - {id: 1, chosen: 41}
+    - {id: 2, chosen: null}
+    - {id: 3, chosen: 43}
+    - {id: 4, chosen: 41}
+    - {id: 5, chosen: null}
+    - {id: 6, chosen: null}
+    - {id: 7, chosen: null}
+    - {id: 8, chosen: null}
+- name: A filter on the final lookup excludes the first grant
+  sql: |
+    SELECT d.id, (SELECT g.id FROM bsb_grants g
+      WHERE (g.recipient = (SELECT a.person FROM bsb_accounts a
+               WHERE a.id = (SELECT l.account FROM bsb_links l WHERE l.ref = d.ref LIMIT 1) LIMIT 1)
+          OR g.substitute = (SELECT a.person FROM bsb_accounts a
+               WHERE a.id = (SELECT l.account FROM bsb_links l WHERE l.ref = d.ref LIMIT 1) LIMIT 1))
+        AND g.kind = d.kind AND g.id > 41 LIMIT 1) AS chosen
+    FROM bsb_drivers d ORDER BY d.id LIMIT 8
+  expect:
+    rows: 8
+    data:
+    - {id: 1, chosen: null}
+    - {id: 2, chosen: 42}
+    - {id: 3, chosen: 43}
+    - {id: 4, chosen: null}
+    - {id: 5, chosen: null}
+    - {id: 6, chosen: null}
+    - {id: 7, chosen: null}
+    - {id: 8, chosen: null}
+- name: A second caller predicate distinguishes identical lookup values
+  sql: |
+    SELECT d.id, (SELECT g.id FROM bsb_grants g
+      WHERE (g.recipient = (SELECT a.person FROM bsb_accounts a
+               WHERE a.id = (SELECT l.account FROM bsb_links l WHERE l.ref = d.ref LIMIT 1) AND d.id <> 4 LIMIT 1)
+          OR g.substitute = (SELECT a.person FROM bsb_accounts a
+               WHERE a.id = (SELECT l.account FROM bsb_links l WHERE l.ref = d.ref LIMIT 1) AND d.id <> 4 LIMIT 1))
+        AND g.kind = d.kind LIMIT 1) AS chosen
+    FROM bsb_drivers d ORDER BY d.id LIMIT 8
+  expect:
+    rows: 8
+    data:
+    - {id: 1, chosen: 41}
+    - {id: 2, chosen: 42}
+    - {id: 3, chosen: 43}
+    - {id: 4, chosen: null}
+    - {id: 5, chosen: null}
+    - {id: 6, chosen: null}
+    - {id: 7, chosen: null}
+    - {id: 8, chosen: null}
+cleanup:
+- sql: DROP TABLE IF EXISTS bsb_grants
+- sql: DROP TABLE IF EXISTS bsb_accounts
+- sql: DROP TABLE IF EXISTS bsb_links
+- sql: DROP TABLE IF EXISTS bsb_drivers
