@@ -307,8 +307,12 @@ Only the consuming compilation creates callbacks; SQL operands stay separate. */
 markers are decorrelated. No executable annotation survives SQL compilation. */
 (define tsql_predicate_expr (lambda (formula)
 	(list (quote sql_type_expr) formula "BOOLEAN" nil)))
+(define tsql_null_comparison_compiler (lambda (op)
+	(sql_null_comparison_compiler (equal? op "eq") (tsql_comparison_compiler "eq"))))
 (define tsql_comparison_expr (lambda (op left right)
-	(list (quote sql_compile_expr) (list (quote tsql_comparison_compiler) op) left right)))
+	(if (has? '("distinct" "not_distinct") op)
+		(list 'sql_compile_expr (list 'tsql_null_comparison_compiler (if (equal? op "distinct") "ne" "eq")) left right)
+		(list (quote sql_compile_expr) (list (quote tsql_comparison_compiler) op) left right))))
 (define tsql_column_type (parser (define name tsql_identifier) (toUpper name)))
 (define tsql_storage_type (lambda (name)
 	/* Text declarations remain native metadata. Storage chooses its value
@@ -3075,6 +3079,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(parser ">=" "ge")
 			(parser "<" "lt")
 			(parser ">" "gt")
+			(parser '((atom "IS" true) (atom "NOT" true) (atom "DISTINCT" true) (atom "FROM" true)) "not_distinct")
+			(parser '((atom "IS" true) (atom "DISTINCT" true) (atom "FROM" true)) "distinct")
 		)) (define b tsql_expression2)) (tsql_comparison_expr op a b))
 		(parser '((define a tsql_expression3) (atom "LIKE" true) (define b tsql_expression2)) (list (quote sql_compile_expr) (quote tsql_compile_like) a b))
 		(parser '((define a tsql_expression3) (atom "NOT" true) (atom "LIKE" true) (define b tsql_expression2)) (list (quote sql_not) (list (quote sql_compile_expr) (quote tsql_compile_like) a b)))

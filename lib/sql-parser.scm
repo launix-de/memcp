@@ -303,6 +303,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 
 (define sql_comparison_expr (lambda (op a b)
 	(match op
+		"not_distinct" (list 'sql_compile_expr (list 'sql_null_comparison_compiler true 'sql_bound_equality) a b)
 		"eq" '((quote equal??) a b)
 		"ne" '((quote sql_not) '((quote equal??) a b))
 		"le" '((quote <=) a b)
@@ -1046,6 +1047,8 @@ assignments. The conflict callback always uses the same physical names. */
 		(parser '((define a sql_expression3) (atom "IN" true) "(" (define sub sql_select) ")") '('inner_select_in a sub))
 		(parser '((define a sql_expression3) (atom "NOT" true) (atom "IN" true) "(" (define sub sql_select) ")") (list (quote not) (list (quote inner_select_in) a sub)))
 		/* Collation-aware comparisons (MySQL): enforce given collation on string comparisons */
+		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "<=>" (define b sql_expression2))
+			(list 'sql_compile_expr (list 'sql_null_comparison_compiler true (list 'sql_collation_comparison_compiler collation false)) a b))
 		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "=" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation false) a b))
 		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "==" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation false) a b))
 		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "<>" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation true) a b))
@@ -1055,6 +1058,7 @@ assignments. The conflict callback always uses the same physical names. */
 			(parser "=" "eq")
 			(parser "<>" "ne")
 			(parser "!=" "ne")
+			(parser "<=>" "not_distinct")
 			(parser "<=" "le")
 			(parser ">=" "ge")
 			(parser "<" "lt")

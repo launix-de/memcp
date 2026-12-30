@@ -258,6 +258,8 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 
 (define psql_comparison_expr (lambda (op a b)
 	(match op
+		"distinct" (list 'sql_compile_expr (list 'sql_null_comparison_compiler false 'sql_bound_equality) a b)
+		"not_distinct" (list 'sql_compile_expr (list 'sql_null_comparison_compiler true 'sql_bound_equality) a b)
 		"eq" '((quote equal??) a b)
 		"ne" '((quote sql_not) '((quote equal??) a b))
 		"le" '((quote <=) a b)
@@ -377,6 +379,8 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(parser ">=" "ge")
 			(parser "<" "lt")
 			(parser ">" "gt")
+			(parser '((atom "IS" true) (atom "NOT" true) (atom "DISTINCT" true) (atom "FROM" true)) "not_distinct")
+			(parser '((atom "IS" true) (atom "DISTINCT" true) (atom "FROM" true)) "distinct")
 		)) (define b psql_expression2)) (psql_comparison_expr op a b))
 		/* ILIKE is Postgres case-insensitive LIKE. */
 		(parser '((define a psql_expression3) (atom "NOT" true) (atom "ILIKE" true) (define b psql_expression2)) '('sql_not '('strlike a b "utf8mb4_general_ci")))
@@ -608,7 +612,10 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		/* PostgreSQL positional $N placeholder: compiles to (session "vN"), 1-indexed */
 		(parser '((atom "$" false) (define n (regex "[0-9]+"))) (list (quote session) (concat "v" n)))
 		psql_number
-		psql_string
+		/* Expression literals have significant trailing spaces. Give the
+		implicit text collation lower precedence than a declared column. */
+		(parser (define literal psql_string)
+			(list 'sql_type_expr literal "VARCHAR" (list "bin" 4)))
 		psql_column
 	)))
 
