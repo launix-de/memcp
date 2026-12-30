@@ -734,7 +734,16 @@ def planner_time_limit_with_tolerance_ms(
 
 def is_error_response(response: Optional[requests.Response]) -> bool:
     """Return whether the server returned an explicit SQL/SCM error."""
-    return response is not None and (response.status_code != 200 or "Error" in response.text)
+    # JSON row names and values may contain arbitrary error text. A legacy
+    # HTTP-200 error is an unquoted protocol line, including one emitted after
+    # already-streamed rows; it is never a substring of a successful JSON value.
+    return response is not None and (
+        response.status_code != 200
+        or re.search(
+            r"(?m)^[ \t]*(?:(?:(?:SQL|SCM) )?Error(?:[: \t\r]|$)|500 Internal Server Error:)",
+            response.text,
+        ) is not None
+    )
 
 
 def sql_request_is_retry_safe(query: str) -> bool:
@@ -1127,11 +1136,13 @@ class SQLTestRunner:
             on_fail = [{"sql": on_fail}]
         elif isinstance(on_fail, dict):
             on_fail = [on_fail]
+        active_syntax = self._operation_syntax(test_case, self.suite_syntax)
         parts = []
         for step in on_fail:
             try:
                 if "sql" in step:
-                    resp = self.execute_sql(database, step["sql"], timeout=5)
+                    resp = self.execute_sql(database, step["sql"],
+                                            syntax=self._operation_syntax(step, active_syntax), timeout=5)
                     if resp and resp.status_code == 200:
                         parts.append(f"[SQL] {step['sql'][:80]}\n       → {resp.text.strip()[:500]}")
                 elif "scm" in step:
@@ -1167,6 +1178,8 @@ class SQLTestRunner:
                 text=True,
                 timeout=int(probe.get("timeout", 30)),
             )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"MySQL probe process failed ({type(exc).__name__}): {exc}"
         finally:
             try:
                 os.unlink(path)
@@ -1195,6 +1208,8 @@ class SQLTestRunner:
                 timeout=int(probe.get("timeout", 120)),
             )
             return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"TDS probe process failed ({type(exc).__name__}): {exc}"
         finally:
             os.unlink(path)
 
@@ -1576,6 +1591,7 @@ class SQLTestRunner:
 
         # session_id must be resolved before setup steps so setup runs in the same session
         session_id = test_case.get("session_id")
+        active_syntax = self._operation_syntax(test_case, self.suite_syntax)
 
         # A fixture can create a view in one dialect and query it in another.
         # Setup and cleanup inherit the suite dialect unless the step selects one.
@@ -1633,13 +1649,13 @@ class SQLTestRunner:
                     if resp is None:
                         return fail_setup("Setup SQL failed: no response", sql_code)
                     if expect_error:
-                        if resp.status_code == 200 and "Error" not in resp.text:
+                        if not is_error_response(resp):
                             return fail_setup(
                                 "Setup SQL expected error but succeeded",
                                 sql_code, resp, {"error": True},
                             )
                     else:
-                        if resp.status_code != 200 or "Error" in resp.text:
+                        if is_error_response(resp):
                             return fail_setup("Setup SQL failed", sql_code, resp)
                 elif "scm" in step:
                     scm = self._scm_abi_sources.get(step["scm"], step["scm"])
@@ -1663,7 +1679,12 @@ class SQLTestRunner:
                                 self._perf_setup_semaphore.release()
                     except Exception as e:
                         return fail_setup(f"Setup SCM error: {e}", scm)
-                    if resp is None or resp.status_code != 200:
+                    if resp is None:
+                        return fail_setup("Setup SCM failed", scm, resp)
+                    if self._step_expects_error(step):
+                        if not is_error_response(resp):
+                            return fail_setup("Setup SCM expected error but succeeded", scm, resp, {"error": True})
+                    elif is_error_response(resp):
                         return fail_setup("Setup SCM failed", scm, resp)
                     # Extract heap stats from response if available
                     try:
@@ -1691,6 +1712,16 @@ class SQLTestRunner:
                     None, None, None, is_noncritical,
                 )
 
+        # auth: allow per-test overrides, fallback to suite metadata, then runner defaults
+        tc_user = test_case.get("username") or self.suite_metadata.get("username") or self.username
+        tc_pass = test_case.get("password") or self.suite_metadata.get("password") or self.password
+        creds = f"{tc_user}:{tc_pass}".encode()
+        auth_header = {"Authorization": f"Basic {b64encode(creds).decode()}"}
+        if isinstance(test_case.get("headers"), dict):
+            auth_header.update({str(k): str(v) for k, v in test_case["headers"].items()})
+        if session_id:
+            auth_header["X-Session-Id"] = str(session_id)
+
         # Scheme code execution via /scm endpoint
         try:
             scm_code = revision_specific_scm(
@@ -1715,7 +1746,7 @@ class SQLTestRunner:
             ))
             try:
                 url = f"{self.base_url}/scm"
-                resp = requests.post(url, data=scm_code.encode("utf-8"), headers=self.auth_header, timeout=scm_timeout)
+                resp = requests.post(url, data=scm_code.encode("utf-8"), headers=auth_header, timeout=scm_timeout)
             except Exception as e:
                 if self._expect_interrupted_ok(expect):
                     self._record_success(name, is_noncritical)
@@ -1731,6 +1762,9 @@ class SQLTestRunner:
                 return True
             if expect_error:
                 if resp.status_code != 200:
+                    if not self.validate_expectation(test_case, resp, None):
+                        return self._record_fail(name, "SCM error expectation mismatch", scm_code,
+                                                 resp, expect, is_noncritical)
                     self._record_success(name, is_noncritical)
                     return True
                 return self._record_fail(name, f"Expected error but got 200: {resp.text[:200]}", scm_code, None, None, is_noncritical)
@@ -1768,7 +1802,6 @@ class SQLTestRunner:
         # Multi-step test case: steps list with per-step session_id + optional background
         steps = test_case.get("steps")
         if steps:
-            active_syntax = self._operation_syntax(test_case, self.suite_syntax)
             self.before_case_operation(test_case, database)
             bg_results: list = []  # [(step_dict, response_or_exception)]
             bg_threads: list = []
@@ -1877,15 +1910,6 @@ class SQLTestRunner:
         if query and is_perf_test:
             query = query.replace("{rows}", str(perf_rows)).replace("{database}", database)
         is_sparql = "sparql" in test_case
-        # auth: allow per-test overrides, fallback to suite metadata, then runner defaults
-        tc_user = test_case.get("username") or self.suite_metadata.get("username") or self.username
-        tc_pass = test_case.get("password") or self.suite_metadata.get("password") or self.password
-        creds = f"{tc_user}:{tc_pass}".encode()
-        auth_header = {"Authorization": f"Basic {b64encode(creds).decode()}"}
-        if isinstance(test_case.get("headers"), dict):
-            auth_header.update({str(k): str(v) for k, v in test_case["headers"].items()})
-        test_syntax = test_case.get("syntax")
-        active_syntax = self._normalize_syntax(test_syntax) if test_syntax is not None else self.suite_syntax
         sql_timeout = int(test_case.get("timeout", 10))
         sql_params = test_case.get("params")
 
@@ -2026,7 +2050,7 @@ class SQLTestRunner:
                                                             active_syntax, session_id=session_id, timeout=sql_timeout)
                         except Exception:
                             compile_resp = None
-                        if compile_resp is None or compile_resp.status_code != 200 or "Error" in compile_resp.text[:64]:
+                        if compile_resp is None or is_error_response(compile_resp):
                             return self._record_fail(name, "EXPLAIN COMPILE failed", query, compile_resp,
                                                      test_case.get("expect"), is_noncritical)
                         compile_rows = self.parse_jsonl_response(compile_resp)
@@ -2105,7 +2129,7 @@ class SQLTestRunner:
                                                         active_syntax, session_id=session_id, timeout=sql_timeout)
                     except Exception:
                         explain_resp = None
-                    if explain_resp is not None and explain_resp.status_code == 200 and "Error" not in explain_resp.text[:64]:
+                    if explain_resp is not None and not is_error_response(explain_resp):
                         plan_size = len(explain_resp.text)
                         if plan_size > plan_size_limit:
                             diag = self._run_on_fail(test_case, database)
@@ -2345,7 +2369,7 @@ class SQLTestRunner:
                         return False
             return True
 
-        if "Error" in response.text or response.status_code != 200:
+        if is_error_response(response):
             return False
 
         if "content_type" in expect:
@@ -2491,12 +2515,12 @@ class SQLTestRunner:
                     print(f"    SQL: {step.get('sql','')[:300]}")
                     return False
                 if expect_error:
-                    if resp.status_code == 200 and "Error" not in resp.text:
+                    if not is_error_response(resp):
                         print(f"❌ Setup step {idx} failed: expected error but succeeded")
                         print(f"    SQL: {step.get('sql','')[:300]}")
                         print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
                         return False
-                elif resp.status_code != 200 or "Error" in resp.text:
+                elif is_error_response(resp):
                     print(f"❌ Setup step {idx} failed")
                     print(f"    SQL: {step.get('sql','')[:300]}")
                     print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
@@ -2522,12 +2546,12 @@ class SQLTestRunner:
                     print(f"    SCM: {scm_code[:300]}")
                     return False
                 if expect_error:
-                    if resp.status_code == 200 and "Error" not in resp.text:
+                    if not is_error_response(resp):
                         print(f"❌ Setup step {idx} failed: expected SCM error but succeeded")
                         print(f"    SCM: {scm_code[:300]}")
                         print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
                         return False
-                elif resp.status_code != 200 or "Error" in resp.text:
+                elif is_error_response(resp):
                     print(f"❌ Setup step {idx} failed")
                     print(f"    SCM: {scm_code[:300]}")
                     print(f"    HTTP {resp.status_code}: {resp.text[:500]}")
