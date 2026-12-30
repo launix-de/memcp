@@ -901,6 +901,31 @@ class PerformanceScaleContractTest(unittest.TestCase):
                     {"scm": "value", "expect": {"data": [expected]}},
                     response, [actual]), wanted)
 
+    def test_scm_request_uses_case_identity_and_session(self) -> None:
+        runner = SQLTestRunner("http://localhost:1")
+        response = SimpleNamespace(status_code=200, text="true", headers={})
+        with mock.patch("run_sql_tests.requests.post", return_value=response) as post:
+            self.assertTrue(runner.run_test_case({
+                "name": "SCM session", "scm": "true", "username": "probe", "password": "pw",
+                "session_id": "caller", "expect": {"result": True},
+            }, "memcp-tests"))
+        post.assert_called_once()
+        headers = post.call_args.kwargs["headers"]
+        self.assertEqual(headers["Authorization"], "Basic cHJvYmU6cHc=")
+        self.assertEqual(headers["X-Session-Id"], "caller")
+        self.assertNotIn("X-Session-Id", runner.auth_header)
+
+    def test_scm_error_must_match_required_and_forbidden_text(self) -> None:
+        for text, wanted in (("bad column", True), ("timeout", False), ("bad column timeout", False)):
+            with self.subTest(text=text):
+                runner = SQLTestRunner("http://localhost:1")
+                response = SimpleNamespace(status_code=500, text=text, headers={})
+                with mock.patch("run_sql_tests.requests.post", return_value=response):
+                    self.assertEqual(runner.run_test_case({
+                        "name": "SCM failure", "scm": '(error "bad column")',
+                        "expect": {"error": True, "contains": "bad column", "not_contains": "timeout"},
+                    }, "memcp-tests"), wanted)
+
     def test_scm_correctness_cannot_bypass_expectations(self) -> None:
         for expectation in ({"result": True}, {"data": [True]}):
             for actual, wanted in (("true", True), ("false", False), ("1", False)):
@@ -923,14 +948,39 @@ class PerformanceScaleContractTest(unittest.TestCase):
 
     def test_unavailable_probe_records_noncritical_failure_without_http(self) -> None:
         runner = SQLTestRunner("http://localhost:1")
-        with mock.patch("run_sql_tests.requests.post") as post:
+        with mock.patch("run_sql_tests.requests.post") as post, \
+                mock.patch("run_sql_tests.subprocess.run",
+                           side_effect=FileNotFoundError("native probe executable unavailable")) as process:
             self.assertFalse(runner.run_test_case({
                 "name": "unavailable native probe", "noncritical": True,
                 "tds": {"statements": [{"sql": "SELECT 1"}]},
             }, "memcp-tests"))
             post.assert_not_called()
+            process.assert_called_once()
         self.assertEqual(runner.failed_critical, 0)
         self.assertEqual(runner.failed_noncritical, 1)
+
+    def test_native_probe_process_failures_remain_case_failures(self) -> None:
+        for protocol in ("mysql", "tds"):
+            for error in (FileNotFoundError("native probe executable unavailable"),
+                          subprocess.TimeoutExpired("native probe", 120)):
+                for noncritical in (False, True):
+                    with self.subTest(protocol=protocol, error=type(error).__name__,
+                                      noncritical=noncritical):
+                        runner = SQLTestRunner("http://localhost:1")
+                        with mock.patch("run_sql_tests.requests.post") as post, \
+                                mock.patch("run_sql_tests.subprocess.run", side_effect=error) as process:
+                            self.assertFalse(runner.run_test_case({
+                                "name": "native probe process failure", "noncritical": noncritical,
+                                protocol: {"statements": [{"sql": "SELECT 1"}]},
+                            }, "memcp-tests"))
+                            post.assert_not_called()
+                            process.assert_called_once()
+                            self.assertEqual(process.call_args.kwargs["timeout"],
+                                             30 if protocol == "mysql" else 120)
+                            self.assertFalse(Path(process.call_args.args[0][-1]).exists())
+                        self.assertEqual(runner.failed_critical, 0 if noncritical else 1)
+                        self.assertEqual(runner.failed_noncritical, 1 if noncritical else 0)
 
     def test_ci_workload_seed_initializes_safe_rows(self) -> None:
         seed = Path(__file__).resolve().parents[1] / "tests/performance/ci-workloads.json"
@@ -4178,6 +4228,48 @@ class StepResponseContractTest(unittest.TestCase):
             }]}, "memcp-tests"))
         worker.join.assert_called_once_with(timeout=60)
 
+
+
+class FailureDiagnosticDialectContractTest(unittest.TestCase):
+    def test_sql_diagnostics_inherit_case_and_step_frontends(self):
+        for suite, case, step, route in (
+            ("tsql", {}, {}, "tsql"),
+            ("psql", {}, {}, "psql"),
+            (None, {"syntax": "tsql"}, {}, "tsql"),
+            ("tsql", {"syntax": "mysql"}, {}, "sql"),
+            ("tsql", {"syntax": "psql"}, {"syntax": "mysql"}, "sql"),
+            ("tsql", {"syntax": "mysql"}, {"syntax": "tsql"}, "tsql"),
+            ("tsql", {"syntax": None}, {"syntax": None}, "tsql"),
+            ("tsql", {}, {"syntax": "psql"}, "psql"),
+        ):
+            with self.subTest(suite=suite, case=case, step=step):
+                runner = SQLTestRunner("http://localhost:19991")
+                runner.suite_syntax = suite
+                response = SimpleNamespace(status_code=200, text='{"value":1}', headers={})
+                with mock.patch.object(runner, "ensure_database"), \
+                        mock.patch("run_sql_tests.requests.post", return_value=response) as post:
+                    diagnostic = runner._run_on_fail({
+                        **case, "on_fail": [{"sql": "SELECT 1 AS value", **step}],
+                    }, "memcp-tests")
+                self.assertIn('{"value":1}', diagnostic)
+                post.assert_called_once()
+                self.assertEqual(post.call_args.args[0], f"http://localhost:19991/{route}/memcp-tests")
+                self.assertEqual(post.call_args.kwargs["timeout"], 5)
+
+    def test_explicit_scm_and_psql_hooks_keep_their_frontends(self):
+        runner = SQLTestRunner("http://localhost:19991")
+        runner.suite_syntax = "tsql"
+        response = SimpleNamespace(status_code=200, text='{"value":1}', headers={})
+        with mock.patch.object(runner, "ensure_database"), \
+                mock.patch("run_sql_tests.requests.post", return_value=response) as post:
+            diagnostic = runner._run_on_fail({"syntax": "mysql", "on_fail": [
+                {"scm": "true", "syntax": "psql"},
+                {"psql": "SELECT 1 AS value", "syntax": "mysql"},
+            ]}, "memcp-tests")
+        self.assertEqual([call.args[0] for call in post.call_args_list],
+                         ["http://localhost:19991/scm", "http://localhost:19991/psql/memcp-tests"])
+        self.assertIn("[SCM]", diagnostic)
+        self.assertIn("[PSQL]", diagnostic)
 
 
 class HookSuiteArtifactContractTest(unittest.TestCase):

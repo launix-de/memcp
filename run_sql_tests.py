@@ -1136,11 +1136,13 @@ class SQLTestRunner:
             on_fail = [{"sql": on_fail}]
         elif isinstance(on_fail, dict):
             on_fail = [on_fail]
+        active_syntax = self._operation_syntax(test_case, self.suite_syntax)
         parts = []
         for step in on_fail:
             try:
                 if "sql" in step:
-                    resp = self.execute_sql(database, step["sql"], timeout=5)
+                    resp = self.execute_sql(database, step["sql"],
+                                            syntax=self._operation_syntax(step, active_syntax), timeout=5)
                     if resp and resp.status_code == 200:
                         parts.append(f"[SQL] {step['sql'][:80]}\n       → {resp.text.strip()[:500]}")
                 elif "scm" in step:
@@ -1176,6 +1178,8 @@ class SQLTestRunner:
                 text=True,
                 timeout=int(probe.get("timeout", 30)),
             )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"MySQL probe process failed ({type(exc).__name__}): {exc}"
         finally:
             try:
                 os.unlink(path)
@@ -1204,6 +1208,8 @@ class SQLTestRunner:
                 timeout=int(probe.get("timeout", 120)),
             )
             return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"TDS probe process failed ({type(exc).__name__}): {exc}"
         finally:
             os.unlink(path)
 
@@ -1585,6 +1591,7 @@ class SQLTestRunner:
 
         # session_id must be resolved before setup steps so setup runs in the same session
         session_id = test_case.get("session_id")
+        active_syntax = self._operation_syntax(test_case, self.suite_syntax)
 
         # A fixture can create a view in one dialect and query it in another.
         # Setup and cleanup inherit the suite dialect unless the step selects one.
@@ -1705,6 +1712,16 @@ class SQLTestRunner:
                     None, None, None, is_noncritical,
                 )
 
+        # auth: allow per-test overrides, fallback to suite metadata, then runner defaults
+        tc_user = test_case.get("username") or self.suite_metadata.get("username") or self.username
+        tc_pass = test_case.get("password") or self.suite_metadata.get("password") or self.password
+        creds = f"{tc_user}:{tc_pass}".encode()
+        auth_header = {"Authorization": f"Basic {b64encode(creds).decode()}"}
+        if isinstance(test_case.get("headers"), dict):
+            auth_header.update({str(k): str(v) for k, v in test_case["headers"].items()})
+        if session_id:
+            auth_header["X-Session-Id"] = str(session_id)
+
         # Scheme code execution via /scm endpoint
         try:
             scm_code = revision_specific_scm(
@@ -1729,7 +1746,7 @@ class SQLTestRunner:
             ))
             try:
                 url = f"{self.base_url}/scm"
-                resp = requests.post(url, data=scm_code.encode("utf-8"), headers=self.auth_header, timeout=scm_timeout)
+                resp = requests.post(url, data=scm_code.encode("utf-8"), headers=auth_header, timeout=scm_timeout)
             except Exception as e:
                 if self._expect_interrupted_ok(expect):
                     self._record_success(name, is_noncritical)
@@ -1745,6 +1762,9 @@ class SQLTestRunner:
                 return True
             if expect_error:
                 if resp.status_code != 200:
+                    if not self.validate_expectation(test_case, resp, None):
+                        return self._record_fail(name, "SCM error expectation mismatch", scm_code,
+                                                 resp, expect, is_noncritical)
                     self._record_success(name, is_noncritical)
                     return True
                 return self._record_fail(name, f"Expected error but got 200: {resp.text[:200]}", scm_code, None, None, is_noncritical)
@@ -1782,7 +1802,6 @@ class SQLTestRunner:
         # Multi-step test case: steps list with per-step session_id + optional background
         steps = test_case.get("steps")
         if steps:
-            active_syntax = self._operation_syntax(test_case, self.suite_syntax)
             self.before_case_operation(test_case, database)
             bg_results: list = []  # [(step_dict, response_or_exception)]
             bg_threads: list = []
@@ -1891,15 +1910,6 @@ class SQLTestRunner:
         if query and is_perf_test:
             query = query.replace("{rows}", str(perf_rows)).replace("{database}", database)
         is_sparql = "sparql" in test_case
-        # auth: allow per-test overrides, fallback to suite metadata, then runner defaults
-        tc_user = test_case.get("username") or self.suite_metadata.get("username") or self.username
-        tc_pass = test_case.get("password") or self.suite_metadata.get("password") or self.password
-        creds = f"{tc_user}:{tc_pass}".encode()
-        auth_header = {"Authorization": f"Basic {b64encode(creds).decode()}"}
-        if isinstance(test_case.get("headers"), dict):
-            auth_header.update({str(k): str(v) for k, v in test_case["headers"].items()})
-        test_syntax = test_case.get("syntax")
-        active_syntax = self._normalize_syntax(test_syntax) if test_syntax is not None else self.suite_syntax
         sql_timeout = int(test_case.get("timeout", 10))
         sql_params = test_case.get("params")
 
