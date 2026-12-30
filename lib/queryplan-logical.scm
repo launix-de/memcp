@@ -8858,15 +8858,12 @@ bindings are stable here, unlike mutable SQL session variables. */
 			(and (string? key) (regexp_test key "^v[0-9]+$")) _ false))) true)
 		(contribution_pure_expr? (fold_single_literal_expr '() (sql_type_lower_annotations '() expr))))))
 
-(define constant_derived_join_substitution? (lambda (src inner)
+(define constant_derived_join_substitution? (lambda (inner)
 	(and (literal_true? (coalesceNil (qb_where inner) true))
 		(empty_list? (qb_order inner)) (empty_list? (qb_hidden inner))
 		(empty_list? (qb_stages inner))
 		(reduce (extract_assoc (qb_fields inner) (lambda (_name expr) expr))
-			(lambda (valid expr) (and valid (constant_derived_projection_expr? expr))) true)
-		(or (not (source_outer? src))
-			(constant_derived_join_predicate? (coalesceNil
-				(rewrite_derived_ref (source_alias src) (qb_fields inner) (source_join_expr src)) true))))))
+			(lambda (valid expr) (and valid (constant_derived_projection_expr? expr))) true))))
 
 /* Only reconsider an already-untangled lateral constant row after an earlier
 constant projection has been substituted. Native declaration headers and
@@ -8906,7 +8903,7 @@ keep their original type/NULL contracts in the returned query. */
 					(qb_group relation) (qb_having relation) (qb_order relation)
 					(qb_limit relation) (qb_offset relation) (qb_hidden relation)
 					(qb_stages relation) (qb_facts relation)))
-				(if (constant_derived_join_substitution? src folded) folded nil))
+				(if (constant_derived_join_substitution? folded) folded nil))
 			nil)))))
 
 /* No untangle pass or global fixed point: each recursive step consumes one
@@ -8929,6 +8926,8 @@ projection, predicate and stage owners as the original constant elimination. */
 	(define alias (source_alias src))
 	(define projection (qb_fields inner))
 	(define matched (coalesceNil (rewrite_derived_ref alias projection (source_join_expr src)) true))
+	(if (and (source_outer? src) (not (constant_derived_join_predicate? matched)))
+		(neumann_fail "untangle_query" "constant derived LEFT JOIN needs a repeatable ON predicate") true)
 	/* The right row exists independently of its nullable payload. ON selects
 	that one candidate; a LEFT JOIN keeps every left row and NULL-extends only
 	its exported values. No filter may cross that outer-join boundary. */
@@ -9203,7 +9202,7 @@ only projection would lose a catalog input hidden below ORDER/LIMIT. */
 							(begin
 								(define inner_sources (coalesceNil (qb_sources inner) (list)))
 								(if (empty_list? inner_sources)
-									(if (constant_derived_join_substitution? src inner)
+									(if (constant_derived_join_substitution? inner)
 										(flatten_constant_derived_join src inner tail)
 										(list (cons (source_with_relation src inner) tail_sources)
 											tail_rewrites tail_wheres tail_stages))
