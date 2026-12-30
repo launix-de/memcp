@@ -58,4 +58,31 @@ A missing account, missing incarnation or wrong password returns NULL. */
 	(if account (account "principal_id") nil))))
 
 
+/* Identity belongs to the session, not to a reusable login name or a SQL SET
+variable. The existing scoped slot computes once, outside its native mutex.
+HTTP supplies its validated incarnation. A later request cannot replace
+a previously retained actor. */
+(define sql_session_actor (lambda (session username authenticated_id) (begin
+	(define actor (session "get_or_compute_scoped" sql_account_incarnation "sql-principal"
+		(lambda () (begin
+			(define id (coalesceNil authenticated_id (sql_account_incarnation username)))
+			(if id (list username id) (error "access denied: authenticated login does not exist"))))))
+	(if (and (equal? (car actor) username)
+		(or (nil? authenticated_id) (equal? (cadr actor) authenticated_id))) actor
+		(error "access denied: authenticated login identity changed")))))
+
+/* Native session authority cannot be changed by URL parameters or SQL locals.
+The authenticated account snapshot owns identity; credentials are never retained
+as session keys or values. A recreated account must start a fresh session. */
+(define sql_bind_http_session (lambda (req account) (begin
+	(bind_session_principal (req "__session_state") "sql" (account "principal_id"))
+	(sql_session_actor (req "__session") (account "username") (account "principal_id"))
+	(req "__session"))))
+(define sql_http_query_parameters (lambda (req session) (begin
+	(extract_assoc (req "query") (lambda (key value)
+		(if (or (regexp_test key "^__") (has? '("transaction" "syntax") key))
+			(error "reserved session parameter") true)))
+	(extract_assoc (req "query") (lambda (key value)
+		(if (has? '("username" "schema") key) true (session key value)))))))
+
 (sql_initialize_account_incarnations)

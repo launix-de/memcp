@@ -1189,17 +1189,17 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 				(lambda (status scoped) (begin (tsql_copy_outputs (cadr binding) scoped statement caller) status))))))))
 
 (define tsql_http_query (lambda (req res schema) (begin
-	(define stored (mysql_auth (req "username")))
-	(if (and stored (equal? stored (password (req "password"))))
+	(define account (sql_authenticate_account (req "username") (req "password")))
+	(if account
 		(begin
 			(define text ((req "body")))
 			(try (lambda () (time (begin
 				((res "header") "Content-Type" "text/event-stream; charset=utf-8")
-				(define session (req "__session"))
-				(extract_assoc (req "query") (lambda (key value) (session key value)))
+				(define session (sql_bind_http_session req account))
+				(sql_http_query_parameters req session)
 				/* Authentication and the route own identity and database selection;
 				query options may supply values, never replace either authority. */
-				(session "username" (req "username"))
+				(session "username" (account "username"))
 				(session "schema" schema)
 				(session "tsql_import_target" nil)
 				(session "tsql_import_source" nil)

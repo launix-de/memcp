@@ -154,9 +154,14 @@ this is how rdf works:
 (define http_handler (begin
 	(set old_handler (coalesce http_handler handler_404))
 	(define handle_query (lambda (req res schema query) (begin
-		/* check for password */
-		(set pw (scan_lookup nil (table "system" false "user" false nil) (list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "password") (list (req "username"))))
-		(if (and pw (equal? pw (password (req "password")))) (time (begin
+		(define account (sql_authenticate_account (req "username") (req "password")))
+		(if account (time (begin
+			(define session (sql_bind_http_session req account))
+			(define session_state (req "__session_state"))
+			(define query_seq (req "__query_seq"))
+			(session "username" (account "username"))
+			(session "schema" schema)
+			(sql_http_query_parameters req session)
 			(define accept (coalesceNil (get_assoc (req "header") "Accept") ""))
 			(define accept_lower (toLower accept))
 			(define standard_json (rdf_contains accept_lower "application/sparql-results+json"))
@@ -180,20 +185,11 @@ this is how rdf works:
 					(row_store (concat "row:" (coalesceNil (row_store "count") 0)) row)
 					(row_store "count" (+ (coalesceNil (row_store "count") 0) 1))))
 				(res "jsonl")))
-			(define session (req "__session"))
-			(define session_state (req "__session_state"))
-			(define query_seq (req "__query_seq"))
-			(session "username" (req "username"))
-			(session "schema" schema)
-			/* Match SQL prepared-query semantics for URL parameters and execute the RDF
-			plan through the same closed, session-bound query-plan infrastructure. */
-			(extract_assoc (req "query") (lambda (k v) (session k v)))
 			(with_autocommit session session_state query_seq query (lambda (tx) (begin
 				(define formula (cached_parse sparql_queryplan_cache "sparql" (list parse_sparql)
 					schema query (lambda (_schema _table _write) true)
 					(req "username") session false tx))
-				(sql_execute_formula session tx formula resultrow (lambda (_fields) true) '())
-			)))
+				(sql_execute_formula session tx formula resultrow (lambda (_fields) true) (list)))))
 			(if buffered
 				(begin
 					(define rows (map (produceN (coalesceNil (row_store "count") 0))
@@ -206,33 +202,24 @@ this is how rdf works:
 								(if standard_csv (rdf_sparql_delimited_results rows vars "," "")
 									(if standard_tsv (rdf_sparql_delimited_results rows vars "\t" "?")
 										(rdf_turtle_results rows)))))))
-				nil)
-		) query) (begin
+				nil)) query) (begin
 				((res "header") "Content-Type" "text/plain")
 				((res "header") "WWW-Authenticate" "Basic realm=\"authorization required\"")
 				((res "status") 401)
-				((res "print") "Unauthorized")
-		))
-	)))
+				((res "print") "Unauthorized"))))))
 	(define handle_ttl_load (lambda (req res schema ttl_data) (begin
-		/* check for password */
-		(set pw (scan_lookup nil (table "system" false "user" false nil) (list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "password") (list (req "username"))))
-		(if (and pw (equal? pw (password (req "password")))) (begin
+		(define account (sql_authenticate_account (req "username") (req "password")))
+		(if account (begin
+			(sql_bind_http_session req account)
 			((res "header") "Content-Type" "text/plain")
 			((res "status") 200)
-			/*(print "Loading TTL data into: " schema)*/
-			/* ensure the shared RDF graph storage and its set-semantics key exist */
 			(rdf_ensure_table schema)
-			/* load the TTL data */
 			(load_ttl schema ttl_data)
-			((res "println") "TTL data loaded successfully")
-		) (begin
+			((res "println") "TTL data loaded successfully")) (begin
 				((res "header") "Content-Type" "text/plain")
 				((res "header") "WWW-Authenticate" "Basic realm=\"authorization required\"")
 				((res "status") 401)
-				((res "print") "Unauthorized")
-		))
-	)))
+				((res "print") "Unauthorized"))))))
 	/* register RDF/SPARQL frontend in service registry */
 	(if (not (nil? service_registry)) (begin
 		(service_registry "RDF/SPARQL Frontend" (list (arg "api-port" (env "PORT" "4321")) "/rdf/[database]" "POST, SPARQL"))
