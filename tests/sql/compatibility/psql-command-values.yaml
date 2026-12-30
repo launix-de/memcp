@@ -1,0 +1,50 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  description: PostgreSQL command arguments retain their values after type resolution
+setup:
+- sql: DROP USER IF EXISTS cmd_literal_reader
+- sql: DROP DATABASE IF EXISTS cmd_literal_db
+- sql: CREATE DATABASE cmd_literal_db
+- sql: CREATE TABLE cmd_literal_db.stable(id INT PRIMARY KEY, label TEXT)
+- sql: INSERT INTO cmd_literal_db.stable VALUES (1,'kept')
+test_cases:
+- name: PostgreSQL creates a role with a case-sensitive password
+  syntax: postgresql
+  sql: CREATE ROLE cmd_literal_reader WITH LOGIN PASSWORD 'First'
+  expect: {affected_rows: 1}
+- name: The new role accepts only the original spelling
+  scm: |
+    (list (not (nil? (sql_authenticate_incarnation "cmd_literal_reader" "First")))
+      (nil? (sql_authenticate_incarnation "cmd_literal_reader" "first")))
+  expect: {result: [true, true]}
+- name: ALTER USER replaces the role password
+  syntax: postgresql
+  sql: ALTER USER cmd_literal_reader WITH PASSWORD 'Second'
+- name: The first credential is retired
+  scm: |
+    (list (nil? (sql_authenticate_incarnation "cmd_literal_reader" "First"))
+      (not (nil? (sql_authenticate_incarnation "cmd_literal_reader" "Second"))))
+  expect: {result: [true, true]}
+- name: IDENTIFIED BY also consumes a compiled expression
+  syntax: postgresql
+  sql: ALTER USER cmd_literal_reader IDENTIFIED BY 'Third'
+- name: The replacement remains case sensitive
+  scm: |
+    (list (nil? (sql_authenticate_incarnation "cmd_literal_reader" "Second"))
+      (not (nil? (sql_authenticate_incarnation "cmd_literal_reader" "Third")))
+      (nil? (sql_authenticate_incarnation "cmd_literal_reader" "third")))
+  expect: {result: [true, true, true]}
+- name: A literal storage option selects the existing filesystem backend
+  syntax: postgresql
+  sql: ALTER DATABASE cmd_literal_db SET STORAGE backend='filesystem'
+- name: Backend publication retains the original row
+  sql: SELECT id,label FROM cmd_literal_db.stable
+  expect: {rows: 1, data: [{id: 1, label: kept}]}
+- name: A quoted absent query identifier is accepted
+  syntax: postgresql
+  sql: KILL QUERY '999999999'
+cleanup:
+- sql: DROP USER IF EXISTS cmd_literal_reader
+- sql: DROP DATABASE IF EXISTS cmd_literal_db

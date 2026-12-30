@@ -93,3 +93,80 @@ test_cases:
       error: true
     cleanup:
     - sql: DROP TABLE IF EXISTS union_completion_counts
+
+  - name: Final UNION removes earlier ALL duplicates in sql
+    syntax: sql
+    sql: SELECT 1 AS n UNION ALL SELECT 1 AS n UNION SELECT 2 AS n ORDER BY n
+    expect:
+      rows: 2
+      data: [{n: 1}, {n: 2}]
+
+  - name: Final UNION removes earlier ALL duplicates in psql
+    syntax: psql
+    sql: SELECT 1 AS n UNION ALL SELECT 1 AS n UNION SELECT 2 AS n ORDER BY n
+    expect:
+      rows: 2
+      data: [{n: 1}, {n: 2}]
+
+  - name: Final UNION removes earlier ALL duplicates in tsql
+    syntax: tsql
+    sql: SELECT 1 AS n UNION ALL SELECT 1 AS n UNION SELECT 2 AS n ORDER BY n
+    expect:
+      rows: 2
+      data: [{n: 1}, {n: 2}]
+
+  - name: Final ALL appends after duplicate removal in sql
+    syntax: sql
+    sql: SELECT 1 AS n UNION SELECT 1 AS n UNION ALL SELECT 1 AS n ORDER BY n
+    expect:
+      rows: 2
+      data: [{n: 1}, {n: 1}]
+
+  - name: Final ALL appends after duplicate removal in psql
+    syntax: psql
+    sql: SELECT 1 AS n UNION SELECT 1 AS n UNION ALL SELECT 1 AS n ORDER BY n
+    expect:
+      rows: 2
+      data: [{n: 1}, {n: 1}]
+
+  - name: Final ALL appends after duplicate removal in tsql
+    syntax: tsql
+    sql: SELECT 1 AS n UNION SELECT 1 AS n UNION ALL SELECT 1 AS n ORDER BY n
+    expect:
+      rows: 2
+      data: [{n: 1}, {n: 1}]
+
+  - name: Parenthesized right UNION keeps its own duplicate removal in sql
+    syntax: sql
+    sql: SELECT 1 AS n UNION ALL (SELECT 1 AS n UNION SELECT 2 AS n) ORDER BY n
+    expect:
+      rows: 3
+      data: [{n: 1}, {n: 1}, {n: 2}]
+
+  - name: Parenthesized right UNION keeps its own duplicate removal in psql
+    syntax: psql
+    sql: SELECT 1 AS n UNION ALL (SELECT 1 AS n UNION SELECT 2 AS n) ORDER BY n
+    expect:
+      rows: 3
+      data: [{n: 1}, {n: 1}, {n: 2}]
+
+  - name: Parenthesized right UNION keeps its own duplicate removal in tsql
+    syntax: tsql
+    sql: SELECT 1 AS n UNION ALL (SELECT 1 AS n UNION SELECT 2 AS n) ORDER BY n
+    expect:
+      rows: 3
+      data: [{n: 1}, {n: 1}, {n: 2}]
+
+  - name: Outer window follows duplicate removal and the final ALL in sql
+    syntax: sql
+    sql: SELECT 1 AS n UNION ALL SELECT 1 AS n UNION DISTINCT SELECT 2 AS n UNION ALL SELECT 2 AS n ORDER BY n LIMIT 2 OFFSET 1
+    expect:
+      rows: 2
+      data: [{n: 2}, {n: 2}]
+
+  - name: Outer window follows duplicate removal and the final ALL in psql
+    syntax: psql
+    sql: SELECT 1 AS n UNION ALL SELECT 1 AS n UNION DISTINCT SELECT 2 AS n UNION ALL SELECT 2 AS n ORDER BY n LIMIT 2 OFFSET 1
+    expect:
+      rows: 2
+      data: [{n: 2}, {n: 2}]

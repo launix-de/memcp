@@ -303,6 +303,7 @@ arithmetic; leave expressions containing columns or functions untouched. */
 
 (define sql_comparison_expr (lambda (op a b)
 	(match op
+		"not_distinct" (list 'sql_compile_expr (list 'sql_null_comparison_compiler true 'sql_bound_equality) a b)
 		"eq" '((quote equal??) a b)
 		"ne" '((quote sql_not) '((quote equal??) a b))
 		"le" '((quote <=) a b)
@@ -1046,6 +1047,8 @@ assignments. The conflict callback always uses the same physical names. */
 		(parser '((define a sql_expression3) (atom "IN" true) "(" (define sub sql_select) ")") '('inner_select_in a sub))
 		(parser '((define a sql_expression3) (atom "NOT" true) (atom "IN" true) "(" (define sub sql_select) ")") (list (quote not) (list (quote inner_select_in) a sub)))
 		/* Collation-aware comparisons (MySQL): enforce given collation on string comparisons */
+		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "<=>" (define b sql_expression2))
+			(list 'sql_compile_expr (list 'sql_null_comparison_compiler true (list 'sql_collation_comparison_compiler collation false)) a b))
 		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "=" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation false) a b))
 		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "==" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation false) a b))
 		(parser '((define a sql_expression3) (atom "COLLATE" true) (define collation sql_identifier) "<>" (define b sql_expression2)) (list 'sql_compile_expr (list 'sql_collation_comparison_compiler collation true) a b))
@@ -1055,6 +1058,7 @@ assignments. The conflict callback always uses the same physical names. */
 			(parser "=" "eq")
 			(parser "<>" "ne")
 			(parser "!=" "ne")
+			(parser "<=>" "not_distinct")
 			(parser "<=" "le")
 			(parser ">=" "ge")
 			(parser "<" "lt")
@@ -1458,42 +1462,6 @@ assignments. The conflict callback always uses the same physical names. */
 			(list (quote resultfields) (list (quote quote) (queryplan_result_titles expanded_query)))
 			execution_plan)
 	)))
-	(define sql_union_all_parts (lambda (query)
-		(match query
-			((symbol union-block) (symbol all) branches order limit offset facts) (list branches order limit offset)
-			((symbol union_all) branches order limit offset) (list branches order limit offset)
-			_ nil)))
-	(define sql_union_distinct_parts (lambda (query)
-		(match query
-			((symbol union-block) (symbol distinct) branches order limit offset facts) (list branches order limit offset)
-			((symbol union_distinct) branches order limit offset) (list branches order limit offset)
-			_ nil)))
-	(define sql_union_all_query (lambda (left right) (begin
-		(define right_parts (sql_union_all_parts right))
-		(if (nil? right_parts)
-			(list (quote union-block)
-				(quote all)
-				(list left (sql_select_clear_stage right))
-				(sql_select_order right)
-				(sql_select_limit right)
-				(sql_select_offset right)
-				'())
-			(match right_parts '(branches order limit offset)
-				(list (quote union-block) (quote all) (cons left branches) order limit offset '())))
-	)))
-	(define sql_union_distinct_query (lambda (left right) (begin
-		(define right_parts (sql_union_distinct_parts right))
-		(if (nil? right_parts)
-			(list (quote union-block)
-				(quote distinct)
-				(list left (sql_select_clear_stage right))
-				(sql_select_order right)
-				(sql_select_limit right)
-				(sql_select_offset right)
-				'())
-			(match right_parts '(branches order limit offset)
-				(list (quote union-block) (quote distinct) (cons left branches) order limit offset '())))
-	)))
 	(define sql_inner_select_kind (lambda (sym) (begin
 		(if (equal?? sym "inner_select")
 			(quote inner_select)
@@ -1534,15 +1502,43 @@ assignments. The conflict callback always uses the same physical names. */
 		(match datasets
 			(cons only '()) (sql_values_row_query schema2 coldesc only)
 			(cons first rest) (reduce rest (lambda (acc row)
-				(sql_union_all_query acc (sql_values_row_query schema2 coldesc row)))
+				(append_union_branch (quote all) acc (sql_values_row_query schema2 coldesc row) nil nil nil))
 				(sql_values_row_query schema2 coldesc first))
 			_ (error "INSERT VALUES requires at least one row")
 		)
 	))
+	(define sql_select_window (parser '(
+		(?
+			(atom "ORDER" true)
+			(atom "BY" true)
+			(define order (+
+				(parser '(
+					(define col sql_expression)
+					(? (atom "COLLATE" true) (define coll sql_identifier))
+					(define direction_desc (or
+						(parser (atom "DESC" true) >)
+						(parser (atom "ASC" true) <)
+						(parser empty <)
+					))
+				) (list col (if coll (collate coll (equal? direction_desc >)) direction_desc)))
+
+				(atom "," true)
+			))
+		)
+		(?
+			(atom "LIMIT" true)
+			(or
+				'((define offset sql_expression) (atom "," true) (define limit sql_expression))
+				'((define limit sql_expression) (atom "OFFSET" true) (define offset sql_expression))
+				'((define limit sql_expression))
+			)
+		)
+	) (list order limit offset)))
 	(define sql_select_core (parser '(
 		(atom "SELECT" true)
 		(define calc_found_rows (? (atom "SQL_CALC_FOUND_ROWS" true)))
 		(define distinct (? (atom "DISTINCT" true)))
+		(? (regex "STRAIGHT_JOIN\\b" true))
 		(define cols (+ (or
 			(parser "*" '("*" '((quote get_column) nil false "*" false)))
 			(parser '((define tbl sql_identifier_quoted) "." "*") '("*" '((quote get_column) tbl false "*" false)))
@@ -1575,32 +1571,7 @@ assignments. The conflict callback always uses the same physical names. */
 			(atom "HAVING" true)
 			(define having sql_expression)
 		)
-		/* ORDER BY + LIMIT */
-		(?
-			(atom "ORDER" true)
-			(atom "BY" true)
-			(define order (+
-				(parser '(
-					(define col sql_expression)
-					(? (atom "COLLATE" true) (define coll sql_identifier))
-					(define direction_desc (or
-						(parser (atom "DESC" true) >)
-						(parser (atom "ASC" true) <)
-						(parser empty <)
-					))
-				) (list col (if coll (collate coll (equal? direction_desc >)) direction_desc)))
-
-				(atom "," true)
-			))
-		)
-		(?
-			(atom "LIMIT" true)
-			(or
-				'((define offset sql_expression) (atom "," true) (define limit sql_expression))
-				'((define limit sql_expression) (atom "OFFSET" true) (define offset sql_expression))
-				'((define limit sql_expression))
-			)
-		)
+		(define window sql_select_window)
 		/* Locking reads are accepted for MySQL compatibility. MemCP's
 		transaction layer owns visibility and write serialization. */
 		(? (atom "FOR" true) (atom "UPDATE" true))
@@ -1610,7 +1581,7 @@ assignments. The conflict callback always uses the same physical names. */
 			(define mode (if distinct (projection_distinct_mode group projected_exprs) nil))
 			(list (quote query-block) schema sources (merge cols) condition
 				(if (equal? mode 'distinct_projection_group) projected_exprs group)
-				having order limit offset '() '()
+				having (car window) (cadr window) (nth window 2) '() '()
 				(merge (list
 					/* Relaxed grouping is relevant only to an aggregating block.
 					Source eligibility belongs to the logical phase after views expand. */
@@ -1621,18 +1592,19 @@ assignments. The conflict callback always uses the same physical names. */
 						'())
 					(if calc_found_rows (list (list (quote sql_calc_found_rows) true)) '())
 					(if distinct (projection_distinct_facts mode) '())))))))
+	(define sql_union_left (parser (or sql_select_core
+		(parser '("(" (define branch sql_select) ")") branch))))
+	(define sql_union_term (parser '(
+		(atom "UNION" true)
+		(define mode (or (parser (atom "ALL" true) (quote all))
+			(parser (? (atom "DISTINCT" true)) (quote distinct))))
+		(define operand (or
+			(parser (define branch sql_select_core) (list branch nil))
+			(parser '("(" (define branch sql_select) ")" (define suffix sql_select_window)) (list branch suffix))))
+	) (list mode (car operand) (cadr operand))))
 	(define sql_select (parser (or
-		(parser '(
-			(define left sql_select_core)
-			(atom "UNION" true)
-			(atom "ALL" true)
-			(define right sql_select)
-		) (sql_union_all_query left right))
-		(parser '(
-			(define left sql_select_core)
-			(atom "UNION" true)
-			(define right sql_select)
-		) (sql_union_distinct_query left right))
+		(parser '((define left sql_union_left) (define terms (+ sql_union_term empty)))
+			(compose_select_union left terms))
 		sql_select_core
 	)))
 

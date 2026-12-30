@@ -307,8 +307,12 @@ Only the consuming compilation creates callbacks; SQL operands stay separate. */
 markers are decorrelated. No executable annotation survives SQL compilation. */
 (define tsql_predicate_expr (lambda (formula)
 	(list (quote sql_type_expr) formula "BOOLEAN" nil)))
+(define tsql_null_comparison_compiler (lambda (op)
+	(sql_null_comparison_compiler (equal? op "eq") (tsql_comparison_compiler "eq"))))
 (define tsql_comparison_expr (lambda (op left right)
-	(list (quote sql_compile_expr) (list (quote tsql_comparison_compiler) op) left right)))
+	(if (has? '("distinct" "not_distinct") op)
+		(list 'sql_compile_expr (list 'tsql_null_comparison_compiler (if (equal? op "distinct") "ne" "eq")) left right)
+		(list (quote sql_compile_expr) (list (quote tsql_comparison_compiler) op) left right))))
 (define tsql_column_type (parser (define name tsql_identifier) (toUpper name)))
 (define tsql_storage_type (lambda (name)
 	/* Text declarations remain native metadata. Storage chooses its value
@@ -3075,6 +3079,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(parser ">=" "ge")
 			(parser "<" "lt")
 			(parser ">" "gt")
+			(parser '((atom "IS" true) (atom "NOT" true) (atom "DISTINCT" true) (atom "FROM" true)) "not_distinct")
+			(parser '((atom "IS" true) (atom "DISTINCT" true) (atom "FROM" true)) "distinct")
 		)) (define b tsql_expression2)) (tsql_comparison_expr op a b))
 		(parser '((define a tsql_expression3) (atom "LIKE" true) (define b tsql_expression2)) (list (quote sql_compile_expr) (quote tsql_compile_like) a b))
 		(parser '((define a tsql_expression3) (atom "NOT" true) (atom "LIKE" true) (define b tsql_expression2)) (list (quote sql_not) (list (quote sql_compile_expr) (quote tsql_compile_like) a b)))
@@ -3374,16 +3380,6 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(list "*" (list (quote sql_compile_column) (quote tsql_compile_column)
 			(list (quote get_column) "__tsql_query_source" false "*" false)))
 		true nil nil nil nil nil '() '() '())))
-	/* UNION is left associative. Flatten only an adjacent union with the same
-	mode and no intervening result window; every branch keeps its own TOP. */
-	(define tsql_union_query (lambda (mode left right) (begin
-		(define branches (match left
-			((symbol union-block) previous branches order limit offset facts)
-			(if (and (equal? previous mode) (nil? order) (nil? limit) (nil? offset)
-				(empty_list? facts)) (append branches right)
-				(list left right))
-			_ (list left right)))
-		(list (quote union-block) mode branches nil nil nil '()))))
 	(define tsql_inner_select_kind (lambda (sym) (begin
 		(if (equal?? sym "inner_select")
 			(quote inner_select)
@@ -3423,7 +3419,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(match datasets
 			(cons only '()) (tsql_values_row_query schema2 coldesc only)
 			(cons first rest) (reduce rest (lambda (acc row)
-				(tsql_union_query (quote all) acc (tsql_values_row_query schema2 coldesc row)))
+				(append_union_branch (quote all) acc (tsql_values_row_query schema2 coldesc row) nil nil nil))
 				(tsql_values_row_query schema2 coldesc first))
 			_ (error "INSERT VALUES requires at least one row")
 		)
@@ -3662,7 +3658,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(? (define query_hint tsql_query_hints))
 	) (begin
 			(define query (tsql_select_window
-				(reduce terms (lambda (query term) (tsql_union_query (car term) query (cadr term))) (car left))
+				(reduce terms (lambda (query term) (append_union_branch (car term) query (cadr term) nil nil nil)) (car left))
 				order suffix_stage (and (empty_list? terms) (cadr left))))
 			(if query_hint (match query
 				((symbol query-block) db sources fields condition group having order limit offset hidden stages facts)

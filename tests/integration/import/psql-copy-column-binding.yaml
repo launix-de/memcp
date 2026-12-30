@@ -1,0 +1,74 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: PostgreSQL COPY binds the SQL column name and preserves its declared storage identity
+  syntax: psql
+  isolated: true
+setup:
+- sql: DROP TABLE IF EXISTS copy_renamed
+- sql: CREATE TABLE copy_renamed (id INT PRIMARY KEY, note TEXT, previous_flag BOOLEAN)
+- scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define tx (s "__memcp_tx"))
+      (define h (table "memcp-tests" false "copy_renamed" false tx))
+      (define c (show h "column" "previous_flag" false tx))
+      (renamecolumn h "previous_flag" "active" false "previous_flag"
+        (list (c "RawType") (coalesceNil (c "Dimensions") '())
+          (c "Null") (coalesceNil (c "Collation") "")) tx)
+      (tx_commit s))
+cleanup:
+- sql: DROP TABLE IF EXISTS copy_renamed
+test_cases:
+- name: A partial final stream batch uses the renamed boolean column
+  scm: |
+    (psql_copy_insert_stream "memcp-tests" "copy_renamed" '("active" "id" "note")
+      (streamString "t\t1\tfirst"))
+- name: Inline COPY binds its own column order and decodes the target type
+  scm: |
+    (load_psql "memcp-tests"
+      (streamString "COPY public.copy_renamed (id, note, active) FROM stdin;\n2\tsecond\tf\n\\.\n")
+      (sql_policy "root"))
+- name: The old storage name is no longer an SQL column even in an empty stream
+  scm: |
+    (psql_copy_insert_stream "memcp-tests" "copy_renamed" '("id" "previous_flag")
+      (streamString ""))
+  expect:
+    error: true
+    contains: previous_flag
+- name: Only the two accepted rows are present with their original values
+  sql: SELECT id, note, active FROM copy_renamed ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - {id: 1, note: first, active: true}
+    - {id: 2, note: second, active: false}
+- name: Inline COPY rejects a stale target before accepting its first row
+  scm: |
+    (load_psql "memcp-tests"
+      (streamString "COPY public.copy_renamed (id, previous_flag) FROM stdin;\n2000\tt\n\\.\n")
+      (sql_policy "root"))
+  expect:
+    error: true
+    contains: previous_flag
+- name: A full batch and its final partial batch share the same target binding
+  scm: |
+    (psql_copy_insert_stream "memcp-tests" "copy_renamed" '("id" "active")
+      (streamString (reduce (produceN 1001) (lambda (text i)
+        (concat text (+ i 3) "\t" (if (equal? (mod i 2) 0) "t" "f") "\n")) "")))
+- name: Every input row retained the requested boolean and no stale row was inserted
+  sql: |
+    SELECT COUNT(*) AS n, MIN(id) AS first_id, MAX(id) AS last_id,
+           SUM(CASE WHEN active = (id % 2 = 1) THEN 1 ELSE 0 END) AS correct
+    FROM copy_renamed
+  expect:
+    rows: 1
+    data:
+    - {n: 1003, first_id: 1, last_id: 1003, correct: 1003}
+- name: The last row of the first batch and first row of the next are distinct
+  sql: SELECT id, active FROM copy_renamed WHERE id IN (1002,1003) ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - {id: 1002, active: false}
+    - {id: 1003, active: true}

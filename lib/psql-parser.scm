@@ -258,6 +258,8 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 
 (define psql_comparison_expr (lambda (op a b)
 	(match op
+		"distinct" (list 'sql_compile_expr (list 'sql_null_comparison_compiler false 'sql_bound_equality) a b)
+		"not_distinct" (list 'sql_compile_expr (list 'sql_null_comparison_compiler true 'sql_bound_equality) a b)
 		"eq" '((quote equal??) a b)
 		"ne" '((quote sql_not) '((quote equal??) a b))
 		"le" '((quote <=) a b)
@@ -377,6 +379,8 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(parser ">=" "ge")
 			(parser "<" "lt")
 			(parser ">" "gt")
+			(parser '((atom "IS" true) (atom "NOT" true) (atom "DISTINCT" true) (atom "FROM" true)) "not_distinct")
+			(parser '((atom "IS" true) (atom "DISTINCT" true) (atom "FROM" true)) "distinct")
 		)) (define b psql_expression2)) (psql_comparison_expr op a b))
 		/* ILIKE is Postgres case-insensitive LIKE. */
 		(parser '((define a psql_expression3) (atom "NOT" true) (atom "ILIKE" true) (define b psql_expression2)) '('sql_not '('strlike a b "utf8mb4_general_ci")))
@@ -608,7 +612,10 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		/* PostgreSQL positional $N placeholder: compiles to (session "vN"), 1-indexed */
 		(parser '((atom "$" false) (define n (regex "[0-9]+"))) (list (quote session) (concat "v" n)))
 		psql_number
-		psql_string
+		/* Expression literals have significant trailing spaces. Give the
+		implicit text collation lower precedence than a declared column. */
+		(parser (define literal psql_string)
+			(list 'sql_type_expr literal "VARCHAR" (list "bin" 4)))
 		psql_column
 	)))
 
@@ -668,6 +675,24 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		(parser '((define l tabledef) (atom "RIGHT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledefs) (atom "ON" true) (define e psql_expression)) (match l '(id schema tbl _ nil declarations) (cons '(id schema tbl true e declarations) r)))
 		(parser (define t tabledef) '(t))
 	)))
+	/* Derived VALUES follows UNION ALL typing and preserves duplicate rows.
+	The usual derived-column alias handler can then rename any prefix. */
+	(define psql_derived_query (parser (or
+		(parser '((atom "VALUES" true)
+			(define rows (+ (parser '("(" (define fields (+ psql_expression ",")) ")") fields) ",")))
+			(begin
+				(define width (count (car rows)))
+				(define branches (map rows (lambda (row) (begin
+					(if (equal? (count row) width) true (error "VALUES rows must have equal width"))
+					(make_query_block schema '()
+						(merge (mapIndex row (lambda (i expr) (list (concat "column" (+ i 1)) expr))))
+						true nil nil nil nil nil '() '() '())))))
+				(match branches
+					(cons only '()) only
+					_ (make_union_block 'all branches '() nil nil '()))))
+		psql_select
+	)))
+
 	(define tabledef (parser (or
 		/* PostgreSQL set-returning JSON functions remain logical relation
 		descriptors until physical lowering binds their invocation inputs. */
@@ -712,12 +737,12 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		(parser '((or (atom "JSON_TO_RECORDSET" true) (atom "JSONB_TO_RECORDSET" true)) "(" (define doc psql_expression) ")"
 			(atom "AS" true) (define id psql_identifier) "(" (define definitions (+ (parser '((define name psql_identifier) psql_type) name) ",")) ")")
 			(list id schema (list (quote table-function) "recordset" (list doc (list (quote quote) definitions)) definitions) false nil nil))
-		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (atom "AS" true) (define id psql_identifier) "(" (define aliases (+ psql_identifier ",")) ")")
+		(parser '((atom "(" true) (define query psql_derived_query) (atom ")" true) (atom "AS" true) (define id psql_identifier) "(" (define aliases (+ psql_identifier ",")) ")")
 			(list id schema (psql_apply_derived_column_aliases query aliases) false nil nil)) /* inner select with relation and column aliases */
-		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (define id psql_identifier) "(" (define aliases (+ psql_identifier ",")) ")")
+		(parser '((atom "(" true) (define query psql_derived_query) (atom ")" true) (define id psql_identifier) "(" (define aliases (+ psql_identifier ",")) ")")
 			(list id schema (psql_apply_derived_column_aliases query aliases) false nil nil)) /* AS is optional */
-		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (atom "AS" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
-		(parser '((atom "(" true) (define query psql_select) (atom ")" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
+		(parser '((atom "(" true) (define query psql_derived_query) (atom ")" true) (atom "AS" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
+		(parser '((atom "(" true) (define query psql_derived_query) (atom ")" true) (define id psql_identifier)) '(id schema query false nil nil)) /* inner select as from */
 		/* TODO: case insensititive table search */
 		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (atom "AS" true) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
 		(parser '((define schema psql_identifier) (atom "." true) (define tbl psql_identifier) (define id psql_identifier)) (begin (if policy (policy schema tbl false) true) '(id schema tbl false nil nil)))
@@ -757,42 +782,33 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		'(schema tables fields condition group having order limit offset) (list schema tables fields condition group having nil nil nil)
 		_ query
 	)))
-	(define psql_union_all_parts (lambda (query)
-		(match query
-			((symbol union-block) (symbol all) branches order limit offset facts) (list branches order limit offset)
-			((symbol union_all) branches order limit offset) (list branches order limit offset)
-			_ nil)))
-	(define psql_union_distinct_parts (lambda (query)
-		(match query
-			((symbol union-block) (symbol distinct) branches order limit offset facts) (list branches order limit offset)
-			((symbol union_distinct) branches order limit offset) (list branches order limit offset)
-			_ nil)))
-	(define psql_union_all_query (lambda (left right) (begin
-		(define right_parts (psql_union_all_parts right))
-		(if (nil? right_parts)
-			(list (quote union-block)
-				(quote all)
-				(list left (psql_select_clear_stage right))
-				(psql_select_order right)
-				(psql_select_limit right)
-				(psql_select_offset right)
-				'())
-			(match right_parts '(branches order limit offset)
-				(list (quote union-block) (quote all) (cons left branches) order limit offset '())))
-	)))
-	(define psql_union_distinct_query (lambda (left right) (begin
-		(define right_parts (psql_union_distinct_parts right))
-		(if (nil? right_parts)
-			(list (quote union-block)
-				(quote distinct)
-				(list left (psql_select_clear_stage right))
-				(psql_select_order right)
-				(psql_select_limit right)
-				(psql_select_offset right)
-				'())
-			(match right_parts '(branches order limit offset)
-				(list (quote union-block) (quote distinct) (cons left branches) order limit offset '())))
-	)))
+	(define psql_select_window (parser '(
+		(?
+			(atom "ORDER" true)
+			(atom "BY" true)
+			(define order (+
+				(parser '(
+					(define col psql_expression)
+					(? (atom "COLLATE" true) (define coll psql_identifier))
+					(define direction_desc (or
+						(parser (atom "DESC" true) >)
+						(parser (atom "ASC" true) <)
+						(parser empty <)
+					))
+				) (list col (if coll (collate coll (equal? direction_desc >)) direction_desc)))
+
+				(atom "," true)
+			))
+		)
+		(?
+			(atom "LIMIT" true)
+			(or
+				'((define offset psql_expression) (atom "," true) (define limit psql_expression))
+				'((define limit psql_expression) (atom "OFFSET" true) (define offset psql_expression))
+				'((define limit psql_expression))
+			)
+		)
+	) (list order limit offset)))
 	(define psql_select_core (parser '(
 		(atom "SELECT" true)
 		(define distinct (? (atom "DISTINCT" true)))
@@ -825,51 +841,27 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(atom "HAVING" true)
 			(define having psql_expression)
 		)
-		/* ORDER BY + LIMIT */
-		(?
-			(atom "ORDER" true)
-			(atom "BY" true)
-			(define order (+
-				(parser '(
-					(define col psql_expression)
-					(? (atom "COLLATE" true) (define coll psql_identifier))
-					(define direction_desc (or
-						(parser (atom "DESC" true) >)
-						(parser (atom "ASC" true) <)
-						(parser empty <)
-					))
-				) (list col (if coll (collate coll (equal? direction_desc >)) direction_desc)))
-
-				(atom "," true)
-			))
-		)
-		(?
-			(atom "LIMIT" true)
-			(or
-				'((define offset psql_expression) (atom "," true) (define limit psql_expression))
-				'((define limit psql_expression) (atom "OFFSET" true) (define offset psql_expression))
-				'((define limit psql_expression))
-			)
-		)
+		(define window psql_select_window)
 	) (begin
 			(define fields (merge cols))
 			(define projected (if distinct (extract_assoc fields (lambda (_title expr) expr)) '()))
 			(define mode (if distinct (projection_distinct_mode group projected) nil))
 			(list (quote query-block) schema (if (nil? from) '() (merge from)) fields condition
 				(if (equal? mode 'distinct_projection_group) projected group)
-				having order limit offset '() '() (if distinct (projection_distinct_facts mode) '())))))
+				having (car window) (cadr window) (nth window 2) '() '() (if distinct (projection_distinct_facts mode) '())))))
+	(define psql_union_left (parser (or psql_select_core
+		(parser '("(" (define branch psql_select) ")") branch))))
+	(define psql_union_term (parser '(
+		(atom "UNION" true)
+		(define mode (or (parser (atom "ALL" true) (quote all))
+			(parser (? (atom "DISTINCT" true)) (quote distinct))))
+		(define operand (or
+			(parser (define branch psql_select_core) (list branch nil))
+			(parser '("(" (define branch psql_select) ")" (define suffix psql_select_window)) (list branch suffix))))
+	) (list mode (car operand) (cadr operand))))
 	(define psql_select (parser (or
-		(parser '(
-			(define left psql_select_core)
-			(atom "UNION" true)
-			(atom "ALL" true)
-			(define right psql_select)
-		) (psql_union_all_query left right))
-		(parser '(
-			(define left psql_select_core)
-			(atom "UNION" true)
-			(define right psql_select)
-		) (psql_union_distinct_query left right))
+		(parser '((define left psql_union_left) (define terms (+ psql_union_term empty)))
+			(compose_select_union left terms))
 		psql_select_core
 	)))
 
@@ -1260,7 +1252,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 
 		(parser '((atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id psql_identifier)
 			(atom "SET" true) (atom "STORAGE" true)
-			(define opts (+ (parser '((define k psql_identifier) "=" (define v psql_expression)) '(k v)) ",")))
+			(define opts (+ (parser '((define k psql_identifier) "=" (define v psql_expression)) (list k (sql_type_formula '() v))) ",")))
 			(begin (if policy (policy "system" true true) true)
 				'((quote alterdatabase_storage) id (cons (quote list) (merge opts)) nil nil (list (quote session) "__memcp_tx"))))
 		(parser '((atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id psql_identifier)
@@ -1300,19 +1292,19 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 				'((? (atom "WITH" true)) (? (or (atom "SUPERUSER" true) (atom "LOGIN" true))) (atom "PASSWORD" true) (define password psql_expression))
 		)))
 			(begin (if policy (policy "system" true true) true)
-				'('insert '('table "system" false "user" false (quote tx)) '(list "username" "password" "admin") '(list '(list username '('password password) false)) '(list) '((quote lambda) '() '((quote error) "user already exists")))
+				'('insert '('table "system" false "user" false (quote tx)) '(list "username" "password" "admin") '(list '(list username '('password (sql_type_formula '() password)) false)) '(list) '((quote lambda) '() '((quote error) "user already exists")))
 		))
 		/* ALTER USER password: MySQL (IDENTIFIED BY) and PostgreSQL (WITH PASSWORD / PASSWORD) */
 		(parser '((atom "ALTER" true) (atom "USER" true) (define username psql_identifier)
 			(? (atom "WITH" true))
 			(atom "PASSWORD" true) (define password psql_expression))
 			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "password" '('password password))) '__scan_acc)) nil nil false)
+				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "password" '('password (sql_type_formula '() password)))) '__scan_acc)) nil nil false)
 		))
 		(parser '((atom "ALTER" true) (atom "USER" true) (define username psql_identifier)
 			(atom "IDENTIFIED" true) (atom "BY" true) (define password psql_expression))
 			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "password" '('password password))) '__scan_acc)) nil nil false)
+				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "password" '('password (sql_type_formula '() password)))) '__scan_acc)) nil nil false)
 		))
 		/* ALTER USER SUPERUSER / NOSUPERUSER — PostgreSQL admin grant */
 		(parser '((atom "ALTER" true) (atom "USER" true) (define username psql_identifier) (atom "SUPERUSER" true))
@@ -1473,7 +1465,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 
 		/* KILL [QUERY|CONNECTION] id */
 		(parser '((atom "KILL" true) (? (or (atom "QUERY" true) (atom "CONNECTION" true))) (define id psql_expression))
-			'((quote kill_query) id))
+			'((quote kill_query) (sql_type_formula '() id)))
 
 		/* SHOW [GLOBAL|SESSION] VARIABLES [LIKE pattern] */
 		(parser '((atom "SHOW" true) (? (or (atom "GLOBAL" true) (atom "SESSION" true))) (atom "VARIABLES" true) (? (atom "LIKE" true) (define likepattern psql_expression))) (cons '!begin '(
@@ -1594,12 +1586,17 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		)
 )))
 
-(define psql_copy_column_types (lambda (schema tbl columns) (begin
-	(define table_info (show schema tbl))
-	(map columns (lambda (col) (begin
-		(define col_info (find table_info (lambda (info) (equal?? (info "Field") col)) nil))
-		(toLower (coalesce (if col_info (col_info "RawType") nil) (if col_info (col_info "Type") nil) ""))
-	)))
+/* Resolve the public target list once, before reading any rows. Decode
+fields and address each batch using the same ordered column declarations. */
+(define psql_copy_begin (lambda (schema tbl columns state) (begin
+	(define declarations (get_schema schema tbl nil))
+	(define bound (map columns (lambda (name) (sql_bound_column declarations name false))))
+	(state "copy_tbl" tbl)
+	(state "copy_cols" (map bound sql_column_storage_name))
+	(state "copy_types" (map bound (lambda (column)
+		(toLower (coalesce (column "RawType") (column "Type") "")))))
+	(state "copy_rows" '())
+	(state "copy_rows_count" 0)
 )))
 
 (define psql_copy_decode_row (lambda (fields column_types)
@@ -1614,24 +1611,22 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		line)
 ))
 
-(define psql_copy_flush_rows (lambda (schema tbl columns state) (begin
+(define psql_copy_flush_rows (lambda (schema state) (begin
 	(define rows (state "copy_rows"))
 	(if (empty_list? rows)
 		false
 		(begin
-			(insert (table schema false tbl false nil) columns (reverse rows))
+			(insert (table schema false (state "copy_tbl") false nil) (state "copy_cols") (reverse rows))
 			(state "copy_rows" '())
 			(state "copy_rows_count" 0)
 			true))
 )))
 
 (define psql_copy_stdin_line (lambda (schema state line) (begin
-	(define tbl (state "copy_tbl"))
-	(define columns (state "copy_cols"))
 	(define column_types (state "copy_types"))
 	(if (equal? (psql_copy_line_payload line) "\\.")
 		(begin
-			(psql_copy_flush_rows schema tbl columns state)
+			(psql_copy_flush_rows schema state)
 			(state "copy_tbl" nil)
 			(state "copy_cols" nil)
 			(state "copy_types" nil)
@@ -1642,22 +1637,18 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 				(state "copy_rows")))
 			(state "copy_rows_count" (+ (state "copy_rows_count") 1))
 			(if (>= (state "copy_rows_count") 1000)
-				(psql_copy_flush_rows schema tbl columns state)
+				(psql_copy_flush_rows schema state)
 				false)))
 )))
 
 (define psql_copy_insert_stream (lambda (schema tbl columns source) (begin
 	(define state (newsession))
-	(state "copy_tbl" tbl)
-	(state "copy_cols" columns)
-	(state "copy_types" (psql_copy_column_types schema tbl columns))
-	(state "copy_rows" '())
-	(state "copy_rows_count" 0)
+	(psql_copy_begin schema tbl columns state)
 	(load source (lambda (line)
 		(if (equal? (psql_copy_line_payload line) "")
 			false
 			(psql_copy_stdin_line schema state line))) "\n")
-	(psql_copy_flush_rows schema tbl columns state)
+	(psql_copy_flush_rows schema state)
 )))
 
 (define psql_skip_function_line (lambda (state psql_line line)
@@ -1758,12 +1749,8 @@ substring replace (which is the historical behaviour). */
 				(state "line" (lambda (line)
 					(psql_skip_function_line state psql_line line)))
 				(concat "COPY " def " FROM stdin;\n")
-				(match (psql_copy_def def) '(tbl columns) (begin
-					(state "copy_tbl" tbl)
-					(state "copy_cols" columns)
-					(state "copy_types" (psql_copy_column_types schema tbl columns))
-					(state "copy_rows" '())
-					(state "copy_rows_count" 0)))
+				(match (psql_copy_def def) '(tbl columns)
+					(psql_copy_begin schema tbl columns state))
 				(concat "COPY " def " FROM '" path "';\n") (psql_handle_copy_path schema source_dir def path)
 				(concat start ";" rest) (begin
 					(state "dump_schema" (psql_eval_import_command

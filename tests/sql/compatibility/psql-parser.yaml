@@ -749,6 +749,22 @@ test_cases:
       rows: 1
       data: [{constraint_name: PRIMARY, column_name: id}]
 
+  - name: Derived VALUES preserves duplicate rows and column aliases
+    sql: SELECT COUNT(*) AS row_count,SUM(q.unit) AS total FROM (VALUES(1),(1),(2)) q(unit)
+    expect: {rows: 1, data: [{row_count: 3, total: 4}]}
+  - name: Derived VALUES retains default names beyond an alias prefix
+    sql: SELECT v.k, v.column2 FROM (VALUES (2,20),(1,10),(3,NULL)) AS v(k) ORDER BY v.k
+    expect: {rows: 3, data: [{k: 1, column2: 10}, {k: 2, column2: 20}, {k: 3, column2: null}]}
+  - name: Derived VALUES accepts a single computed row without column aliases
+    sql: SELECT v.column1, v.column2 FROM (VALUES (3+4, 8)) v
+    expect: {rows: 1, data: [{column1: 7, column2: 8}]}
+  - name: Derived VALUES rejects unequal widths before scanning
+    sql: SELECT v.a FROM (VALUES (1,2), (3)) AS v(a,b)
+    expect: {error: true, contains: ["equal width"]}
+  - name: Derived VALUES cannot name more columns than the input supplies
+    sql: SELECT v.a FROM (VALUES (1,2), (3,4)) v(a,b,c)
+    expect: {error: true, contains: ["more column aliases"]}
+
 cleanup:
   - sql: "DROP VIEW IF EXISTS psql_data_view"
   - sql: "DROP TABLE IF EXISTS psql_group_item"

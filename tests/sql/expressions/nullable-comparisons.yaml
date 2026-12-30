@@ -1,0 +1,121 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://mariadb.com/docs/server/reference/sql-structure/operators/comparison-operators/null-safe-equal
+# https://www.postgresql.org/docs/current/functions-comparison.html
+# https://learn.microsoft.com/sql/t-sql/queries/is-distinct-from-transact-sql
+metadata:
+  isolated: true
+  description: Typed NULL-aware equality returns a definite truth value even under negation
+setup:
+- sql: DROP TABLE IF EXISTS cmp_nullable
+- sql: CREATE TABLE cmp_nullable(id INT PRIMARY KEY,a INT,b INT)
+- sql: INSERT INTO cmp_nullable VALUES(1,NULL,NULL),(2,NULL,0),(3,0,NULL),(4,0,0),(5,0,1),(6,1,1),(7,1,NULL),(8,NULL,1),(9,1,0)
+test_cases:
+- name: sql evaluates both directions and preserves ordinary equality
+  syntax: sql
+  sql: |
+    SELECT id,
+      CASE WHEN a<=>b THEN 1 WHEN NOT (a<=>b) THEN 0 ELSE -1 END AS same_value,
+      CASE WHEN NOT (b<=>a) THEN 1 WHEN NOT (NOT (b<=>a)) THEN 0 ELSE -1 END AS different_value,
+      CASE WHEN a=b THEN 1 WHEN a<>b THEN 0 ELSE -1 END AS ordinary_value
+    FROM cmp_nullable ORDER BY id
+  expect: &matrix
+    rows: 9
+    data:
+    - {id: 1, same_value: 1, different_value: 0, ordinary_value: -1}
+    - {id: 2, same_value: 0, different_value: 1, ordinary_value: -1}
+    - {id: 3, same_value: 0, different_value: 1, ordinary_value: -1}
+    - {id: 4, same_value: 1, different_value: 0, ordinary_value: 1}
+    - {id: 5, same_value: 0, different_value: 1, ordinary_value: 0}
+    - {id: 6, same_value: 1, different_value: 0, ordinary_value: 1}
+    - {id: 7, same_value: 0, different_value: 1, ordinary_value: -1}
+    - {id: 8, same_value: 0, different_value: 1, ordinary_value: -1}
+    - {id: 9, same_value: 0, different_value: 1, ordinary_value: 0}
+- name: PostgreSQL evaluates both directions and preserves ordinary equality
+  syntax: postgresql
+  sql: |
+    SELECT id,
+      CASE WHEN a IS NOT DISTINCT FROM b THEN 1 WHEN NOT (a IS NOT DISTINCT FROM b) THEN 0 ELSE -1 END AS same_value,
+      CASE WHEN b IS DISTINCT FROM a THEN 1 WHEN NOT (b IS DISTINCT FROM a) THEN 0 ELSE -1 END AS different_value,
+      CASE WHEN a=b THEN 1 WHEN a<>b THEN 0 ELSE -1 END AS ordinary_value
+    FROM cmp_nullable ORDER BY id
+  expect: *matrix
+- name: tsql evaluates both directions and preserves ordinary equality
+  syntax: tsql
+  sql: |
+    SELECT id,
+      CASE WHEN a IS NOT DISTINCT FROM b THEN 1 WHEN NOT (a IS NOT DISTINCT FROM b) THEN 0 ELSE -1 END AS same_value,
+      CASE WHEN b IS DISTINCT FROM a THEN 1 WHEN NOT (b IS DISTINCT FROM a) THEN 0 ELSE -1 END AS different_value,
+      CASE WHEN a=b THEN 1 WHEN a<>b THEN 0 ELSE -1 END AS ordinary_value
+    FROM cmp_nullable ORDER BY id
+  expect: *matrix
+- name: Nullable clients match both NULL source rows while an absent client is preserved
+  sql: |
+    SELECT l.id AS caller,r.id AS hit FROM cmp_nullable l LEFT JOIN cmp_nullable r
+    ON l.a<=>r.b AND r.id<=3 WHERE l.id IN (1,3,6) ORDER BY l.id,r.id
+  expect: &hits
+    rows: 4
+    data:
+    - {caller: 1, hit: 1}
+    - {caller: 1, hit: 3}
+    - {caller: 3, hit: 2}
+    - {caller: 6, hit: null}
+- name: postgresql retains the matched NULLs and the unmatched row under reversed operands
+  syntax: postgresql
+  sql: |
+    SELECT l.id AS caller,r.id AS hit FROM cmp_nullable l LEFT JOIN cmp_nullable r
+    ON r.b IS NOT DISTINCT FROM l.a AND r.id<=3 WHERE l.id IN (1,3,6) ORDER BY l.id,r.id
+  expect: *hits
+- name: tsql retains the matched NULLs and the unmatched row under reversed operands
+  syntax: tsql
+  sql: |
+    SELECT l.id AS caller,r.id AS hit FROM cmp_nullable l LEFT JOIN cmp_nullable r
+    ON r.b IS NOT DISTINCT FROM l.a AND r.id<=3 WHERE l.id IN (1,3,6) ORDER BY l.id,r.id
+  expect: *hits
+- name: Explicit text comparison retains binary spelling and general case folding
+  sql: SELECT CASE WHEN 'a' COLLATE utf8mb4_bin <=> 'A' THEN 1 ELSE 0 END AS exact_value,CASE WHEN 'a' COLLATE utf8mb4_general_ci <=> 'A' THEN 1 ELSE 0 END AS folded_value
+  expect: {rows: 1, data: [{exact_value: 0, folded_value: 1}]}
+- name: TSQL equality converts temporal types before comparing and respects binary spelling
+  syntax: tsql
+  sql: |
+    SELECT CASE WHEN CAST('2024-01-03' AS DATE) IS NOT DISTINCT FROM CAST('2024-01-03' AS DATETIME2) THEN 1 ELSE 0 END AS dates_equal,
+      CASE WHEN N'a' COLLATE Latin1_General_BIN2 IS DISTINCT FROM N'A' THEN 1 ELSE 0 END AS binary_difference
+  expect: {rows: 1, data: [{dates_equal: 1, binary_difference: 1}]}
+- name: Typed callbacks run once per operand even when the first operand is NULL
+  scm: |
+    (begin
+      (define run (lambda (compiler value other datatype collation)
+        (begin
+          (define calls (newsession))
+          (calls "left" 0) (calls "right" 0)
+          (define left (lambda () (begin (calls "left" (+ 1 (calls "left"))) value)))
+          (define right (lambda () (begin (calls "right" (+ 1 (calls "right"))) other)))
+          (define info (compiler (list (sql_info (list left) datatype collation)
+            (sql_info (list right) datatype collation))))
+          (define result (eval (sql_info_formula info)))
+          (list result (calls "left") (calls "right") (sql_info_datatype info)))))
+      (list (run (sql_null_comparison_compiler true sql_bound_equality) nil 0 "INT" nil)
+        (run (sql_null_comparison_compiler false sql_bound_equality) nil nil "INT" nil)
+        (run (sql_null_comparison_compiler true sql_bound_equality) "K " "K" "VARCHAR" (list "utf8mb4_bin" 2))
+        (run (tsql_null_comparison_compiler "ne") nil "A" "NVARCHAR" (list "Latin1_General_BIN2" 2))))
+  expect:
+    result: [[false,1,1,BOOLEAN],[false,1,1,BOOLEAN],[true,1,1,BOOLEAN],[true,1,1,BOOLEAN]]
+- name: PostgreSQL text equality respects the literal binary collation
+  syntax: postgresql
+  sql: SELECT CASE WHEN 'a' IS DISTINCT FROM 'A' THEN 1 ELSE 0 END AS exact_value
+  expect: {rows: 1, data: [{exact_value: 1}]}
+- name: Unused nullable UNIQUE input still multiplies the driver for two matching NULL values
+  setup:
+  - sql: DROP TABLE IF EXISTS cmp_unique
+  - sql: CREATE TABLE cmp_unique(id INT PRIMARY KEY,b INT UNIQUE)
+  - sql: INSERT INTO cmp_unique VALUES(1,NULL),(2,NULL),(3,0)
+  sql: |
+    SELECT l.id AS caller FROM cmp_nullable l LEFT JOIN cmp_unique r
+    ON l.a<=>r.b WHERE l.id IN (1,3,6) ORDER BY l.id
+  expect:
+    rows: 4
+    data: [{caller: 1},{caller: 1},{caller: 3},{caller: 6}]
+  cleanup:
+  - sql: DROP TABLE IF EXISTS cmp_unique
+cleanup:
+- sql: DROP TABLE IF EXISTS cmp_nullable
