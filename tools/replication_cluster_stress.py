@@ -103,16 +103,15 @@ def configure_cluster_io(node, config, shared):
     node.node_args += [f"--cluster-bandwidth-mbps={config['cluster_bandwidth_mbps']}",
                        f"--cluster-latency-ms={config['cluster_latency_ms']}"]
     backend = {"backend": config["storage_backend"]}
-    if config["storage_backend"] == "filesystem":
-        payload = shared.resolve()
-        if payload.name != node.database:
-            raise DrillFailure("shared filesystem directory must match its logical database component")
-        backend["root"] = str(payload.parent)
-    elif config["storage_backend"] == "FakeRemote":
-        backend.update(prefix=str(shared.resolve()), latency_ms=config["storage_latency_ms"],
+    shared = shared.resolve()
+    if config["storage_backend"] == "FakeRemote":
+        backend.update(prefix=str(shared), latency_ms=config["storage_latency_ms"],
                        bandwidth_mbps=config["storage_bandwidth_mbps"])
+    else:
+        if shared.name != node.database:
+            raise DrillFailure("shared filesystem directory must retain its native database name")
+        backend["root"] = str(shared.parent)
     (node.data_dir / f"{node.database}.json").write_text(json.dumps(backend))
-    node.database_dir = shared.resolve()
 
 
 def io_stats(node):
@@ -493,7 +492,6 @@ class Node(OwnedServer):
         super().__init__(args.binary, ROOT / "lib/main.scm", data, directory, args.timeout)
         self.name = name
         self.database = database
-        self.database_dir = data / database
         self.port, self.mysql_port = free_port(), free_port()
         self.replication = replication
         self.password = local_password
@@ -506,6 +504,21 @@ class Node(OwnedServer):
         self.executor = shlex.split(args.executor)
         self.startup_timeout = args.startup_timeout
         self.client = Client(self.port, self.timeout, database=self.database)
+
+    def database_directory(self, name=None):
+        """Observe the same explicit backend namespace that this owned server uses."""
+        name = self.database if name is None else name
+        config_path = self.data_dir / f"{name}.json"
+        config = json.loads(config_path.read_text()) if config_path.exists() else {}
+        if config.get("backend", "filesystem") == "filesystem":
+            base = Path(config.get("root", self.data_dir))
+            if not base.is_absolute():
+                base = self.data_dir / base
+            return base / name
+        if config["backend"] == "FakeRemote":
+            path = Path(config.get("prefix", name))
+            return path if path.is_absolute() else self.data_dir / path
+        raise DrillFailure("filesystem observations require a filesystem-backed test backend")
 
     def start(self, *, retired=False, probe_sql=True):
         if self.process is not None:
@@ -590,7 +603,7 @@ class Node(OwnedServer):
         return json.loads(result)
 
     def records(self, table):
-        schema = json.loads((self.database_dir / "schema.json").read_text())["tables"][table]
+        schema = json.loads((self.database_directory() / "schema.json").read_text())["tables"][table]
         shards = schema.get("PShards" if schema["ShardMode"] == "partition" else "Shards") or []
         snapshot = self.snapshot()
         resources = database_records(self.database, {"tables": {table: schema}}, snapshot)
@@ -606,8 +619,7 @@ class Node(OwnedServer):
 
     def database_records(self, database=None):
         name = self.database if database is None else database
-        directory = self.database_dir if name == self.database else self.data_dir / name
-        schema = json.loads((directory / "schema.json").read_text())
+        schema = json.loads((self.database_directory(name) / "schema.json").read_text())
         return database_records(name, schema, self.snapshot())
 
     def assert_exclusive(self, database=None, owner=None, state="M"):
@@ -720,7 +732,7 @@ def run_replication_source_security(master, slave):
     m.sql("INSERT INTO replica_source_security VALUES(1,10)")
     expect(m.number("SELECT value AS n FROM replica_source_security WHERE id=1"), 17,
            "SQL trigger regenerated on master")
-    stored = json.loads((master.data_dir / master.database / "schema.json").read_text())
+    stored = json.loads((master.database_directory() / "schema.json").read_text())
     trigger = stored["tables"]["replica_source_security"]["Triggers"][0]
     expect((trigger["language"], trigger.get("schema_only")), ("sql", True),
            "receiver-owned trigger restriction persisted")
@@ -746,6 +758,102 @@ def run_replication_source_security(master, slave):
     slave.reclaim()
 
 
+
+def run_replication_catalog_authority(args, artifacts, journal):
+    """The ordinary YAML assertions also run across an actual replica recall."""
+    path = ROOT / "tests/storage/persistence/replicated-catalog-authority.yaml"
+    specification = yaml.safe_load(path.read_text())
+    with Cluster(args, artifacts, "catalog-authority") as cluster:
+        master, slave = cluster.master, cluster.slave
+        # Startup SCM planner tests own memcp-tests. The actual replica fixture
+        # uses the harness's normal separate domain without rewriting SQL/SCM.
+        master.start().sql(f"CREATE DATABASE IF NOT EXISTS `{DATABASE}`", "system")
+        nodes = {"master": master, "slave": slave}
+        runners = {}
+        for label, node in nodes.items():
+            runner = SQLTestRunner(f"http://127.0.0.1:{node.port}", password=PASSWORD,
+                                   default_database=DATABASE)
+            runner.suite_metadata = specification.get("metadata", {})
+            runners[label] = runner
+        def restart_master():
+            master.wait_offline()
+            master.kill()
+            master.start()
+            eventually(master.connected, "schema-authority replica did not reconnect")
+            return True
+        runners["master"].set_restart_handler(restart_master)
+        def committed_catalog_cut(node, require_published):
+            schema = json.loads((node.database_directory() / "schema.json").read_text())
+            expect(schema["name"], DATABASE, "catalog watermark belongs to the actual fixture namespace")
+            incarnation = schema["incarnation"]
+            expect(str(uuid.UUID(incarnation)), incarnation, "canonical native database incarnation")
+            if uuid.UUID(incarnation).int == 0:
+                raise DrillFailure("catalog watermark has an empty native database incarnation")
+            revision = schema["catalog"]["revision"]
+            if (not isinstance(revision, str) or len(revision) != 64
+                    or any(char not in "0123456789abcdef" for char in revision)):
+                raise DrillFailure("catalog watermark requires its actual canonical definition revision")
+            # This published scalar neither loads catalog/data rows nor creates
+            # a checkpoint. Physical UUIDs/statistics are not logical epochs.
+            if require_published:
+                published = json.loads(node.client.scm(f"(schema_version {json.dumps(DATABASE)})"))
+                expect(published, revision, "published definition revision matches the committed native root")
+            return schema, revision
+
+        initial_schema, previous_revision = committed_catalog_cut(master, True)
+        established = initial_schema["incarnation"]
+        identities = {}
+        accepted_revisions = {previous_revision}
+        for index, case in enumerate(specification["test_cases"]):
+            label = case.get("replication_client", "master")
+            if label not in nodes:
+                raise DrillFailure("unknown replication_client in schema-authority YAML")
+            if not runners[label].run_test_case(case, DATABASE):
+                raise DrillFailure("schema-authority YAML assertion failed: " + case["name"])
+            schema = json.loads((master.database_directory() / "schema.json").read_text())
+            expect(schema["incarnation"], established, "schema recall retains native database incarnation")
+            # Restart readiness probes system, not this namespace. Inspect the
+            # durable cut immediately; the next original SELECT admits its
+            # published revision without an oracle-induced schema recall.
+            accepted, revision = committed_catalog_cut(nodes[label], index != 7)
+            expect(accepted["incarnation"], established, "accepted owner retains native database incarnation")
+            # These are the three existing declaration boundaries, not an
+            # invented sequence counter: original native T, foreign ordinary
+            # declaration, then the later native T. Every other case is data,
+            # recall or restart and must preserve the accepted logical cut.
+            if index in (0, 1, 5):
+                if revision in accepted_revisions:
+                    raise DrillFailure("accepted catalog declaration did not advance its native logical cut")
+                accepted_revisions.add(revision)
+            else:
+                expect(revision, previous_revision, "data, recall and restart retain the accepted catalog cut")
+            previous_revision = revision
+            expected_tables = ["replicated_catalog_origin"]
+            if index >= 1:
+                expected_tables.append("replicated_catalog_return")
+            if index >= 5:
+                expected_tables.append("replicated_catalog_followup")
+            for name in expected_tables:
+                identity = accepted["tables"][name]["runtime_identity"]
+                expect(str(uuid.UUID(identity)), identity, "canonical accepted native relation identity")
+                if uuid.UUID(identity).int == 0:
+                    raise DrillFailure("accepted catalog declaration has an empty native relation identity")
+                if name in identities:
+                    expect(identity, identities[name], "schema recall and later decisions retain original native relation identity")
+                else:
+                    if identity in identities.values():
+                        raise DrillFailure("a distinct declaration reused an earlier native relation identity")
+                    identities[name] = identity
+            if index == 0:
+                slave.start()
+                eventually(master.connected, "schema-authority replica did not connect")
+        for case in specification.get("cleanup", []):
+            if not runners["master"].run_test_case({"name": "schema-authority cleanup", **case}, DATABASE):
+                raise DrillFailure("schema-authority cleanup failed")
+    journal.append({"scenario": "replicated-catalog-authority", "yaml": str(path),
+                    "cases": len(specification["test_cases"]), "master_restart": True})
+
+
 def run_source_security(args, artifacts, journal):
     print("SCENARIO: source-only replication security", flush=True)
     with Cluster(args, artifacts, "source-security") as security:
@@ -755,6 +863,8 @@ def run_source_security(args, artifacts, journal):
 
 
 def run_regressions(args, artifacts, journal):
+    print("SCENARIO: replicated catalog authority", flush=True)
+    run_replication_catalog_authority(args, artifacts, journal)
     run_source_security(args, artifacts, journal)
     print("SCENARIO: alternating crashes, authentication, DDL, sharing and retirement", flush=True)
     with Cluster(args, artifacts, "regressions") as cluster:
@@ -827,6 +937,9 @@ def run_regressions(args, artifacts, journal):
         # A master may become the modifier too. Its committed native WAL must
         # survive restart instead of recovering the slave's older surrendered
         # copy. Exercise the next slave write as well as reads on both nodes.
+        # Offline local reads above do not prove that the restarted custodian's
+        # authenticated recovery is ready to serve the master's recall.
+        eventually(master.connected, "slave did not finish recovery after final restart")
         m.sql("UPDATE items SET value=value+1000 WHERE id=1")
         expect((master.record("items")["state"], slave.record("items")["state"]),
                ("M", "IO"), "master owns committed write before crash")
@@ -1603,7 +1716,7 @@ def run_retained_generation(master, worker, args, journal):
                 # Collect while the peer is paused outside its element loop.
                 object_status(master, True)
                 w.scm(f'(rebuild (table "{DATABASE}" false "remote_items" false nil) true false)')
-                schema = json.loads((worker.data_dir / DATABASE / "schema.json").read_text())["tables"]["remote_items"]
+                schema = json.loads((worker.database_directory() / "schema.json").read_text())["tables"]["remote_items"]
                 active = [part for part in (schema.get("Shards") or []) + (schema.get("PShards") or []) if part]
                 active_ids = {part["uuid"] if isinstance(part, dict) else part for part in active}
                 if old_ids & active_ids:
@@ -2271,6 +2384,22 @@ def run_cluster_inserts(args, artifacts, journal, hash_partitioned=False):
             expect(count, 101, f"integer keys survive restart and another reservation on {node.name}")
 
 
+def load_analytics_batch(source, rows, *, operators_only):
+    """Populate only the private builder. The placement drill still exercises SQL INSERT."""
+    if not operators_only:
+        values = ','.join('(' + ','.join(map(str, row)) + ')' for row in rows)
+        source.sql("INSERT INTO big_items VALUES" + values, timeout=120)
+        return
+    # The operator oracle and cluster both start from this same integer fixture.
+    # Avoid compiling a fresh SQL statement for every 1,000-row block.
+    columns = ' '.join(f'"v{i}"' for i in range(len(rows[0]) - 1))
+    values = ' '.join('(list ' + ' '.join(map(str, row)) + ')' for row in rows)
+    expression = (f'(insert (table "{DATABASE}" false "big_items" false nil) '
+                  f'(list "id" {columns}) (list {values}))')
+    count = json.loads(source.scm(expression, timeout=120))
+    expect(count, len(rows), "shared analytics fixture insert count")
+
+
 def run_cluster_placement(args, artifacts, journal):
     print("SCENARIO: authenticated peer roster and automatic SUM above one node's RAM budget", flush=True)
     directory = artifacts / "cluster-placement"
@@ -2321,8 +2450,8 @@ def run_cluster_placement(args, artifacts, journal):
                     reference["first_partition_sum"] += row[0]
                 if row_id < 2 * rows_per_shard:
                     reference["first_two_partition_sum"] += row[0]
-                values.append('(' + ','.join(map(str, [row_id] + row)) + ')')
-            source.sql("INSERT INTO big_items VALUES" + ','.join(values), timeout=120)
+                values.append([row_id] + row)
+            load_analytics_batch(source, values, operators_only=args.cluster_operators_only)
         if config["unique_columns"]:
             unique_columns = " ".join(json.dumps(column) for column in config["unique_columns"])
             source.scm(f'(createkey (table "{DATABASE}" false "big_items" false nil) '
