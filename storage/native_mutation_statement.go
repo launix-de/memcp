@@ -121,6 +121,10 @@ func (operation *nativeMutationOperation) admitCompletionStatementTable(t *table
 	if statement.tables[t] != nil {
 		return
 	}
+	writer := statement.schemaLease
+	if cacheTarget {
+		writer = operation.cacheSchemaLeaseLocked(t)
+	}
 	func() {
 		operation.mu.Unlock()
 		defer operation.mu.Lock()
@@ -135,8 +139,8 @@ func (operation *nativeMutationOperation) admitCompletionStatementTable(t *table
 			}
 			// Its retained scope/input, rather than a synthetic database mode
 			// lease, owns this exact MEMORY generation until producer drain.
-		} else if statement.schemaLease != nil && (t.schema == statement.database || cacheTarget) {
-			if invocation.readySchemaLease(statement.database) != statement.schemaLease {
+		} else if writer != nil && (t.schema == statement.database || cacheTarget) {
+			if invocation.readySchemaLease(statement.database) != writer {
 				panic("schema cache maintenance lost its original writer")
 			}
 		} else {
@@ -258,14 +262,31 @@ func (operation *nativeMutationOperation) prepareSchemaStatement(lease *schemaLe
 	statement.ready, statement.running = true, true
 }
 
-// Only this exact running schema owner supplies the cache adapter. A normal
-// row producer which happens to retain a schema writer gets no extra grant.
-func (operation *nativeMutationOperation) runningSchemaLease() *schemaLease {
+// Caller holds operation.mu. Initialized ADD establishes statement undo
+// before it acquires the tenant writer. Publishing its catalog rows can
+// maintain a cache in the virtual system schema, which has no independent
+// database registration. Borrow the tenant writer only for that cache;
+// never promote the row statement to a general schema statement.
+func (operation *nativeMutationOperation) cacheSchemaLeaseLocked(target *table) *schemaLease {
+	statement := operation.statement
+	if statement.schemaLease != nil {
+		return statement.schemaLease
+	}
+	init := operation.columnInitializer
+	if init == nil || init.operation != operation || init.target.schema != statement.database ||
+		!statement.running || statement.finished || target.schema != systemSchema() {
+		return nil
+	}
+	return operation.invocation.readySchemaLease(statement.database)
+}
+
+// A normal row producer holding an unrelated writer gets no extra grant.
+func (operation *nativeMutationOperation) runningSchemaLease(target *table) *schemaLease {
 	operation.mu.Lock()
 	outer := operation.undoOwner
 	operation.mu.Unlock()
 	if outer != nil {
-		return outer.runningSchemaLease()
+		return outer.runningSchemaLease(target)
 	}
 	operation.mu.Lock()
 	defer operation.mu.Unlock()
@@ -273,7 +294,7 @@ func (operation *nativeMutationOperation) runningSchemaLease() *schemaLease {
 		!operation.statement.running || operation.statement.finished {
 		return nil
 	}
-	lease := operation.statement.schemaLease
+	lease := operation.cacheSchemaLeaseLocked(target)
 	if lease != nil && operation.invocation.readySchemaLease(lease.db) == lease {
 		return lease
 	}

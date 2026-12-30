@@ -184,8 +184,14 @@ func (tx *TxContext) appendInitializedColumns(t *table, definitions []nativeColu
 		}
 		finish := binding.beginCatalogConstruction(catalogValidationConstruction, initializer, t)
 		defer finish()
-		for _, d := range definitions {
-			// Each preceding column's workers have drained before this cold setup.
+		for i, d := range definitions {
+			if i != 0 {
+				// Publishing the preceding column can run catalog cache triggers.
+				// Drain their child invocations after the write has returned and
+				// before the next initializer requires sole producer ownership.
+				// Cache pins and undo stay with the original transaction.
+				operation.closeRowTriggerInvocation()
+			}
 			initializer.column, initializer.generator = d.column, d.generator
 			initializer.ids, initializer.allocator, initializer.idRanges = d.ids, nil, nil
 			initializer.rowBased, initializer.generate = d.ids != nil || !d.generator.IsNil() || !d.hasDefault, !d.generator.IsNil() && d.fillExisting

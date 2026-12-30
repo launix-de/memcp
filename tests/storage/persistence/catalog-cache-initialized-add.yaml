@@ -1,0 +1,72 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: sql
+  isolated: true
+  description: Catalog aggregates remain live across row-initialized declarations
+setup:
+- sql: DROP TABLE IF EXISTS catalog_add_probe
+- sql: CREATE TABLE catalog_add_probe(id INT PRIMARY KEY)
+- sql: INSERT INTO catalog_add_probe VALUES (1),(2)
+cleanup:
+- sql: DROP TABLE IF EXISTS catalog_add_probe
+test_cases:
+- name: Count the catalog entry before changing the stored declaration
+  sql: &count SELECT COUNT(*) AS n FROM system_schema.tables WHERE schema_name='memcp-tests' AND visible_name='catalog_add_probe'
+  expect: &one {rows: 1, data: [{n: 1}]}
+- name: Rollback restores both the old header and the original rows
+  scm: |
+    (begin
+      (define owner (newsession))
+      (owner "username" "root")
+      (tx_begin_acid owner)
+      (try (lambda () (begin
+        (define tx (owner "__memcp_tx"))
+        (define target (table "memcp-tests" false "catalog_add_probe" false tx))
+        (define added (createcolumns target (list
+          (list "score" "INT" (list) (list "null" false "default_expression" "7") (lambda () 7))) tx))
+        (tx_rollback owner)
+        (list added (nil? (show target "column" "score" false nil)))))
+        (lambda (cause) (begin (tx_rollback owner) (error cause)))))
+  expect: {result: [true, true]}
+- name: The table still has one catalog entry after rollback
+  sql: *count
+  expect: *one
+- name: The original two rows survive rollback
+  sql: SELECT * FROM catalog_add_probe ORDER BY id
+  expect: {rows: 2, data: [{id: 1}, {id: 2}]}
+- name: A failing second initializer restores the first column and permits retry in the same transaction
+  scm: |
+    (begin
+      (define owner (newsession))
+      (owner "username" "root")
+      (tx_begin_acid owner)
+      (try (lambda () (begin
+        (define tx (owner "__memcp_tx"))
+        (define target (table "memcp-tests" false "catalog_add_probe" false tx))
+        (define score (list "score" "INT" (list) (list "null" false "default_expression" "7") (lambda () 7)))
+        (define rejected (try (lambda () (createcolumns target (list score
+          (list "extra" "INT" (list) (list "null" false "default_expression" "8")
+            (lambda () (error "second initializer failed")))) tx)) (lambda (cause) cause)))
+        (define before (list rejected (tx_state tx)
+          (nil? (show target "column" "score" false tx))
+          (nil? (show target "column" "extra" false tx))
+          (sort (scan tx target (list) (list) (list) (lambda () true) (list "id")
+            (lambda (rows id) (append rows id)) (list) merge) (lambda (a b) (< a b)))))
+        (define added (createcolumns target (list score) tx))
+        (tx_commit owner)
+        (list before added)))
+        (lambda (cause) (begin (tx_rollback owner) (error cause)))))
+  expect:
+    result: [["second initializer failed", active, true, true, [1, 2]], true]
+- name: Committed rows contain the historical value
+  sql: SELECT id,score FROM catalog_add_probe ORDER BY id
+  expect: {rows: 2, data: [{id: 1, score: 7}, {id: 2, score: 7}]}
+- name: Replacing the catalog row preserves its count
+  sql: *count
+  expect: *one
+- name: Drop the table after both decisions
+  sql: DROP TABLE catalog_add_probe
+- name: Reusing the aggregate observes the removal
+  sql: *count
+  expect: {rows: 1, data: [{n: 0}]}
