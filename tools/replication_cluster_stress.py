@@ -2384,6 +2384,22 @@ def run_cluster_inserts(args, artifacts, journal, hash_partitioned=False):
             expect(count, 101, f"integer keys survive restart and another reservation on {node.name}")
 
 
+def load_analytics_batch(source, rows, *, operators_only):
+    """Populate only the private builder. The placement drill still exercises SQL INSERT."""
+    if not operators_only:
+        values = ','.join('(' + ','.join(map(str, row)) + ')' for row in rows)
+        source.sql("INSERT INTO big_items VALUES" + values, timeout=120)
+        return
+    # The operator oracle and cluster both start from this same integer fixture.
+    # Avoid compiling a fresh SQL statement for every 1,000-row block.
+    columns = ' '.join(f'"v{i}"' for i in range(len(rows[0]) - 1))
+    values = ' '.join('(list ' + ' '.join(map(str, row)) + ')' for row in rows)
+    expression = (f'(insert (table "{DATABASE}" false "big_items" false nil) '
+                  f'(list "id" {columns}) (list {values}))')
+    count = json.loads(source.scm(expression, timeout=120))
+    expect(count, len(rows), "shared analytics fixture insert count")
+
+
 def run_cluster_placement(args, artifacts, journal):
     print("SCENARIO: authenticated peer roster and automatic SUM above one node's RAM budget", flush=True)
     directory = artifacts / "cluster-placement"
@@ -2434,8 +2450,8 @@ def run_cluster_placement(args, artifacts, journal):
                     reference["first_partition_sum"] += row[0]
                 if row_id < 2 * rows_per_shard:
                     reference["first_two_partition_sum"] += row[0]
-                values.append('(' + ','.join(map(str, [row_id] + row)) + ')')
-            source.sql("INSERT INTO big_items VALUES" + ','.join(values), timeout=120)
+                values.append([row_id] + row)
+            load_analytics_batch(source, values, operators_only=args.cluster_operators_only)
         if config["unique_columns"]:
             unique_columns = " ".join(json.dumps(column) for column in config["unique_columns"])
             source.scm(f'(createkey (table "{DATABASE}" false "big_items" false nil) '

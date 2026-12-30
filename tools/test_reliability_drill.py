@@ -334,6 +334,33 @@ class ClusterSQLContextRunnerTests(unittest.TestCase):
 		self.assertIn("without executing a remote shard", cases[0]["error"])
 
 
+class AnalyticsBuilderTests(unittest.TestCase):
+	rows = [[0, 4294967295, 1], [1, 0, 2147483648]]
+
+	def test_operator_fixture_keeps_integer_values_and_column_order(self):
+		source = mock.Mock()
+		source.scm.return_value = "2"
+		replication.load_analytics_batch(source, self.rows, operators_only=True)
+		source.scm.assert_called_once_with(
+			f'(insert (table "{replication.DATABASE}" false "big_items" false nil) '
+			'(list "id" "v0" "v1") (list (list 0 4294967295 1) (list 1 0 2147483648)))',
+			timeout=120)
+		source.sql.assert_not_called()
+
+	def test_partial_fixture_is_rejected(self):
+		source = mock.Mock()
+		source.scm.return_value = "1"
+		with self.assertRaisesRegex(replication.DrillFailure, "fixture insert count"):
+			replication.load_analytics_batch(source, self.rows, operators_only=True)
+
+	def test_placement_drill_still_exercises_sql_insert(self):
+		source = mock.Mock()
+		replication.load_analytics_batch(source, self.rows, operators_only=False)
+		source.sql.assert_called_once_with(
+			"INSERT INTO big_items VALUES(0,4294967295,1),(1,0,2147483648)", timeout=120)
+		source.scm.assert_not_called()
+
+
 class ClusterSuiteSelectionTests(unittest.TestCase):
 	def fixture(self, root):
 		paths = []
