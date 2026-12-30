@@ -8823,6 +8823,8 @@ contribution. More expression families require an explicit purity contract. */
 			/* SQL builtin resolution may retain either its symbol or procedure.
 			The zero-argument timestamp overload reads the clock and stays out. */
 			((symbol unix_timestamp) value) (contribution_pure_expr? value)
+			/* A protected NULL operand is a literal, not an arbitrary call. */
+			(cons _head '()) (expression_equal? expr (sql_null_literal))
 			(cons head tail) (and
 				(or (and (symbol? head)
 					(contains? '("and" "or" "not" "equal?" "equal??" "<" "<=" ">" ">="
