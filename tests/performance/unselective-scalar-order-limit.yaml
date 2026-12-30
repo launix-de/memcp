@@ -320,6 +320,34 @@ test_cases:
     cleanup:
       - scm: '(settings "ScanDebugging" false)'
 
+  - name: "Nested direct outer correlation cold plus ten repeated executions"
+    performance_rows: 2
+    timing_samples: 11
+    timing_aggregation: total
+    warmup: 0
+    threshold_ms: 200
+    sql: |
+      SELECT outer_row.id, (
+        SELECT (
+          SELECT inner_row.value
+          FROM usol_text_inner inner_row
+          WHERE inner_row.lookup_key = outer_row.lookup_key
+          LIMIT 1
+        )
+        FROM usol_parent middle_row
+        WHERE middle_row.id = outer_row.id
+        LIMIT 1
+      ) AS matched
+      FROM usol_text_outer outer_row
+      ORDER BY outer_row.id
+    expect:
+      rows: 2
+      data:
+        - id: 1
+          matched: 30
+        - id: 2
+          matched: 20
+
   - name: "Nested direct outer correlation preserves scalar results"
     setup:
       - scm: '(flush_scan_log)'
@@ -351,11 +379,14 @@ test_cases:
     setup:
       - scm: '(flush_scan_log)'
     sql: |
-      SELECT CASE WHEN COUNT(*) > 0 THEN 1 ELSE 0 END AS indexed
-      FROM `system_statistic`.`scans`
-      WHERE `schema` = 'memcp-tests'
-        AND `table` LIKE '.grp:usol_text_inner:%'
-        AND index_cols = 'k0'
+      SELECT CASE WHEN SUM(candidateCount)=2 AND SUM(outputCount)=2 THEN 1 ELSE 0 END AS indexed
+      FROM system_statistic.scans
+      WHERE `schema`='memcp-tests' AND
+        ((`table` LIKE '.grp:usol_text_inner:%' AND index_cols='k0')
+        OR (`table`='usol_text_inner' AND index_cols='lookup_key' AND NOT EXISTS (
+          SELECT 1 FROM system_statistic.scans grouped
+          WHERE grouped.`schema`='memcp-tests' AND grouped.`table` LIKE '.grp:usol_text_inner:%'
+        )))
     expect:
       rows: 1
       data:
