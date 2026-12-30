@@ -112,6 +112,12 @@ Only consumed name bindings enter the shared plan guards, never catalog epochs. 
 		(list (quote equal?) (list (quote show) (list (quote table) database false name true) "name" (quote tx)) canonical)
 		planning_session "semantic")
 	(coalesceNil canonical name))))
+/* FK eligibility is SQL declaration policy. Retain exactly the native facts
+consumed below so CREATEFOREIGNKEY can revalidate them under its DDL owner;
+no row data or executable comparison policy enters the declaration. */
+(define tsql_foreign_column_facts (lambda (column)
+	(list (sql_column_storage_name column) (column "RawType") (column "Dimensions")
+		(column "Collation") (column "Null") (column "Computed"))))
 /* Bind and validate inline SQL foreign declarations against their actual
 column declarations before the native constructor consumes physical names.
 SQL types/collations stay frontend-owned; native publication and dependency
@@ -4120,6 +4126,12 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(? (atom "ON" true) (atom "UPDATE" true) (define updatemode tsql_foreign_key_mode))
 	) (list (quote list) "foreign" name (cons (quote list) columns) target
 			(cons (quote list) target_columns) updatemode deletemode target_schema)))
+	/* Check REFERENCES before resolving a parent relation or its columns. */
+	(define foreign_parent_database (lambda (database target_schema target) (begin
+		(define parent_database (tsql_qualifier_database target_schema database frontend_options))
+		(if (equal? parent_database database) true (error "cross-database foreign keys are not supported"))
+		(if policy (policy parent_database target true) true)
+		parent_database)))
 	(define tsql_create_table (parser '(
 		(atom "CREATE" true) (atom "TABLE" true)
 		(define ifnotexists (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)))
@@ -4148,9 +4160,9 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(define target_database (tsql_qualifier_database schema2 schema frontend_options))
 			(define columns (map columns (lambda (definition) (match definition
 				((symbol list) "foreign" key key_columns target target_columns update_mode delete_mode target_schema)
-				(if (equal? (tsql_qualifier_database target_schema target_database frontend_options) target_database)
-					(list (quote list) "foreign" key key_columns target target_columns update_mode delete_mode)
-					(error "cross-database foreign keys are not supported"))
+				(begin
+					(foreign_parent_database target_database target_schema target)
+					(list (quote list) "foreign" key key_columns target target_columns update_mode delete_mode))
 				_ definition))))
 			(define columns (map (tsql_table_primary_columns columns) (lambda (column)
 				(tsql_prepare_column target_database column planning_session))))
@@ -4212,6 +4224,38 @@ that context explicitly; stored views refuse this scalar before publication. */
 							(declaration "Field") "add_default"
 							(list (quote quote) (list value (coalesceNil (default "default_expression") "")
 								(coalesceNil key (concat "DF_" name "_" (declaration "Field")))))) true))))
+			(parser '((define validation (? (parser '((atom "WITH" true)
+				(define mode (or (atom "CHECK" true) (atom "NOCHECK" true)))) mode)))
+				(atom "ADD" true) (define definition foreign_key_definition))
+				(lambda (database name) (match definition
+					((symbol list) "foreign" key key_columns target target_columns update_mode delete_mode target_schema)
+					(begin
+						(define parent_database (foreign_parent_database database target_schema target))
+						(define target (tsql_table_name parent_database target planning_session tx))
+						(define child_handle (table database false name false tx))
+						(define parent_handle (table parent_database false target false tx))
+						(if (and child_handle parent_handle) true (error "foreign key endpoint does not exist"))
+						(define child (tsql_foreign_columns child_handle (cdr key_columns) tx))
+						(define parent (tsql_foreign_columns parent_handle (cdr target_columns) tx))
+						(define update_mode (coalesceNil update_mode "restrict"))
+						(define delete_mode (coalesceNil delete_mode "restrict"))
+						(tsql_validate_foreign_columns child parent update_mode delete_mode planning_session tx)
+						/* Reject unsupported recursive actions during binding, before
+						a native schema statement can abort the caller's transaction. */
+						(if (and (identical? child_handle parent_handle)
+							(not (and (equal? update_mode "restrict") (equal? delete_mode "restrict"))))
+							(error "self-referencing foreign declarations require RESTRICT for both actions") true)
+						(define key (coalesceNil key (concat name "_" ((car child) "Field") "_fk")))
+						(list (quote if) (list (quote createforeignkey)
+							(list (quote table) database false name false (quote tx)) key
+							(list (quote quote) (map child sql_column_storage_name))
+							(list (quote table) parent_database false target false (quote tx))
+							(list (quote quote) (map parent sql_column_storage_name))
+							update_mode delete_mode (quote tx)
+							(list (quote quote) (list "expected_child" (map child tsql_foreign_column_facts)
+								"expected_parent" (map parent tsql_foreign_column_facts)
+								"validate_existing" (not (equal?? validation "NOCHECK")))))
+							true (list (quote error) "foreign key already exists: " key))))))
 			(parser '((atom "ADD" true) (define columns (+ column_definition ",")))
 				(lambda (database name)
 					(begin

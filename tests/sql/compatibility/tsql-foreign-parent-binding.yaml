@@ -1,0 +1,57 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  description: Foreign references check parent access before metadata lookup and enforce the bound column order
+  isolated: true
+setup:
+- sql: CREATE TABLE dbo.bind_parent (a INT, b INT, PRIMARY KEY(a,b))
+- sql: CREATE TABLE dbo.bind_child (id INT PRIMARY KEY, x INT, y INT)
+- sql: INSERT INTO dbo.bind_parent VALUES (1,10),(2,20)
+- sql: INSERT INTO dbo.bind_child VALUES (1,10,1)
+cleanup:
+- sql: DROP TABLE IF EXISTS dbo.bind_child
+- sql: DROP TABLE IF EXISTS dbo.bind_parent
+test_cases:
+- name: CREATE and ALTER both consult the parent policy before opening the missing table
+  scm: |
+    (begin
+      (define denied (lambda (sql) (try
+        (lambda () (begin
+          (parse_tsql "memcp-tests" sql
+            (lambda (db relation write)
+              (if (and (equal? db "memcp-tests") (equal? relation "bind_missing") write)
+                (error "parent reference denied") true)) nil nil)
+          false))
+        (lambda (failure) (regexp_test (concat failure) "parent reference denied")))))
+      (list
+        (denied "CREATE TABLE dbo.bind_new(id INT, FOREIGN KEY(id) REFERENCES dbo.bind_missing(id))")
+        (denied "ALTER TABLE dbo.bind_child ADD CONSTRAINT fk_ref FOREIGN KEY(y) REFERENCES dbo.bind_missing(id)")))
+  expect:
+    result: [true, true]
+- name: ALTER checks existing data in the specified child and parent column order
+  sql: ALTER TABLE dbo.bind_child WITH CHECK ADD CONSTRAINT fk_ref FOREIGN KEY(y,x) REFERENCES dbo.bind_parent(a,b)
+- name: Insert a new matching row and a nullable reference
+  sql: INSERT INTO dbo.bind_child VALUES (2,20,2),(3,NULL,4)
+  expect: {affected_rows: 2}
+- name: The two component values must refer to the same parent row
+  sql: INSERT INTO dbo.bind_child VALUES (4,20,1)
+  expect: {error: true, contains: foreign key constraint}
+- name: Referenced parent remains protected
+  sql: DELETE FROM dbo.bind_parent WHERE a=1
+  expect: {error: true, contains: foreign key constraint}
+- name: Both valid references and the nullable child remain
+  sql: SELECT id,x,y FROM dbo.bind_child ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, x: 10, y: 1}
+    - {id: 2, x: 20, y: 2}
+    - {id: 3, x: null, y: 4}
+- name: No partial parent deletion occurred
+  sql: SELECT a,b FROM dbo.bind_parent ORDER BY a
+  expect:
+    rows: 2
+    data:
+    - {a: 1, b: 10}
+    - {a: 2, b: 20}
