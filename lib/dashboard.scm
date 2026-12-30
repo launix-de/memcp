@@ -22,22 +22,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 	(not (empty_list? row))))
 
 /* check admin credentials against system.user table */
-(define dashboard_check_admin (lambda (req) (begin
-	(set pw (scan_lookup nil (table "system" false "user" false nil)
-		(list 373834222010370 (scan_boundary "equal" "username" 0 0 true true "" false) "password" "admin")
-		(list (req "username") (lambda (password admin) (list password admin)))))
-	(if (not (dashboard_auth_row_present? pw)) false
-		(and (equal? (car pw) (password (req "password"))) (car (cdr pw))))
-)))
+(define dashboard_check_admin (lambda (req) (begin (define account (sql_authenticate_account (req "username") (req "password"))) (if account (begin (sql_bind_http_session req account) (if (account "admin") true false)) false))))
 
-/* check any authenticated user (returns admin flag or false) */
-(define dashboard_check_user (lambda (req) (begin
-	(set pw (scan_lookup nil (table "system" false "user" false nil)
-		(list 373834222010370 (scan_boundary "equal" "username" 0 0 true true "" false) "password" "admin")
-		(list (req "username") (lambda (password admin) (list password admin)))))
-	(if (not (dashboard_auth_row_present? pw)) nil
-		(if (equal? (car pw) (password (req "password"))) (equal? (car (cdr pw)) 1) nil))
-)))
+/* NULL is unauthenticated; FALSE is an authenticated nonadministrator. */
+(define dashboard_check_user (lambda (req) (begin (define account (sql_authenticate_account (req "username") (req "password"))) (if account (begin (sql_bind_http_session req account) (if (account "admin") true false)) nil))))
 
 /* send 401 with WWW-Authenticate header */
 (define dashboard_send_401 (lambda (res) (begin

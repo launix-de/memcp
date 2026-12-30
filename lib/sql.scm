@@ -1147,21 +1147,20 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 (define http_handler (begin
 	(set old_handler http_handler)
 	(define handle_query (lambda (req res schema query) (begin
-		/* check for password */
-		(set pw (scan_lookup nil (table "system" false "user" false nil) (list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "password") (list (req "username"))))
-		(if (and pw (equal? pw (password (req "password"))))
+		(define account (sql_authenticate_account (req "username") (req "password")))
+		(if account
 			(begin
 				(try (lambda () (time (begin
 					((res "header") "Content-Type" "text/event-stream; charset=utf-8")
 					(define resultrow (res "jsonl"))
-					(define session (req "__session"))
+					(define session (sql_bind_http_session req account))
 					(define session_state (req "__session_state"))
 					(define query_seq (req "__query_seq"))
-					(session "username" (req "username"))
+					(session "username" (account "username"))
 					(session "schema" schema)
 					/* Bind URL query params (v1=, v2=, ...) as prepared-statement args into the session
 					before parse/build so session-sensitive planner rewrites see the right values. */
-					(extract_assoc (req "query") (lambda (k v) (session k v)))
+					(sql_http_query_parameters req session)
 					(set resultrow_called false)
 					(set original_resultrow resultrow)
 					(define resultrow (lambda (row) (begin
@@ -1192,17 +1191,16 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 		)
 	)))
 	(define handle_query_postgres (lambda (req res schema query) (begin
-		/* check for password */
-		(set pw (scan_lookup nil (table "system" false "user" false nil) (list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "password") (list (req "username"))))
-		(if (and pw (equal? pw (password (req "password"))))
+		(define account (sql_authenticate_account (req "username") (req "password")))
+		(if account
 			(begin
 				(try (lambda () (time (begin
 					((res "header") "Content-Type" "text/plain; charset=utf-8")
 					(define resultrow (res "jsonl"))
-					(define session (req "__session"))
+					(define session (sql_bind_http_session req account))
 					(define session_state (req "__session_state"))
 					(define query_seq (req "__query_seq"))
-					(session "username" (req "username"))
+					(session "username" (account "username"))
 					(session "schema" schema)
 					(set resultrow_called false)
 					(set original_resultrow resultrow)
@@ -1228,7 +1226,7 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 						(lambda (tx) (if handled nil (begin
 							/* Bind URL query params (v1=, v2=, ...) as prepared-statement args into the session
 							before parse/build so session-sensitive planner rewrites see the right values. */
-							(extract_assoc (req "query") (lambda (k v) (session k v)))
+							(sql_http_query_parameters req session)
 							(define formula (cached_parse psql_queryplan_cache "psql" (list parse_psql) schema query
 								(list (quote sql-policy-for) (req "username")) (req "username") session false tx))
 							(sql_execute_formula session tx formula resultrow (lambda (_fields) true) '()))))))
@@ -1254,15 +1252,13 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 	/* handler for raw Scheme code execution (global, no schema) */
 	(define handle_scm (lambda (req res code) (begin
 		/* check for password - must be admin */
-		(set pw (scan_lookup nil (table "system" false "user" false nil)
-			(list 373834222010370 (scan_boundary "equal" "username" 0 0 true true "" false) "password" "admin")
-			(list (req "username") (lambda (password admin) (list password admin)))))
-		(if (and pw (equal? (car pw) (password (req "password"))) (car (cdr pw)))
+		(define account (sql_authenticate_account (req "username") (req "password")))
+		(if (if account (account "admin") false)
 			(begin
 				(try (lambda () (begin
 					((res "header") "Content-Type" "application/json")
-					(define session (req "__session"))
-					(session "username" (req "username"))
+					(define session (sql_bind_http_session req account))
+					(session "username" (account "username"))
 					(session "schema" "")
 					(set result (eval (scheme code)))
 					((res "print") (json_encode result))
