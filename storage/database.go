@@ -19,6 +19,7 @@ package storage
 import "os"
 import "fmt"
 import "sort"
+import "slices"
 import "sync"
 import "time"
 import "bytes"
@@ -3032,7 +3033,10 @@ func AlterDatabaseStorage(schema string, targetConfig json.RawMessage, currentTx
 	generations := make([]storageMoveGeneration, 0)
 	var oldTransactionLog PersistenceLogfile
 	published := false
-	tables := db.tables.GetAll()
+	// GetAll shares an immutable, key-ordered snapshot with directory readers.
+	// Moving .blobs last is local to this operation. Reordering the snapshot
+	// would detach values from their keys on the next directory mutation.
+	tables := slices.Clone(db.tables.GetAll())
 	sort.Slice(tables, func(i, j int) bool {
 		if tables[i].Name == ".blobs" {
 			return false

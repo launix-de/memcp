@@ -21,6 +21,7 @@ import "os"
 import "bytes"
 import "encoding/json"
 import "strings"
+import "slices"
 import "sync"
 import "testing"
 import "time"
@@ -192,6 +193,11 @@ func TestAlterDatabaseStorageMovesDataAndPublishesDescriptor(t *testing.T) {
 		{scm.NewInt(4), scm.NewString(largeValue + "four")},
 	}, nil, scm.NewNil(), false, nil)
 
+	db := GetDatabase(databaseName)
+	db.ensureBlobTable()
+	before := db.tables.GetAll()
+	expectedOrder := slices.Clone(before)
+
 	tx := NewTxContext(TxCursorStability)
 	tx.SessionState = &scm.SessionState{ID: 9001}
 	target := json.RawMessage(`{"backend":"test-filesystem"}`)
@@ -199,7 +205,11 @@ func TestAlterDatabaseStorageMovesDataAndPublishesDescriptor(t *testing.T) {
 		t.Fatal("ALTER DATABASE storage returned false")
 	}
 
-	db := GetDatabase(databaseName)
+	// An existing reader retains the key order even while the move processes
+	// blobs last. A reload would hide a mismatch between lookup and enumeration.
+	if !slices.Equal(before, expectedOrder) {
+		t.Fatal("storage move reordered the retained table directory")
+	}
 	if got, want := db.persistence.StorageIdentity(), "filesystem:"+destinationRoot+"/"+databaseName; got != want {
 		t.Fatalf("active storage = %q, want %q", got, want)
 	}
@@ -267,6 +277,9 @@ func TestAlterDatabaseStorageFailureKeepsSourceActive(t *testing.T) {
 	table.CreateColumn(nil, "id", "INT", nil, nil)
 	table.CreateColumn(nil, "value", "TEXT", nil, nil)
 	table.Insert([]string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("source")}}, nil, scm.NewNil(), false, nil)
+	disposable, _ := CreateTable(nil, databaseName, "scratch", Safe, false)
+	disposable.CreateColumn(nil, "id", "INT", nil, nil)
+	table.schema.ensureBlobTable()
 	sourceIdentity := table.schema.persistence.StorageIdentity()
 	tx := NewTxContext(TxCursorStability)
 	tx.SessionState = &scm.SessionState{ID: 9002}
@@ -287,9 +300,16 @@ func TestAlterDatabaseStorageFailureKeepsSourceActive(t *testing.T) {
 	if _, err := os.Stat(root + "/" + databaseName + ".json"); !os.IsNotExist(err) {
 		t.Fatalf("backend descriptor was published after failed move: %v", err)
 	}
-	got := table.scanLookup(NewTxContext(TxCursorStability), testLookupAccess([]string{"id"}, []scm.Scmer{scm.NewInt(1)}), "value", true)
+	reader := NewTxContext(TxCursorStability)
+	got := table.scanLookup(reader, testLookupAccess([]string{"id"}, []scm.Scmer{scm.NewInt(1)}), "value", true)
+	reader.Rollback() // Release the definition read before DROP takes its schema writer.
 	if !scm.Equal(got, scm.NewString("source")) {
 		t.Fatalf("source row after failed move = %s, want source", scm.String(got))
+	}
+	DropTable(nil, databaseName, "scratch", false)
+	names := db.ShowTables().Slice()
+	if len(names) != 1 || names[0].String() != "items" || db.GetTable("items") != table || db.GetTable("scratch") != nil {
+		t.Fatalf("directory disagrees with lookup after DROP: %v", names)
 	}
 }
 
