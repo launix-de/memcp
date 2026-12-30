@@ -193,8 +193,6 @@ func TestAlterDatabaseStorageMovesDataAndPublishesDescriptor(t *testing.T) {
 		{scm.NewInt(4), scm.NewString(largeValue + "four")},
 	}, nil, scm.NewNil(), false, nil)
 
-	disposable, _ := CreateTable(nil, databaseName, "scratch", Safe, false)
-	disposable.CreateColumn(nil, "id", "INT", nil, nil)
 	db := GetDatabase(databaseName)
 	db.ensureBlobTable()
 	before := db.tables.GetAll()
@@ -211,11 +209,6 @@ func TestAlterDatabaseStorageMovesDataAndPublishesDescriptor(t *testing.T) {
 	// blobs last. A reload would hide a mismatch between lookup and enumeration.
 	if !slices.Equal(before, expectedOrder) {
 		t.Fatal("storage move reordered the retained table directory")
-	}
-	DropTable(nil, databaseName, "scratch", false)
-	names := db.ShowTables().Slice()
-	if len(names) != 1 || names[0].String() != "items" || db.GetTable("items") != table || db.GetTable("scratch") != nil {
-		t.Fatalf("directory disagrees with lookup after DROP: %v", names)
 	}
 	if got, want := db.persistence.StorageIdentity(), "filesystem:"+destinationRoot+"/"+databaseName; got != want {
 		t.Fatalf("active storage = %q, want %q", got, want)
@@ -284,6 +277,9 @@ func TestAlterDatabaseStorageFailureKeepsSourceActive(t *testing.T) {
 	table.CreateColumn(nil, "id", "INT", nil, nil)
 	table.CreateColumn(nil, "value", "TEXT", nil, nil)
 	table.Insert([]string{"id", "value"}, [][]scm.Scmer{{scm.NewInt(1), scm.NewString("source")}}, nil, scm.NewNil(), false, nil)
+	disposable, _ := CreateTable(nil, databaseName, "scratch", Safe, false)
+	disposable.CreateColumn(nil, "id", "INT", nil, nil)
+	table.schema.ensureBlobTable()
 	sourceIdentity := table.schema.persistence.StorageIdentity()
 	tx := NewTxContext(TxCursorStability)
 	tx.SessionState = &scm.SessionState{ID: 9002}
@@ -307,6 +303,11 @@ func TestAlterDatabaseStorageFailureKeepsSourceActive(t *testing.T) {
 	got := table.scanLookup(NewTxContext(TxCursorStability), testLookupAccess([]string{"id"}, []scm.Scmer{scm.NewInt(1)}), "value", true)
 	if !scm.Equal(got, scm.NewString("source")) {
 		t.Fatalf("source row after failed move = %s, want source", scm.String(got))
+	}
+	DropTable(nil, databaseName, "scratch", false)
+	names := db.ShowTables().Slice()
+	if len(names) != 1 || names[0].String() != "items" || db.GetTable("items") != table || db.GetTable("scratch") != nil {
+		t.Fatalf("directory disagrees with lookup after DROP: %v", names)
 	}
 }
 
