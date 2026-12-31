@@ -502,13 +502,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		/* Recognize DISTINCT (expr) before a speculative window argument
 		can treat DISTINCT as a function name. */
 		(parser '((atom "COUNT" true) "(" (atom "DISTINCT" true) (define e psql_expression) ")") '('count_distinct e))
-		(parser '((atom "SUM" true) "(" (atom "DISTINCT" true) (define s psql_expression) ")")
-			(sql_distinct_aggregate_expr s (sql_aggregates "SUM")))
-		(parser '((define op (or (parser (atom "MIN" true) 'min) (parser (atom "MAX" true) 'max)))
-			"(" (atom "DISTINCT" true) (define s psql_expression) ")") '('aggregate s op nil))
-
-		/* Parse the argument once. Only the optional OVER clause distinguishes
-		a window from a reduction. DISTINCT has its own rules above. */
+		/* Parse each argument once before choosing a reduction or a window. */
 		(parser '((atom "COUNT" true) "(" "*" ")"
 			(? (atom "OVER" true) "(" (define _over psql_window_spec) ")"))
 			(if (nil? _over) '((quote aggregate) 1 (quote +) 0)
@@ -517,22 +511,19 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(? (atom "OVER" true) "(" (define _over psql_window_spec) ")"))
 			(if (nil? _over) '('aggregate '((quote if) '((quote nil?) e) 0 1) (quote +) 0)
 				(psql_window "COUNT" (list e) _over)))
-		(parser '((atom "SUM" true) "(" (? (atom "ALL" true)) (define s psql_expression) ")"
+		(parser '((define name sql_quantified_aggregate_name) "(" (atom "DISTINCT" true) (define s psql_expression) ")")
+			(if (equal? name "SUM") (sql_distinct_aggregate_expr s (sql_aggregates "SUM"))
+				'('aggregate s (if (equal? name "MIN") 'min 'max) nil)))
+		(parser '((define name sql_quantified_aggregate_name) "(" (? (atom "ALL" true)) (define s psql_expression) ")"
 			(? (atom "OVER" true) "(" (define _over psql_window_spec) ")"))
-			(if (nil? _over) (begin (define d (sql_aggregates "SUM")) '('aggregate s (car d) (cadr d)))
-				(psql_window "SUM" (list s) _over)))
+			(if (not (nil? _over)) (psql_window name (list s) _over)
+				(equal? name "MIN") '('aggregate s 'min nil)
+				(equal? name "MAX") '('aggregate s 'max nil)
+				(begin (define d (sql_aggregates "SUM")) '('aggregate s (car d) (cadr d)))))
 		(parser '((atom "AVG" true) "(" (define s psql_expression) ")"
 			(? (atom "OVER" true) "(" (define _over psql_window_spec) ")"))
 			(if (nil? _over) (sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT"))
 				(psql_window "AVG" (list s) _over)))
-		(parser '((atom "MIN" true) "(" (? (atom "ALL" true)) (define s psql_expression) ")"
-			(? (atom "OVER" true) "(" (define _over psql_window_spec) ")"))
-			(if (nil? _over) '('aggregate s 'min nil)
-				(psql_window "MIN" (list s) _over)))
-		(parser '((atom "MAX" true) "(" (? (atom "ALL" true)) (define s psql_expression) ")"
-			(? (atom "OVER" true) "(" (define _over psql_window_spec) ")"))
-			(if (nil? _over) '('aggregate s 'max nil)
-				(psql_window "MAX" (list s) _over)))
 		(parser '((define fn psql_identifier_unquoted) "(" (define args (* psql_expression ",")) ")" (atom "OVER" true) "(" (define spec psql_window_spec) ")") (psql_window (toUpper fn) args spec))
 
 		/* EXISTS (SELECT ...) */

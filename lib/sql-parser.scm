@@ -51,6 +51,12 @@ NULL on an empty group (count 0) or all-NULL input (sum nil) comes from div_null
 	(div_null sum count)))
 (define sql_nonnull_count_expr (lambda (expr)
 	(list (quote if) (list (quote nil?) expr) 0 1)))
+/* These reductions accept the same argument qualifiers in both grammars.
+Canonical names keep the window descriptor independent of keyword spelling. */
+(define sql_quantified_aggregate_name (parser (or
+	(parser (atom "SUM" true) "SUM")
+	(parser (atom "MIN" true) "MIN")
+	(parser (atom "MAX" true) "MAX"))))
 /* DISTINCT qualifies the aggregate input, independently of the reducer.
 The shared physical group owner consumes this logical modifier using native
 unique value relations; it is never an executable accumulator factory. */
@@ -1200,14 +1206,7 @@ assignments. The conflict callback always uses the same physical names. */
 		/* Recognize DISTINCT (expr) before a speculative window argument
 		can treat DISTINCT as a function name. */
 		(parser '((atom "COUNT" true) "(" (atom "DISTINCT" true) (define e sql_expression) ")") '('count_distinct e))
-		(parser '((atom "SUM" true) "(" (atom "DISTINCT" true) (define s sql_expression) ")")
-			(sql_distinct_aggregate_expr s (sql_aggregates "SUM")))
-		(parser '((define name (or (parser (atom "MIN" true) "MIN") (parser (atom "MAX" true) "MAX")))
-			"(" (atom "DISTINCT" true) (define s sql_expression) ")")
-			(begin (define d (sql_aggregates name)) '('aggregate s (car d) (cadr d))))
-
-		/* Parse the argument once. Only the optional OVER clause distinguishes
-		a window from a reduction. DISTINCT has its own rules above. */
+		/* Parse each argument once before choosing a reduction or a window. */
 		(parser '((atom "COUNT" true) "(" "*" ")"
 			(? (atom "OVER" true) "(" (define _over sql_window_spec) ")"))
 			(if (nil? _over) '((quote aggregate) 1 (quote +) 0)
@@ -1216,22 +1215,17 @@ assignments. The conflict callback always uses the same physical names. */
 			(? (atom "OVER" true) "(" (define _over sql_window_spec) ")"))
 			(if (nil? _over) '('aggregate '((quote if) '((quote nil?) e) 0 1) (quote +) 0)
 				'('window_func "COUNT" (list e) _over)))
-		(parser '((atom "SUM" true) "(" (? (atom "ALL" true)) (define s sql_expression) ")"
+		(parser '((define name sql_quantified_aggregate_name) "(" (atom "DISTINCT" true) (define s sql_expression) ")")
+			(if (equal? name "SUM") (sql_distinct_aggregate_expr s (sql_aggregates "SUM"))
+				(begin (define d (sql_aggregates name)) '('aggregate s (car d) (cadr d)))))
+		(parser '((define name sql_quantified_aggregate_name) "(" (? (atom "ALL" true)) (define s sql_expression) ")"
 			(? (atom "OVER" true) "(" (define _over sql_window_spec) ")"))
-			(if (nil? _over) (begin (define d (sql_aggregates "SUM")) '('aggregate s (car d) (cadr d)))
-				'('window_func "SUM" (list s) _over)))
+			(if (not (nil? _over)) '('window_func name (list s) _over)
+				(begin (define d (sql_aggregates name)) '('aggregate s (car d) (cadr d)))))
 		(parser '((atom "AVG" true) "(" (define s sql_expression) ")"
 			(? (atom "OVER" true) "(" (define _over sql_window_spec) ")"))
 			(if (nil? _over) (sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT"))
 				'('window_func "AVG" (list s) _over)))
-		(parser '((atom "MIN" true) "(" (? (atom "ALL" true)) (define s sql_expression) ")"
-			(? (atom "OVER" true) "(" (define _over sql_window_spec) ")"))
-			(if (nil? _over) (begin (define d (sql_aggregates "MIN")) '('aggregate s (car d) (cadr d)))
-				'('window_func "MIN" (list s) _over)))
-		(parser '((atom "MAX" true) "(" (? (atom "ALL" true)) (define s sql_expression) ")"
-			(? (atom "OVER" true) "(" (define _over sql_window_spec) ")"))
-			(if (nil? _over) (begin (define d (sql_aggregates "MAX")) '('aggregate s (car d) (cadr d)))
-				'('window_func "MAX" (list s) _over)))
 		/* GROUP_CONCAT with OVER: window function (must precede plain rules) */
 		(parser '((atom "GROUP_CONCAT" true) "(" (define s sql_expression) (atom "SEPARATOR" true) (define sep sql_expression) ")" (atom "OVER" true) "(" (define _over sql_window_spec) ")") '('window_func "GROUP_CONCAT" (list s sep) _over))
 		(parser '((atom "GROUP_CONCAT" true) "(" (define s sql_expression) ")" (atom "OVER" true) "(" (define _over sql_window_spec) ")") '('window_func "GROUP_CONCAT" (list s ",") _over))
