@@ -48,6 +48,22 @@ test_cases:
       total: 2
     - id: 2
       total: 2
+
+- name: Duplicate outer equality retains rows when nullable ON has no matches
+  sql: "SELECT e.id,\n  (SELECT COUNT(*) FROM nested_metric_history a\n    LEFT JOIN nested_metric_history b\n\
+    \      ON b.parent_id=e.id AND b.valid_at>25\n    WHERE a.parent_id=e.id) AS retained_rows,\n  (SELECT COUNT(b.valid_at)\
+    \ FROM nested_metric_history a\n    LEFT JOIN nested_metric_history b\n      ON b.parent_id=e.id AND b.valid_at>25\n\
+    \    WHERE a.parent_id=e.id) AS matched_rows\nFROM nested_metric_entity e ORDER BY e.id\n"
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      retained_rows: 2
+      matched_rows: 0
+    - id: 2
+      retained_rows: 2
+      matched_rows: 0
+
 cleanup:
 - sql: DROP TABLE nested_metric_history
 - sql: DROP TABLE nested_metric_entity

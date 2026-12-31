@@ -158,3 +158,25 @@ test_cases:
       (list value (events "calls")))
   expect:
     result: [42, 1]
+
+- name: A variadic row sink shadows only its own probe key
+  scm: "(begin\n  (define program (list 'lambda 'row (list 'list 'row 'other)))\n  (define output (eval (rewrite_query_invariant_probe_symbols\n\
+    \    (list \"row\" 99 \"other\" 17) program)))\n  (list (apply output (list 7 7 8)) (apply output (list 4))))\n"
+  expect:
+    result:
+    - - - 7
+        - 7
+        - 8
+      - 17
+    - - - 4
+      - 17
+- name: A fixed arity closure inside a variadic sink preserves both bindings
+  scm: "(begin\n  (define inner (list 'lambda (list 'value) (list 'list 'row 'value 'other) 1))\n  (define program\
+    \ (list 'lambda 'row (list inner 31)))\n  (apply (eval (rewrite_query_invariant_probe_symbols\n    (list \"\
+    row\" 99 \"value\" 88 \"other\" 17) program)) (list 1 2)))\n"
+  expect:
+    result:
+    - - 1
+      - 2
+    - 31
+    - 17

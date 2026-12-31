@@ -1182,3 +1182,31 @@ test_cases:
     cleanup:
       - sql: "ROLLBACK"
       - sql: "DROP TABLE scalar_sum_local_name"
+
+  - name: Repeated grouping columns retain every projection after rows change groups
+    setup:
+      - sql: DROP TABLE IF EXISTS repeated_group_source
+      - sql: CREATE TABLE repeated_group_source(id INT PRIMARY KEY, label VARCHAR(8) COLLATE bin, bucket INT, amount INT)
+      - sql: INSERT INTO repeated_group_source VALUES (1,'A',1,5),(2,'A',1,7),(3,'a',1,20),(4,NULL,2,40),(5,NULL,2,3)
+    steps:
+      - sql: &repeated_group_read >
+          SELECT first_label, second_label, bucket, SUM(amount) AS total, COUNT(*) AS n
+          FROM (SELECT label AS first_label, label AS second_label, bucket, amount
+                FROM repeated_group_source) AS g
+          GROUP BY first_label, bucket, second_label, bucket ORDER BY total
+        expect:
+          rows: 3
+          data:
+            - {first_label: A, second_label: A, bucket: 1, total: 12, n: 2}
+            - {first_label: a, second_label: a, bucket: 1, total: 20, n: 1}
+            - {first_label: null, second_label: null, bucket: 2, total: 43, n: 2}
+      - sql: UPDATE repeated_group_source SET label=NULL, bucket=2 WHERE id=2
+      - sql: DELETE FROM repeated_group_source WHERE id=3
+      - sql: *repeated_group_read
+        expect:
+          rows: 2
+          data:
+            - {first_label: A, second_label: A, bucket: 1, total: 5, n: 1}
+            - {first_label: null, second_label: null, bucket: 2, total: 50, n: 3}
+    cleanup:
+      - sql: DROP TABLE repeated_group_source
