@@ -3056,6 +3056,7 @@ type ShardMapReducer struct {
 	bufferRemainingRows int
 	nativeColumnReducer func(scm.Scmer, []scm.Scmer) scm.Scmer
 	bufferProbe         bool
+	bufferBatchOnly     bool
 	bufferRejected      bool
 	deleteBatch         *triggerBatch // when set, DELETE triggers are batched instead of per-row
 	deletedRows         uint64        // applied DELETEs, published once when the mapper flushes
@@ -3156,10 +3157,9 @@ func (t *storageShard) initReadMapReducer(mr *ShardMapReducer, cols []string, ma
 	mr.prepareJITBufferReducer()
 }
 
-// Only extend native work estimates where we have a matching direct-loop
-// calibration. Other native paths retain their existing batch policy.
+// Keep the existing batch policy for callbacks outside the calibration.
 func (m *ShardMapReducer) needsScanEstimate() bool {
-	return m.bufferReduceProc != nil && (m.mapReduceProgram.Kind == scm.SerialProcJIT ||
+	return m.bufferReduceProc != nil && !m.bufferBatchOnly && (m.mapReduceProgram.Kind == scm.SerialProcJIT ||
 		(m.nativeColumnReducer != nil && !m.bufferProbe))
 }
 
@@ -3191,7 +3191,12 @@ func (m *ShardMapReducer) prepareJITBufferReducer() {
 	expressionCost := scm.JITExpressionCost(proc.Body)
 	minimumRows := costs.MapReduceBufferBreakEven(expressionCost, len(m.mainCols))
 	probe := minimumRows == math.MaxInt
-	if m.directRead && len(m.mainCols) == 1 && expressionCost <= costs.BufferMaxUnits &&
+	// Expression cost counts arguments, but an indirect lambda in operator
+	// position can allocate a frame per row even for a two-unit expression.
+	// Only extend the horizon for the numeric subset known to the probe.
+	m.bufferBatchOnly = m.mapReduceProgram.Kind == scm.SerialProcJIT && expressionCost <= costs.BufferMaxUnits &&
+		!scm.JITBufferProbeSafe(proc, len(m.mainCols)+1)
+	if !m.bufferBatchOnly && m.directRead && len(m.mainCols) == 1 && expressionCost <= costs.BufferMaxUnits &&
 		(m.mapReduceProgram.Kind == scm.SerialProcJIT || m.nativeColumnReducer != nil) {
 		// A losing direct comparison is final. A generic probe would
 		// charge the more expensive multi-column loop to this callback.

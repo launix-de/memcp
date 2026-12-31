@@ -213,6 +213,28 @@ func TestScanEstimateRequiresCalibratedReducer(t *testing.T) {
 	}
 }
 
+func TestRestrictedReducerLambdaCost(t *testing.T) {
+	if !scm.JITEnabled() {
+		t.Skip("requires the JIT experiment")
+	}
+	shard := benchmarkMapReduceFusionShard(20000)
+	for _, tc := range []struct {
+		source    string
+		batchOnly bool
+	}{
+		{"(lambda (acc v) (sql_sum_reduce acc v))", false},
+		// COUNT over a RecSet calls a reducer and a projection per row.
+		{"(lambda (acc v) ((lambda (a b) (if (and (symbol? b) (equal? b (quote __join_scan_reduce_skip))) a (+ a b))) acc ((lambda (x) x) 1)))", true},
+	} {
+		fn := benchmarkMapReduceFusionProc(t, tc.source)
+		mapper := shard.OpenMapReducer([]string{"amount"}, fn, false, 0, nil, nil, shard.t.bindColumnInput(nil))
+		defer mapper.Close()
+		if mapper.bufferBatchOnly != tc.batchOnly || (tc.batchOnly && mapper.needsScanEstimate()) {
+			t.Fatalf("batch-only policy for %s = %v, want %v", tc.source, mapper.bufferBatchOnly, tc.batchOnly)
+		}
+	}
+}
+
 func TestRemainingScanRows(t *testing.T) {
 	for _, tc := range []struct {
 		name                          string
