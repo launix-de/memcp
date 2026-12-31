@@ -486,7 +486,7 @@ values by ordinal because a SELECT may project the same title twice. */
 						(list (symbol "lambda") (list (symbol "row"))
 							(list _psym "once" (list (symbol "nth") (symbol "row") 1) "scalar subselect returned more than one row")))
 					(list (symbol "set") (symbol "resultrow") _rrsym)
-					(build_queryplan_term (sql_expand_views transformed_subquery policy tx) planning_session tx)
+					(build_queryplan_term (sql_expand_views transformed_subquery policy planning_session tx) planning_session tx)
 					(list _psym "value")))
 				expr)
 			(if (or (equal?? head "inner_select_in") (equal?? head (quote inner_select_in))
@@ -619,7 +619,7 @@ values by ordinal because a SELECT may project the same title twice. */
 										(list (symbol "list"))
 										(if ignore (list (symbol "lambda") '() 0) nil)
 										false nil (symbol "tx"))))
-							(build_mutation_source_plan (sql_expand_views inner_t policy tx) trigger_planning tx))))
+							(build_mutation_source_plan (sql_expand_views inner_t policy trigger_planning tx) trigger_planning tx))))
 
 					/* UPDATE table SET ... WHERE ... - stmt is (!update tbl assignments where) */
 					'!update
@@ -808,7 +808,7 @@ assignments. The conflict callback always uses the same physical names. */
 	(physical_mutation_producer (list (list (quote table) schema2 false tbl false (quote tx))) (list "insert" (list)) (begin
 		(define insert_expr '('insert '('table schema2 false tbl false (quote tx)) (cons list coldesc) (cons list '((cons list (mysql_insert_row_values (quote item) (count coldesc))))) (cons list updatecols) conflict
 			nil '('lambda '('id) '('session "last_insert_id" 'id)) (quote tx)))
-		(define plan (build_mutation_source_plan (sql_expand_views inner policy tx) planning_session tx))
+		(define plan (build_mutation_source_plan (sql_expand_views inner policy planning_session tx) planning_session tx))
 		(physical_insert_select_count plan insert_expr)))))
 
 (define parse_sql (lambda (schema s policy planning_session tx) (begin
@@ -1493,7 +1493,7 @@ assignments. The conflict callback always uses the same physical names. */
 				(list "found_rows" (list (quote aggregate) 1 (quote +) 0))
 				true nil nil nil nil nil '() '() '())))))
 	(define sql_build_select_plan (lambda (query) (begin
-		(define expanded_query (sql_expand_views query policy tx))
+		(define expanded_query (sql_expand_views query policy planning_session tx))
 		(define actual_plan (build_queryplan_term expanded_query planning_session tx))
 		(define execution_plan (if (and (sql_select_calc_found_rows? query)
 			(not (equal? (car actual_plan) (quote found_rows_result))))
@@ -2149,14 +2149,14 @@ assignments. The conflict callback always uses the same physical names. */
 	(define p (parser (or
 		(parser (atom "SHUTDOWN" true) (begin (if policy (policy "system" true true) true) '(shutdown)))
 		(parser (define query sql_select) (sql_build_select_plan query))
-		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query sql_select)) (explain_queryplan_ir (sql_expand_views query policy tx) tx))
-		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query sql_select)) (explain_queryplan_reorder (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query sql_select)) (explain_queryplan_compile (sql_expand_views query policy tx) parse_started_ns (strlen s) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "DISCOVER" true) (define query sql_select)) (explain_queryplan_physical_calibrate_discover (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "VARIANT" true) (define decision_id sql_string) (define variant sql_string) (define query sql_select)) (explain_queryplan_physical_calibrate_variant (sql_expand_views query policy tx) decision_id variant planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (define query sql_select)) (explain_queryplan_physical_calibrate (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query sql_select)) (explain_queryplan_physical (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (define query sql_select)) '('resultrow '('list "code" (pretty_print (optimize (build_queryplan_term (sql_expand_views query policy tx) planning_session tx)) (settings "ExplainWidth")))))
+		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query sql_select)) (explain_queryplan_ir (sql_expand_views query policy planning_session tx) tx))
+		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query sql_select)) (explain_queryplan_reorder (sql_expand_views query policy planning_session tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query sql_select)) (explain_queryplan_compile (sql_expand_views query policy planning_session tx) parse_started_ns (strlen s) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "DISCOVER" true) (define query sql_select)) (explain_queryplan_physical_calibrate_discover (sql_expand_views query policy planning_session tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "VARIANT" true) (define decision_id sql_string) (define variant sql_string) (define query sql_select)) (explain_queryplan_physical_calibrate_variant (sql_expand_views query policy planning_session tx) decision_id variant planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (define query sql_select)) (explain_queryplan_physical_calibrate (sql_expand_views query policy planning_session tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query sql_select)) (explain_queryplan_physical (sql_expand_views query policy planning_session tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (define query sql_select)) '('resultrow '('list "code" (pretty_print (optimize (build_queryplan_term (sql_expand_views query policy planning_session tx) planning_session tx)) (settings "ExplainWidth")))))
 		sql_insert_set
 		sql_insert_values_select
 		sql_insert_into
