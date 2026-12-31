@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Incremental aggregate tests.
 # Validates that GROUP BY aggregate caches produce correct results after
 # INSERT, UPDATE, and DELETE on the source table.
@@ -992,3 +994,183 @@ test_cases:
   # ============================================================
   - name: "Cleanup ia_data"
     sql: "DROP TABLE IF EXISTS ia_data"
+
+  # Added complete-result range/count cohorts; fixture setup is case-scoped.
+  - name: Equality COUNT initial full rows
+    sql: SELECT w.id,(SELECT COUNT(e.amount) FROM equality_count_values e WHERE e.k=w.k) AS nonnull,(SELECT COUNT(*) FROM
+      equality_count_values e WHERE e.k=w.k) AS matched FROM equality_count_callers w ORDER BY w.id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        nonnull: 1
+        matched: 2
+      - id: 2
+        nonnull: 1
+        matched: 2
+      - id: 3
+        nonnull: 0
+        matched: 1
+      - id: 4
+        nonnull: 0
+        matched: 0
+      - id: 5
+        nonnull: 0
+        matched: 0
+    timeout: 30
+    setup:
+    - sql: DROP TABLE IF EXISTS equality_count_callers
+    - sql: DROP TABLE IF EXISTS equality_count_values
+    - sql: CREATE TABLE equality_count_values(id INT PRIMARY KEY,k INT,amount INT)
+    - sql: CREATE TABLE equality_count_callers(id INT PRIMARY KEY,k INT)
+    - sql: INSERT INTO equality_count_values VALUES(1,1,NULL),(2,1,4),(3,2,NULL),(4,NULL,9)
+    - sql: INSERT INTO equality_count_callers VALUES(1,1),(2,1),(3,2),(4,99),(5,NULL)
+  - name: Equality COUNT NULL becomes value
+    sql: SELECT w.id,(SELECT COUNT(e.amount) FROM equality_count_values e WHERE e.k=w.k) AS nonnull,(SELECT COUNT(*) FROM
+      equality_count_values e WHERE e.k=w.k) AS matched FROM equality_count_callers w ORDER BY w.id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        nonnull: 2
+        matched: 2
+      - id: 2
+        nonnull: 2
+        matched: 2
+      - id: 3
+        nonnull: 0
+        matched: 1
+      - id: 4
+        nonnull: 0
+        matched: 0
+      - id: 5
+        nonnull: 0
+        matched: 0
+    timeout: 30
+    setup:
+    - sql: UPDATE equality_count_values SET amount=7 WHERE id=1
+  - name: Equality COUNT value becomes NULL
+    sql: SELECT w.id,(SELECT COUNT(e.amount) FROM equality_count_values e WHERE e.k=w.k) AS nonnull,(SELECT COUNT(*) FROM
+      equality_count_values e WHERE e.k=w.k) AS matched FROM equality_count_callers w ORDER BY w.id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        nonnull: 1
+        matched: 2
+      - id: 2
+        nonnull: 1
+        matched: 2
+      - id: 3
+        nonnull: 0
+        matched: 1
+      - id: 4
+        nonnull: 0
+        matched: 0
+      - id: 5
+        nonnull: 0
+        matched: 0
+    timeout: 30
+    setup:
+    - sql: UPDATE equality_count_values SET amount=NULL WHERE id=2
+  - name: Equality COUNT repeated exact values
+    sql: SELECT w.id,(SELECT COUNT(e.amount) FROM equality_count_values e WHERE e.k=w.k) AS nonnull,(SELECT COUNT(*) FROM
+      equality_count_values e WHERE e.k=w.k) AS matched FROM equality_count_callers w ORDER BY w.id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        nonnull: 1
+        matched: 2
+      - id: 2
+        nonnull: 1
+        matched: 2
+      - id: 3
+        nonnull: 0
+        matched: 1
+      - id: 4
+        nonnull: 0
+        matched: 0
+      - id: 5
+        nonnull: 0
+        matched: 0
+    timeout: 30
+  - name: Equality COUNT new matching NULL remains unmatched payload
+    sql: SELECT w.id,(SELECT COUNT(e.amount) FROM equality_count_values e WHERE e.k=w.k) AS nonnull,(SELECT COUNT(*) FROM
+      equality_count_values e WHERE e.k=w.k) AS matched FROM equality_count_callers w ORDER BY w.id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        nonnull: 1
+        matched: 3
+      - id: 2
+        nonnull: 1
+        matched: 3
+      - id: 3
+        nonnull: 0
+        matched: 1
+      - id: 4
+        nonnull: 0
+        matched: 0
+      - id: 5
+        nonnull: 0
+        matched: 0
+    timeout: 30
+    setup:
+    - sql: INSERT INTO equality_count_values VALUES(5,1,NULL)
+  - name: Equality COUNT source key moves between groups
+    sql: SELECT w.id,(SELECT COUNT(e.amount) FROM equality_count_values e WHERE e.k=w.k) AS nonnull,(SELECT COUNT(*) FROM
+      equality_count_values e WHERE e.k=w.k) AS matched FROM equality_count_callers w ORDER BY w.id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        nonnull: 0
+        matched: 2
+      - id: 2
+        nonnull: 0
+        matched: 2
+      - id: 3
+        nonnull: 1
+        matched: 2
+      - id: 4
+        nonnull: 0
+        matched: 0
+      - id: 5
+        nonnull: 0
+        matched: 0
+    timeout: 30
+    setup:
+    - sql: UPDATE equality_count_values SET k=2 WHERE id=1
+  - name: Equality COUNT source delete
+    sql: SELECT w.id,(SELECT COUNT(e.amount) FROM equality_count_values e WHERE e.k=w.k) AS nonnull,(SELECT COUNT(*) FROM
+      equality_count_values e WHERE e.k=w.k) AS matched FROM equality_count_callers w ORDER BY w.id
+    expect:
+      rows: 5
+      data:
+      - id: 1
+        nonnull: 0
+        matched: 2
+      - id: 2
+        nonnull: 0
+        matched: 2
+      - id: 3
+        nonnull: 0
+        matched: 1
+      - id: 4
+        nonnull: 0
+        matched: 0
+      - id: 5
+        nonnull: 0
+        matched: 0
+    timeout: 30
+    setup:
+    - sql: DELETE FROM equality_count_values WHERE id=1
+
+
+cleanup:
+
+  # Cleanup only the appended cohorts own fixtures.
+  - sql: DROP TABLE IF EXISTS equality_count_callers
+  - sql: DROP TABLE IF EXISTS equality_count_values
