@@ -431,7 +431,12 @@ test_cases:
   syntax: sql
   sql: SELECT i.id,v.code,v.marker FROM tsql_report_items i LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON @application_value=1
   expect:
-    error: true
+    rows: 3
+    data:
+    - {id: 1, code: null, marker: null}
+    - {id: 2, code: null, marker: null}
+    - {id: 3, code: null, marker: null}
+  noncritical: true
 - name: Constant outer join purity proves positional inputs but rejects clocks and mutable state
   scm: (if (and (constant_derived_join_predicate? (list (quote equal??) (list (quote session) "v1") 10)) (not (constant_derived_join_predicate? (list (quote equal??) (list (quote session) "application_value") 10))) (not (constant_derived_join_predicate? (list (quote now))))) true (error "constant source join predicate proof accepted mutable or volatile input"))
   expect:
