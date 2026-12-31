@@ -116,3 +116,33 @@ test_cases:
       expect:
         data: [{value: '   1.3'}]
         column_types: [{name: value, type: VARCHAR, length: 8000}]
+- name: Decimal text preserves declared scale and exact integer digits
+  sql: |
+    SELECT CONVERT(VARCHAR(30),CAST(20240101 AS DECIMAL(10,2))) AS scaled,
+           CAST(CAST(-12.5 AS NUMERIC(8,4)) AS NVARCHAR(30)) AS negative,
+           CONVERT(VARCHAR(30),CAST(0 AS DECIMAL(9,3))) AS zero_text,
+           CONVERT(VARCHAR(30),CAST(123456789012345678 AS DECIMAL(18,0))) AS integral
+  expect:
+    rows: 1
+    data: [{scaled: '20240101.00', negative: '-12.5000', zero_text: '0.000', integral: '123456789012345678'}]
+- name: Default approximate text uses six significant digits and signed exponent padding
+  sql: |
+    SELECT CAST(CAST(20240101 AS FLOAT) AS VARCHAR(30)) AS large_value,
+           CAST(CAST(0.00001234567 AS REAL) AS NVARCHAR(30)) AS small_value,
+           CAST(CAST(123.45678 AS FLOAT) AS VARCHAR(30)) AS rounded,
+           CAST(CAST(0 AS REAL) AS VARCHAR(30)) AS zero_text
+  expect:
+    rows: 1
+    data: [{large_value: '2.02401e+007', small_value: '1.23457e-005', rounded: '123.457', zero_text: '0'}]
+- name: The same source column keeps distinct decimal and approximate conversion contracts
+  sql: |
+    SELECT id, CAST(CAST(value AS DECIMAL(8,3)) AS VARCHAR(12)) AS scaled,
+           CAST(value AS NVARCHAR(12)) AS approximate
+    FROM format_values ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - {id: 1, scaled: '12.500', approximate: '12.5'}
+    - {id: 2, scaled: '-12.500', approximate: '-12.5'}
+    - {id: 3, scaled: '99.990', approximate: '99.99'}
+    - {id: 4, scaled: null, approximate: null}

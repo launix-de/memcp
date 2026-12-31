@@ -870,6 +870,21 @@ national text retain their conversion error. Runtime carriers select no type. */
 		(define text (if (and (not (equal? length -1)) (> (strlen text) length))
 			(if asterisk "*" (tsql_raise_error 8115 "numeric character conversion overflow" 1)) text))
 		((if fixed tsql_cast_fixed_text tsql_cast_text) text length national "windows-1252")))))
+(define tsql_decimal_text (close_procedure (lambda (value scale)
+	(if (nil? value) nil (begin
+		(define text (if (equal? value 0) "0" (string value)))
+		/* Preserve exact integral text, including positive-scale padding. */
+		(if (equal? scale 0) (if (regexp_test text "[eE]") (format_fixed value 0) text)
+			(regexp_test text "^-?[0-9]+$") (concat text "." (string_repeat "0" scale))
+			(format_fixed value scale)))))))
+(define tsql_float_text (close_procedure (lambda (value)
+	(if (nil? value) nil (equal? value 0) "0" (begin
+		(define parts (split (format_general value 6) "e"))
+		(if (equal? (count parts) 1) (car parts) (begin
+			(define exponent (cadr parts))
+			(define digits (substr exponent 1))
+			(concat (car parts) "e" (substr exponent 0 1)
+				(string_repeat "0" (max 0 (- 3 (strlen digits)))) digits))))))))
 (define tsql_text_compiler (lambda (length national fixed) (lambda (infos) (begin
 	(define info (car infos))
 	(define source (sql_info_type info))
@@ -877,6 +892,9 @@ national text retain their conversion error. Runtime carriers select no type. */
 		(if (has? '("DATETIME" "SMALLDATETIME") source)
 			(list (quote tsql_calendar_month_output) (tsql_calendar_difference_formula info))
 			(tsql_temporal_style_expr info 121 false))
+		(has? '("DECIMAL" "NUMERIC") source)
+		(list tsql_decimal_text (sql_info_formula info) (cadr (tsql_decl_dimensions source (sql_info_dimensions info))))
+		(has? '("FLOAT" "REAL") source) (list tsql_float_text (sql_info_formula info))
 		(sql_info_formula info)))
 	(define converted (if (has? '("MONEY" "SMALLMONEY") source)
 		(list (quote tsql_cast_money_text) formula 0 length national fixed)
