@@ -870,6 +870,21 @@ national text retain their conversion error. Runtime carriers select no type. */
 		(define text (if (and (not (equal? length -1)) (> (strlen text) length))
 			(if asterisk "*" (tsql_raise_error 8115 "numeric character conversion overflow" 1)) text))
 		((if fixed tsql_cast_fixed_text tsql_cast_text) text length national "windows-1252")))))
+(define tsql_decimal_text (close_procedure (lambda (value scale)
+	(if (nil? value) nil (begin
+		(define text (if (equal? value 0) "0" (string value)))
+		/* Preserve exact integral text, including positive-scale padding. */
+		(if (equal? scale 0) (if (regexp_test text "[eE]") (format_fixed value 0) text)
+			(regexp_test text "^-?[0-9]+$") (concat text "." (string_repeat "0" scale))
+			(format_fixed value scale)))))))
+(define tsql_float_text (close_procedure (lambda (value)
+	(if (nil? value) nil (equal? value 0) "0" (begin
+		(define parts (split (format_general value 6) "e"))
+		(if (equal? (count parts) 1) (car parts) (begin
+			(define exponent (cadr parts))
+			(define digits (substr exponent 1))
+			(concat (car parts) "e" (substr exponent 0 1)
+				(string_repeat "0" (max 0 (- 3 (strlen digits)))) digits))))))))
 (define tsql_text_compiler (lambda (length national fixed) (lambda (infos) (begin
 	(define info (car infos))
 	(define source (sql_info_type info))
@@ -877,6 +892,9 @@ national text retain their conversion error. Runtime carriers select no type. */
 		(if (has? '("DATETIME" "SMALLDATETIME") source)
 			(list (quote tsql_calendar_month_output) (tsql_calendar_difference_formula info))
 			(tsql_temporal_style_expr info 121 false))
+		(has? '("DECIMAL" "NUMERIC") source)
+		(list tsql_decimal_text (sql_info_formula info) (cadr (tsql_decl_dimensions source (sql_info_dimensions info))))
+		(has? '("FLOAT" "REAL") source) (list tsql_float_text (sql_info_formula info))
 		(sql_info_formula info)))
 	(define converted (if (has? '("MONEY" "SMALLMONEY") source)
 		(list (quote tsql_cast_money_text) formula 0 length national fixed)
@@ -2623,6 +2641,22 @@ No character list, decoder, relation or runtime SQL type is constructed here. */
 		(cons (if (equal? name "LEFT") (quote tsql_left) (quote tsql_right)) arguments))
 		output (if binary nil (sql_info_collation converted))))))
 
+/* https://learn.microsoft.com/sql/t-sql/functions/replace-transact-sql */
+(define tsql_replace_text (lambda (value pattern replacement)
+	(if (or (nil? value) (nil? pattern) (nil? replacement)) nil
+		(equal? pattern "") value
+		(replace value pattern replacement))))
+
+(define tsql_compile_replace (lambda (infos) (begin
+	(if (equal? (count infos) 3) true (error "REPLACE requires three arguments"))
+	(define unicode (find infos (lambda (info)
+		(has? '("NVARCHAR" "NCHAR" "NTEXT" "SYSNAME") (sql_info_type info))) nil))
+	(define output (if unicode "NVARCHAR" "VARCHAR"))
+	(define collation (sql_info_collation (car infos)))
+	(define arguments (map infos (lambda (info)
+		(sql_info_formula (tsql_convert_value_info info output collation)))))
+	(sql_info (cons 'tsql_replace_text arguments) output collation))))
+
 (define tsql_compile_string_normalization (lambda (name infos) (begin
 	(if (equal? (count infos) 1) true (error name " requires one argument"))
 	(define input (car infos))
@@ -2786,6 +2820,28 @@ The frontend chooses accepted declarations and every SQL return contract. */
 	(if (nil? value) nil (strlen (tsql_encode_character value encoding -1)))))
 (define tsql_national_datalength (lambda (value) (if (nil? value) nil (* 2 (utf16_length value)))))
 (define tsql_binary_datalength (lambda (value) (if (nil? value) nil (strlen value))))
+/* Unseeded RAND is one volatile scalar value per syntactic occurrence and
+statement. Its singleton logical producer goes
+through ordinary decorrelation and invocation lifetime, so scan workers consume
+the same scalar value. The occurrence is a stable parser slot, never a UUID.
+https://learn.microsoft.com/en-us/sql/t-sql/functions/rand-transact-sql
+SQL Server 2022 reference: https://dbfiddle.uk/inz585N_ */
+(define tsql_rand_expression (lambda (database occurrence scalar function_body)
+	(if function_body (error "RAND is not permitted in a scalar function")
+		scalar (list 'sql_type_expr (list 'sql_rand) "FLOAT" nil)
+		(list 'sql_type_expr
+			(list 'inner_select (make_query_block database
+				(list (list "__tsql_rand_input" database
+					(list 'literal-rows '("occurrence") (list (list "occurrence" occurrence))) false nil nil))
+				(list "value" (list 'sql_type_expr (list 'sql_rand) "FLOAT" nil))
+				true nil nil nil nil nil '() '()
+				(list (list 'fresh_invocation true) (list 'volatile_occurrence occurrence)))) "FLOAT" nil))))
+(define tsql_rand_seed (lambda (seed)
+	(if (nil? seed) nil (error "seeded RAND sequence is not implemented"))))
+(define tsql_compile_rand_seed (lambda (infos) (begin
+	(if (equal? (count infos) 1) true (error "RAND accepts at most one seed"))
+	(define seed (tsql_convert_value_info (car infos) "INT" '()))
+	(sql_info (list tsql_rand_seed (sql_info_formula seed)) "FLOAT" nil))))
 (define tsql_compile_datalength (lambda (infos) (begin
 	(if (equal? (count infos) 1) true (error "DATALENGTH requires one argument"))
 	(define input (car infos))
@@ -2832,6 +2888,7 @@ The frontend chooses accepted declarations and every SQL return contract. */
 	(if (has? '("NEWID" "UUIDV7") name) (begin
 		(if (empty_list? infos) true (error name " takes no arguments"))
 		(sql_info (list (if (equal? name "NEWID") (quote uuid_v4) (quote uuid_v7))) "UNIQUEIDENTIFIER" nil))
+		(equal? name "REPLACE") (tsql_compile_replace infos)
 		(equal? name "CHAR") (tsql_compile_char infos)
 		(equal? name "ASCII") (tsql_compile_ascii infos)
 		(equal? name "DATALENGTH") (tsql_compile_datalength infos)
@@ -3033,6 +3090,17 @@ frontend. Runtime operators receive plain strings and explicit coordinates. */
 		(begin
 			(if (tsql_builtins name) true (error "unknown function " name))
 			(cons (quote sql_compile_expr) (cons (list (quote tsql_builtin_compiler) name) arguments)))))))
+
+/* ODBC scalar calls have their own declared names. Reuse the ordinary SQL
+expression compilers only where their contracts agree; other ODBC functions
+remain explicit unsupported cases rather than guessed native aliases. */
+(define tsql_odbc_scalar_expr (lambda (name arguments)
+	(if (has? '("YEAR" "MONTH") name) (begin
+		(if (equal? (count arguments) 1) true (error name " requires one argument"))
+		(tsql_calendar_scalar_expr (toLower name) (car arguments)))
+		(tsql_builtin_expr (match name
+			"REPLACE" "REPLACE" "UCASE" "UPPER" "LCASE" "LOWER" "ABS" "ABS"
+			_ (error "unsupported ODBC scalar function " name)) arguments))))
 
 (define tsql_builtins (lambda (name) (match name
 	/* First-class callers retain lazy fallback; SQL calls use the declared
@@ -3267,6 +3335,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(coalesceNil (planning_session "__memcp_queryplan_runtime_import_target") import_target)))
 	(define describe (frontend_options "__tsql_describe"))
 	(define script_syntax (frontend_options "__tsql_script_syntax"))
+	(define function_body (frontend_options "__tsql_scalar_function_body"))
 	(define expression_only (frontend_options "__tsql_expression_only"))
 	(define assignment_target (frontend_options "__tsql_assignment_target"))
 	(define analyze_parameters (frontend_options "__tsql_parameter_analysis"))
@@ -3282,8 +3351,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(begin
 					(define contract (tsql_effective_parameter_contract (cadr (car declaration))))
 					(if (empty_list? (cdr contract)) (car contract) (list (car contract) (cdr contract)))) nil)))))
-	(define placeholder_counter (newsession))
-	(placeholder_counter "n" 0)
+	(define parse_counters (newsession))
+	(parse_counters "n" 0)
 	(define extract_title_or_sql (lambda (captured_result)
 		(match (car (cdr captured_result))
 			((symbol sql_compile_column) _compiler ((symbol get_column) _alias _alias_ic column _column_ic)) column
@@ -3305,7 +3374,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 		tsql_expression2
 	)))
 	(define tsql_in_values (parser (or
-		(parser '("(" "?*" ")") (sql_in_array_parameter placeholder_counter))
+		(parser '("(" "?*" ")") (sql_in_array_parameter parse_counters))
 		(parser '("(" (define values (+ tsql_expression ",")) ")") (cons list values)))))
 	(define tsql_expression2 (parser (or
 		(parser '((atom "NOT" true) (atom "EXISTS" true) "(" (define sub tsql_select) ")") (list (quote not) (tsql_predicate_expr (list (quote inner_select_exists) sub))))
@@ -3376,6 +3445,10 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(list (quote sql_type_expr)
 			(list (quote tsql_column_length) database runtime_policy relation column (quote tx) runtime_import_target) "INT" nil)))
 	(define tsql_expression6 (parser (or
+		(parser '("{" (regex "FN\\b" true) (define name tsql_identifier_unquoted)
+			"(" (define arguments (* tsql_expression ",")) ")" "}")
+			(tsql_odbc_scalar_expr (toUpper name) arguments))
+
 		(parser '("(" (define sub tsql_select) ")") '('inner_select sub))
 		(parser '("(" (define a tsql_expression) ")") a)
 		(parser '((define operation (or (parser (atom "LEFT_SHIFT" true) "left")
@@ -3428,6 +3501,14 @@ that context explicitly; stored views refuse this scalar before publication. */
 			"(" (define unit tsql_identifier) ","
 			(define first tsql_expression) "," (define last tsql_expression) ")")
 			(tsql_datediff_expr unit first last type))
+		(parser '((atom "RAND" true) "(" (? (define seed tsql_expression)) ")")
+			(begin
+				(if function_body (error "RAND is not permitted in a scalar function") true)
+				(if seed (list 'sql_compile_expr 'tsql_compile_rand_seed seed)
+					(begin
+						(define occurrence (coalesceNil (parse_counters "rand") 0))
+						(parse_counters "rand" (+ occurrence 1))
+						(tsql_rand_expression schema occurrence expression_only function_body)))))
 		(parser '((atom "DATEPART" true) "(" (define unit tsql_identifier) "," (define value tsql_expression) ")")
 			(tsql_datepart_expr unit value))
 		(parser '((atom "DATEFROMPARTS" true) "(" (define year tsql_expression) ","
@@ -3523,8 +3604,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 					'('aggregate (car args) (car d) (cadr d))
 					(tsql_builtin_expr (toUpper fn) args))))
 		(parser "?" (begin
-			(define n (placeholder_counter "n"))
-			(placeholder_counter "n" (+ n 1))
+			(define n (parse_counters "n"))
+			(parse_counters "n" (+ n 1))
 			(list (quote session) (concat "v" (string (+ n 1))))))
 		tsql_hex_literal
 		tsql_number
@@ -4075,8 +4156,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 			(map dataset (lambda (value)
 				(if (and (symbol? value) (equal?? value (quote sql_insert_placeholder)))
 					(begin
-						(define n (placeholder_counter "n"))
-						(placeholder_counter "n" (+ n 1))
+						(define n (parse_counters "n"))
+						(parse_counters "n" (+ n 1))
 						(list (quote session) (concat "v" (string (+ n 1)))))
 					value))))
 		(parser '("(" (define dataset (* tsql_expression ",")) ")") dataset))))

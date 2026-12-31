@@ -172,7 +172,6 @@ test_cases:
     rows: 1
     data:
     - value: '0.00000000000000000000000000000000000001'
-  noncritical: true
 - name: Unary negative integer preserves all 38 digits
   sql: SELECT CAST(-99999999999999999999999999999999999999 AS VARCHAR(80)) AS value
   expect:
@@ -368,7 +367,6 @@ test_cases:
     rows: 1
     data:
     - value: '6.180000'
-  noncritical: true
 - name: Exact large sum
   sql: SELECT CAST(SUM(large) AS VARCHAR(40)) AS value FROM tsql_exact_data
   expect:
@@ -516,7 +514,6 @@ test_cases:
     rows: 1
     data:
     - value: '9007199254740992.00'
-  noncritical: true
 - name: Exact join identity
   sql: SELECT COUNT(*) AS value FROM tsql_exact_data a JOIN tsql_exact_data b ON a.large=b.large
   expect:
@@ -537,7 +534,6 @@ test_cases:
     rows: 1
     data:
     - value: '6.180000'
-  noncritical: true
 - name: Money integer rounding
   sql: SELECT CAST(CAST(-12.75 AS MONEY) AS INT) AS value
   expect:
@@ -617,7 +613,6 @@ test_cases:
     data:
     - a: '1.0'
       b: '1.0000'
-  noncritical: true
 - name: Aggregate literal scale identity
   sql: SELECT CAST(SUM(1.0) AS VARCHAR(40)) AS a, CAST(SUM(1.0000) AS VARCHAR(40)) AS b FROM tsql_exact_data
   expect:
@@ -625,7 +620,6 @@ test_cases:
     data:
     - a: '2.0'
       b: '2.0000'
-  noncritical: true
 - name: Arithmetic literal scale identity
   sql: SELECT CAST(1.0/3.0 AS VARCHAR(40)) AS a, CAST(1.0000000/3.0 AS VARCHAR(40)) AS b
   expect:
