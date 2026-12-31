@@ -3426,27 +3426,38 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(parser '((atom "CHOOSE" true) "(" (define index tsql_expression) ","
 			(define values (+ tsql_expression ",")) ")") (tsql_choose_expr index values))
 
-		/* Recognize the quantifier before a speculative COUNT argument
-		can interpret DISTINCT (expr) as a function call. */
+		/* Recognize DISTINCT (expr) before a speculative window argument
+		can treat DISTINCT as a function name. */
 		(parser '((define count_type tsql_count_type) "(" (atom "DISTINCT" true) (define e tsql_expression) ")")
 			'('sql_type_expr '('count_distinct e) count_type nil))
+		(parser '((atom "SUM" true) "(" (atom "DISTINCT" true) (define s tsql_expression) ")")
+			(tsql_aggregate_expr "SUM" (sql_distinct_aggregate_expr s (sql_aggregates "SUM")) s))
 
 		(parser '((define count_type tsql_count_type) "(" "*" ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list) _over) count_type nil))
 		(parser '((define count_type tsql_count_type) "(" (? (atom "ALL" true)) (define e tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list e) _over) count_type nil))
 		(parser '((atom "SUM" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "SUM" (list s) _over))
 		(parser '((atom "AVG" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "AVG" (list s) _over))
-		(parser '((atom "MIN" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "MIN" (list s) _over))
-		(parser '((atom "MAX" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "MAX" (list s) _over))
+		/* DISTINCT is redundant for ordinary extrema, but illegal with OVER.
+		Retain its syntax until that distinction is known, then emit the
+		same typed aggregate/window operators as their unmodified forms. */
+		(parser '((define name (or (parser (atom "MIN" true) "MIN") (parser (atom "MAX" true) "MAX")))
+			"(" (define modifier (? (or (parser (atom "ALL" true) "ALL") (parser (atom "DISTINCT" true) "DISTINCT"))))
+			(define s tsql_expression) ")"
+			(define over (? (parser '((atom "OVER" true) "(" (define spec tsql_window_spec) ")") spec))))
+			(if (not (nil? over))
+				(if (equal? modifier "DISTINCT") (error "DISTINCT is not allowed with OVER")
+					(tsql_window_expr name (list s) over))
+				(begin (define d (sql_aggregates name))
+					(tsql_aggregate_expr name '('aggregate s (car d) (cadr d)) s))))
 
 		(parser '((define count_type tsql_count_type) "(" "*" ")")
 			'('sql_type_expr '((quote aggregate) 1 (quote +) 0) count_type nil))
 		(parser '((define count_type tsql_count_type) "(" (? (atom "ALL" true)) (define e tsql_expression) ")")
 			'('sql_type_expr '('aggregate '((quote if) '((quote nil?) e) 0 1) (quote +) 0) count_type nil))
-		(parser '((atom "SUM" true) "(" (define s tsql_expression) ")") (begin (define d (sql_aggregates "SUM")) (tsql_aggregate_expr "SUM" '('aggregate s (car d) (cadr d)) s)))
+		(parser '((atom "SUM" true) "(" (? (atom "ALL" true)) (define s tsql_expression) ")") (begin (define d (sql_aggregates "SUM")) (tsql_aggregate_expr "SUM" '('aggregate s (car d) (cadr d)) s)))
 		(parser '((atom "AVG" true) "(" (define s tsql_expression) ")")
 			(tsql_aggregate_expr "AVG" (sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT")) s))
-		(parser '((atom "MIN" true) "(" (define s tsql_expression) ")") (begin (define d (sql_aggregates "MIN")) (tsql_aggregate_expr "MIN" '('aggregate s (car d) (cadr d)) s)))
-		(parser '((atom "MAX" true) "(" (define s tsql_expression) ")") (begin (define d (sql_aggregates "MAX")) (tsql_aggregate_expr "MAX" '('aggregate s (car d) (cadr d)) s)))
+
 		(parser '((define fn tsql_identifier_unquoted) "(" (define arg tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")")
 			(tsql_window_expr (toUpper fn) (list arg) _over))
 		(parser '((define name (or (atom "LEFT" true true "LEFT")

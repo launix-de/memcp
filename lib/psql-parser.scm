@@ -499,17 +499,40 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		(parser '("(" (define sub psql_select) ")") '('inner_select sub))
 		(parser '("(" (define a psql_expression) ")") a)
 
-		/* Recognize the quantifier before a speculative COUNT argument
-		can interpret DISTINCT (expr) as a function call. */
+		/* Recognize DISTINCT (expr) before a speculative window argument
+		can treat DISTINCT as a function name. */
 		(parser '((atom "COUNT" true) "(" (atom "DISTINCT" true) (define e psql_expression) ")") '('count_distinct e))
+		(parser '((atom "SUM" true) "(" (atom "DISTINCT" true) (define s psql_expression) ")")
+			(sql_distinct_aggregate_expr s (sql_aggregates "SUM")))
+		(parser '((define op (or (parser (atom "MIN" true) 'min) (parser (atom "MAX" true) 'max)))
+			"(" (atom "DISTINCT" true) (define s psql_expression) ")") '('aggregate s op nil))
 
-		/* aggregate-as-window: KEYWORD(expr) OVER (...) → window_func node (must precede plain aggregate rules) */
-		(parser '((atom "COUNT" true) "(" "*" ")" (atom "OVER" true) "(" (define _over psql_window_spec) ")") (psql_window "COUNT" '() _over))
-		(parser '((atom "COUNT" true) "(" (define e psql_expression) ")" (atom "OVER" true) "(" (define _over psql_window_spec) ")") (psql_window "COUNT" (list e) _over))
-		(parser '((atom "SUM" true) "(" (define s psql_expression) ")" (atom "OVER" true) "(" (define _over psql_window_spec) ")") (psql_window "SUM" (list s) _over))
-		(parser '((atom "AVG" true) "(" (define s psql_expression) ")" (atom "OVER" true) "(" (define _over psql_window_spec) ")") (psql_window "AVG" (list s) _over))
-		(parser '((atom "MIN" true) "(" (define s psql_expression) ")" (atom "OVER" true) "(" (define _over psql_window_spec) ")") (psql_window "MIN" (list s) _over))
-		(parser '((atom "MAX" true) "(" (define s psql_expression) ")" (atom "OVER" true) "(" (define _over psql_window_spec) ")") (psql_window "MAX" (list s) _over))
+		/* Parse the argument once. Only the optional OVER clause distinguishes
+		a window from a reduction. DISTINCT has its own rules above. */
+		(parser '((atom "COUNT" true) "(" "*" ")"
+			(? (atom "OVER" true) "(" (define _over psql_window_spec) ")"))
+			(if (nil? _over) '((quote aggregate) 1 (quote +) 0)
+				(psql_window "COUNT" '() _over)))
+		(parser '((atom "COUNT" true) "(" (define e psql_expression) ")"
+			(? (atom "OVER" true) "(" (define _over psql_window_spec) ")"))
+			(if (nil? _over) '('aggregate '((quote if) '((quote nil?) e) 0 1) (quote +) 0)
+				(psql_window "COUNT" (list e) _over)))
+		(parser '((atom "SUM" true) "(" (? (atom "ALL" true)) (define s psql_expression) ")"
+			(? (atom "OVER" true) "(" (define _over psql_window_spec) ")"))
+			(if (nil? _over) (begin (define d (sql_aggregates "SUM")) '('aggregate s (car d) (cadr d)))
+				(psql_window "SUM" (list s) _over)))
+		(parser '((atom "AVG" true) "(" (define s psql_expression) ")"
+			(? (atom "OVER" true) "(" (define _over psql_window_spec) ")"))
+			(if (nil? _over) (sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT"))
+				(psql_window "AVG" (list s) _over)))
+		(parser '((atom "MIN" true) "(" (? (atom "ALL" true)) (define s psql_expression) ")"
+			(? (atom "OVER" true) "(" (define _over psql_window_spec) ")"))
+			(if (nil? _over) '('aggregate s 'min nil)
+				(psql_window "MIN" (list s) _over)))
+		(parser '((atom "MAX" true) "(" (? (atom "ALL" true)) (define s psql_expression) ")"
+			(? (atom "OVER" true) "(" (define _over psql_window_spec) ")"))
+			(if (nil? _over) '('aggregate s 'max nil)
+				(psql_window "MAX" (list s) _over)))
 		(parser '((define fn psql_identifier_unquoted) "(" (define args (* psql_expression ",")) ")" (atom "OVER" true) "(" (define spec psql_window_spec) ")") (psql_window (toUpper fn) args spec))
 
 		/* EXISTS (SELECT ...) */
@@ -517,16 +540,6 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		(parser '((atom "ARRAY" true) "[" (define values (* psql_expression ",")) "]") (cons (quote pg_json_build_array) values))
 		(parser '((atom "ROW" true) "(" (define values (* psql_expression ",")) ")") (cons (quote pg_json_build_array) values))
 		(parser '((atom "CASE" true) (define conditions (+ (parser '((atom "WHEN" true) (define a psql_expression) (atom "THEN" true) (define b psql_expression)) '(a b)))) (? (atom "ELSE" true) (define elsebranch psql_expression)) (atom "END" true)) (merge '((quote if)) (merge conditions) '(elsebranch)))
-
-		(parser '((atom "COUNT" true) "(" "*" ")") '((quote aggregate) 1 (quote +) 0))
-		/* COUNT(expr): count non-NULL values -> map to (if (nil? expr) 0 1), reduce +, neutral 0 */
-		(parser '((atom "COUNT" true) "(" (define e psql_expression) ")") '('aggregate '((quote if) '((quote nil?) e) 0 1) (quote +) 0))
-		(parser '((atom "SUM" true) "(" (define s psql_expression) ")")
-			(begin (define d (sql_aggregates "SUM")) '('aggregate s (car d) (cadr d))))
-		(parser '((atom "AVG" true) "(" (define s psql_expression) ")")
-			(sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT")))
-		(parser '((atom "MIN" true) "(" (define s psql_expression) ")") '('aggregate s 'min nil))
-		(parser '((atom "MAX" true) "(" (define s psql_expression) ")") '('aggregate s 'max nil))
 		/* PostgreSQL strict JSON aggregates omit SQL NULL before collection. */
 		(parser '((or (atom "JSON_AGG_STRICT" true) (atom "JSONB_AGG_STRICT" true)) "(" (define value psql_expression) ")")
 			(json_arrayagg_expr value true))
