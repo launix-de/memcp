@@ -14464,11 +14464,298 @@ Later target writes, cascades or triggers cannot change a remaining RHS. */
 		(list (list 'lambda (list '__dml_source_mapping)
 			(list (list 'lambda (list '__dml_frozen_values) mutation) payload)) mapping))))
 
+/* Every payload branch returns one complete fixed-width assignment tuple.
+The native target callback executes once after that source reduction finishes. */
+(define lower_target_payload_update_scan (lambda (block target condition needed_exprs choice)
+	(begin
+		(define alias (source_alias target))
+		(define columns (cons "$update" (merge_unique (map needed_exprs
+			(lambda (expression) (extract_columns_for_alias target expression))))))
+		(define filters (extract_columns_for_alias target condition))
+		(compile_scan_plan 'scan (physical_query_tx_symbol) (source_table_expr target)
+			(quoted_runtime_list filters)
+			(list 'lambda (map filters (lambda (name) (scan_callback_symbol_for_alias alias name)))
+				(lower_column_expr_for_join (qb_sources block) (source_alias (car (qb_sources block))) condition))
+			(quoted_runtime_list columns)
+			(list 'lambda (cons '__joined_update_acc (map columns (lambda (name) (scan_callback_symbol_for_alias alias name))))
+				(list (list 'lambda (list '__joined_update_first)
+					(list 'if (list 'nil? '__joined_update_first) '__joined_update_acc
+						(list '+ '__joined_update_acc (dml_update_count_expr block
+							(list (scan_callback_symbol_for_alias alias "$update") '__joined_update_first))))) choice))
+			0 '+ false))))
+
 (define mutation_join_leaf_alias (lambda (tree)
 	(match tree
 		((symbol join-leaf) alias) alias
 		((symbol join-leaf) alias _predicates) alias
 		_ nil)))
+
+/* The indexed catalog may carry a planning session without declaring
+any stages. Inspect the visible declarations, including enclosing scopes. */
+(define joined_update_has_stages? (lambda (block stages)
+	(or (not (empty_list? stages)) (not (empty_list? (qb_stages block)))
+		(not (empty_list? (query_block_stage_catalog block)))
+		(not (empty_list? (coalesceNil (lowering_catalog_stages (query_block_lowering_catalog block)) '())))
+		(not (empty_list? (query_block_probe_expr_stages block))))))
+
+/* Only these selected target-first shapes lose a bound leaf without losing
+an outer boundary: T LEFT S, (T INNER D) LEFT S, T INNER (D LEFT S).
+The optional mandatory D must retain its published 0:1 lookup proof from T. */
+(define outer_update_target_profile (lambda (tree alias)
+	(match tree
+		((symbol join-node) kind left right predicates)
+		(if (equal? kind 'left-outer)
+			(if (nil? (mutation_join_leaf_alias right)) nil
+				(equal? (mutation_join_leaf_alias left) alias)
+				(list nil true true)
+				(match left
+					((symbol join-node) inner target driver inner_predicates)
+					(if (and (equal? inner 'inner) (equal? (mutation_join_leaf_alias target) alias)
+						(not (nil? (mutation_join_leaf_alias driver))))
+						(list (mutation_join_leaf_alias driver) false
+							(join_optimizer_node_condition (join_optimizer_tree_predicates left))) nil)
+					_ nil))
+			(and (equal? kind 'inner) (equal? (mutation_join_leaf_alias left) alias))
+			(match right
+				((symbol join-node) outer driver nullable _outer_predicates)
+				(if (and (equal? outer 'left-outer) (not (nil? (mutation_join_leaf_alias driver)))
+					(not (nil? (mutation_join_leaf_alias nullable))))
+					(list (mutation_join_leaf_alias driver) false
+						(combine_where (join_optimizer_node_condition predicates)
+							(combine_where (join_optimizer_node_condition (join_optimizer_leaf_predicates left))
+								(join_optimizer_node_condition (join_optimizer_leaf_predicates driver))))) nil)
+				_ nil)
+			nil)
+		_ nil)))
+
+/* A retained nullable join operand can feed the same target-driven row
+choice when its native inputs are independent of the writer. Compare the
+physical identities of those inputs, never the serialized query block. */
+(define outer_update_distinct_inputs? (lambda (sources target)
+	(if (reduce sources (lambda (native src) (and native (source_is_native_table? src))) true)
+		(prejoin_sources_distinct? sources)
+		(not (and (equal? (count sources) 2) (source_is_native_table? target))) false
+		(begin
+			(define optional (find sources source_outer? nil))
+			(define operand (if optional (source_relation optional) nil))
+			(and (query_block? operand)
+				(empty_list? (qb_stages operand))
+				(empty_list? (qb_group operand)) (nil? (qb_having operand))
+				(empty_list? (qb_order operand))
+				(not (query_limit_active? (qb_offset operand) (qb_limit operand)))
+				(empty_list? (logical_relation_free_column_refs operand))
+				(not (query_requires_fresh_invocation? operand nil false))
+				(prejoin_sources_supported? (cons target (qb_sources operand)))
+				(reduce (extract_assoc (qb_fields operand) (lambda (_title value) value))
+					(lambda (direct value) (and direct (match value
+						((symbol get_column) _owner _owner_ic _name _name_ic) true
+						_ false))) true))))))
+
+/* The selected set may supply several matches, so its values must not
+feed the assignment. Preserve all predicates and the complete UNION row.
+Only independent, total inputs can move before the target scan. */
+(define mutation_set_filter? (lambda (block input target tree) (begin
+	(define sources (qb_sources block))
+	(and (not (expr_refs_alias? (source_alias (car sources)) (source_alias input)
+		(cons 'list (dml_assignment_exprs (qb_fields block)))))
+		(reduce (merge (list (map (join_optimizer_tree_predicates tree) join_order_pred_expr)
+			(source_join_exprs sources) (list (coalesceNil (qb_where block) true))))
+			(lambda (safe term) (and safe (union_source_total_scalar? sources term))) true)
+		(reduce (union_branches (source_relation input)) (lambda (safe branch)
+			(and safe (reduce (qb_sources branch) (lambda (ok src)
+				(and ok (prejoin_sources_distinct? (list target src)))) true))) true)))))
+
+(define lower_target_set_update (lambda (block target tree stages)
+	(match tree
+		((symbol join-node) (quote inner)
+			((symbol join-node) (quote inner) target_leaf driver_leaf _inner)
+			set_leaf _outer)
+		(begin
+			(define sources (qb_sources block))
+			(define driver_alias (mutation_join_leaf_alias driver_leaf))
+			(define set_alias (mutation_join_leaf_alias set_leaf))
+			(define driver (if driver_alias (join_optimizer_source_by_alias sources driver_alias) nil))
+			(define input (if set_alias (join_optimizer_source_by_alias sources set_alias) nil))
+			(if (and (equal? (count sources) 3)
+				(equal? (mutation_join_leaf_alias target_leaf) (source_alias target))
+				(not (nil? driver)) (not (nil? input))
+				(source_is_native_table? target) (source_is_native_table? driver)
+				(prejoin_sources_distinct? (list target driver))
+				(not (empty_list? (qb_fields block)))
+				(not (joined_update_has_stages? block stages))
+				(not (source_outer? input))
+				(union_source_invocation_preparable? block input
+					(lambda (query source) (mutation_set_filter? query source target tree))))
+				(begin
+					(define profile (list driver_alias false
+						(join_optimizer_node_condition (join_optimizer_tree_predicates tree))))
+					(lower_bound_union_source block input (lambda (bound)
+						(coalesceNil (lower_target_matched_update bound target tree stages profile)
+							(dml_unproven_joined_target_expr target)))))
+				nil))
+		_ nil)))
+
+/* Keep ON inside the original nullable source, and WHERE in the ordinary
+join reducer. A real ON row rejected by WHERE is not an unmatched NULL row.
+The existing parallel native scans merge at most one complete payload tuple;
+no row bag, new storage capability or source ordering is introduced. */
+(define lower_target_outer_update (lambda (block target tree stages)
+	(begin
+		(define profile (outer_update_target_profile tree (source_alias target)))
+		(if (and (not (nil? profile)) (outer_update_distinct_inputs? (qb_sources block) target))
+			(lower_target_matched_update block target tree stages profile) nil))))
+
+(define lower_target_matched_update (lambda (block target tree stages profile)
+	(begin
+		(define sources (qb_sources block))
+		(define alias (source_alias target))
+		(define facts (qb_facts block))
+		(if (or (nil? profile) (empty_list? (coalesceNil (qb_fields block) '()))
+			(source_outer? target) (not (equal? (join_optimizer_tree_first_alias tree) alias))
+			(not (equal? (count sources) (if (nil? (car profile)) 2 3)))
+			(joined_update_has_stages? block stages)
+			(not (empty_list? (qb_order block)))) nil
+			(begin
+				(define default_alias (source_alias (car sources)))
+				(define planning (qassoc_get facts 'mutation_planning_session (planner_context_session facts)))
+				(define driver (if (nil? (car profile)) nil (join_optimizer_source_by_alias sources (car profile))))
+				/* A mandatory T/D equality can remain in WHERE instead of the tree.
+				Consume only strict local conjuncts for this proof; nullable S predicates
+				and OR remain outside it. The execution WHERE is preserved below. */
+				(define driver_condition (if (nil? driver) true
+					(lookup_probe_condition_from_sources sources default_alias (list target) driver
+						(combine_where (nth profile 2) (combine_where_terms
+							(filter (split_and_terms (car (physical_partition_condition default_alias driver
+								(filter sources (lambda (source) (not (contains? (list alias (source_alias driver)) (source_alias source)))))
+								(qb_where block)))) (lambda (term) (not (nil? (equality_term_operands term))))) true)))))
+				(if (and driver (or (source_outer? driver)
+					(not (source_is_unique_lookup_from_sources? sources default_alias (list target) driver '()
+						driver_condition planning true (qassoc_get facts 'comparison-contracts '()))))) nil
+					(begin
+						(define condition (dml_preserve_driver_membership_probe (source_schema target)
+							(combine_where (coalesceNil (qb_where block) true)
+								(join_optimizer_node_condition (join_optimizer_tree_predicates tree)))))
+						(define access (combine_where_terms (source_join_exprs sources) condition))
+						(define other_aliases (filter (source_aliases sources) (lambda (other) (not (equal? other alias)))))
+						(define bindings (filter (split_and_terms access) (lambda (term)
+							(and (not (nil? (mutation_key_operands term)))
+								(expr_refs_alias? default_alias alias term) (expr_refs_any_alias? default_alias other_aliases term)))))
+						(define bound_columns (merge_unique (map bindings (lambda (term)
+							(extract_columns_for_join_alias sources default_alias alias term)))))
+						(if (not (reduce (extract_assoc (dml_storage_assignments target (qb_fields block)) (lambda (name _expression) name))
+							(lambda (stable name) (and stable (not (contains? bound_columns name)))) true)) nil
+							(begin
+								(define remaining_sources (filter sources (lambda (source) (not (equal? (source_alias source) alias)))))
+								(define parts (physical_partition_condition default_alias target remaining_sources condition))
+								(define remaining (join_optimizer_tree_without_aliases tree (list alias)))
+								(define where (condition_without_join_tree_predicates (nth parts 2) remaining))
+								(define expressions (dml_assignment_exprs (qb_fields block)))
+								(define needed (merge (list (list condition) expressions (source_join_exprs sources))))
+								(define payload (cons 'list (map_assoc (dml_storage_assignments target (qb_fields block))
+									(lambda (_name expression) (lower_column_expr_for_join sources default_alias expression)))))
+								/* Select source values before evaluating assignments. An unchosen
+								row must not evaluate a volatile or failing assignment formula. */
+								(define params (merge (map remaining_sources (lambda (source)
+									(map (merge_unique (map expressions (lambda (expression)
+										(extract_columns_for_alias source expression))))
+										(lambda (column) (scan_callback_symbol_for_alias (source_alias source) column)))))))
+								(define selected_row (cons 'list (cons true params)))
+								(define mode (list 'reduce (scalar_once_reduce_first) nil (scalar_once_reduce_first)))
+								(define probe (join_scan_probe_context tree sources nil stages (planner_context_session facts) (planner_context_tx facts)))
+								(define terminal (lambda (predicate row _order)
+									(if (equal? (coalesceNil predicate true) true) row
+										(list 'if (lower_column_expr_for_join sources default_alias predicate) row (join_scan_skip_expr mode)))))
+								(define raw_choice (build_join_tree_scan_using_recipe
+									(qb_schema block) sources remaining '() default_alias needed where selected_row '() 0 -1 false
+									(join_column_recipe sources default_alias needed) stages mode probe nil terminal (cadr profile) facts))
+								(define choice (list (list 'lambda (list '__joined_source_row)
+									(list 'if (list 'nil? '__joined_source_row) nil
+										(list 'apply (list 'lambda params payload) (list 'cdr '__joined_source_row)))) raw_choice))
+								(lower_target_payload_update_scan block target (car parts) needed choice))))))))))
+
+/* UPDATE consumes one effect per target identity, even when its FROM join
+admits several source rows. A selected target-driven two-leaf INNER tree can
+read its first complete source tuple before invoking that target's writer.
+For two native inputs the target can occupy either leaf: the same
+complete row predicate is partitioned before its target-driven probe. More
+complex source-first trees still require an identity/payload carrier. No unique
+key or byte-wise equality is inferred. */
+(define joined_update_first_source (lambda (tree sources target)
+	(match tree
+		((symbol join-node) kind ((symbol join-leaf) left _left_predicates)
+			((symbol join-leaf) right _right_predicates) _predicates)
+		(if (expression_equal? kind 'inner)
+			(begin
+				(define target_left (equal? left (source_alias target)))
+				(define target_right (equal? right (source_alias target)))
+				(define source (if target_left (join_optimizer_source_by_alias sources right)
+					target_right (join_optimizer_source_by_alias sources left) nil))
+				(if (and (not (nil? source)) (source_is_base_table? target) (source_is_base_table? source)
+					(or target_left (and (source_is_native_table? target) (source_is_native_table? source)))
+					(not (equal? left right))) source nil)) nil)
+		_ nil)))
+(define lower_target_first_update (lambda (block target tree stages freeze)
+	(begin
+		(define sources (qb_sources block))
+		(define source (joined_update_first_source tree sources target))
+		/* Two aliases of the same table can read a value already changed by
+		an earlier target. Freeze the complete assignment before any write.
+		The native-input check below also excludes non-stored self joins. */
+		(define freeze (or freeze (and (not (nil? source))
+			(not (prejoin_sources_distinct? (list target source))))))
+		(define columns (qb_fields block))
+		(if (or (nil? source) (not (equal? (count sources) 2)) (empty_list? (coalesceNil columns '()))
+			(source_outer? target) (source_outer? source)
+			(and freeze (not (and (source_is_native_table? target) (source_is_native_table? source))))
+			(joined_update_has_stages? block stages)
+			(not (empty_list? (qb_order block)))) nil
+			(begin
+				(define alias (source_alias target))
+				(define default_alias (source_alias (car sources)))
+				(define full_condition (dml_preserve_driver_membership_probe (source_schema target)
+					(combine_where_terms (source_join_exprs sources) (coalesceNil (qb_where block) true))))
+				/* Consume placed predicates at their existing tree boundaries. A
+				target-only residual runs before the source probe, exactly once. */
+				(define residual (condition_without_join_tree_predicates full_condition tree))
+				(define target_left (equal? (mutation_join_leaf_alias (nth tree 2)) alias))
+				/* A two-native INNER join has the same row predicate in either
+				orientation. Before driving by target, repartition every placed
+				predicate once; no right-leaf predicate may escape its source scope. */
+				(define parts (physical_partition_condition default_alias target (list source)
+					(combine_where residual (join_optimizer_node_condition
+						(if target_left (nth tree 4) (join_optimizer_tree_predicates tree))))))
+				(define target_condition (if target_left (combine_where
+					(join_optimizer_node_condition (join_optimizer_leaf_predicates (nth tree 2))) (nth parts 0)) (nth parts 0)))
+				(define source_condition (if target_left (combine_where
+					(join_optimizer_node_condition (join_optimizer_leaf_predicates (nth tree 3))) (nth parts 2)) (nth parts 2)))
+				(define condition (combine_where target_condition source_condition))
+				(define other_aliases (list (source_alias source)))
+				(define bindings (filter (split_and_terms condition) (lambda (term)
+					(and (not (nil? (mutation_key_operands term)))
+						(expr_refs_alias? default_alias alias term) (expr_refs_any_alias? default_alias other_aliases term)))))
+				(define bound_columns (merge_unique (map bindings (lambda (term)
+					(extract_columns_for_join_alias sources default_alias alias term)))))
+				(if (and (not freeze) (not (reduce (extract_assoc (dml_storage_assignments target columns) (lambda (name _expression) name))
+					(lambda (stable name) (and stable (not (contains? bound_columns name)))) true))) nil
+					(begin
+						(define expressions (dml_assignment_exprs columns))
+						(define filter_columns (extract_columns_for_alias source source_condition))
+						(define source_columns (merge_unique (map expressions
+							(lambda (expression) (extract_columns_for_alias source expression)))))
+						(define value (cons 'list (map_assoc (dml_storage_assignments target columns) (lambda (_name expression)
+							(lower_column_expr_for_join sources default_alias expression)))))
+						(define choice (compile_scan_plan 'scan_order (physical_query_tx_symbol) (source_table_expr source)
+							(quoted_runtime_list filter_columns)
+							(list 'lambda (map filter_columns (lambda (name) (scan_callback_symbol_for_alias (source_alias source) name)))
+								(lower_column_expr_for_join sources default_alias source_condition))
+							(quoted_runtime_list '()) (quoted_runtime_list '()) 0 0 1
+							(quoted_runtime_list source_columns)
+							(list 'lambda (cons '__joined_source_acc (map source_columns
+								(lambda (name) (scan_callback_symbol_for_alias (source_alias source) name)))) value)
+							nil false))
+						(if freeze
+							(lower_frozen_target_update block target target_condition (cons source_condition expressions) choice)
+							(lower_target_payload_update_scan block target target_condition (cons condition expressions) choice)))))))))
 
 /* The existing no-proof guard distinguishes an actually empty visible target
 from an unsafe nonempty mutation. Both joined consumers keep this boundary. */
@@ -14546,9 +14833,19 @@ UPDATE. A value barrier changes when payloads are read, never this admission. */
 			(define bound (dml_joined_bound_target_columns sources first_alias target_alias stages cond))
 			(not (nil? (find target_writes (lambda (name) (contains? bound name)) nil))))))
 		(if (not proven_sources)
-			(dml_unproven_joined_target_expr target_src)
+			(coalesceNil (lower_target_first_update block target_src scan_plan stages false)
+				(lower_target_outer_update block target_src scan_plan stages)
+				(lower_target_set_update block target_src scan_plan stages)
+				(dml_unproven_joined_target_expr target_src))
+			/* A replacement row can match another key later in the same join.
+			Freeze the original target identities and assignment tuples before
+			any write. Only native leaves can use this probe. */
 			changes_binding
-			(neumann_fail "build_queryplan" "joined UPDATE cannot change its target join columns yet")
+			(begin
+				(define frozen (lower_target_first_update block target_src scan_plan stages true))
+				(if (nil? frozen)
+					(neumann_fail "build_queryplan" "joined UPDATE cannot change its target join columns yet")
+					frozen))
 			(begin
 				(define needed_exprs (merge (list
 					(dml_assignment_exprs cols)
