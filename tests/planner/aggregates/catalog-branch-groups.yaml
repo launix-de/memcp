@@ -1,0 +1,134 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Grouped joins over the table and view branches of the SQL catalog
+  isolated: true
+setup:
+- sql: DROP USER IF EXISTS cb_reader
+- sql: CREATE USER cb_reader IDENTIFIED BY 'pw'
+- sql: DROP VIEW IF EXISTS cb_view
+- sql: DROP TABLE IF EXISTS cb_names
+- sql: DROP TABLE IF EXISTS cb_base
+- sql: CREATE TABLE cb_base(id INT PRIMARY KEY, label VARCHAR(32))
+- sql: CREATE VIEW cb_view AS SELECT id FROM cb_base
+- sql: CREATE TABLE cb_names(id INT PRIMARY KEY, object_name VARCHAR(32), bucket INT)
+- sql: INSERT INTO cb_names VALUES (1,'cb_base',7),(2,'cb_base',NULL),(3,'cb_view',7),(4,'cb_view',7),(5,'cb_missing',9),(6,NULL,9)
+test_cases:
+- name: Each branch retains duplicate matches and ignores NULL join keys
+  sql: |
+    SELECT t.table_name AS obj,t.table_type AS kind,COUNT(*) AS n,COUNT(k.bucket) AS present
+    FROM information_schema.tables t JOIN cb_names k ON k.object_name=t.table_name
+    WHERE t.table_schema='memcp-tests' GROUP BY t.table_name,t.table_type ORDER BY t.table_name
+  expect:
+    rows: 2
+    data:
+    - {obj: cb_base, kind: BASE TABLE, n: 2, present: 1}
+    - {obj: cb_view, kind: VIEW, n: 2, present: 2}
+- name: The two branches contribute to the same group and preserve the NULL group
+  sql: |
+    SELECT k.bucket AS bucket,COUNT(*) AS n FROM information_schema.tables t
+    JOIN cb_names k ON k.object_name=t.table_name
+    WHERE t.table_schema='memcp-tests' GROUP BY k.bucket ORDER BY k.bucket
+  expect:
+    rows: 2
+    data:
+    - {bucket: null, n: 1}
+    - {bucket: 7, n: 3}
+- name: A column join counts both native declarations
+  sql: |
+    SELECT t.table_name AS obj,COUNT(c.column_name) AS n
+    FROM information_schema.tables t JOIN information_schema.columns c
+    ON c.table_schema=t.table_schema AND c.table_name=t.table_name
+    WHERE t.table_schema='memcp-tests' AND t.table_name IN ('cb_base','cb_names')
+    GROUP BY t.table_name ORDER BY t.table_name
+  expect:
+    rows: 2
+    data:
+    - {obj: cb_base, n: 2}
+    - {obj: cb_names, n: 3}
+- name: Joined column metadata is invisible before the grant
+  username: cb_reader
+  password: pw
+  sql: &columns |
+    SELECT t.table_name AS obj,COUNT(c.column_name) AS n
+    FROM information_schema.tables t JOIN information_schema.columns c
+    ON c.table_schema=t.table_schema AND c.table_name=t.table_name
+    WHERE t.table_schema='memcp-tests' AND t.table_name IN ('cb_base','cb_names')
+    GROUP BY t.table_name ORDER BY t.table_name
+  expect: {rows: 0}
+- name: Grant access to both catalog inputs
+  sql: GRANT ALL ON `memcp-tests`.* TO cb_reader
+  expect: {}
+- name: The same joined metadata exposes all columns after the grant
+  username: cb_reader
+  password: pw
+  sql: *columns
+  expect:
+    rows: 2
+    data:
+    - {obj: cb_base, n: 2}
+    - {obj: cb_names, n: 3}
+- name: Both branches contribute to the authorized join
+  username: cb_reader
+  password: pw
+  sql: |
+    SELECT k.bucket AS bucket,COUNT(*) AS n FROM information_schema.tables t
+    JOIN cb_names k ON k.object_name=t.table_name
+    WHERE t.table_schema='memcp-tests' GROUP BY k.bucket ORDER BY k.bucket
+  expect:
+    rows: 2
+    data:
+    - {bucket: null, n: 1}
+    - {bucket: 7, n: 3}
+- name: Revoke access to both catalog inputs
+  sql: REVOKE ALL ON `memcp-tests`.* FROM cb_reader
+  expect: {}
+- name: A reused grouped catalog query sees revocation
+  username: cb_reader
+  password: pw
+  sql: *columns
+  expect: {rows: 0}
+- name: UNION ALL uses output positions even for renamed columns
+  sql: |
+    SELECT d.slot AS slot,COUNT(*) AS n FROM
+      (SELECT object_name AS item, bucket AS slot FROM cb_names
+       UNION ALL SELECT object_name AS object_ref, bucket AS other_slot FROM cb_names) d
+    JOIN cb_names k ON k.object_name=d.item
+    GROUP BY d.slot ORDER BY d.slot
+  expect:
+    rows: 3
+    data:
+    - {slot: null, n: 4}
+    - {slot: 7, n: 12}
+    - {slot: 9, n: 2}
+- name: UNION removes duplicate input pairs before matching
+  sql: |
+    SELECT d.slot AS slot,COUNT(*) AS n FROM
+      (SELECT object_name AS item, bucket AS slot FROM cb_names
+       UNION SELECT object_name AS object_ref, bucket AS other_slot FROM cb_names) d
+    JOIN cb_names k ON k.object_name=d.item
+    GROUP BY d.slot ORDER BY d.slot
+  expect:
+    rows: 3
+    data:
+    - {slot: null, n: 2}
+    - {slot: 7, n: 4}
+    - {slot: 9, n: 1}
+- name: Dropping the view removes only that contribution on repeated execution
+  setup:
+  - sql: DROP VIEW cb_view
+  sql: |
+    SELECT k.bucket AS bucket,COUNT(*) AS n FROM information_schema.tables t
+    JOIN cb_names k ON k.object_name=t.table_name
+    WHERE t.table_schema='memcp-tests' GROUP BY k.bucket ORDER BY k.bucket
+  expect:
+    rows: 2
+    data:
+    - {bucket: null, n: 1}
+    - {bucket: 7, n: 1}
+cleanup:
+- sql: DROP USER IF EXISTS cb_reader
+- sql: DROP VIEW IF EXISTS cb_view
+- sql: DROP TABLE IF EXISTS cb_names
+- sql: DROP TABLE IF EXISTS cb_base

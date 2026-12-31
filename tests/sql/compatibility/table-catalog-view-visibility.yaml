@@ -1,0 +1,88 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: sql
+  isolated: true
+  description: Reused table catalog queries observe the current transaction's view directory
+setup:
+- sql: DROP VIEW IF EXISTS visible_directory_view
+- sql: DROP TABLE IF EXISTS visible_directory_source
+- sql: CREATE TABLE visible_directory_source(id INT PRIMARY KEY)
+cleanup:
+- sql: DROP VIEW IF EXISTS visible_directory_view
+- sql: DROP TABLE IF EXISTS visible_directory_source
+test_cases:
+- name: A retained statement sees a view created and removed by another session
+  scm: |
+    (begin
+      (define reader (newsession))
+      (define writer (newsession))
+      (reader "username" "root")
+      (writer "username" "root")
+      (define cache (newcachemap))
+      (define query "SELECT table_name,table_type FROM information_schema.tables WHERE table_schema='memcp-tests' AND table_name IN ('visible_directory_view','visible_directory_source') ORDER BY table_name")
+      (define retained (with_autocommit reader nil nil query (lambda (tx)
+        (cached_parse cache "sql" (list parse_sql) "memcp-tests" query nil "root" reader false tx))))
+      (define consume (lambda () (begin
+        (define answer (newsession))
+        (answer "rows" (list))
+        (with_autocommit reader nil nil query (lambda (tx)
+          (sql_execute_formula reader tx retained
+            (lambda (row) (answer "rows" (append (answer "rows") row)))
+            (lambda fields nil) (list))))
+        (answer "rows"))))
+      (define execute (lambda (sql) (with_autocommit writer nil nil sql (lambda (tx)
+        (sql_execute_formula writer tx
+          (cached_parse cache "sql" (list parse_sql) "memcp-tests" sql nil "root" writer false tx)
+          (lambda (_row) nil) (lambda fields nil) (list))))))
+      (define initial (consume))
+      (execute "CREATE VIEW visible_directory_view AS SELECT id FROM visible_directory_source")
+      (define published (consume))
+      (execute "DROP VIEW visible_directory_view")
+      (list initial published (consume)))
+  expect:
+    result:
+    - - [table_name, visible_directory_source, table_type, BASE TABLE]
+    - - [table_name, visible_directory_source, table_type, BASE TABLE]
+      - [table_name, visible_directory_view, table_type, VIEW]
+    - - [table_name, visible_directory_source, table_type, BASE TABLE]
+- name: A catalog read sees its own view and rollback removes it
+  syntax: tsql
+  steps:
+  - {session_id: directory_owner, sql: BEGIN TRANSACTION}
+  - session_id: directory_owner
+    sql: &lookup SELECT table_name,table_type FROM information_schema.tables WHERE table_catalog=N'memcp-tests' AND table_schema=N'dbo' AND table_name IN ('visible_directory_source','visible_directory_view') ORDER BY table_name
+    expect: &native
+      rows: 1
+      data:
+      - {table_name: visible_directory_source, table_type: BASE TABLE}
+  - {session_id: directory_owner, sql: CREATE VIEW visible_directory_view AS SELECT id FROM visible_directory_source}
+  - session_id: directory_owner
+    sql: *lookup
+    expect:
+      rows: 2
+      data:
+      - {table_name: visible_directory_source, table_type: BASE TABLE}
+      - {table_name: visible_directory_view, table_type: VIEW}
+  - {session_id: directory_owner, sql: ROLLBACK TRANSACTION}
+  - session_id: directory_owner
+    sql: *lookup
+    expect: *native
+- name: Scoped catalog aggregates see the visible table and the current view declaration
+  syntax: tsql
+  steps:
+  - {session_id: scoped_reader, sql: BEGIN TRANSACTION}
+  - session_id: scoped_reader
+    sql: &catalog_flags |
+      SELECT MAX(CASE WHEN TABLE_NAME='visible_directory_source' THEN 1 ELSE 0 END) AS has_table,
+             MAX(CASE WHEN TABLE_NAME='visible_directory_view' THEN 1 ELSE 0 END) AS has_view
+      FROM INFORMATION_SCHEMA.TABLES
+    expect: &only_table {rows: 1, data: [{has_table: 1, has_view: 0}]}
+  - {session_id: scoped_reader, sql: CREATE VIEW visible_directory_view AS SELECT id FROM visible_directory_source}
+  - session_id: scoped_reader
+    sql: *catalog_flags
+    expect: {rows: 1, data: [{has_table: 1, has_view: 1}]}
+  - {session_id: scoped_reader, sql: ROLLBACK TRANSACTION}
+  - session_id: scoped_reader
+    sql: *catalog_flags
+    expect: *only_table
