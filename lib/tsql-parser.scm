@@ -1046,21 +1046,42 @@ The native reducers do not determine the frontend's SQL result contract. */
 	"DECIMAL" "DECIMAL" "MONEY" "MONEY" "SMALLMONEY" "MONEY"
 	"NULL" "INT"
 	_ (error "numeric aggregate requires a declared numeric input"))))
+/* SUM/AVG promote declared decimals independently of their native carrier.
+Their scale comes from the input declaration, never from the resulting value. */
+(define tsql_aggregate_datatype (lambda (name input) (begin
+	(define type (tsql_aggregate_type name (sql_info_type input)))
+	(define dimensions (sql_info_dimensions input))
+	(if (and (has? '("SUM" "AVG") name)
+		(has? '("DECIMAL" "NUMERIC") (sql_info_type input)) (>= (count dimensions) 2))
+		(list "DECIMAL" (list 38 (if (equal? name "AVG") (max 6 (cadr dimensions)) (cadr dimensions))))
+		type))))
 (define tsql_aggregate_result (lambda (name formula type collation)
-	(sql_info (if (and (equal? name "AVG") (has? '("INT" "BIGINT") type))
+	(sql_info (if (and (equal? name "AVG") (has? '("INT" "BIGINT") (sql_datatype_name type)))
 		(sql_type_formula '() (tsql_cast_expr formula type '())) formula) type
-		(if (sql_text_type? type) collation nil))))
-(define tsql_aggregate_compiler (lambda (name) (lambda (infos)
+		(if (sql_text_type? (sql_datatype_name type)) collation nil))))
+(define tsql_aggregate_compiler (lambda (name) (lambda (infos) (begin
+	/* Ordinary declared reducers already retain their operand contract.
+	AVG/custom reducers, and persisted older expressions, carry a separate
+	type witness. Neither form derives a SQL type from an SCM value tag. */
+	(define input (match infos '(aggregate_info) aggregate_info
+		'(aggregate_info input_info) input_info
+		_ (error "aggregate compiler requires its declared input contract")))
 	(tsql_aggregate_result name (sql_info_formula (car infos))
-		(tsql_aggregate_type name (sql_info_type (cadr infos)))
-		(sql_info_collation (cadr infos))))))
-(define tsql_aggregate_expr (lambda (name formula value)
-	(list (quote sql_compile_expr) (list (quote tsql_aggregate_compiler) name) formula value)))
+		(tsql_aggregate_datatype name input)
+		(sql_info_collation input))))))
+(define tsql_aggregate_expr (lambda (name formula value) (begin
+	(define retained (match formula
+		((symbol aggregate) _operand reducer _neutral)
+		(sql_aggregate_preserves_operand_contract? reducer)
+		_ false))
+	/* A second executable copy of the operand used only for typing would
+	expand every relational function twice before ordinary name binding. */
+	(cons (quote sql_compile_expr) (cons (list (quote tsql_aggregate_compiler) name)
+		(if retained (list formula) (list formula value)))))))
 /* Preserve the native window AST for logical stage construction. Its result
 contract is compiled from resolved input triples, never from an empty scope. */
 (define tsql_window_compiler (lambda (name has_input) (lambda (infos) (begin
-	(define input_type (if (not has_input) "any" (sql_info_type (cadr infos))))
-	(define type (tsql_aggregate_type name input_type))
+	(define type (tsql_aggregate_datatype name (if has_input (cadr infos) (sql_info nil "any" nil))))
 	(define formula (match (sql_info_formula (car infos))
 		((symbol window_func) function _arguments specification)
 		(list (quote window_func) function (map (cdr infos) sql_info_formula) specification)
