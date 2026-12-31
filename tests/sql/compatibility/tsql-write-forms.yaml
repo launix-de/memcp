@@ -127,14 +127,12 @@ test_cases:
     t.id=s.target_id WHERE t.id=2
   expect:
     affected_rows: 1
-  noncritical: true
 - name: Repeated source matches cannot apply an increment twice
   sql: SELECT value FROM write_ambiguous WHERE id=2
   expect:
     rows: 1
     data:
     - value: 11
-  noncritical: true
 - name: UPDATE target need not be listed in FROM
   sql: UPDATE write_target SET value=s.value+1 FROM write_source s WHERE write_target.id=s.id
     AND write_target.id=1
@@ -150,7 +148,6 @@ test_cases:
     ON dst.id=3 AND src.id=1
   expect:
     affected_rows: 1
-  noncritical: true
 - name: Self join changes its declared target
   sql: SELECT id,value FROM write_target ORDER BY id
   expect:
@@ -162,7 +159,6 @@ test_cases:
       value: 20
     - id: 3
       value: 5
-  noncritical: true
 - name: Compound + assignment uses declared numeric expressions
   sql: UPDATE write_target SET value+=2 WHERE id=1
   expect:
@@ -232,7 +228,6 @@ test_cases:
     WHERE t.id=2
   expect:
     affected_rows: 1
-  noncritical: true
 - name: Ambiguous source match selects one valid source value
   sql: SELECT CASE WHEN value IN(5,6) THEN 1 ELSE 0 END AS valid FROM write_ambiguous
     WHERE id=2
@@ -240,7 +235,6 @@ test_cases:
     rows: 1
     data:
     - valid: 1
-  noncritical: true
 - name: Grouped source relation feeds one native target mutation
   sql: UPDATE t SET value=s.total FROM write_target t JOIN (SELECT target_id,SUM(value)
     AS total FROM write_source GROUP BY target_id) s ON t.id=s.target_id WHERE t.id=2
@@ -515,13 +509,11 @@ test_cases:
   expect:
     result: true
 - name: Two matching NULL keys update the target once
-  noncritical: true
   sql: UPDATE t SET value=s.value FROM write_null_target t JOIN write_null_distinct
     s ON t.code=s.code OR (t.code IS NULL AND s.code IS NULL)
   expect:
     affected_rows: 1
 - name: The NULL-safe join assigns one of the two source values
-  noncritical: true
   sql: SELECT CASE WHEN value IN (1,2) THEN 1 ELSE 0 END AS valid FROM write_null_target
   expect:
     rows: 1
@@ -532,14 +524,12 @@ test_cases:
     t.match_key=s.id
   expect:
     affected_rows: 1
-  noncritical: true
 - name: Changed join binding cannot cascade across later source probes
   sql: SELECT match_key FROM write_halloween
   expect:
     rows: 1
     data:
     - match_key: 2
-  noncritical: true
 - name: Self join can mutate columns disjoint from its source readset
   sql: UPDATE dst SET value=25 FROM write_self src JOIN write_self dst ON dst.id=2
     AND src.id=1
@@ -946,26 +936,22 @@ test_cases:
     - value: 21
     - value: 22
 - name: The trigger applies one source increment after the unique key is dropped
-  noncritical: true
   sql: INSERT INTO write_guard_trigger_event VALUES(3)
   expect:
     affected_rows: 1
 - name: The trigger adds either one or two to the previous value of 22
-  noncritical: true
   sql: SELECT CASE WHEN value IN (23,24) THEN 1 ELSE 0 END AS valid FROM write_guard_trigger_target
   expect:
     rows: 1
     data:
     - valid: 1
 - name: The trigger emits exactly one additional audit row
-  noncritical: true
   sql: SELECT COUNT(*) AS n FROM write_guard_trigger_audit
   expect:
     rows: 1
     data:
     - n: 3
 - name: The additional audit row records the chosen target value
-  noncritical: true
   sql: SELECT COUNT(*) AS matches FROM write_guard_trigger_audit a
     JOIN write_guard_trigger_target t ON a.value=t.value WHERE a.value IN (23,24)
   expect:
