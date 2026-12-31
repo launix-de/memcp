@@ -163,6 +163,49 @@ func TestJITMapReduceBufferBestOf(t *testing.T) {
 	}
 }
 
+func TestScanEstimateRequiresPreparedJITReducer(t *testing.T) {
+	m := ShardMapReducer{bufferReduceProc: &scm.Proc{}}
+	m.mapReduceProgram.Kind = scm.SerialProcNative
+	if m.needsScanEstimate() {
+		t.Fatal("native loop used JIT callback savings")
+	}
+	m.mapReduceProgram.Kind = scm.SerialProcJIT
+	if !m.needsScanEstimate() {
+		t.Fatal("prepared JIT reducer ignored remaining work")
+	}
+	m.bufferReduceProc = nil
+	if m.needsScanEstimate() {
+		t.Fatal("unprepared reducer requested an estimate")
+	}
+}
+
+func TestRemainingScanRows(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		candidates, visited, accepted int64
+		batch, want                   int
+	}{
+		{"unrestricted range", 60000, 1024, 1024, 1024, 60000},
+		{"residual rejects three quarters", 60000, 2048, 512, 256, 14744},
+		{"last batch", 60000, 60000, 60000, 608, 608},
+		{"unknown span", 0, 1024, 512, 512, 512},
+		{"delta tail", 100, 110, 108, 10, 10},
+	} {
+		if got := remainingScanRows(tc.candidates, tc.visited, tc.accepted, tc.batch); got != tc.want {
+			t.Errorf("%s: got %d remaining rows, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestOrderedReducerMainWindow(t *testing.T) {
+	queue := shardqueue{shard: &storageShard{main_count: 60000}, universe: 60100}
+	for _, tc := range []struct{ window, want int }{{0, 0}, {64, 0}, {1000, 900}, {60100, 60000}} {
+		if got := queue.remainingMainRows(tc.window); got != tc.want {
+			t.Errorf("ordered window %d: got %d main rows, want %d", tc.window, got, tc.want)
+		}
+	}
+}
+
 func TestJITMapReduceCompilationUsesRemainingRows(t *testing.T) {
 	if !scm.JITEnabled() {
 		t.Skip("requires the JIT experiment")

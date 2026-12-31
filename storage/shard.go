@@ -3152,6 +3152,13 @@ func (t *storageShard) initReadMapReducer(mr *ShardMapReducer, cols []string, ma
 	mr.prepareJITBufferReducer()
 }
 
+// Restricted and ordered scans can amortize a buffer loop across batches
+// when it removes a per-row JIT callback. A native reducer already has a
+// direct Go loop, and the JIT callback calibration overstates its savings.
+func (m *ShardMapReducer) needsScanEstimate() bool {
+	return m.bufferReduceProc != nil && m.mapReduceProgram.Kind == scm.SerialProcJIT
+}
+
 func (m *ShardMapReducer) prepareJITBufferReducer() {
 	if m.mapReduceProgram.Kind != scm.SerialProcJIT && m.mapReduceProgram.Kind != scm.SerialProcNative {
 		return

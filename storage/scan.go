@@ -2181,6 +2181,16 @@ func (t *storageShard) filterNativeArgConstantScanBatch(batch []uint32, conditio
 	return outN
 }
 
+// Estimate accepted main rows still to reduce, including this batch. The
+// candidate count precedes visibility and residual filtering. Use the same
+// observed selectivity for the unvisited part of the chosen access path.
+func remainingScanRows(mainCandidates, visited, accepted int64, batch int) int {
+	if visited >= mainCandidates || visited == 0 {
+		return batch
+	}
+	return batch + int(uint64(mainCandidates-visited)*uint64(accepted)/uint64(visited))
+}
+
 type typedScanFilter struct {
 	columnInput *nativeColumnInitialInput
 	shard       *storageShard
@@ -2745,33 +2755,40 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 	// A lone sorted range has an exact active-index candidate span. A lone
 	// RecSet has its own cardinality. Do not infer a horizon from shard size
 	// for restricted scans, composite bounds, cold indexes or candidate hooks.
-	type typedFilterHorizon struct {
+	type scanHorizon struct {
 		span      int64
 		active    bool
 		attempted bool
 	}
-	var filterHorizon *typedFilterHorizon
+	var horizon *scanHorizon
 	var candidateSpan *int64
 	var selectedIndex func(*StorageIndex, bool)
-	if !conditionAlwaysTrue && !hasMutationCallback && access.len() == 1 && scm.CurrentJITCosts().Enabled {
-		filterHorizon = &typedFilterHorizon{span: -1}
-		candidateSpan = &filterHorizon.span
-		selectedIndex = func(_ *StorageIndex, active bool) { filterHorizon.active = active }
+	mainCandidates := int64(0)
+	if access.len() == 0 {
+		mainCandidates = int64(mapper.mainCount)
+	}
+	estimateReducer := mapper.needsScanEstimate()
+	if !hasMutationCallback && access.len() == 1 && (estimateReducer || (!conditionAlwaysTrue && scm.CurrentJITCosts().Enabled)) {
+		horizon = &scanHorizon{span: -1}
+		candidateSpan = &horizon.span
+		selectedIndex = func(_ *StorageIndex, active bool) { horizon.active = active }
 	}
 	t.iterateIndexEx(currentTx, access, preparedIndex, maxInsertIndex, buf, 1, false, nil, nil, candidateSpan,
 		selectedIndex, func(batch []uint32) bool {
-			if filterHorizon != nil && !filterHorizon.attempted {
-				filterHorizon.attempted = true
-				horizon := int64(0)
+			if horizon != nil && !horizon.attempted {
+				horizon.attempted = true
 				if part, found := smallestRecSetBoundary(access, t); found {
 					if part != nil {
-						horizon = max(int64(0), part.count-int64(maxInsertIndex))
+						mainCandidates = max(int64(0), part.count-int64(maxInsertIndex))
 					}
-				} else if filterHorizon.active && access.boundaryAnalyzer(0).IsSorted() {
-					horizon = max(int64(0), filterHorizon.span-int64(maxInsertIndex))
+				} else if horizon.active && access.boundaryAnalyzer(0).IsSorted() {
+					mainCandidates = max(int64(0), horizon.span-int64(maxInsertIndex))
 				}
-				if horizon > defaultScanBufferSize {
-					typedFilter = t.prepareTypedScanFilter(condition, ccols, cReaders, int(horizon), initializedColumns, conditionProgram.Kind == scm.SerialProcGeneral)
+				if !conditionAlwaysTrue && mainCandidates > defaultScanBufferSize {
+					typedFilter = t.prepareTypedScanFilter(condition, ccols, cReaders, int(mainCandidates), initializedColumns, conditionProgram.Kind == scm.SerialProcGeneral)
+				}
+				if !estimateReducer {
+					mainCandidates = 0
 				}
 			}
 			candidateCount += int64(len(batch))
@@ -2796,12 +2813,8 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 						locked = false
 					}
 					outCount += int64(outN)
-					if access.len() == 0 && candidateCount > 0 {
-						// Full scans have a known candidate horizon. Estimate accepted
-						// remaining rows from observed selectivity; index/RecSet scans
-						// must not use the population of the containing shard.
-						remaining := max(int64(0), int64(mapper.mainCount)-candidateCount)
-						mapper.bufferRemainingRows = outN + int(remaining*outCount/candidateCount)
+					if mainCandidates > 0 {
+						mapper.bufferRemainingRows = remainingScanRows(mainCandidates, candidateCount, outCount, outN)
 					}
 					akkumulator = mapper.Stream(akkumulator, batch[:outN], nil)
 					hadValue = true
