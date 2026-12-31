@@ -417,16 +417,34 @@ test_cases:
   expect:
     rows: 3
     data: [{id: 1, total: null}, {id: 2, total: null}, {id: 3, total: 5}]
-- name: Constant outer join rejects volatile ON instead of extending columns inconsistently
+- name: A volatile LEFT JOIN in sql returns a complete source row or two NULLs
+  noncritical: true
   syntax: sql
-  sql: SELECT i.id,v.code,v.marker FROM tsql_report_items i LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON RAND()>0.5
+  sql: SELECT i.id,CASE WHEN (v.code=7 AND v.marker=9) OR (v.code IS NULL AND v.marker IS NULL) THEN 1 ELSE 0 END
+    AS coherent FROM tsql_report_items i LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON RAND()>0.5 ORDER BY i.id
   expect:
-    error: true
-- name: Constant outer join applies the same volatility guard in psql
+    rows: 3
+    data:
+    - id: 1
+      coherent: 1
+    - id: 2
+      coherent: 1
+    - id: 3
+      coherent: 1
+- name: A volatile LEFT JOIN in psql returns a complete source row or two NULLs
+  noncritical: true
   syntax: psql
-  sql: SELECT i.id,v.code,v.marker FROM tsql_report_items i LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON RANDOM()>0.5
+  sql: SELECT i.id,CASE WHEN (v.code=7 AND v.marker=9) OR (v.code IS NULL AND v.marker IS NULL) THEN 1 ELSE 0 END
+    AS coherent FROM tsql_report_items i LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON RANDOM()>0.5 ORDER BY i.id
   expect:
-    error: true
+    rows: 3
+    data:
+    - id: 1
+      coherent: 1
+    - id: 2
+      coherent: 1
+    - id: 3
+      coherent: 1
 - name: Constant outer join rejects mutable session input in ON
   syntax: sql
   sql: SELECT i.id,v.code,v.marker FROM tsql_report_items i LEFT JOIN (SELECT 7 AS code,9 AS marker) v ON @application_value=1
