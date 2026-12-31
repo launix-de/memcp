@@ -610,7 +610,6 @@ test_cases:
   noncritical: true
 - name: Empty exact average preserves precision and scale metadata
   scm: "(begin\n  (define fields (tds_describe \"memcp-tests\" \"SELECT TOP (0) AVG(amount) AS value FROM tsql_exact_data\" \"\" (newsession)))\n  (define field (car fields))\n  (if (and (equal? (field \"sql_type\") \"DECIMAL\") (equal? (field \"precision\") 38)\n      (equal? (field \"scale\") 6)) true (error \"exact average lost declared metadata\")))\n"
-  noncritical: true
 - name: Literal scale identity
   sql: SELECT CAST(1.0 AS VARCHAR(40)) AS a, CAST(1.0000 AS VARCHAR(40)) AS b
   expect:
