@@ -3317,18 +3317,23 @@ that context explicitly; stored views refuse this scalar before publication. */
 	(cons _head _tail) (not (nil? (find node tsql_view_has_metadata_scalar? nil)))
 	_ false)))
 
-/* INFORMATION_SCHEMA.TABLES describes the current database in T-SQL.
+/* T-SQL reports the database under TABLE_CATALOG and the owner under
+TABLE_SCHEMA. Use the same coordinates on both sides of catalog joins.
 The common catalog owns visibility and exposes the database in table_schema.
 https://learn.microsoft.com/sql/relational-databases/system-information-schema-views/tables-transact-sql */
-(define tsql_table_catalog_source (lambda (alias database) (begin
+(define tsql_table_catalog_source (lambda (alias database kind) (begin
 	(define source "__tsql_information_schema")
 	(define column (lambda (name) (list 'get_column source false name false)))
+	(define fields (merge (map (information_schema_column_catalog "information_schema" kind)
+		(lambda (declaration) (begin
+			(define name (declaration "Field"))
+			(list name (if (equal? name "table_catalog")
+				(list 'sql_type_expr database (list "NVARCHAR" '(128)) nil)
+				(equal? name "table_schema") (list 'sql_type_expr "dbo" (list "NVARCHAR" '(128)) nil)
+				(equal? name "table_type") (list 'sql_type_expr (column name) (list "VARCHAR" '(10)) nil)
+				(list 'sql_compile_column 'tsql_compile_column (column name)))))))))
 	(list alias database (make_query_block database
-		(list (list source "information_schema" "tables" false nil nil))
-		(list "table_catalog" (list 'sql_type_expr database (list "NVARCHAR" '(128)) nil)
-			"table_schema" (list 'sql_type_expr "dbo" (list "NVARCHAR" '(128)) nil)
-			"table_name" (list 'sql_type_expr (column "table_name") (list "NVARCHAR" '(128)) nil)
-			"table_type" (list 'sql_type_expr (column "table_type") (list "VARCHAR" '(10)) nil))
+		(list (list source "information_schema" kind false nil nil)) fields
 		(list 'equal? (column "table_schema") database)
 		nil nil nil nil nil '() '() '()) false nil nil))))
 
@@ -3694,8 +3699,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(list (quote equal?) (list (quote tsql_relation_name) owner name 'tx) canonical)
 			planning_session "semantic")
 		(if policy (policy owner canonical false) true)
-		(if (and (equal?? owner "information_schema") (equal?? canonical "tables"))
-			(tsql_table_catalog_source alias database)
+		(if (and (equal?? owner "information_schema") (has? '("tables" "columns") (toLower canonical)))
+			(tsql_table_catalog_source alias database (toLower canonical))
 			(list alias owner canonical false nil nil)))))
 	(define tabledef (parser (or
 		/* VALUES is syntax data, lowered to the same logical SELECT/UNION
