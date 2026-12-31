@@ -25,7 +25,7 @@ execution shadows it with the concrete session captured by the frontend. */
 (import "psql-parser.scm")
 (import "sql-builtins.scm")
 (import "sql-metadata.scm")
-(import "queryplan.scm")
+(if (nil? queryplan_initialized) (import "queryplan.scm") true)
 (import "sql-views.scm")
 (import "sql-parameter-cost.scm")
 
