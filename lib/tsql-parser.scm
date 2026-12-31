@@ -2218,6 +2218,7 @@ never from the first row. Unknown expression types stay text in this first slice
 The shared expression compiler still owns the SQL type; these additional wire
 dimensions are metadata only and are absent from the executable plan. */
 (define tsql_result_dimensions (lambda (sources expression parameters) (match expression
+	(cons (symbol sql_compile_expr) (cons (symbol tsql_compile_format) _arguments)) '(4000)
 	((symbol sql_compile_column) _compiler column) (tsql_result_dimensions sources column parameters)
 	((symbol sql_compile_expr) ((symbol tsql_text_compiler) length _national _fixed) _value) (list length)
 	((symbol sql_type_expr) formula _type _collation) (tsql_result_dimensions sources formula parameters)
@@ -3337,6 +3338,25 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(list 'equal? (column "table_schema") database)
 		nil nil nil nil nil '() '() '()) false nil nil))))
 
+(define tsql_language_formula (lambda ()
+	(list (quote coalesceNil) (list (quote session) "__tsql_language") "us_english")))
+(define tsql_calendar_full_month_names '("January" "February" "March" "April" "May" "June" "July" "August" "September" "October" "November" "December"))
+(define tsql_calendar_weekday_names '("Monday" "Tuesday" "Wednesday" "Thursday" "Friday" "Saturday" "Sunday"))
+(define tsql_german_month_names '("Januar" "Februar" "März" "April" "Mai" "Juni" "Juli" "August" "September" "Oktober" "November" "Dezember"))
+(define tsql_german_short_month_names '("Jan" "Feb" "Mär" "Apr" "Mai" "Jun" "Jul" "Aug" "Sep" "Okt" "Nov" "Dez"))
+(define tsql_german_weekday_names '("Montag" "Dienstag" "Mittwoch" "Donnerstag" "Freitag" "Samstag" "Sonntag"))
+(define tsql_language_months (close_procedure ((lambda (tsql_german_short_month_names tsql_german_month_names tsql_calendar_month_names tsql_calendar_full_month_names)
+	(lambda (language short)
+		(if (equal? language "Deutsch")
+			(if short tsql_german_short_month_names tsql_german_month_names)
+			(if short tsql_calendar_month_names tsql_calendar_full_month_names)))) tsql_german_short_month_names tsql_german_month_names tsql_calendar_month_names tsql_calendar_full_month_names)))
+(define tsql_datename_month (lambda (value language) (if (nil? value) nil
+	(nth (tsql_language_months language false) (- (extract_date value "MONTH") 1)))))
+(define tsql_datename_weekday (lambda (value language) (if (nil? value) nil
+	(nth (if (equal? language "Deutsch") tsql_german_weekday_names tsql_calendar_weekday_names)
+		(extract_date value "WEEKDAY")))))
+(import "tsql-format.scm")
+
 (define parse_tsql (lambda (database s policy planning_session tx) (begin
 	(define schema database)
 	(define parse_started_ns (nanotime))
@@ -3531,6 +3551,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 						(tsql_rand_expression schema occurrence expression_only function_body)))))
 		(parser '((atom "DATEPART" true) "(" (define unit tsql_identifier) "," (define value tsql_expression) ")")
 			(tsql_datepart_expr unit value))
+		(parser '((atom "FORMAT" true) "(" (define arguments (* tsql_expression ",")) ")")
+			(cons 'sql_compile_expr (cons 'tsql_compile_format arguments)))
 		(parser '((atom "DATEFROMPARTS" true) "(" (define year tsql_expression) ","
 			(define month tsql_expression) "," (define day tsql_expression) ")") (tsql_datefromparts_expr year month day))
 		(parser '((atom "EOMONTH" true) "(" (define value tsql_expression)
