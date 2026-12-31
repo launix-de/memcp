@@ -51,6 +51,8 @@ type JITCostCalibration struct {
 	BufferCompileNS                float64
 	BufferCompileUnitNS            float64
 	BufferCurrentNS                float64
+	BufferDirectNativeNS           float64
+	BufferDirectJITNS              float64
 	BufferFusedNS                  float64
 	BufferSavedNS                  float64
 	BufferProbeCurrentNS           float64
@@ -112,6 +114,25 @@ func (calibration JITCostCalibration) MapReduceBufferBreakEven(expressionCost, c
 	// Require twice the measured break-even before switching. This absorbs timer
 	// noise and keeps short scans on the allocation-free existing callback loop.
 	return int(math.Ceil(2 * calibration.BufferCompileNS / calibration.BufferSavedNS))
+}
+
+// DirectReducerBreakEven prices the one-column read path. It avoids the
+// generic frame copy, and a native callback has no per-row JIT entry cost.
+func (calibration *JITCostCalibration) DirectReducerBreakEven(kind SerialProcKind) int {
+	var current float64
+	switch kind {
+	case SerialProcNative:
+		current = calibration.BufferDirectNativeNS
+	case SerialProcJIT:
+		current = calibration.BufferDirectJITNS
+	default:
+		return math.MaxInt
+	}
+	saved := current - calibration.BufferFusedNS
+	if !calibration.Enabled || calibration.BufferCompileNS <= 0 || calibration.BufferFusedNS <= 0 || saved <= 0 {
+		return math.MaxInt
+	}
+	return int(math.Ceil(2 * calibration.BufferCompileNS / saved))
 }
 
 // MapReduceBufferProbeBreakEven amortizes compilation and duplicate probe work
@@ -200,8 +221,8 @@ func CalibrateJITCosts() JITCostCalibration {
 				return measureJITCalibrationShapes()
 			}()
 			calibration = summarizeJITCalibration(observations)
-			calibration.BufferCompileNS, calibration.BufferCurrentNS, calibration.BufferFusedNS, calibration.BufferMaxUnits = measureMapReduceBufferCalibration("(lambda (acc value) (sql_sum_reduce acc value))", 1)
-			complexCompileNS, complexCurrentNS, complexFusedNS, complexUnits := measureMapReduceBufferCalibration("(lambda (acc a b c) (+ acc (+ a (* b c))))", 3)
+			calibration.BufferCompileNS, calibration.BufferCurrentNS, calibration.BufferFusedNS, calibration.BufferMaxUnits = measureMapReduceBufferCalibration("(lambda (acc value) (sql_sum_reduce acc value))", 1, &calibration)
+			complexCompileNS, complexCurrentNS, complexFusedNS, complexUnits := measureMapReduceBufferCalibration("(lambda (acc a b c) (+ acc (+ a (* b c))))", 3, nil)
 			calibration.BufferProbeCurrentNS, calibration.BufferProbeFusedNS = complexCurrentNS, complexFusedNS
 			calibration.BufferCompileUnitNS = -1
 			if complexUnits > calibration.BufferMaxUnits {
@@ -337,7 +358,7 @@ func measureFilterBufferCompileUnit(simpleNS float64, simpleUnits int) (compileU
 	return compileUnitNS, math.Max(0, medianFloat64(currentSamples)-medianFloat64(fusedSamples)), units
 }
 
-func measureMapReduceBufferCalibration(source string, width int) (compileNS, currentNS, fusedNS float64, expressionUnits int) {
+func measureMapReduceBufferCalibration(source string, width int, direct *JITCostCalibration) (compileNS, currentNS, fusedNS float64, expressionUnits int) {
 	template := calibrationProcedure(source)
 	compiled := CompileJIT(NewProcStruct(*cloneCalibrationProcedure(template)), true)
 	proc := compiled.Proc()
@@ -383,12 +404,31 @@ func measureMapReduceBufferCalibration(source string, width int) (compileNS, cur
 		fusedSamples[sample] = float64(time.Since(started).Nanoseconds()) / rows
 		jitCalibrationSink = acc
 	}
+	if direct != nil {
+		direct.BufferDirectNativeNS = measureDirectReducer(PrepareSerialProc(Globalenv.Vars["sql_sum_reduce"]), values)
+		direct.BufferDirectJITNS = measureDirectReducer(PrepareSerialProc(compiled), values)
+	}
 	compileNS = medianFloat64(compileSamples)
 	currentNS = medianFloat64(currentSamples)
 	fusedNS = medianFloat64(fusedSamples)
 	runtime.KeepAlive(compiled)
 	runtime.KeepAlive(fused)
 	return compileNS, currentNS, fusedNS, expressionUnits
+}
+
+func measureDirectReducer(program SerialProc, values []Scmer) float64 {
+	if program.Kind != SerialProcNative && program.Kind != SerialProcJIT {
+		return 0
+	}
+	args := program.PrepareCallFrame(make([]Scmer, 2))
+	native := program.NativeColumnReducer()
+	samples := make([]float64, jitCalibrationSamples)
+	for i := range samples {
+		started := time.Now()
+		jitCalibrationSink = program.ReduceColumn(NewInt(0), args, values, native)
+		samples[i] = float64(time.Since(started).Nanoseconds()) / float64(len(values))
+	}
+	return medianFloat64(samples)
 }
 
 // CurrentJITCosts returns a value copy so callers cannot mutate the globally

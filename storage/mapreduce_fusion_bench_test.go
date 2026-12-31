@@ -163,11 +163,45 @@ func TestJITMapReduceBufferBestOf(t *testing.T) {
 	}
 }
 
-func TestScanEstimateRequiresPreparedJITReducer(t *testing.T) {
+func TestDirectColumnReducerAdmission(t *testing.T) {
+	shard := benchmarkMapReduceFusionShard(60000)
+	var mapper ShardMapReducer
+	var workspace shardMapReducerWorkspace
+	prepareReadMapReducerStorage(&mapper, &workspace, 1)
+	sum := scm.Globalenv.FindRead("sql_sum_reduce").Vars["sql_sum_reduce"]
+	shard.initReadMapReducer(&mapper, []string{"amount"}, sum, false, nil, shard.t.bindColumnInput(nil))
+	defer mapper.Close()
+	if mapper.nativeColumnReducer == nil {
+		t.Fatal("direct reader did not bind the column reducer")
+	}
+	costs := scm.CurrentJITCosts()
+	threshold := costs.DirectReducerBreakEven(scm.SerialProcNative)
+	if mapper.needsScanEstimate() != (threshold <= int(shard.main_count)) {
+		t.Fatalf("direct admission does not match native threshold %d", threshold)
+	}
+	mapper.bufferRemainingRows = int(shard.main_count)
+	got := mapper.Stream(scm.NewNil(), []uint32{0, 3, 5}, nil)
+	got = mapper.Stream(got, []uint32{7, 8}, nil)
+	if !scm.Equal(got, scm.NewInt(28)) {
+		t.Fatalf("native sum over two batches = %s, want 28", scm.String(got))
+	}
+}
+
+func TestScanEstimateRequiresCalibratedReducer(t *testing.T) {
 	m := ShardMapReducer{bufferReduceProc: &scm.Proc{}}
 	m.mapReduceProgram.Kind = scm.SerialProcNative
 	if m.needsScanEstimate() {
 		t.Fatal("native loop used JIT callback savings")
+	}
+	m.directRead = true
+	m.bufferColumnCount = 1
+	m.nativeColumnReducer = func(acc scm.Scmer, values []scm.Scmer) scm.Scmer { return acc }
+	if !m.needsScanEstimate() {
+		t.Fatal("calibrated direct native reducer ignored remaining work")
+	}
+	m.bufferProbe = true
+	if m.needsScanEstimate() {
+		t.Fatal("native expression used a generic probe for restricted work")
 	}
 	m.mapReduceProgram.Kind = scm.SerialProcJIT
 	if !m.needsScanEstimate() {
