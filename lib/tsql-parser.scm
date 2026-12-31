@@ -2641,6 +2641,22 @@ No character list, decoder, relation or runtime SQL type is constructed here. */
 		(cons (if (equal? name "LEFT") (quote tsql_left) (quote tsql_right)) arguments))
 		output (if binary nil (sql_info_collation converted))))))
 
+/* https://learn.microsoft.com/sql/t-sql/functions/replace-transact-sql */
+(define tsql_replace_text (lambda (value pattern replacement)
+	(if (or (nil? value) (nil? pattern) (nil? replacement)) nil
+		(equal? pattern "") value
+		(replace value pattern replacement))))
+
+(define tsql_compile_replace (lambda (infos) (begin
+	(if (equal? (count infos) 3) true (error "REPLACE requires three arguments"))
+	(define unicode (find infos (lambda (info)
+		(has? '("NVARCHAR" "NCHAR" "NTEXT" "SYSNAME") (sql_info_type info))) nil))
+	(define output (if unicode "NVARCHAR" "VARCHAR"))
+	(define collation (sql_info_collation (car infos)))
+	(define arguments (map infos (lambda (info)
+		(sql_info_formula (tsql_convert_value_info info output collation)))))
+	(sql_info (cons 'tsql_replace_text arguments) output collation))))
+
 (define tsql_compile_string_normalization (lambda (name infos) (begin
 	(if (equal? (count infos) 1) true (error name " requires one argument"))
 	(define input (car infos))
@@ -2850,6 +2866,7 @@ The frontend chooses accepted declarations and every SQL return contract. */
 	(if (has? '("NEWID" "UUIDV7") name) (begin
 		(if (empty_list? infos) true (error name " takes no arguments"))
 		(sql_info (list (if (equal? name "NEWID") (quote uuid_v4) (quote uuid_v7))) "UNIQUEIDENTIFIER" nil))
+		(equal? name "REPLACE") (tsql_compile_replace infos)
 		(equal? name "CHAR") (tsql_compile_char infos)
 		(equal? name "ASCII") (tsql_compile_ascii infos)
 		(equal? name "DATALENGTH") (tsql_compile_datalength infos)
@@ -3051,6 +3068,17 @@ frontend. Runtime operators receive plain strings and explicit coordinates. */
 		(begin
 			(if (tsql_builtins name) true (error "unknown function " name))
 			(cons (quote sql_compile_expr) (cons (list (quote tsql_builtin_compiler) name) arguments)))))))
+
+/* ODBC scalar calls have their own declared names. Reuse the ordinary SQL
+expression compilers only where their contracts agree; other ODBC functions
+remain explicit unsupported cases rather than guessed native aliases. */
+(define tsql_odbc_scalar_expr (lambda (name arguments)
+	(if (has? '("YEAR" "MONTH") name) (begin
+		(if (equal? (count arguments) 1) true (error name " requires one argument"))
+		(tsql_calendar_scalar_expr (toLower name) (car arguments)))
+		(tsql_builtin_expr (match name
+			"REPLACE" "REPLACE" "UCASE" "UPPER" "LCASE" "LOWER" "ABS" "ABS"
+			_ (error "unsupported ODBC scalar function " name)) arguments))))
 
 (define tsql_builtins (lambda (name) (match name
 	/* First-class callers retain lazy fallback; SQL calls use the declared
@@ -3394,6 +3422,10 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(list (quote sql_type_expr)
 			(list (quote tsql_column_length) database runtime_policy relation column (quote tx) runtime_import_target) "INT" nil)))
 	(define tsql_expression6 (parser (or
+		(parser '("{" (regex "FN\\b" true) (define name tsql_identifier_unquoted)
+			"(" (define arguments (* tsql_expression ",")) ")" "}")
+			(tsql_odbc_scalar_expr (toUpper name) arguments))
+
 		(parser '("(" (define sub tsql_select) ")") '('inner_select sub))
 		(parser '("(" (define a tsql_expression) ")") a)
 		(parser '((define operation (or (parser (atom "LEFT_SHIFT" true) "left")
