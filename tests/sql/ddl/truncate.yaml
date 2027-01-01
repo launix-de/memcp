@@ -3,6 +3,8 @@
 # TRUNCATE TABLE checks maintenance access and incoming references before clearing rows.
 
 metadata:
+  # Protected DROP probes share system.user and system.access with account fixtures.
+  isolated: true
   version: "1.0"
   description: "TRUNCATE TABLE removes all rows like DELETE without WHERE"
 

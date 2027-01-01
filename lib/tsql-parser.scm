@@ -3617,6 +3617,15 @@ Native failures themselves are never converted to this SQL diagnostic. */
 	(define failure (list "tsql-error" number message 1))
 	(define diagnostic (session "__tsql_statement_error"))
 	(if diagnostic (begin (diagnostic failure) false) (error failure)))))
+/* SET retains the original transaction and its staged rows. Once enabled,
+native validation protects its observations until the transaction ends. */
+(define tsql_set_transaction_isolation (lambda (session level tx) (begin
+	(if (has? '("READ COMMITTED" "SERIALIZABLE") level) true
+		(error "unsupported T-SQL isolation level: " level))
+	(if (and (equal? level "SERIALIZABLE") ((tsql_connection_session session) "transaction"))
+		(tx_serializable tx) true)
+	(session "__tsql_isolation_level" level)
+	true)))
 (define tsql_begin_transaction (lambda (session tx name) (begin
 	(define connection (tsql_connection_session session))
 	(define depth (tsql_transaction_count connection))
@@ -3625,6 +3634,7 @@ Native failures themselves are never converted to this SQL diagnostic. */
 		(connection "__tsql_transaction_count" (+ depth 1)))
 		(begin
 			(tx_begin_acid connection tx)
+			(if (equal? (session "__tsql_isolation_level") "SERIALIZABLE") (tx_serializable tx) true)
 			(connection "__tsql_transaction_count" 1)
 			(connection "__tsql_transaction_name" (if (nil? name) nil (car name)))))
 	true)))
@@ -3708,12 +3718,18 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(define object ((parser '( (? (define owner tsql_identifier) ".")
 			(define name tsql_identifier)) (list (if (or (nil? owner) (equal?? owner "dbo")) database owner) name)) relation))
 		(define object_schema (car object))
-		(schema_read tx object_schema)
-		(define name (coalesceNil (show (table object_schema false (cadr object) true tx) "name" tx) (cadr object)))
 		(define policy (tsql_import_policy runtime_policy import_target))
-		(if policy (policy object_schema name false) true)
-		(define handle (table object_schema false name false tx))
-		(define declaration (if (nil? handle) nil (tsql_effective_column (show handle "column" column true tx) nil tx)))
+		/* Preserve the resolved spelling for policy checks. A passive description
+		belongs to the original transaction and carries the name and column
+		from the same catalog generation. */
+		(define captured (if (nil? tx)
+			(begin
+				(schema_read tx object_schema)
+				(define handle (table object_schema false (cadr object) true tx))
+				(if (nil? handle) nil (list (show handle "name" tx) (show handle "column" column true tx))))
+			(describe_column (describe_table tx object_schema (cadr object) true) column true)))
+		(if policy (policy object_schema (if (nil? captured) (cadr object) (car captured)) false) true)
+		(define declaration (if (nil? captured) nil (tsql_effective_column (cadr captured) nil tx)))
 		(if (nil? declaration) nil (tsql_declared_byte_length declaration))))))
 
 (define tsql_view_has_metadata_scalar? (lambda (node) (match node
@@ -4924,12 +4940,10 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		tsql_keyword_truncate (? tsql_keyword_table)
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
 	) (lambda () (begin
-			(if policy (policy (tsql_qualifier_database schema2 schema frontend_options) tbl true) true)
-			(define trunc_schema (tsql_qualifier_database schema2 schema frontend_options))
-			(cons '!begin (list
-				(list (quote checktablemaintenance) trunc_schema tbl "truncate")
-				(tsql_build_dml_plan tbl nil (make_query_block trunc_schema
-					(list (list tbl trunc_schema tbl false nil nil)) nil true nil nil nil nil nil nil nil nil) planning_session tx)))
+			(define database (tsql_qualifier_database schema2 schema frontend_options))
+			(define target (tsql_table_name database tbl planning_session tx))
+			(if policy (policy database target true) true)
+			(list '!begin (list 'sql_truncate_relation database target (quote tx) true true false) nil)
 	))))
 	(define tsql_insert_literal_cell (parser (or
 		(parser tsql_keyword_default (quote sql_default))
@@ -5312,7 +5326,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(parser tsql_keyword_null true) (parser empty true)))
 			) (lambda (database name) (begin
 					(define handle (table database false name false tx))
-					(define previous (if (nil? handle) nil (show handle "column" column true)))
+					(define previous (if (nil? handle) nil (show handle "column" column true tx)))
 					(if (nil? previous) (error "ALTER column does not exist: " column) true)
 					(define dimensions (tsql_decl_dimensions type dimensions))
 					(define builtin (tsql_builtin_type_declaration type))
@@ -5321,7 +5335,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(define collation (coalesceNil collation (coalesceNil (previous "Collation") "")))
 					(if (tsql_compatible_column_declaration? previous type dimensions collation) true
 						(error "ALTER COLUMN requires native validation or conversion"))
-					(list (quote !begin) (list (quote altercolumn) (list (quote table) database false name false)
+					(list (quote !begin) (list (quote altercolumn) (list (quote table) database false name false (quote tx))
 						(previous "Field") "declaration"
 						(list (quote quote) (list (list type dimensions nullable collation)
 							(tsql_column_declaration_tuple previous)))) true))))
@@ -5514,6 +5528,16 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(parser '(tsql_keyword_set (atom "XACT_ABORT" true)
 			(define enabled (or (parser tsql_keyword_on true) (parser tsql_keyword_off false))))
 			(lambda () (list (quote session) "__tsql_xact_abort" enabled)))
+		/* Isolation remains executable module code.
+		https://learn.microsoft.com/sql/t-sql/statements/set-transaction-isolation-level-transact-sql */
+		(parser '(tsql_keyword_set tsql_keyword_transaction tsql_keyword_isolation tsql_keyword_level
+			(define level (or
+				(parser '(tsql_keyword_read tsql_keyword_uncommitted) "READ UNCOMMITTED")
+				(parser '(tsql_keyword_read tsql_keyword_committed) "READ COMMITTED")
+				(parser '(tsql_keyword_repeatable tsql_keyword_read) "REPEATABLE READ")
+				(parser tsql_keyword_snapshot "SNAPSHOT")
+				(parser tsql_keyword_serializable "SERIALIZABLE"))))
+			(lambda () (list (quote tsql_set_transaction_isolation) (quote session) level (quote tx))))
 		(parser '(tsql_keyword_set tsql_keyword_nocount
 			(define enabled (or (parser tsql_keyword_on true) (parser tsql_keyword_off false))))
 			(lambda () (list (quote session) "__tsql_nocount" enabled)))

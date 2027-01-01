@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
-  description: Truncate visibility and delete trigger controls for MySQL and PostgreSQL
+  description: Truncate visibility and delete trigger controls for all dialects
   isolated: true
 setup:
 - sql: DROP TABLE IF EXISTS clear_sql_src
@@ -22,12 +22,24 @@ setup:
 - sql: INSERT INTO clear_psql_src VALUES(1),(2),(3)
 - sql: CREATE TRIGGER clear_psql_src_deleted AFTER DELETE ON clear_psql_src FOR EACH ROW BEGIN INSERT INTO clear_psql_log(id) VALUES(OLD.id);
     END
+- sql: DROP TABLE IF EXISTS clear_tsql_src
+- sql: CREATE TABLE clear_tsql_src(id INT PRIMARY KEY)
+- sql: DROP TABLE IF EXISTS clear_tsql_log
+- sql: CREATE TABLE clear_tsql_log(id INT PRIMARY KEY)
+- sql: DROP TABLE IF EXISTS clear_tsql_prior
+- sql: CREATE TABLE clear_tsql_prior(id INT PRIMARY KEY)
+- sql: INSERT INTO clear_tsql_src VALUES(1),(2),(3)
+- sql: CREATE TRIGGER clear_tsql_src_deleted AFTER DELETE ON clear_tsql_src FOR EACH ROW BEGIN INSERT INTO clear_tsql_log(id) VALUES(OLD.id);
+    END
 - sql: DROP TABLE IF EXISTS clear_epoch_sql
 - sql: CREATE TABLE clear_epoch_sql(id INT AUTO_INCREMENT PRIMARY KEY, payload INT)
 - sql: INSERT INTO clear_epoch_sql(payload) VALUES(10),(20)
 - sql: DROP TABLE IF EXISTS clear_epoch_psql
 - sql: CREATE TABLE clear_epoch_psql(id INT AUTO_INCREMENT PRIMARY KEY, payload INT)
 - sql: INSERT INTO clear_epoch_psql(payload) VALUES(10),(20)
+- sql: DROP TABLE IF EXISTS clear_epoch_tsql
+- sql: CREATE TABLE clear_epoch_tsql(id INT AUTO_INCREMENT PRIMARY KEY, payload INT)
+- sql: INSERT INTO clear_epoch_tsql(payload) VALUES(10),(20)
 test_cases:
 - name: sql ordinary delete
   sql: DELETE FROM clear_sql_src WHERE id=3
@@ -139,6 +151,61 @@ test_cases:
   syntax: psql
   session_id: psqlA
   expect: {rows: 1, data: [{id: 3}]}
+- name: tsql ordinary delete
+  sql: DELETE FROM clear_tsql_src WHERE id=3
+  syntax: tsql
+  session_id: tsqlA
+  expect: {}
+- name: tsql ordinary trigger
+  sql: SELECT id FROM clear_tsql_log ORDER BY id
+  syntax: tsql
+  session_id: tsqlA
+  expect: {rows: 1, data: [{id: 3}]}
+- name: tsql begin
+  sql: BEGIN TRANSACTION
+  syntax: tsql
+  session_id: tsqlA
+  expect: {}
+- name: tsql earlier private change
+  sql: INSERT INTO clear_tsql_prior VALUES(4)
+  syntax: tsql
+  session_id: tsqlA
+  expect: {}
+- name: tsql truncate
+  sql: TRUNCATE TABLE clear_tsql_src
+  syntax: tsql
+  session_id: tsqlA
+  expect: {}
+- name: tsql empty
+  sql: SELECT id FROM clear_tsql_src ORDER BY id
+  syntax: tsql
+  session_id: tsqlA
+  expect: {rows: 0, data: []}
+- name: tsql trigger did not run
+  sql: SELECT id FROM clear_tsql_log ORDER BY id
+  syntax: tsql
+  session_id: tsqlA
+  expect: {rows: 1, data: [{id: 3}]}
+- name: tsql rollback
+  sql: ROLLBACK
+  syntax: tsql
+  session_id: tsqlA
+  expect: {}
+- name: tsql after rollback
+  sql: SELECT id FROM clear_tsql_src ORDER BY id
+  syntax: tsql
+  session_id: tsqlA
+  expect: {rows: 2, data: [{id: 1}, {id: 2}]}
+- name: tsql prior after rollback
+  sql: SELECT id FROM clear_tsql_prior ORDER BY id
+  syntax: tsql
+  session_id: tsqlA
+  expect: {rows: 0, data: []}
+- name: tsql final trigger state
+  sql: SELECT id FROM clear_tsql_log ORDER BY id
+  syntax: tsql
+  session_id: tsqlA
+  expect: {rows: 1, data: [{id: 3}]}
 - name: sql default clears the generated column table
   sql: TRUNCATE TABLE clear_epoch_sql
   syntax: sql
@@ -187,6 +254,53 @@ test_cases:
   sql: SELECT id,payload FROM clear_epoch_psql
   syntax: psql
   expect: {rows: 1, data: [{id: 1, payload: 30}]}
+- name: tsql default clears the generated column table
+  sql: TRUNCATE TABLE clear_epoch_tsql
+  syntax: tsql
+  expect: {}
+- name: tsql default generates a key after removal
+  sql: INSERT INTO clear_epoch_tsql(payload) VALUES(30)
+  syntax: tsql
+  expect: {affected_rows: 1}
+- name: tsql default uses the declared sequence policy
+  sql: SELECT id,payload FROM clear_epoch_tsql
+  syntax: tsql
+  expect: {rows: 1, data: [{id: 1, payload: 30}]}
+- name: Start an identity reset that will be rolled back
+  session_id: tsqlA
+  syntax: tsql
+  sql: BEGIN TRANSACTION
+  expect: {}
+- name: Reset the populated identity in the original transaction
+  session_id: tsqlA
+  syntax: tsql
+  sql: TRUNCATE TABLE dbo.clear_epoch_tsql
+  expect: {}
+- name: Generate the seed in the private epoch
+  session_id: tsqlA
+  syntax: tsql
+  sql: INSERT INTO clear_epoch_tsql(payload) VALUES(40)
+  expect: {affected_rows: 1}
+- name: The owner reads the replacement row with the initial identity
+  session_id: tsqlA
+  syntax: tsql
+  sql: SELECT id,payload FROM clear_epoch_tsql
+  expect: {rows: 1, data: [{id: 1, payload: 40}]}
+- name: Roll back the private epoch and its generated row
+  session_id: tsqlA
+  syntax: tsql
+  sql: ROLLBACK TRANSACTION
+  expect: {}
+- name: Generate a new row from the restored allocator
+  session_id: tsqlA
+  syntax: tsql
+  sql: INSERT INTO clear_epoch_tsql(payload) VALUES(50)
+  expect: {affected_rows: 1}
+- name: Both prior row and next identity survive the abandoned reset
+  session_id: tsqlA
+  syntax: tsql
+  sql: SELECT id,payload FROM clear_epoch_tsql ORDER BY id
+  expect: {rows: 2, data: [{id: 1, payload: 30}, {id: 2, payload: 50}]}
 - name: Start a transaction before malformed input
   session_id: trunc_boundary
   sql: BEGIN
@@ -232,5 +346,9 @@ cleanup:
 - sql: DROP TABLE IF EXISTS clear_psql_src
 - sql: DROP TABLE IF EXISTS clear_psql_log
 - sql: DROP TABLE IF EXISTS clear_psql_prior
+- sql: DROP TABLE IF EXISTS clear_tsql_src
+- sql: DROP TABLE IF EXISTS clear_tsql_log
+- sql: DROP TABLE IF EXISTS clear_tsql_prior
 - sql: DROP TABLE IF EXISTS clear_epoch_sql
 - sql: DROP TABLE IF EXISTS clear_epoch_psql
+- sql: DROP TABLE IF EXISTS clear_epoch_tsql
