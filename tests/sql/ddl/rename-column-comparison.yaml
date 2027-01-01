@@ -1,0 +1,54 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  syntax: mysql
+  description: Column comparison changes resolve the public name and preserve stored values and defaults
+setup:
+- sql: DROP TABLE IF EXISTS cmp_public_name
+- sql: CREATE TABLE cmp_public_name(id INT PRIMARY KEY,label VARCHAR(4) COLLATE utf8mb4_general_ci DEFAULT 'z')
+- sql: INSERT INTO cmp_public_name VALUES(1,'a'),(2,'B'),(3,'漢字'),(4,NULL)
+- syntax: tsql
+  sql: EXEC sp_rename N'dbo.cmp_public_name.label',N'display_label',N'COLUMN'
+cleanup:
+- sql: DROP TABLE IF EXISTS cmp_public_name
+test_cases:
+- name: Start a comparison change on the renamed column
+  sql: BEGIN
+  session_id: cmp_public
+- name: Change ordering through a case variant of the public name
+  sql: ALTER TABLE cmp_public_name ALTER COLUMN DISPLAY_LABEL COLLATE bin
+  session_id: cmp_public
+  expect: {rows: 0}
+- name: The owner reads the new binary order
+  sql: SELECT id,display_label FROM cmp_public_name WHERE id<=2 ORDER BY display_label
+  session_id: cmp_public
+  expect: {rows: 2, data: [{id: 2, display_label: B}, {id: 1, display_label: a}]}
+- name: Roll back the comparison change
+  sql: ROLLBACK
+  session_id: cmp_public
+- name: A new request sees the old comparison again
+  sql: SELECT id,display_label FROM cmp_public_name WHERE id<=2 ORDER BY display_label
+  expect: {rows: 2, data: [{id: 1, display_label: a}, {id: 2, display_label: B}]}
+- name: The retired column name cannot amend the comparison
+  sql: ALTER TABLE cmp_public_name ALTER COLUMN label COLLATE bin
+  expect: {error: true}
+- name: Commit the new comparison without changing character width
+  sql: ALTER TABLE cmp_public_name ALTER COLUMN display_label COLLATE bin
+  expect: {rows: 0}
+- name: The existing default is still active
+  sql: INSERT INTO cmp_public_name(id) VALUES(5)
+  expect: {affected_rows: 1}
+- name: Reload the published table
+  sql: SHUTDOWN
+  expect: {rows: 0}
+- name: Binary order and complete values survive a restart
+  sql: SELECT id,display_label FROM cmp_public_name ORDER BY display_label
+  expect:
+    rows: 5
+    data:
+    - {id: 4, display_label: null}
+    - {id: 2, display_label: B}
+    - {id: 1, display_label: a}
+    - {id: 5, display_label: z}
+    - {id: 3, display_label: 漢字}

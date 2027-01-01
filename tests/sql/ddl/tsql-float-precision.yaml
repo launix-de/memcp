@@ -1,0 +1,47 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://learn.microsoft.com/sql/t-sql/data-types/float-and-real-transact-sql
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Restating FLOAT precision preserves the stored precision class and nullability checks
+setup:
+- sql: DROP TABLE IF EXISTS float_precision_inputs
+- sql: CREATE TABLE float_precision_inputs(id INT PRIMARY KEY,large_value FLOAT NULL,small_value FLOAT(24) NULL,other_value FLOAT(53) NULL)
+- sql: INSERT INTO float_precision_inputs VALUES(1,3.5,1.5,NULL),(2,2.25,-1.25,2.5)
+test_cases:
+- name: Default precision can be stated explicitly
+  sql: ALTER TABLE float_precision_inputs ALTER COLUMN large_value FLOAT(53) NULL
+- name: The lower boundary of double precision retains the original declaration
+  sql: ALTER TABLE float_precision_inputs ALTER COLUMN large_value FLOAT(25) NULL
+- name: The lower boundary of single precision retains the original declaration
+  sql: ALTER TABLE float_precision_inputs ALTER COLUMN small_value FLOAT(1) NULL
+- name: The default can replace an explicit double precision
+  sql: ALTER TABLE float_precision_inputs ALTER COLUMN other_value FLOAT NULL
+- name: Nullability can tighten using another precision in the same class
+  sql: ALTER TABLE float_precision_inputs ALTER COLUMN small_value FLOAT(17) NOT NULL
+- name: New writes respect the stricter column
+  sql: INSERT INTO float_precision_inputs VALUES(3,3.125,NULL,0.5)
+  expect: {error: true}
+- name: Historical NULL prevents tightening the double precision column
+  sql: ALTER TABLE float_precision_inputs ALTER COLUMN other_value FLOAT(40) NOT NULL
+  expect: {error: true}
+- name: The failed alteration leaves the column nullable
+  sql: INSERT INTO float_precision_inputs VALUES(4,4.125,0.5,NULL)
+  expect: {affected_rows: 1}
+- name: Every value and NULL survives the alterations
+  sql: SELECT id,large_value,small_value,other_value FROM float_precision_inputs ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, large_value: 3.5, small_value: 1.5, other_value: null}
+    - {id: 2, large_value: 2.25, small_value: -1.25, other_value: 2.5}
+    - {id: 4, large_value: 4.125, small_value: 0.5, other_value: null}
+- name: Exposed byte widths remain those of the declared precision classes
+  sql: >-
+    SELECT COL_LENGTH('float_precision_inputs','large_value') AS large_width,
+           COL_LENGTH('float_precision_inputs','small_value') AS small_width,
+           COL_LENGTH('float_precision_inputs','other_value') AS other_width
+  expect: {rows: 1, data: [{large_width: 8, small_width: 4, other_width: 8}]}
+cleanup:
+- sql: DROP TABLE IF EXISTS float_precision_inputs

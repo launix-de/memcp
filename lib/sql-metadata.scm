@@ -25,6 +25,43 @@ ordering. The inherited value is stored, so ADD COLUMN and restart agree. */
 		(has? '("char" "varchar" "tinytext" "text" "mediumtext" "longtext") (toLower typ)))
 		(merge attributes (list "collate" collation)) attributes)))
 
+(define sql_column_declaration_tuple (lambda (column)
+	(list (column "RawType") (coalesceNil (column "Dimensions") '())
+		(column "Null") (coalesceNil (column "Collation") ""))))
+(define sql_column_input_recipe (lambda (column)
+	(list (column "Default") (coalesceNil (column "DefaultExpression") "")
+		(coalesceNil (column "DefaultName") "") (coalesceNil (column "DefaultDeferred") false))))
+
+/* This frontend's comparison declarations use unchanged native UTF8 text.
+COLLATE does not introduce a SQL Server code-page conversion. Its own character
+width proof returns the original native carrier and never truncates or pads. */
+(define sql_column_comparison_projection (lambda (dimensions) (begin
+	(define width (if (empty_list? dimensions) -1 (car dimensions)))
+	(close_procedure ((lambda (width)
+		(lambda (value) (if (nil? value) value (begin
+			(if (string? value) true (error "column comparison requires a character value"))
+			(utf8_prefix value (strlen value))
+			(if (and (>= width 0) (> (text_length value "rune") width))
+				(error "column comparison would exceed its declared character width") true)
+			value)))) width)))))
+
+(define sql_column_comparison_expr (lambda (schema name column collation planning tx) (begin
+	(sql_guard_schema_definition schema tx planning)
+	/* SHOW resolves the current public spelling. Only the mutation takes
+	the physical name, which can differ after a column rename. */
+	(define handle (table schema false name false tx))
+	(define previous (if (nil? handle) nil (show handle "column" column true tx)))
+	(if previous true (error "ALTER column does not exist: " column))
+	(define storage (sql_column_storage_name previous))
+	(if (has? '("CHAR" "VARCHAR" "TINYTEXT" "TEXT" "MEDIUMTEXT" "LONGTEXT") (toUpper (previous "RawType")))
+		true (error "column comparison requires a stored character declaration"))
+	(define before (sql_column_declaration_tuple previous))
+	(define after (list (car before) (cadr before) (nth before 2) collation))
+	(list 'altercolumn (list 'table schema false name false 'tx) storage "comparison_declaration"
+		(list 'list (list 'quote after) (list 'quote before)
+			(sql_column_comparison_projection (cadr before))
+			(list 'quote (sql_column_input_recipe previous))) 'tx))))
+
 (define sql_create_table (lambda (schema name columns options ifnotexists tx)
 	(createtable schema name
 		(map columns (lambda (definition)

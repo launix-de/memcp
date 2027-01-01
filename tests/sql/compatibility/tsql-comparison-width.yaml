@@ -1,0 +1,62 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Changing a character comparison must preserve existing values and the caller transaction.
+setup:
+- sql: DROP TABLE IF EXISTS cmp_width
+- sql: CREATE TABLE cmp_width(id INT PRIMARY KEY, v VARCHAR(4) COLLATE Latin1_General_CI_AS NULL, u VARCHAR(4) COLLATE Latin1_General_100_CI_AS_UTF8 NULL)
+- sql: INSERT cmp_width VALUES (1,N'éééé',N'漢'),(2,NULL,NULL)
+test_cases:
+- name: Widening and changing case sensitivity publish together and roll back together
+  tds:
+    statements:
+    - connection: observer
+      sql: SELECT COL_LENGTH('cmp_width','v') AS bytes,COUNT(*) AS matches FROM cmp_width WHERE v=N'ÉÉÉÉ'
+      expect:
+        rows: 1
+        data: [{bytes: 4, matches: 1}]
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE cmp_width ALTER COLUMN v VARCHAR(8) COLLATE Latin1_General_CS_AS NULL
+    - connection: owner
+      sql: SELECT COL_LENGTH('cmp_width','v') AS bytes,COUNT(*) AS matches FROM cmp_width WHERE v=N'ÉÉÉÉ'
+      expect:
+        rows: 1
+        data: [{bytes: 8, matches: 0}]
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT COL_LENGTH('cmp_width','v') AS bytes,COUNT(*) AS matches FROM cmp_width WHERE v=N'ÉÉÉÉ'
+      expect:
+        rows: 1
+        data: [{bytes: 4, matches: 1}]
+- name: Both lossy conversion and overflow keep the prior write until rollback
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE cmp_width SET v='x' WHERE id=2
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE cmp_width ALTER COLUMN u VARCHAR(4) COLLATE Latin1_General_CI_AS NULL; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS n,@@TRANCOUNT AS depth; END CATCH
+      expect:
+        rows: 1
+        data: [{n: 245, depth: 1}]
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE cmp_width ALTER COLUMN v VARCHAR(4) COLLATE Latin1_General_100_CI_AS_UTF8 NULL; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS n,@@TRANCOUNT AS depth; END CATCH
+      expect:
+        rows: 1
+        data: [{n: 8152, depth: 1}]
+    - connection: owner
+      sql: SELECT id,v,CAST(u AS NVARCHAR(4)) AS u FROM cmp_width ORDER BY id
+      expect:
+        rows: 2
+        data: [{id: 1, v: éééé, u: 漢}, {id: 2, v: x, u: null}]
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,CAST(u AS NVARCHAR(4)) AS u FROM cmp_width ORDER BY id
+      expect:
+        rows: 2
+        data: [{id: 1, v: éééé, u: 漢}, {id: 2, v: null, u: null}]
+cleanup:
+- sql: DROP TABLE IF EXISTS cmp_width
