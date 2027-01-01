@@ -564,7 +564,7 @@ and all row execution stay in the existing shared SQL compiler and planner. */
 	without a shared-session save/restore race. Ordinary batches delegate these
 	options, retaining their connection state across GO and subsequent requests. */
 	(define module_keys (if module_settings
-		'("__tsql_identity_insert" "__tsql_datefirst" "__tsql_nocount" "__tsql_xact_abort") '()))
+		'("__tsql_identity_insert" "__tsql_datefirst" "__tsql_nocount" "__tsql_xact_abort" "__tsql_isolation_level") '()))
 	(map module_keys (lambda (key) (local key (parent key))))
 	/* Error-reporting procedures inherit the enclosing immutable CATCH context.
 	A nested CATCH still installs and restores only this invocation's fields. */
@@ -769,7 +769,15 @@ batch completes. Modules and dynamic batches borrow that request owner. */
 		(equal? (tx_state (connection "__memcp_tx")) "aborted")) (begin
 			(tsql_transaction_clear connection)
 			(connection "__tsql_transaction_end" 3)) true)
-	(if (not (car outcome)) (error (cadr outcome))
+	(if (not (car outcome)) (begin
+		(define failure (cadr outcome))
+		(if (and (session "wire_metadata") (transaction_serialization_failure? failure))
+			(match (tsql_diagnostic_failure_value failure)
+				'("tsql-error" number text state severity)
+				(error (tds_diagnostic_error (list "number" number "state" state "severity" severity
+					"text" text "server" "MemCP" "procedure" "" "line" 1)))
+				_ (error failure))
+			(error failure)))
 		doomed (tsql_raise_error 3998 "Uncommittable transaction detected at batch end; rolled back." 1)
 		(cadr outcome)))))
 
@@ -778,7 +786,12 @@ with the same message keeps its own number. */
 (define tsql_diagnostic_failure_value (lambda (cause)
 	(match (failure_value cause)
 		'("cardinality-error" message) (list "tsql-error" 512 message 1 16)
-		other other)))
+		other (if (transaction_serialization_failure? cause)
+			/* Optimistic validation uses SQL Server's in-memory conflict
+			diagnostic; the native owner has already required full rollback.
+			https://learn.microsoft.com/sql/relational-databases/errors-events/mssqlserver-41325-database-engine-error */
+			(list "tsql-error" 41325 "The current transaction failed to commit due to a serializable validation failure." 1 17)
+			other))))
 
 (define tsql_run_try (lambda (body recovery statement session resultrow resultfields)
 	(try (lambda () (tsql_run_commands body statement (tsql_try_session session) resultrow resultfields))

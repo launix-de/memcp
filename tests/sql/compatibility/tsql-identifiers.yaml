@@ -202,11 +202,9 @@ test_cases:
 - name: Unsupported truncate fails before changing data
   sql: TRUNCATE TABLE dbo.namingfixture
   expect: {rows: 0}
-  noncritical: true
 - name: Rejected truncate preserves the existing row
   sql: SELECT Id,CompanyId,Title FROM dbo.NamingFixture
   expect: {rows: 0, data: []}
-  noncritical: true
 - name: Drop resolves current canonical table spelling
   sql: DROP TABLE dbo.NAMINGFIXTURE
 - name: A recreated table retains its newly declared spelling
@@ -446,6 +444,13 @@ test_cases:
     - value: 99
 - name: Qualified TRUNCATE uses the existing DML planner
   sql: TRUNCATE TABLE [memcp-tests]..[tsql_qualified_child]
+- name: Unsupported qualified truncation preserves the child
+  description: Historical case identity retained; a valid child-table TRUNCATE must leave the child empty.
+  sql: SELECT id,parent_id FROM [memcp-tests]..[tsql_qualified_child]
+  expect: {rows: 0, data: []}
+- name: Qualified DELETE uses the existing DML planner
+  sql: DELETE FROM [memcp-tests]..[tsql_qualified_child]
+  expect: {affected_rows: 0}
 - name: Qualified truncation leaves the parent unchanged
   sql: SELECT COUNT(*) AS n FROM [memcp-tests].[dbo].[tsql_qualified]
   expect:
