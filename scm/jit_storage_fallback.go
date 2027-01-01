@@ -1,7 +1,7 @@
 //go:build !goexperiment.jit || (!amd64 && !arm64 && !riscv64)
 
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -54,3 +54,5 @@ func CompileJITFilterBuffer(*Proc, []uint8) JITFilterBufferFunc {
 func CompileJITFilterStorage(*Proc, []uint8, []JITStorageGetValueEmitter) JITFilterBufferFunc {
 	return nil
 }
+
+func CompileJITVectorFilter(*Proc, []JITVectorColumn) *JITVectorFilter { return nil }

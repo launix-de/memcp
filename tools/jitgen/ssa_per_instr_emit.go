@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -19,8 +19,7 @@ package main
 import "golang.org/x/tools/go/ssa"
 
 // emitInstr routes each SSA instruction to a dedicated emitter method.
-// Phase 1 keeps lowering behavior stable by delegating each typed emitter
-// to the existing legacy lowering body.
+// Scalar and vector rendering share the typed dispatch below.
 func (g *codeGen) emitInstr(instr ssa.Instruction) {
 	if value, ok := instr.(ssa.Value); ok && g.reachability != nil {
 		if replacement := g.reachability.replacement(value); replacement != value {
@@ -35,7 +34,7 @@ func (g *codeGen) emitInstr(instr ssa.Instruction) {
 	g.currentInstr = instr
 	defer func() { g.currentInstr = previous }()
 	em := perSSAInstrEmitter{g: g}
-	em.Emit(instr)
+	emitSSAInstruction(em, instr)
 	if value, ok := instr.(ssa.Value); ok {
 		g.emitDirectPhiStore(value)
 	}
@@ -45,18 +44,24 @@ type perSSAInstrEmitter struct {
 	g *codeGen
 }
 
-func (e perSSAInstrEmitter) Emit(instr ssa.Instruction) {
+// Only operations with both scalar and vector lowering belong in the shared
+// dispatch. Each renderer owns its handling of the remaining instructions.
+type ssaInstructionEmitter interface {
+	EmitIndexAddr(*ssa.IndexAddr)
+	EmitUnOp(*ssa.UnOp)
+	EmitCall(*ssa.Call)
+	EmitBinOp(*ssa.BinOp)
+	EmitReturn(*ssa.Return)
+	EmitPhi(*ssa.Phi)
+	EmitIf(*ssa.If)
+	EmitJump(*ssa.Jump)
+	emitOther(ssa.Instruction)
+}
+
+func emitSSAInstruction(e ssaInstructionEmitter, instr ssa.Instruction) {
 	switch v := instr.(type) {
-	case *ssa.Extract:
-		e.EmitExtract(v)
-	case *ssa.Lookup:
-		e.EmitLookup(v)
-	case *ssa.Index:
-		e.EmitIndex(v)
 	case *ssa.IndexAddr:
 		e.EmitIndexAddr(v)
-	case *ssa.FieldAddr:
-		e.EmitFieldAddr(v)
 	case *ssa.UnOp:
 		e.EmitUnOp(v)
 	case *ssa.Call:
@@ -71,6 +76,21 @@ func (e perSSAInstrEmitter) Emit(instr ssa.Instruction) {
 		e.EmitIf(v)
 	case *ssa.Jump:
 		e.EmitJump(v)
+	default:
+		e.emitOther(instr)
+	}
+}
+
+func (e perSSAInstrEmitter) emitOther(instr ssa.Instruction) {
+	switch v := instr.(type) {
+	case *ssa.Extract:
+		e.EmitExtract(v)
+	case *ssa.Lookup:
+		e.EmitLookup(v)
+	case *ssa.Index:
+		e.EmitIndex(v)
+	case *ssa.FieldAddr:
+		e.EmitFieldAddr(v)
 	case *ssa.Convert:
 		e.EmitConvert(v)
 	case *ssa.ChangeType:

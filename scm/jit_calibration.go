@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -532,11 +532,23 @@ func runJITCalibrationEmits(template *Proc, codeBuffer []byte, iterations int) (
 // newly generated builtin automatically participates in startup calibration and
 // scan-fusion decisions through its Declaration metadata.
 func JITExpressionCost(expression Scmer) int {
+	return jitExpressionCost(expression, nil)
+}
+
+// JITFilterExpressionCost collects vector eligibility during the existing cost
+// walk. Avoid reserving executable memory for a known scalar call boundary.
+func JITFilterExpressionCost(expression Scmer) (int, bool) {
+	vector := true
+	units := jitExpressionCost(expression, &vector)
+	return units, vector
+}
+
+func jitExpressionCost(expression Scmer, vector *bool) int {
 	for expression.GetTag() == tagSourceInfo {
 		expression = expression.SourceInfo().value
 	}
 	if expression.GetTag() == tagProc && expression.Proc() != nil {
-		return JITExpressionCost(expression.Proc().Body)
+		return jitExpressionCost(expression.Proc().Body, vector)
 	}
 	if expression.GetTag() != tagSlice {
 		return 0
@@ -547,6 +559,9 @@ func JITExpressionCost(expression Scmer) int {
 	}
 	cost := 1
 	declaration := DeclarationForValue(list[0])
+	if vector != nil && (declaration == nil || declaration.Type == nil || declaration.Type.jitEmitVector == nil) {
+		*vector = false
+	}
 	if declaration != nil && declaration.Type != nil {
 		cost = int(declaration.Type.JITInlineCost)
 		if cost == 0 {
@@ -567,7 +582,7 @@ func JITExpressionCost(expression Scmer) int {
 		}
 	}
 	for _, argument := range arguments {
-		cost += JITExpressionCost(argument)
+		cost += jitExpressionCost(argument, vector)
 	}
 	return cost
 }

@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2024-2026  Carl-Philip Hänsch
+Copyright (C) 2024-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -126,6 +126,8 @@ type TypeDescriptor struct {
 	Element        *TypeDescriptor            // for Kind="list": element type
 	// Optional JIT emitter for native code generation.
 	JITEmit JITEmitter
+	// jitEmitVector emits lane operations for an exact, uniform argument type.
+	jitEmitVector jitVectorEmitter
 	// Optional branch emitter for lazy boolean syntax such as if/and/or.
 	JITEmitCond JITCondEmitter
 	// JITVirtualArgs lets an emitter consume the caller's argument array as SSA

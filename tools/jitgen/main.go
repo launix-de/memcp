@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -331,6 +331,17 @@ func main() {
 				}
 				continue
 			}
+			// A missing vector field uses the shared rejection emitter.
+			vector := generation.vector
+			if op.jitVectorExpr != nil {
+				path, _ := filepath.Abs(op.path)
+				start := fset.Position(op.jitVectorExpr.Pos()).Offset
+				end := max(fset.Position(op.jitVectorExpr.End()).Offset, preservedEmitterOffsets[path][start])
+				patches[op.path] = append(patches[op.path], patchEntry{startOff: start, endOff: end, newText: vector, opName: op.name + ".jitEmitVector"})
+			} else if vector != "jitUnsupportedVector" && op.typeInsertPos.IsValid() {
+				insert := fset.Position(op.typeInsertPos).Offset
+				patches[op.path] = append(patches[op.path], patchEntry{startOff: insert, endOff: insert, newText: "\tjitEmitVector: " + vector + ",\n\t\t", opName: op.name + ".jitEmitVector"})
+			}
 			var pos, end token.Position
 			if op.jitExpr != nil {
 				pos = fset.Position(op.jitExpr.Pos())
@@ -477,6 +488,7 @@ func moduleAnalysisPackages(initial []*packages.Package) []*packages.Package {
 }
 
 type operatorGeneration struct {
+	vector          string
 	ssaFn           *ssa.Function
 	newText         string
 	genErr          string
@@ -512,6 +524,7 @@ func generateOperators(ops []operatorInfo, ssaFuncs map[token.Pos]*ssa.Function,
 				}
 				result := operatorGeneration{ssaFn: fn}
 				if fn != nil {
+					result.vector = generateVectorClosure(fn)
 					result.newText, result.genErr, result.inlineCost, result.inlineCallbacks = generateClosureCost(op.name, fn, nil, op.jitNativeFP, op.path)
 					if result.genErr == "" {
 						if _, err := parser.ParseExpr(result.newText); err != nil {
@@ -573,8 +586,12 @@ func generatedEmitterOverlay(pkgDir string) (map[string][]byte, map[string]map[i
 				return true
 			}
 			key, ok := kv.Key.(*ast.Ident)
-			if !ok || key.Name != "JITEmit" {
+			if !ok || (key.Name != "JITEmit" && key.Name != "jitEmitVector") {
 				return true
+			}
+			replacement := stub
+			if key.Name == "jitEmitVector" {
+				replacement = "jitUnsupportedVector,"
 			}
 			start := fset.Position(kv.Value.Pos()).Offset
 			end := fset.Position(kv.Value.End()).Offset
@@ -590,7 +607,7 @@ func generatedEmitterOverlay(pkgDir string) (map[string][]byte, map[string]map[i
 			}
 			span := patched[start:replaceEnd]
 			firstNewline := bytes.IndexByte(span, '\n')
-			if firstNewline >= 0 && firstNewline < len(stub) {
+			if len(span) < len(replacement) || (firstNewline >= 0 && firstNewline < len(replacement)) {
 				return true
 			}
 			for i := range span {
@@ -598,7 +615,7 @@ func generatedEmitterOverlay(pkgDir string) (map[string][]byte, map[string]map[i
 					span[i] = ' '
 				}
 			}
-			copy(span, stub)
+			copy(span, replacement)
 			if preserved[path] == nil {
 				preserved[path] = map[int]int{}
 			}
@@ -862,6 +879,7 @@ type operatorInfo struct {
 	jitVirtualExpr         ast.Expr
 	jitInlineCallbacksExpr ast.Expr
 	jitInlineCostExpr      ast.Expr
+	jitVectorExpr          ast.Expr
 	jitNativeFP            bool
 	jitInsertPos           token.Pos
 	typeInsertPos          token.Pos
@@ -947,7 +965,7 @@ func collectOperators(fset *token.FileSet, f *ast.File, path string) []operatorI
 			return true
 		}
 
-		var nameExpr, fnExpr, jitExpr, jitVirtualExpr, jitInlineCallbacksExpr, jitInlineCostExpr ast.Expr
+		var nameExpr, fnExpr, jitExpr, jitVirtualExpr, jitInlineCallbacksExpr, jitInlineCostExpr, jitVectorExpr ast.Expr
 		var jitNativeFP bool
 		var jitInsertPos token.Pos
 		var typeInsertPos token.Pos
@@ -963,6 +981,7 @@ func collectOperators(fset *token.FileSet, f *ast.File, path string) []operatorI
 							return true
 						}
 						jitExpr = keyedValue(typeComp, "JITEmit")
+						jitVectorExpr = keyedValue(typeComp, "jitEmitVector")
 						jitVirtualExpr = keyedValue(typeComp, "JITVirtualArgs")
 						jitInlineCallbacksExpr = keyedValue(typeComp, "JITInlineCallbacks")
 						jitInlineCostExpr = keyedValue(typeComp, "JITInlineCost")
@@ -1007,6 +1026,7 @@ func collectOperators(fset *token.FileSet, f *ast.File, path string) []operatorI
 			jitVirtualExpr:         jitVirtualExpr,
 			jitInlineCallbacksExpr: jitInlineCallbacksExpr,
 			jitInlineCostExpr:      jitInlineCostExpr,
+			jitVectorExpr:          jitVectorExpr,
 			jitNativeFP:            jitNativeFP,
 			jitInsertPos:           jitInsertPos,
 			typeInsertPos:          typeInsertPos,
