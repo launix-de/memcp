@@ -99,7 +99,6 @@ test_cases:
     data:
     - code: 1
     - code: 2
-  noncritical: true
 - name: Inline filters precede TOP
   sql: SELECT TOP (1) v.code FROM (VALUES (1),(3),(2)) AS v(code) WHERE v.code>1 ORDER BY v.code
   expect:
@@ -118,7 +117,6 @@ test_cases:
       label: group a
     - id: 3
       label: group b
-  noncritical: true
 - name: Inline sources retain outer join NULL extension
   sql: SELECT i.id,v.label FROM tsql_report_items i LEFT JOIN (VALUES (10,'group a')) AS v(category,label) ON i.category=v.category
     ORDER BY i.id
@@ -139,7 +137,6 @@ test_cases:
     data:
     - category: 10
       total: 5
-  noncritical: true
 - name: Inline cells use declared numeric precedence
   sql: SELECT v.code+1 AS next_code FROM (VALUES (2),('3')) AS v(code) ORDER BY next_code
   expect:
@@ -197,7 +194,6 @@ test_cases:
   sql: INSERT INTO tsql_report_sink SELECT v.id,v.amount FROM (VALUES (11,3),(12,5)) AS v(id,amount)
   expect:
     affected_rows: 2
-  noncritical: true
 - name: Native inserted inline rows stay queryable
   sql: SELECT id,amount FROM tsql_report_sink ORDER BY id
   expect:

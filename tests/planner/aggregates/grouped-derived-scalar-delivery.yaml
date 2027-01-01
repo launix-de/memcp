@@ -1,0 +1,555 @@
+metadata:
+  syntax: tsql
+  requires_tds: true
+  description: Logical post-group delivery of complete generated scalar packets
+setup:
+- sql: DROP VIEW IF EXISTS dbo.gds_plain
+- sql: DROP VIEW IF EXISTS dbo.gds_case
+- sql: DROP VIEW IF EXISTS dbo.gds_dup
+- sql: DROP TABLE IF EXISTS gds_label
+- sql: DROP TABLE IF EXISTS gds_duplicate
+- sql: DROP TABLE IF EXISTS gds_input
+- sql: CREATE TABLE gds_input(id INT PRIMARY KEY,person INT,units FLOAT)
+- sql: CREATE TABLE gds_label(person INT PRIMARY KEY,label NVARCHAR(20))
+- sql: CREATE TABLE gds_duplicate(person INT,label NVARCHAR(20))
+- sql: INSERT gds_input VALUES(1,10,1.5),(2,10,2.5),(3,11,NULL),(4,12,3),(5,NULL,5)
+- sql: INSERT gds_label VALUES(10,N'parts'),(11,NULL),(12,N'third')
+- sql: INSERT gds_duplicate VALUES(10,N'first'),(10,N'second'),(NULL,N'null-must-not-match')
+- sql: CREATE VIEW dbo.gds_plain AS SELECT person,SUM(units) AS quantity,(SELECT label FROM gds_label l WHERE l.person=p.person)
+    AS label FROM gds_input p GROUP BY person
+- sql: CREATE VIEW dbo.gds_case AS SELECT person,SUM(units) AS quantity,CASE WHEN person=99 THEN (SELECT label FROM
+    gds_duplicate l WHERE l.person=p.person) ELSE N'safe' END AS label FROM gds_input p GROUP BY person
+- sql: CREATE VIEW dbo.gds_dup AS SELECT person,SUM(units) AS quantity,(SELECT label FROM gds_duplicate l WHERE
+    l.person=p.person) AS label FROM gds_input p GROUP BY person
+test_cases:
+- name: Stored grouped scalar delivers every complete NULL and typed value
+  sql: SELECT person,quantity,label FROM dbo.gds_plain ORDER BY person
+  expect:
+    rows: 4
+    data: &id002
+    - person: null
+      quantity: 5
+      label: null
+    - &id001
+      person: 10
+      quantity: 4
+      label: parts
+    - &id003
+      person: 11
+      quantity: null
+      label: null
+    - person: 12
+      quantity: 3
+      label: third
+  critical: true
+  max_time: 5
+- name: Stored grouped scalar keeps complete native TDS metadata
+  tds:
+    statements:
+    - sql: SELECT person,quantity,label FROM dbo.gds_plain WHERE person=10
+      expect:
+        rows: 1
+        data:
+        - *id001
+        column_types:
+        - name: person
+          type: INT
+        - name: quantity
+          type: FLOAT
+        - name: label
+          type: NVARCHAR
+          length: 20
+  critical: true
+  max_time: 5
+- name: Direct derived grouped scalar delivers after its grouping
+  sql: SELECT g.person,g.quantity,g.label FROM (SELECT person,SUM(units) AS quantity,(SELECT label FROM gds_label
+    l WHERE l.person=p.person) AS label FROM gds_input p GROUP BY person) g ORDER BY g.person
+  expect:
+    rows: 4
+    data: *id002
+  critical: true
+  max_time: 5
+- name: A nonleading grouped coordinate remains the actual caller slot
+  sql: SELECT g.id,g.person,g.quantity,g.label FROM (SELECT p.id,person,SUM(units) AS quantity,(SELECT label FROM
+    gds_label l WHERE l.person=p.person) AS label FROM gds_input p GROUP BY p.id,person) g ORDER BY g.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      person: 10
+      quantity: 1.5
+      label: parts
+    - id: 2
+      person: 10
+      quantity: 2.5
+      label: parts
+    - id: 3
+      person: 11
+      quantity: null
+      label: null
+    - id: 4
+      person: 12
+      quantity: 3
+      label: third
+    - id: 5
+      person: null
+      quantity: 5
+      label: null
+  critical: true
+  max_time: 5
+- name: Stored CASE keeps an overflowing dead branch lazy
+  sql: SELECT person,quantity,label FROM dbo.gds_case ORDER BY person
+  expect:
+    rows: 4
+    data:
+    - person: null
+      quantity: 5
+      label: safe
+    - person: 10
+      quantity: 4
+      label: safe
+    - person: 11
+      quantity: null
+      label: safe
+    - person: 12
+      quantity: 3
+      label: safe
+  critical: true
+  max_time: 5
+- name: The complete stored scalar packet still raises actual cardinality overflow
+  sql: SELECT person,quantity,label FROM dbo.gds_dup WHERE person=10
+  expect:
+    error: true
+    contains:
+    - scalar subselect returned more than one row
+  critical: true
+  max_time: 5
+- name: A dead outer CASE does not consume an overflowing stored packet
+  sql: SELECT person,quantity,CASE WHEN person=99 THEN label ELSE N'outer-safe' END AS label FROM dbo.gds_dup WHERE
+    person=10
+  expect:
+    rows: 1
+    data:
+    - person: 10
+      quantity: 4
+      label: outer-safe
+  critical: true
+  max_time: 5
+- name: An empty explicit group does not demand the scalar
+  sql: SELECT person,quantity,label FROM (SELECT person,SUM(units) AS quantity,(SELECT label FROM gds_duplicate
+    l WHERE l.person=p.person) AS label FROM gds_input p WHERE p.id<0 GROUP BY person) g ORDER BY person
+  expect:
+    rows: 0
+    data: []
+  critical: true
+  max_time: 5
+- name: Post-group HAVING retains its original ordinary scalar path
+  sql: SELECT person,SUM(units) AS quantity FROM gds_input p GROUP BY person HAVING (SELECT label FROM gds_label
+    l WHERE l.person=p.person)=N'parts'
+  expect:
+    rows: 1
+    data:
+    - person: 10
+      quantity: 4
+  critical: true
+  max_time: 5
+- name: Committed source amendment changes the complete stored result
+  sql: SELECT person,quantity,label FROM dbo.gds_plain WHERE person=10
+  expect:
+    rows: 1
+    data:
+    - person: 10
+      quantity: 4
+      label: changed
+  setup:
+  - sql: UPDATE gds_label SET label=N'changed' WHERE person=10
+  cleanup:
+  - sql: UPDATE gds_label SET label=N'parts' WHERE person=10
+  critical: true
+  max_time: 5
+- name: Committed group input amendment changes the complete stored total
+  sql: SELECT person,quantity,label FROM dbo.gds_plain WHERE person=10
+  expect:
+    rows: 1
+    data:
+    - person: 10
+      quantity: 6
+      label: parts
+  setup:
+  - sql: UPDATE gds_input SET units=4.5 WHERE id=2
+  cleanup:
+  - sql: UPDATE gds_input SET units=2.5 WHERE id=2
+  critical: true
+  max_time: 5
+- name: After both amendments the warm full values are restored
+  sql: SELECT person,quantity,label FROM dbo.gds_plain ORDER BY person
+  expect:
+    rows: 4
+    data: *id002
+  critical: true
+  max_time: 5
+- name: The original direct root CASE remains lazy
+  sql: SELECT person,SUM(units) AS quantity,CASE WHEN person=99 THEN (SELECT label FROM gds_duplicate l WHERE l.person=p.person)
+    ELSE N'root-safe' END AS label FROM gds_input p WHERE person=10 GROUP BY person
+  expect:
+    rows: 1
+    data:
+    - person: 10
+      quantity: 4
+      label: root-safe
+  critical: true
+  max_time: 5
+- name: NULL SQL correlation never becomes a self-label equality
+  sql: SELECT person,quantity,label FROM dbo.gds_dup WHERE person IS NULL
+  expect:
+    rows: 1
+    data:
+    - person: null
+      quantity: 5
+      label: null
+  critical: true
+  max_time: 5
+- name: NULL scalar values retain declared TDS types
+  tds:
+    statements:
+    - sql: SELECT person,quantity,label FROM dbo.gds_plain WHERE person=11
+      expect:
+        rows: 1
+        data:
+        - *id003
+        column_types:
+        - name: person
+          type: INT
+        - name: quantity
+          type: FLOAT
+        - name: label
+          type: NVARCHAR
+          length: 20
+  critical: true
+  max_time: 5
+- name: Actual complete-D and clause-placement refusal matrix
+  scm: "(begin\n (define col (lambda (alias name) (list 'get_column alias false name false)))\n (define declarations\
+    \ (list \"columns\" (list\n  (list \"Field\" \"id\" \"StorageField\" nil \"RawType\" \"INT\" \"Dimensions\"\
+    \ (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"person\" \"StorageField\" nil \"RawType\" \"INT\"\
+    \ \"Dimensions\" (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"label\" \"StorageField\" nil \"RawType\"\
+    \ \"NVARCHAR\" \"Dimensions\" (list 20) \"Null\" true \"Key\" \"\"))))\n (define base (list \"p\" \"memcp-tests\"\
+    \ \"gds_input\" false nil declarations))\n (define value_ag (list (col \"l\" \"label\") (scalar_once_reduce_first)\
+    \ nil))\n (define key (col \"p\" \"person\"))\n (define scalar (make_group_stage \"gds:scalar\" (list \"l\"\
+    \ \"memcp-tests\" \"gds_label\" false nil declarations)\n  (list key) (list (col \"l\" \"person\")) (list value_ag\
+    \ aggregate_count_descriptor)\n  nil (list) (list) nil nil\n  (list (list 'condition true) (list 'domain (list\
+    \ key)) (list 'lookup-keys (list key))\n   (list 'preserve_empty_domain true) (list 'null_semantics 'scalar)\n\
+    \   (list 'partition_by (list (col \"l\" \"person\"))) (list 'partition_order (list))\n   (list 'partition_offset\
+    \ 0) (list 'partition_limit 2) (list 'on_overflow 'error)\n   (list 'result_max_rows_per_partition 1))))\n (define\
+    \ value (col \"s\" (group_stage_aggregate_column scalar value_ag)))\n (define count_ref (col \"s\" (group_stage_aggregate_column\
+    \ scalar aggregate_count_descriptor)))\n (define packet (list 'if (list '> (list 'coalesceNil count_ref 0) 1)\n\
+    \  (list 'error (scalar_cardinality_failure_expr)) value))\n (define scalar_source (list \"s\" \"memcp-tests\"\
+    \ (make_stage_output_relation (gs_id scalar)) true\n  (make_exists_stage_join_condition \"s\" (group_key_cols\
+    \ (gs_keys scalar)) (list key) false) nil))\n (define make_block (lambda (sources fields where grouping having\
+    \ ordering hidden stages)\n  (make_query_block \"memcp-tests\" sources fields where grouping having ordering\
+    \ nil nil hidden stages (list))))\n (define good (make_block (list base scalar_source) (list \"person\" key\
+    \ \"label\" packet)\n  true (list key) nil (list) (list) (list scalar)))\n (define allowed (lambda (block source)\n\
+    \  (grouped_derived_scalar_delivery_supported? block (qb_stages block) (stage_dependency_graph (qb_stages block))\
+    \ source)))\n (define with_field (lambda (where grouping having ordering hidden)\n  (make_block (qb_sources\
+    \ good) (qb_fields good) where grouping having ordering hidden (list scalar))))\n (define extra (list \"other\"\
+    \ \"memcp-tests\" \"gds_input\" false (list '> count_ref 0) declarations))\n (define inner_edge (list \"s\"\
+    \ \"memcp-tests\" (source_relation scalar_source) false (source_join_expr scalar_source) nil))\n (define extra_edge\
+    \ (list \"s\" \"memcp-tests\" (source_relation scalar_source) true\n  (list 'and (source_join_expr scalar_source)\
+    \ (list '> count_ref 0)) nil))\n (define aggregate_use (make_block (qb_sources good) (list \"person\" key \"\
+    n\" (list 'aggregate count_ref '+ 0))\n  true (list key) nil (list) (list) (list scalar)))\n (define with_scope\
+    \ (lambda (scope)\n  (make_query_block (qb_schema good) (qb_sources good) (qb_fields good)\n   (qb_where good)\
+    \ (qb_group good) (qb_having good) (qb_order good)\n   (qb_limit good) (qb_offset good) (qb_hidden good) (qb_stages\
+    \ good)\n   (qassoc_set (qb_facts good) scope (list \"actual-operand-scope\")))))\n (list (not (allowed (with_scope\
+    \ 'full_join_scopes) scalar_source))\n  (not (allowed (with_scope 'nullable_join_scopes) scalar_source))\n \
+    \ (not (allowed (with_scope 'join_operand_scopes) scalar_source))\n  (allowed good scalar_source)\n  (not (allowed\
+    \ (with_field (list '> count_ref 0) (list key) nil (list) (list)) scalar_source))\n  (not (allowed (make_block\
+    \ (list base scalar_source extra) (qb_fields good) true (list key) nil (list) (list) (list scalar)) scalar_source))\n\
+    \  (not (allowed (with_field true (list key) (list '> count_ref 0) (list) (list)) scalar_source))\n  (not (allowed\
+    \ (with_field true (list key) nil (list (list value false)) (list)) scalar_source))\n  (not (allowed (with_field\
+    \ true (list key) nil (list) (list \"hidden\" count_ref)) scalar_source))\n  (not (allowed aggregate_use scalar_source))\n\
+    \  (not (allowed (with_field true (list key count_ref) nil (list) (list)) scalar_source))\n  (not (allowed (with_field\
+    \ true (list (col \"p\" \"id\")) nil (list) (list)) scalar_source))\n  (not (allowed (with_field true (list)\
+    \ nil (list) (list)) scalar_source))\n  (not (allowed (make_block (list base inner_edge) (qb_fields good) true\
+    \ (list key) nil (list) (list) (list scalar)) inner_edge))\n  (not (allowed (make_block (list base extra_edge)\
+    \ (qb_fields good) true (list key) nil (list) (list) (list scalar)) extra_edge))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+  critical: true
+  max_time: 5
+- name: Whole packet and original producer survive explicit fresh-catalog delivery
+  scm: "(begin\n (define col (lambda (alias name) (list 'get_column alias false name false)))\n (define declarations\
+    \ (list \"columns\" (list\n  (list \"Field\" \"id\" \"StorageField\" nil \"RawType\" \"INT\" \"Dimensions\"\
+    \ (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"person\" \"StorageField\" nil \"RawType\" \"INT\"\
+    \ \"Dimensions\" (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"label\" \"StorageField\" nil \"RawType\"\
+    \ \"NVARCHAR\" \"Dimensions\" (list 20) \"Null\" true \"Key\" \"\"))))\n (define base (list \"p\" \"memcp-tests\"\
+    \ \"gds_input\" false nil declarations))\n (define value_ag (list (col \"l\" \"label\") (scalar_once_reduce_first)\
+    \ nil))\n (define key (col \"p\" \"person\"))\n (define scalar (make_group_stage \"gds:scalar\" (list \"l\"\
+    \ \"memcp-tests\" \"gds_label\" false nil declarations)\n  (list key) (list (col \"l\" \"person\")) (list value_ag\
+    \ aggregate_count_descriptor)\n  nil (list) (list) nil nil\n  (list (list 'condition true) (list 'domain (list\
+    \ key)) (list 'lookup-keys (list key))\n   (list 'preserve_empty_domain true) (list 'null_semantics 'scalar)\n\
+    \   (list 'partition_by (list (col \"l\" \"person\"))) (list 'partition_order (list))\n   (list 'partition_offset\
+    \ 0) (list 'partition_limit 2) (list 'on_overflow 'error)\n   (list 'result_max_rows_per_partition 1))))\n (define\
+    \ value (col \"s\" (group_stage_aggregate_column scalar value_ag)))\n (define count_ref (col \"s\" (group_stage_aggregate_column\
+    \ scalar aggregate_count_descriptor)))\n (define packet (list 'if (list '> (list 'coalesceNil count_ref 0) 1)\n\
+    \  (list 'error (scalar_cardinality_failure_expr)) value))\n (define scalar_source (list \"s\" \"memcp-tests\"\
+    \ (make_stage_output_relation (gs_id scalar)) true\n  (make_exists_stage_join_condition \"s\" (group_key_cols\
+    \ (gs_keys scalar)) (list key) false) nil))\n (define make_block (lambda (sources fields where grouping having\
+    \ ordering hidden stages)\n  (make_query_block \"memcp-tests\" sources fields where grouping having ordering\
+    \ nil nil hidden stages (list))))\n (define good (make_block (list base scalar_source) (list \"person\" key\
+    \ \"label\" packet)\n  true (list key) nil (list) (list) (list scalar)))\n (define allowed (lambda (block source)\n\
+    \  (grouped_derived_scalar_delivery_supported? block (qb_stages block) (stage_dependency_graph (qb_stages block))\
+    \ source)))\n (define src (list \"grouped\" \"memcp-tests\" good false nil nil))\n (define before good)\n (define\
+    \ answer (make_grouped_derived_stage_source src \"grouped\" good))\n (define main (nth answer 2)) (define children\
+    \ (nth answer 3))\n (define replacement (car children))\n (define projection (nth answer 1))\n (list (equal?\
+    \ (count answer) 4) (equal? (count children) 1)\n  (expression_equal? (qassoc_get (gs_facts replacement) 'lookup-keys\
+    \ nil) (list (col \"grouped\" \"k0\")))\n  (expression_equal? (gs_input replacement) (gs_input scalar))\n  (expression_equal?\
+    \ (gs_domain replacement) (gs_domain scalar))\n  (expression_equal? (gs_keys replacement) (gs_keys scalar))\n\
+    \  (expression_equal? (gs_aggregates replacement) (gs_aggregates scalar))\n  (expression_equal? (filter (gs_facts\
+    \ replacement) (lambda (fact) (not (expression_equal? (car fact) 'lookup-keys)))) (filter (gs_facts scalar)\
+    \ (lambda (fact) (not (expression_equal? (car fact) 'lookup-keys)))))\n  (equal? (count (qb_sources (gs_input\
+    \ main))) 1)\n  (empty_list? (qb_stages (gs_input main)))\n  (empty_list? (qassoc_get (gs_facts main) 'stage_catalog\
+    \ nil))\n  (equal? (count (gs_keys main)) 1)\n  (expr_refs_alias? nil \"s\" (get_assoc projection \"label\"\
+    ))\n  (empty_list? (expr_probe_stages projection))\n  (expression_equal? before good)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+  critical: true
+  max_time: 5
+- name: Nested shared cached and outer namespace boundaries retain original delivery
+  scm: "(begin\n (define col (lambda (alias name) (list 'get_column alias false name false)))\n (define declarations\
+    \ (list \"columns\" (list\n  (list \"Field\" \"id\" \"StorageField\" nil \"RawType\" \"INT\" \"Dimensions\"\
+    \ (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"person\" \"StorageField\" nil \"RawType\" \"INT\"\
+    \ \"Dimensions\" (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"label\" \"StorageField\" nil \"RawType\"\
+    \ \"NVARCHAR\" \"Dimensions\" (list 20) \"Null\" true \"Key\" \"\"))))\n (define base (list \"p\" \"memcp-tests\"\
+    \ \"gds_input\" false nil declarations))\n (define value_ag (list (col \"l\" \"label\") (scalar_once_reduce_first)\
+    \ nil))\n (define key (col \"p\" \"person\"))\n (define scalar (make_group_stage \"gds:scalar\" (list \"l\"\
+    \ \"memcp-tests\" \"gds_label\" false nil declarations)\n  (list key) (list (col \"l\" \"person\")) (list value_ag\
+    \ aggregate_count_descriptor)\n  nil (list) (list) nil nil\n  (list (list 'condition true) (list 'domain (list\
+    \ key)) (list 'lookup-keys (list key))\n   (list 'preserve_empty_domain true) (list 'null_semantics 'scalar)\n\
+    \   (list 'partition_by (list (col \"l\" \"person\"))) (list 'partition_order (list))\n   (list 'partition_offset\
+    \ 0) (list 'partition_limit 2) (list 'on_overflow 'error)\n   (list 'result_max_rows_per_partition 1))))\n (define\
+    \ value (col \"s\" (group_stage_aggregate_column scalar value_ag)))\n (define count_ref (col \"s\" (group_stage_aggregate_column\
+    \ scalar aggregate_count_descriptor)))\n (define packet (list 'if (list '> (list 'coalesceNil count_ref 0) 1)\n\
+    \  (list 'error (scalar_cardinality_failure_expr)) value))\n (define scalar_source (list \"s\" \"memcp-tests\"\
+    \ (make_stage_output_relation (gs_id scalar)) true\n  (make_exists_stage_join_condition \"s\" (group_key_cols\
+    \ (gs_keys scalar)) (list key) false) nil))\n (define make_block (lambda (sources fields where grouping having\
+    \ ordering hidden stages)\n  (make_query_block \"memcp-tests\" sources fields where grouping having ordering\
+    \ nil nil hidden stages (list))))\n (define good (make_block (list base scalar_source) (list \"person\" key\
+    \ \"label\" packet)\n  true (list key) nil (list) (list) (list scalar)))\n (define allowed (lambda (block source)\n\
+    \  (grouped_derived_scalar_delivery_supported? block (qb_stages block) (stage_dependency_graph (qb_stages block))\
+    \ source)))\n (define copy_scalar (lambda (id input domain aggregates facts)\n  (make_group_stage id input domain\
+    \ (gs_keys scalar) aggregates (gs_having scalar)\n   (gs_output scalar) (gs_order scalar) (gs_limit scalar)\
+    \ (gs_offset scalar) facts)))\n (define with_scalar (lambda (child children) (begin\n  (define source (list\
+    \ \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id child)) true\n   (make_exists_stage_join_condition\
+    \ \"s\" (group_key_cols (gs_keys child))\n    (qassoc_get (gs_facts child) 'lookup-keys (list)) false) nil))\n\
+    \  (list source (make_block (list base source) (qb_fields good) true (list key) nil (list) (list) children)))))\n\
+    \ (define qb_child (copy_scalar (gs_id scalar)\n  (make_query_block \"memcp-tests\" (list (gs_input scalar))\
+    \ (list) true (list) nil (list) nil nil (list) (list) (list))\n  (gs_domain scalar) (gs_aggregates scalar) (gs_facts\
+    \ scalar)))\n (define qb_case (with_scalar qb_child (list qb_child)))\n (define cached (copy_scalar (gs_id scalar)\
+    \ (gs_input scalar) (gs_domain scalar)\n  (gs_aggregates scalar) (qassoc_set (gs_facts scalar) 'group_cache\
+    \ (list \"unknown\")) ))\n (define cached_case (with_scalar cached (list cached)))\n (define duplicate (copy_scalar\
+    \ (gs_id scalar) (gs_input scalar) (gs_domain scalar)\n  (gs_aggregates scalar) (qassoc_set (gs_facts scalar)\
+    \ 'condition false)))\n (define duplicate_case (with_scalar scalar (list scalar duplicate)))\n (define other\
+    \ (copy_scalar \"gds:dependent\" (gs_input scalar) (list value) (gs_aggregates scalar)\n  (qassoc_set (gs_facts\
+    \ scalar) 'lookup-keys (list value))))\n (define other_source (list \"other\" \"memcp-tests\" (make_stage_output_relation\
+    \ (gs_id other)) true\n  (make_exists_stage_join_condition \"other\" (group_key_cols (gs_keys other)) (list\
+    \ value) false) nil))\n (define shared (make_block (list base scalar_source) (qb_fields good) true (list key)\
+    \ nil (list) (list) (list scalar other)))\n (define outer_answer (make_grouped_derived_stage_source (list \"\
+    grouped\" \"memcp-tests\" good true nil nil) \"grouped\" good))\n (define collision_answer (make_grouped_derived_stage_source\
+    \ (list \"s\" \"memcp-tests\" good false nil nil) \"s\" good))\n (list (not (allowed (nth qb_case 1) (car qb_case)))\n\
+    \  (not (allowed (nth cached_case 1) (car cached_case)))\n  (not (allowed (nth duplicate_case 1) (car duplicate_case)))\n\
+    \  (not (allowed shared scalar_source))\n  (expression_equal? (qassoc_get (gs_facts (car (nth outer_answer 3)))\
+    \ 'lookup-keys nil) (list key))\n  (expression_equal? (qassoc_get (gs_facts (car (nth collision_answer 3)))\
+    \ 'lookup-keys nil) (list key))))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+  critical: true
+  max_time: 5
+- name: Unsupported outer alias and predicate placements retain the complete predecessor output
+  scm: "(begin\n(define old_group (lambda (block post_group_sources)\n\t(begin\n\t\t(define alias (source_alias\
+    \ (car (qb_sources block))))\n\t\t(define group_keys (map (coalesceNil (qb_group block) '()) (lambda (expr)\
+    \ (canonical_column_expr_for_alias alias expr))))\n\t\t/* Reuse the one existing published catalog construction.\
+    \ Input scope\n\t\tchecks consult only this directory and stage headers, never child bodies. */\n\t\t(define\
+    \ published_stages (query_block_stage_catalog block))\n\t\t(define stage_lookup (coalesceNil (query_block_lowering_catalog\
+    \ block) published_stages))\n\t\t(define row_sources (group_row_input_sources block stage_lookup))\n\t\t(define\
+    \ projection (group_projection_inputs row_sources alias (qb_fields block)))\n\t\t(define post_group_aliases\
+    \ (source_aliases post_group_sources))\n\t\t(define field_keys (car projection))\n\t\t(define having_refs (external_column_refs_for_alias\
+    \ nil (coalesceNil (qb_having block) true)))\n\t\t(define having_keys (filter having_refs (lambda (reference)\n\
+    \t\t\t(nil? (source_for_alias row_sources alias (nth reference 1) (nth reference 2))))))\n\t\t(define dependent_keys\
+    \ (group_functional_projection_keys block row_sources\n\t\t\t(merge_unique (list (cadr projection) having_refs))\
+    \ stage_lookup))\n\t\t/* These exact scalar sources are rejoined by the owning final block.\n\t\tTheir values\
+    \ are projections of the completed group, not extra grouping\n\t\tdimensions. Mixed native/other-stage references\
+    \ keep their existing keys. */\n\t\t(define field_passthrough_keys (if (empty_list? post_group_aliases) field_keys\n\
+    \t\t\t(filter field_keys (lambda (expression) (begin\n\t\t\t\t(define references (sql_column_refs expression))\n\
+    \t\t\t\t(or (empty_list? references)\n\t\t\t\t\t(reduce references (lambda (needed reference)\n\t\t\t\t\t\t\
+    (or needed (not (contains? post_group_aliases (expr_source_alias reference))))) false)))))))\n\t\t(define passthrough_keys\
+    \ (if (empty_list? post_group_aliases) having_keys\n\t\t\t(filter having_keys (lambda (reference)\n\t\t\t\t\
+    (not (contains? post_group_aliases (expr_source_alias reference)))))))\n\t\t(define session_keys (query_expr_session_reads\
+    \ block))\n\t\t(define keys (merge_unique (list group_keys dependent_keys field_passthrough_keys passthrough_keys\
+    \ session_keys)))\n\t\t(define group_order (group_order_items_for_alias alias keys (qb_order block)))\n\t\t\
+    (define visible_ags (stage_aggregates_for_fields (qb_fields block)))\n\t\t(define having_ags (extract_aggregates\
+    \ (coalesceNil (qb_having block) true)))\n\t\t(define order_ags (merge (map group_order (lambda (item) (match\
+    \ item\n\t\t\t'(expr _dir) (extract_aggregates expr)\n\t\t\t_ '())))))\n\t\t(define ags (dedupe_aggregates_by_col\
+    \ (if (empty_list? (qb_group block))\n\t\t\t(merge (list visible_ags having_ags order_ags))\n\t\t\t(merge (list\
+    \ visible_ags having_ags order_ags (list aggregate_count_descriptor))))))\n\t\t(define input (make_query_block\n\
+    \t\t\t(qb_schema block)\n\t\t\t(qb_sources block)\n\t\t\t'()\n\t\t\t(qb_where block)\n\t\t\t'() nil '() nil\
+    \ nil\n\t\t\t'()\n\t\t\t(qb_stages block)\n\t\t\t(qb_facts block)))\n\t\t(make_group_stage\n\t\t\t(concat \"\
+    group:query:\" (stable_structural_hash (list\n\t\t\t\t(qb_sources block) (qb_where block) keys ags) true))\n\
+    \t\t\tinput\n\t\t\tsession_keys\n\t\t\tkeys\n\t\t\tags\n\t\t\t(qb_having block)\n\t\t\t(qb_fields block)\n\t\
+    \t\tgroup_order\n\t\t\t(qb_limit block)\n\t\t\t(qb_offset block)\n\t\t\t(list\n\t\t\t\t(list (quote condition)\
+    \ true)\n\t\t\t\t/* Keep the original consumer order before representative-value\n\t\t\t\tSQL normalization\
+    \ adds aggregate descriptors to group_order. */\n\t\t\t\t(list 'group-consumer-order (map (coalesceNil (qb_order\
+    \ block) '())\n\t\t\t\t\t(lambda (item) (sql_type_order_item (qb_sources block) item true))))\n\t\t\t\t(list\
+    \ 'group-value-collations (coalesceNil (qassoc_get (qb_facts block) 'group-value-collations nil)\n\t\t\t\t\t\
+    (sql_group_value_collations (qb_sources block) block)))\n\t\t\t\t(list (quote preserve_empty_domain) (empty_list?\
+    \ (qb_group block)))\n\t\t\t\t(list (quote domain) session_keys)\n\t\t\t\t(list (quote lookup-keys) session_keys)\n\
+    \t\t\t\t(list (quote stage_catalog) published_stages))))))\n(define old_factory (lambda (src alias inner)\n\t\
+    (begin\n\t\t(define stage (old_group inner '()))\n\t\t(define projection (grouped_derived_projection stage alias))\n\
+    \t\t(define input_alias (group_stage_input_alias stage))\n\t\t(define keys (if (empty_list? (gs_keys stage))\
+    \ '(1) (gs_keys stage)))\n\t\t(define key_names (group_key_cols keys))\n\t\t(define ags (gs_aggregates stage))\n\
+    \t\t(define derived_having (if (nil? (gs_having stage))\n\t\t\tnil\n\t\t\t(replace_group_expr\n\t\t\t\t(gs_input\
+    \ stage) input_alias alias keys key_names stage (gs_having stage))))\n\t\t(define derived_join (rewrite_derived_ref\
+    \ alias projection (source_join_expr src)))\n\t\t(define source_condition (if (nil? derived_having)\n\t\t\t\
+    derived_join\n\t\t\t(if (nil? derived_join) derived_having (combine_where derived_having derived_join))))\n\t\
+    \t(define logical_extra_sources (if (query_block? (gs_input stage))\n\t\t\t(map\n\t\t\t\t(filter (cdr (qb_sources\
+    \ (gs_input stage))) (lambda (extra)\n\t\t\t\t\t(source_needed_after_group_stage? input_alias stage extra)))\n\
+    \t\t\t\t(lambda (extra)\n\t\t\t\t\t(rewrite_source_for_group_domain (gs_input stage) input_alias alias keys\
+    \ key_names stage extra)))\n\t\t\t'()))\n\t\t(define source (list\n\t\t\talias\n\t\t\t(group_stage_schema stage)\n\
+    \t\t\t(make_stage_output_relation (gs_id stage))\n\t\t\t(source_outer? src)\n\t\t\tsource_condition nil))\n\t\
+    \t(list (cons source logical_extra_sources) projection stage))))\n(define col (lambda (alias name) (list 'get_column\
+    \ alias false name false)))\n (define declarations (list \"columns\" (list\n  (list \"Field\" \"id\" \"StorageField\"\
+    \ nil \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"person\" \"\
+    StorageField\" nil \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\"\
+    \ \"label\" \"StorageField\" nil \"RawType\" \"NVARCHAR\" \"Dimensions\" (list 20) \"Null\" true \"Key\" \"\"\
+    ))))\n (define base (list \"p\" \"memcp-tests\" \"gds_input\" false nil declarations))\n (define value_ag (list\
+    \ (col \"l\" \"label\") (scalar_once_reduce_first) nil))\n (define key (col \"p\" \"person\"))\n (define scalar\
+    \ (make_group_stage \"gds:scalar\" (list \"l\" \"memcp-tests\" \"gds_label\" false nil declarations)\n  (list\
+    \ key) (list (col \"l\" \"person\")) (list value_ag aggregate_count_descriptor)\n  nil (list) (list) nil nil\n\
+    \  (list (list 'condition true) (list 'domain (list key)) (list 'lookup-keys (list key))\n   (list 'preserve_empty_domain\
+    \ true) (list 'null_semantics 'scalar)\n   (list 'partition_by (list (col \"l\" \"person\"))) (list 'partition_order\
+    \ (list))\n   (list 'partition_offset 0) (list 'partition_limit 2) (list 'on_overflow 'error)\n   (list 'result_max_rows_per_partition\
+    \ 1))))\n (define value (col \"s\" (group_stage_aggregate_column scalar value_ag)))\n (define count_ref (col\
+    \ \"s\" (group_stage_aggregate_column scalar aggregate_count_descriptor)))\n (define packet (list 'if (list\
+    \ '> (list 'coalesceNil count_ref 0) 1)\n  (list 'error (scalar_cardinality_failure_expr)) value))\n (define\
+    \ scalar_source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id scalar)) true\n  (make_exists_stage_join_condition\
+    \ \"s\" (group_key_cols (gs_keys scalar)) (list key) false) nil))\n (define make_block (lambda (sources fields\
+    \ where grouping having ordering hidden stages)\n  (make_query_block \"memcp-tests\" sources fields where grouping\
+    \ having ordering nil nil hidden stages (list))))\n (define good (make_block (list base scalar_source) (list\
+    \ \"person\" key \"label\" packet)\n  true (list key) nil (list) (list) (list scalar)))\n (define allowed (lambda\
+    \ (block source)\n  (grouped_derived_scalar_delivery_supported? block (qb_stages block) (stage_dependency_graph\
+    \ (qb_stages block)) source)))\n\n (define unchanged (lambda (outer_alias outer_flag block) (begin\n  (define\
+    \ source (list outer_alias \"memcp-tests\" block outer_flag nil nil))\n  (define old (old_factory source outer_alias\
+    \ block))\n  (define new (make_grouped_derived_stage_source source outer_alias block))\n  (and (expression_equal?\
+    \ old (list (car new) (cadr new) (nth new 2)))\n   (expression_equal? (nth new 3) (qb_stages block))))))\n (define\
+    \ filtered (make_block (qb_sources good) (qb_fields good) (list '> count_ref 0)\n  (qb_group good) nil (list)\
+    \ (list) (qb_stages good)))\n (list (unchanged \"grouped\" true good) (unchanged \"s\" false good)\n  (unchanged\
+    \ \"grouped\" false filtered)))"
+  expect:
+    result:
+    - true
+    - true
+    - true
+  critical: true
+  max_time: 5
+- name: Grouped scalar delivery retains LIMIT and OFFSET references before relocation
+  scm: "(begin\n (define col (lambda (alias name) (list 'get_column alias false name false)))\n (define declarations (list \"columns\" (list\n  (list \"Field\" \"id\" \"StorageField\" nil \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"person\" \"StorageField\" nil \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"label\" \"StorageField\" nil \"RawType\" \"NVARCHAR\" \"Dimensions\" (list 20) \"Null\" true \"Key\" \"\"))))\n (define base (list \"p\" \"memcp-tests\" \"gds_input\" false nil declarations))\n (define value_ag (list (col \"l\" \"label\") (scalar_once_reduce_first) nil))\n (define key (col \"p\" \"person\"))\n (define scalar (make_group_stage \"gds:scalar\" (list \"l\" \"memcp-tests\" \"gds_label\" false nil declarations)\n  (list key) (list (col \"l\" \"person\")) (list value_ag aggregate_count_descriptor)\n  nil (list) (list) nil nil\n  (list (list 'condition true) (list 'domain (list key)) (list 'lookup-keys (list key))\n   (list 'preserve_empty_domain true) (list 'null_semantics 'scalar)\n   (list 'partition_by (list (col \"l\" \"person\"))) (list 'partition_order (list))\n   (list 'partition_offset 0) (list 'partition_limit 2) (list 'on_overflow 'error)\n   (list 'result_max_rows_per_partition 1))))\n (define value (col \"s\" (group_stage_aggregate_column scalar value_ag)))\n (define count_ref (col \"s\" (group_stage_aggregate_column scalar aggregate_count_descriptor)))\n (define packet (list 'if (list '> (list 'coalesceNil count_ref 0) 1)\n  (list 'error (scalar_cardinality_failure_expr)) value))\n (define scalar_source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id scalar)) true\n  (make_exists_stage_join_condition \"s\" (group_key_cols (gs_keys scalar)) (list key) false) nil))\n (define make_block (lambda (sources fields where grouping having ordering hidden stages)\n  (make_query_block \"memcp-tests\" sources fields where grouping having ordering nil nil hidden stages (list))))\n (define good (make_block (list base scalar_source) (list \"person\" key \"label\" packet)\n  true (list key) nil (list) (list) (list scalar)))\n (define allowed (lambda (block source)\n  (grouped_derived_scalar_delivery_supported? block (qb_stages block) (stage_dependency_graph (qb_stages block)) source)))\n (define with_field (lambda (where grouping having ordering hidden)\n  (make_block (qb_sources good) (qb_fields good) where grouping having ordering hidden (list scalar))))\n (define extra (list \"other\" \"memcp-tests\" \"gds_input\" false (list '> count_ref 0) declarations))\n (define inner_edge (list \"s\" \"memcp-tests\" (source_relation scalar_source) false (source_join_expr scalar_source) nil))\n (define extra_edge (list \"s\" \"memcp-tests\" (source_relation scalar_source) true\n  (list 'and (source_join_expr scalar_source) (list '> count_ref 0)) nil))\n (define aggregate_use (make_block (qb_sources good) (list \"person\" key \"n\" (list 'aggregate count_ref '+ 0))\n  true (list key) nil (list) (list) (list scalar)))\n (define with_scope (lambda (scope)\n  (make_query_block (qb_schema good) (qb_sources good) (qb_fields good)\n   (qb_where good) (qb_group good) (qb_having good) (qb_order good)\n   (qb_limit good) (qb_offset good) (qb_hidden good) (qb_stages good)\n   (qassoc_set (qb_facts good) scope (list \"actual-operand-scope\")))))\n (define with_bounds (lambda (limit offset)\n  (make_query_block (qb_schema good) (qb_sources good) (qb_fields good)\n   (qb_where good) (qb_group good) (qb_having good) (qb_order good)\n   limit offset (qb_hidden good) (qb_stages good) (qb_facts good))))\n (define limited (with_bounds count_ref nil))\n (define offsetted (with_bounds nil value))\n (list (not (allowed limited scalar_source))\n  (not (allowed offsetted scalar_source))\n  (allowed (with_bounds 1 nil) scalar_source)\n  (allowed (with_bounds nil 0) scalar_source)\n  (expression_equal? (qb_limit limited) count_ref)\n  (expression_equal? (qb_offset offsetted) value)\n  (expression_equal? (qb_stages limited) (qb_stages good))))\n"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+  max_time: 5
+  critical: true
+- name: Grouped delivery inspects every first semantic stage root in its actual input scope
+  scm: "(begin\n (define col (lambda (alias name) (list 'get_column alias false name false)))\n (define declarations (list \"columns\" (list\n  (list \"Field\" \"id\" \"StorageField\" nil \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"person\" \"StorageField\" nil \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"label\" \"StorageField\" nil \"RawType\" \"NVARCHAR\" \"Dimensions\" (list 20) \"Null\" true \"Key\" \"\"))))\n (define base (list \"p\" \"memcp-tests\" \"gds_input\" false nil declarations))\n (define value_ag (list (col \"l\" \"label\") (scalar_once_reduce_first) nil))\n (define key (col \"p\" \"person\"))\n (define scalar (make_group_stage \"gds:scalar\" (list \"l\" \"memcp-tests\" \"gds_label\" false nil declarations)\n  (list key) (list (col \"l\" \"person\")) (list value_ag aggregate_count_descriptor)\n  nil (list) (list) nil nil\n  (list (list 'condition true) (list 'domain (list key)) (list 'lookup-keys (list key))\n   (list 'preserve_empty_domain true) (list 'null_semantics 'scalar)\n   (list 'partition_by (list (col \"l\" \"person\"))) (list 'partition_order (list))\n   (list 'partition_offset 0) (list 'partition_limit 2) (list 'on_overflow 'error)\n   (list 'result_max_rows_per_partition 1))))\n (define value (col \"s\" (group_stage_aggregate_column scalar value_ag)))\n (define count_ref (col \"s\" (group_stage_aggregate_column scalar aggregate_count_descriptor)))\n (define packet (list 'if (list '> (list 'coalesceNil count_ref 0) 1)\n  (list 'error (scalar_cardinality_failure_expr)) value))\n (define scalar_source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id scalar)) true\n  (make_exists_stage_join_condition \"s\" (group_key_cols (gs_keys scalar)) (list key) false) nil))\n (define make_block (lambda (sources fields where grouping having ordering hidden stages)\n  (make_query_block \"memcp-tests\" sources fields where grouping having ordering nil nil hidden stages (list))))\n (define good (make_block (list base scalar_source) (list \"person\" key \"label\" packet)\n  true (list key) nil (list) (list) (list scalar)))\n (define allowed (lambda (block source)\n  (grouped_derived_scalar_delivery_supported? block (qb_stages block) (stage_dependency_graph (qb_stages block)) source)))\n (define with_field (lambda (where grouping having ordering hidden)\n  (make_block (qb_sources good) (qb_fields good) where grouping having ordering hidden (list scalar))))\n (define extra (list \"other\" \"memcp-tests\" \"gds_input\" false (list '> count_ref 0) declarations))\n (define inner_edge (list \"s\" \"memcp-tests\" (source_relation scalar_source) false (source_join_expr scalar_source) nil))\n (define extra_edge (list \"s\" \"memcp-tests\" (source_relation scalar_source) true\n  (list 'and (source_join_expr scalar_source) (list '> count_ref 0)) nil))\n (define aggregate_use (make_block (qb_sources good) (list \"person\" key \"n\" (list 'aggregate count_ref '+ 0))\n  true (list key) nil (list) (list) (list scalar)))\n (define with_scope (lambda (scope)\n  (make_query_block (qb_schema good) (qb_sources good) (qb_fields good)\n   (qb_where good) (qb_group good) (qb_having good) (qb_order good)\n   (qb_limit good) (qb_offset good) (qb_hidden good) (qb_stages good)\n   (qassoc_set (qb_facts good) scope (list \"actual-operand-scope\")))))\n (define other (make_group_stage \"gds:independent\" (gs_input scalar) (gs_domain scalar)\n  (gs_keys scalar) (gs_aggregates scalar) nil (list) (list) nil nil (gs_facts scalar)))\n (define changed (lambda (input domain keys aggregates having output ordering limit offset facts)\n  (make_group_stage (gs_id other) input domain keys aggregates having output ordering limit offset facts)))\n (define with_other (lambda (child)\n  (make_block (qb_sources good) (qb_fields good) true (qb_group good) nil (list) (list) (list scalar child))))\n (define rejected (lambda (child) (not (allowed (with_other child) scalar_source))))\n (define change (lambda (slot expression) (begin\n  (define facts (gs_facts other))\n  (changed (if (equal? slot \"input\") expression (gs_input other))\n   (if (equal? slot \"domain\") (list expression) (gs_domain other))\n   (if (equal? slot \"key\") (list expression) (gs_keys other))\n   (if (equal? slot \"aggregate\") (list (list expression (scalar_once_reduce_first) nil))\n    (equal? slot \"reducer\") (list (list (col \"l\" \"label\") expression nil))\n    (equal? slot \"neutral\") (list (list (col \"l\" \"label\") (scalar_once_reduce_first) expression))\n    (gs_aggregates other))\n   (if (equal? slot \"having\") expression nil)\n   (if (equal? slot \"output\") (list \"answer\" expression) (list))\n   (if (equal? slot \"order\") (list (list expression false)) (list))\n   (if (equal? slot \"limit\") expression nil) (if (equal? slot \"offset\") expression nil)\n   (if (equal? slot \"condition\") (qassoc_set facts 'condition expression)\n    (equal? slot \"lookup\") (qassoc_set facts 'lookup-keys (list expression))\n    (equal? slot \"partition\") (qassoc_set facts 'partition_by (list expression))\n    (equal? slot \"partition_order\") (qassoc_set facts 'partition_order (list (list expression false)))\n    (equal? slot \"partition_limit\") (qassoc_set facts 'partition_limit expression)\n    (equal? slot \"partition_offset\") (qassoc_set facts 'partition_offset expression)\n    facts)))))\n (define input_block (lambda (fields where grouping having ordering limit offset hidden sources)\n  (make_query_block \"memcp-tests\" sources fields where grouping having ordering limit offset hidden (list) (list))))\n (list (allowed (with_other other) scalar_source)\n  (rejected (change \"domain\" value))\n  (rejected (change \"lookup\" value))\n  (rejected (change \"key\" value))\n  (rejected (change \"aggregate\" value))\n  (rejected (change \"reducer\" (list 'lambda (list 'left 'right) value)))\n  (rejected (change \"neutral\" value))\n  (rejected (change \"having\" value))\n  (rejected (change \"output\" value))\n  (rejected (change \"order\" value))\n  (rejected (change \"limit\" value))\n  (rejected (change \"offset\" value))\n  (rejected (change \"condition\" value))\n  (rejected (change \"partition\" value))\n  (rejected (change \"partition_order\" value))\n  (rejected (change \"partition_limit\" value))\n  (rejected (change \"partition_offset\" value))\n  (rejected (change \"input\" (input_block (list \"first\" value) true (list) nil (list) nil nil (list) (list (gs_input other)))))\n  (rejected (change \"input\" (input_block (list) value (list) nil (list) nil nil (list) (list (gs_input other)))))\n  (rejected (change \"input\" (input_block (list) true (list value) nil (list) nil nil (list) (list (gs_input other)))))\n  (rejected (change \"input\" (input_block (list) true (list) value (list) nil nil (list) (list (gs_input other)))))\n  (rejected (change \"input\" (input_block (list) true (list) nil (list (list value false)) nil nil (list) (list (gs_input other)))))\n  (rejected (change \"input\" (input_block (list) true (list) nil (list) value nil (list) (list (gs_input other)))))\n  (rejected (change \"input\" (input_block (list) true (list) nil (list) nil value (list) (list (gs_input other)))))\n  (rejected (change \"input\" (input_block (list) true (list) nil (list) nil nil (list \"first\" value) (list (gs_input other)))))\n  (rejected (change \"input\" (list \"l\" \"memcp-tests\" \"gds_label\" false value declarations)))\n  (rejected (change \"input\" (list \"l\" \"memcp-tests\"\n   (input_block (list \"first\" value) true (list) nil (list) nil nil (list)\n    (list (list \"nested\" \"memcp-tests\" \"gds_label\" false nil declarations))) false nil declarations)))\n  (not (allowed (make_block (list base scalar_source\n   (list \"q\" \"memcp-tests\" (input_block (list \"first\" value) true (list) nil (list) nil nil (list)\n    (list (gs_input other))) false nil declarations))\n   (qb_fields good) true (list key) nil (list) (list) (list scalar)) scalar_source))))\n"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+  critical: true
+  max_time: 5
+- name: Grouped delivery preserves nested source shadows and quoted data while retaining caller reads
+  scm: "(begin\n (define col (lambda (alias name) (list 'get_column alias false name false)))\n (define declarations (list \"columns\" (list\n  (list \"Field\" \"id\" \"StorageField\" nil \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"person\" \"StorageField\" nil \"RawType\" \"INT\" \"Dimensions\" (list) \"Null\" true \"Key\" \"\")\n  (list \"Field\" \"label\" \"StorageField\" nil \"RawType\" \"NVARCHAR\" \"Dimensions\" (list 20) \"Null\" true \"Key\" \"\"))))\n (define base (list \"p\" \"memcp-tests\" \"gds_input\" false nil declarations))\n (define value_ag (list (col \"l\" \"label\") (scalar_once_reduce_first) nil))\n (define key (col \"p\" \"person\"))\n (define scalar (make_group_stage \"gds:scalar\" (list \"l\" \"memcp-tests\" \"gds_label\" false nil declarations)\n  (list key) (list (col \"l\" \"person\")) (list value_ag aggregate_count_descriptor)\n  nil (list) (list) nil nil\n  (list (list 'condition true) (list 'domain (list key)) (list 'lookup-keys (list key))\n   (list 'preserve_empty_domain true) (list 'null_semantics 'scalar)\n   (list 'partition_by (list (col \"l\" \"person\"))) (list 'partition_order (list))\n   (list 'partition_offset 0) (list 'partition_limit 2) (list 'on_overflow 'error)\n   (list 'result_max_rows_per_partition 1))))\n (define value (col \"s\" (group_stage_aggregate_column scalar value_ag)))\n (define count_ref (col \"s\" (group_stage_aggregate_column scalar aggregate_count_descriptor)))\n (define packet (list 'if (list '> (list 'coalesceNil count_ref 0) 1)\n  (list 'error (scalar_cardinality_failure_expr)) value))\n (define scalar_source (list \"s\" \"memcp-tests\" (make_stage_output_relation (gs_id scalar)) true\n  (make_exists_stage_join_condition \"s\" (group_key_cols (gs_keys scalar)) (list key) false) nil))\n (define make_block (lambda (sources fields where grouping having ordering hidden stages)\n  (make_query_block \"memcp-tests\" sources fields where grouping having ordering nil nil hidden stages (list))))\n (define good (make_block (list base scalar_source) (list \"person\" key \"label\" packet)\n  true (list key) nil (list) (list) (list scalar)))\n (define allowed (lambda (block source)\n  (grouped_derived_scalar_delivery_supported? block (qb_stages block) (stage_dependency_graph (qb_stages block)) source)))\n (define with_field (lambda (where grouping having ordering hidden)\n  (make_block (qb_sources good) (qb_fields good) where grouping having ordering hidden (list scalar))))\n (define extra (list \"other\" \"memcp-tests\" \"gds_input\" false (list '> count_ref 0) declarations))\n (define inner_edge (list \"s\" \"memcp-tests\" (source_relation scalar_source) false (source_join_expr scalar_source) nil))\n (define extra_edge (list \"s\" \"memcp-tests\" (source_relation scalar_source) true\n  (list 'and (source_join_expr scalar_source) (list '> count_ref 0)) nil))\n (define aggregate_use (make_block (qb_sources good) (list \"person\" key \"n\" (list 'aggregate count_ref '+ 0))\n  true (list key) nil (list) (list) (list scalar)))\n (define with_scope (lambda (scope)\n  (make_query_block (qb_schema good) (qb_sources good) (qb_fields good)\n   (qb_where good) (qb_group good) (qb_having good) (qb_order good)\n   (qb_limit good) (qb_offset good) (qb_hidden good) (qb_stages good)\n   (qassoc_set (qb_facts good) scope (list \"actual-operand-scope\")))))\n (define other (make_group_stage \"gds:independent\" (gs_input scalar) (gs_domain scalar)\n  (gs_keys scalar) (gs_aggregates scalar) nil (list) (list) nil nil (gs_facts scalar)))\n (define changed (lambda (input domain keys aggregates having output ordering limit offset facts)\n  (make_group_stage (gs_id other) input domain keys aggregates having output ordering limit offset facts)))\n (define with_other (lambda (child)\n  (make_block (qb_sources good) (qb_fields good) true (qb_group good) nil (list) (list) (list scalar child))))\n (define rejected (lambda (child) (not (allowed (with_other child) scalar_source))))\n (define change (lambda (slot expression) (begin\n  (define facts (gs_facts other))\n  (changed (if (equal? slot \"input\") expression (gs_input other))\n   (if (equal? slot \"domain\") (list expression) (gs_domain other))\n   (if (equal? slot \"key\") (list expression) (gs_keys other))\n   (if (equal? slot \"aggregate\") (list (list expression (scalar_once_reduce_first) nil))\n    (equal? slot \"reducer\") (list (list (col \"l\" \"label\") expression nil))\n    (equal? slot \"neutral\") (list (list (col \"l\" \"label\") (scalar_once_reduce_first) expression))\n    (gs_aggregates other))\n   (if (equal? slot \"having\") expression nil)\n   (if (equal? slot \"output\") (list \"answer\" expression) (list))\n   (if (equal? slot \"order\") (list (list expression false)) (list))\n   (if (equal? slot \"limit\") expression nil) (if (equal? slot \"offset\") expression nil)\n   (if (equal? slot \"condition\") (qassoc_set facts 'condition expression)\n    (equal? slot \"lookup\") (qassoc_set facts 'lookup-keys (list expression))\n    (equal? slot \"partition\") (qassoc_set facts 'partition_by (list expression))\n    (equal? slot \"partition_order\") (qassoc_set facts 'partition_order (list (list expression false)))\n    (equal? slot \"partition_limit\") (qassoc_set facts 'partition_limit expression)\n    (equal? slot \"partition_offset\") (qassoc_set facts 'partition_offset expression)\n    facts)))))\n (define input_block (lambda (fields where grouping having ordering limit offset hidden sources)\n  (make_query_block \"memcp-tests\" sources fields where grouping having ordering limit offset hidden (list) (list))))\n (define shadow_source (list \"s\" \"memcp-tests\" \"gds_label\" false nil declarations))\n (define shadow_input (input_block (list \"label\" (col \"s\" \"label\")) true (list) nil (list) nil nil (list) (list shadow_source)))\n (define shadow (changed shadow_input (gs_domain other) (list (col \"s\" \"person\"))\n  (list (list (col \"s\" \"label\") (scalar_once_reduce_first) nil)) nil (list) (list) nil nil (qassoc_set (gs_facts other) 'condition (list 'not (list 'nil? (col \"s\" \"label\"))))))\n (define caller_read (changed shadow_input (list value) (gs_keys shadow) (gs_aggregates shadow)\n  nil (list) (list) nil nil (qassoc_set (gs_facts shadow) 'lookup-keys (list value))))\n (define quoted (list 'quote (list 'get_column \"s\" false \"literal-not-a-read\" false)))\n (list (allowed (with_other shadow) scalar_source)\n  (rejected caller_read)\n  (allowed (with_other (change \"aggregate\" quoted)) scalar_source)\n  (not (allowed (with_field value (list key) nil (list) (list)) scalar_source))\n  (not (allowed (with_field true (list value key) nil (list) (list)) scalar_source))\n  (not (allowed (with_field true (list key) nil (list (list value false)) (list)) scalar_source))\n  (not (allowed (with_field true (list key) nil (list) (list \"first\" value)) scalar_source))\n  (not (allowed (make_block (qb_sources good) (list \"first\" (list 'aggregate value '+ 0) \"label\" packet)\n   true (list key) nil (list) (list) (qb_stages good)) scalar_source))))\n"
+  expect:
+    result:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+  critical: true
+  max_time: 5
+cleanup:
+- sql: DROP VIEW IF EXISTS dbo.gds_dup
+- sql: DROP VIEW IF EXISTS dbo.gds_case
+- sql: DROP VIEW IF EXISTS dbo.gds_plain
+- sql: DROP TABLE IF EXISTS gds_duplicate
+- sql: DROP TABLE IF EXISTS gds_label
+- sql: DROP TABLE IF EXISTS gds_input
