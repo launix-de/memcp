@@ -5342,19 +5342,20 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(parser '(tsql_keyword_add (? tsql_keyword_constraint (define key tsql_identifier))
 				tsql_keyword_primary tsql_keyword_key tsql_key_placement "(" (define columns tsql_key_columns) ")" tsql_key_layout)
 				(lambda (database name) (begin
-					/* Nullable existing columns need native ALTER nullability support.
-					Reject this shape rather than adding a parallel validation scan. */
-					(if (reduce columns (lambda (valid column) (and valid
-						(not ((find (show database name) (lambda (meta) (equal? (meta "Field") column))) "Null")))) true)
-						true (error "ADD PRIMARY KEY currently requires NOT NULL columns"))
-					(list (quote createkey) (list (quote table) database false name false) "PRIMARY" true
-						(cons (quote list) columns) (quote tx)
+					/* Resolve the current declaration once, including private table
+					replacements and column names changed by earlier statements. */
+					(define declarations (sql_write_column_declarations database name planning_session tx))
+					(define bound (map columns (lambda (column) (sql_bound_column declarations column true))))
+					(if (find bound (lambda (column) (column "Null")) nil)
+						(error "ADD PRIMARY KEY currently requires NOT NULL columns") true)
+					(list (quote createkey) (list (quote table) database false name false (quote tx)) "PRIMARY" true
+						(cons (quote list) (map bound sql_column_storage_name)) (quote tx)
 						(cons (quote list) (if key (list "constraint_name" key) '()))))))
 			(parser '(tsql_keyword_add tsql_keyword_constraint (define key tsql_identifier)
 				tsql_keyword_unique tsql_key_placement "(" (define columns tsql_key_columns) ")" tsql_key_layout)
 				(lambda (database name)
-					(list (quote createkey) (list (quote table) database false name false) key true
-						(cons (quote list) columns) (quote tx)
+					(list (quote createkey) (list (quote table) database false name false (quote tx)) key true
+						(cons (quote list) (sql_storage_column_names (sql_write_column_declarations database name planning_session tx) columns true)) (quote tx)
 						(list (quote list) "nulls_not_distinct" true "constraint_name" key))))
 			(parser '(tsql_keyword_add (? tsql_keyword_constraint (define key tsql_identifier))
 				tsql_keyword_default (define default tsql_default_value)

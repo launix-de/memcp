@@ -161,6 +161,25 @@ original. It compares declaration data, never executes or decodes a view. */
 
 	result)))
 
+/* Rebind the stored definition against the caller's current declarations.
+Publish the schema change only after validation. No row query runs here. */
+(define refresh_sql_view (lambda (tx schema name policy planning) (begin
+	(schema_read tx "system")
+	(schema_read tx schema)
+	(define view (scan tx (table "system" false "views" false tx)
+		(list 369436175368192 (scan_boundary "equal" "database" 0 0 true true "" false)) (list schema)
+		'("name") (lambda (candidate) (equal?? candidate name))
+		'("name" "dialect" "sql" "ir")
+		(lambda (acc canonical dialect text ir)
+			(if (nil? acc) (list canonical dialect text ir) (error "ambiguous view name: " name)))
+		nil (lambda (a b) (if (nil? a) b (nil? b) a (error "ambiguous view name: " name)))))
+	(if (nil? view) (error "view does not exist: " name) true)
+	(define query (sql_restore_view_sources (restore_storage_code (json_decode_scmer (nth view 3)))))
+	(define expanded (sql_expand_views query policy planning tx))
+	(bind_query_names (sql_bind_catalog_declarations expanded tx planning) '() nil)
+	(schema_write tx schema)
+	0)))
+
 (define drop_sql_view (lambda (tx schema name if_exists) (begin
 	(schema_read tx "system")
 	(schema_write tx schema)

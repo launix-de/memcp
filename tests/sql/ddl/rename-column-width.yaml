@@ -1,0 +1,116 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  syntax: tsql
+  description: Column changes use the current SQL name after a rename in another dialect
+setup:
+- sql: DROP TABLE IF EXISTS widen_child
+- sql: DROP TABLE IF EXISTS widen_my
+- sql: CREATE TABLE widen_my(id INT PRIMARY KEY, label VARCHAR(8))
+- sql: INSERT INTO widen_my VALUES (1,'first')
+- sql: EXEC sp_rename N'dbo.widen_my.label',N'display_label',N'COLUMN'
+- sql: DROP TABLE IF EXISTS widen_pg
+- sql: CREATE TABLE widen_pg(id INT PRIMARY KEY, label VARCHAR(8))
+- sql: INSERT INTO widen_pg VALUES (1,'first')
+- sql: EXEC sp_rename N'dbo.widen_pg.label',N'display_label',N'COLUMN'
+- sql: CREATE TABLE widen_child(id INT NOT NULL, label VARCHAR(32))
+- sql: EXEC sp_rename N'dbo.widen_child.id',N'renamed_id',N'COLUMN'
+- sql: EXEC sp_rename N'dbo.widen_child.label',N'parent_label',N'COLUMN'
+cleanup:
+- sql: DROP TABLE IF EXISTS widen_child
+- sql: DROP TABLE IF EXISTS widen_my
+- sql: DROP TABLE IF EXISTS widen_pg
+test_cases:
+- name: MySQL MODIFY COLUMN widens a renamed column
+  syntax: mysql
+  sql: ALTER TABLE widen_my MODIFY COLUMN DISPLAY_LABEL VARCHAR(32)
+  expect: {error: false}
+- name: MySQL exposes the new width under the current name
+  sql: SELECT COL_LENGTH('widen_my','display_label') AS width
+  expect: {rows: 1, data: [{width: 32}]}
+- name: MySQL stores a longer value using the visible column name
+  syntax: mysql
+  sql: INSERT INTO widen_my(id,display_label) VALUES (2,'longer-than-eight')
+  expect: {affected_rows: 1}
+- name: MySQL preserves both rows across the declaration change
+  syntax: mysql
+  sql: SELECT id,display_label FROM widen_my ORDER BY id
+  expect: {rows: 2, data: [{id: 1, display_label: first},{id: 2, display_label: longer-than-eight}]}
+- name: PostgreSQL ALTER COLUMN TYPE widens a renamed column
+  syntax: psql
+  sql: ALTER TABLE widen_pg ALTER COLUMN display_label TYPE VARCHAR(32)
+  expect: {error: false}
+- name: PostgreSQL exposes the new width under the current name
+  sql: SELECT COL_LENGTH('widen_pg','display_label') AS width
+  expect: {rows: 1, data: [{width: 32}]}
+- name: PostgreSQL stores a longer value using the visible column name
+  syntax: psql
+  sql: INSERT INTO widen_pg(id,display_label) VALUES (2,'longer-than-eight')
+  expect: {affected_rows: 1}
+- name: PostgreSQL preserves both rows across the declaration change
+  syntax: psql
+  sql: SELECT id,display_label FROM widen_pg ORDER BY id
+  expect: {rows: 2, data: [{id: 1, display_label: first},{id: 2, display_label: longer-than-eight}]}
+- name: A unique key can be declared on the renamed PostgreSQL column
+  syntax: psql
+  sql: ALTER TABLE widen_pg ADD CONSTRAINT unique_display UNIQUE (display_label)
+  expect: {error: false}
+- name: A duplicate cannot be inserted through the renamed column
+  syntax: psql
+  sql: INSERT INTO widen_pg VALUES(3,'first')
+  expect: {error: true}
+- name: Key enforcement leaves exactly the original two rows
+  sql: SELECT id,display_label FROM widen_pg ORDER BY id
+  expect: {rows: 2, data: [{id: 1, display_label: first},{id: 2, display_label: longer-than-eight}]}
+- name: PostgreSQL creates a child key on a renamed column
+  syntax: psql
+  sql: ALTER TABLE widen_child ADD CONSTRAINT pk_widen_child PRIMARY KEY (renamed_id)
+  expect: {error: false}
+- name: PostgreSQL resolves both foreign key endpoints by their visible names
+  syntax: psql
+  sql: ALTER TABLE widen_child ADD CONSTRAINT fk_widen_child FOREIGN KEY (parent_label) REFERENCES widen_pg(display_label)
+  expect: {error: false}
+- name: A matching reference enters through both renamed columns
+  syntax: psql
+  sql: INSERT INTO widen_child(renamed_id,parent_label) VALUES(1,'first')
+  expect: {affected_rows: 1}
+- name: A duplicate child key is rejected independently of its valid parent
+  syntax: psql
+  sql: INSERT INTO widen_child VALUES(1,'longer-than-eight')
+  expect: {error: true}
+- name: A missing parent key is rejected for a new child
+  syntax: psql
+  sql: INSERT INTO widen_child VALUES(2,'absent')
+  expect: {error: true}
+- name: Only the admitted child remains visible to a different frontend
+  sql: SELECT renamed_id,parent_label FROM widen_child ORDER BY renamed_id
+  expect: {rows: 1, data: [{renamed_id: 1, parent_label: first}]}
+- name: MySQL removes the previous constraint without changing the existing row
+  syntax: mysql
+  sql: ALTER TABLE widen_child DROP FOREIGN KEY fk_widen_child
+  expect: {error: false}
+- name: MySQL rejects the old storage name on the referencing side
+  syntax: mysql
+  sql: ALTER TABLE widen_child ADD CONSTRAINT fk_old_child FOREIGN KEY (label) REFERENCES widen_pg(display_label)
+  expect: {error: true}
+- name: MySQL rejects the old storage name on the referenced side
+  syntax: mysql
+  sql: ALTER TABLE widen_child ADD CONSTRAINT fk_old_parent FOREIGN KEY (parent_label) REFERENCES widen_pg(label)
+  expect: {error: true}
+- name: MySQL binds both renamed foreign key endpoints with folded spelling
+  syntax: mysql
+  sql: ALTER TABLE widen_child ADD CONSTRAINT fk_current_names FOREIGN KEY (PARENT_LABEL) REFERENCES widen_pg(DISPLAY_LABEL)
+  expect: {error: false}
+- name: MySQL accepts another matching child
+  syntax: mysql
+  sql: INSERT INTO widen_child(renamed_id,parent_label) VALUES(2,'longer-than-eight')
+  expect: {affected_rows: 1}
+- name: MySQL rejects a missing parent after both columns were renamed
+  syntax: mysql
+  sql: INSERT INTO widen_child(renamed_id,parent_label) VALUES(3,'missing')
+  expect: {error: true}
+- name: Both matching rows survive the rejected write
+  syntax: mysql
+  sql: SELECT renamed_id,parent_label FROM widen_child ORDER BY renamed_id
+  expect: {rows: 2, data: [{renamed_id: 1, parent_label: first}, {renamed_id: 2, parent_label: longer-than-eight}]}

@@ -1216,16 +1216,105 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 	(tsql_execute_dynamic schema (car binding) (map (cadr binding) (lambda (item) (list (car item) (cadr item))))
 		(car bound) statement caller resultrow resultfields
 		(lambda (_result status scoped) (begin (tsql_copy_outputs (cadr bound) scoped statement caller) status))))))
+(define tsql_temporary_name? (lambda (name)
+	(and (string? name) (regexp_test name "^#"))))
+(define sql_private_relation? (lambda (name)
+	(and (string? name) (regexp_test name "^\\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}#|^\\.##"))))
+(define tsql_current_object_address (lambda (schema text kind caller) (begin
+	(define parts (if (nil? text) nil (tsql_name_parts text)))
+	(define column (equal? kind "COLUMN"))
+	(define minimum (if column 2 1))
+	(define maximum (if column 4 3))
+	(if (or (nil? parts) (< (count parts) minimum) (> (count parts) maximum)
+		(reduce parts (lambda (invalid part)
+			(or invalid (nil? part) (equal? part "") (not (tsql_sysname? part)) (sql_private_relation? part))) false))
+		(tsql_raise_error 15248 "The object name is invalid or ambiguous for the requested object type." 1) true)
+	(define reversed (reverse parts))
+	(define namespace (if (>= (count parts) (+ minimum 1)) (nth reversed minimum) "dbo"))
+	(define qualifier (if (equal? (count parts) maximum) (car parts) nil))
+	(define database (database_name (caller "schema") true))
+	(define invoked_database (database_name schema true))
+	(define addressed_database (database_name (tsql_qualifier_database qualifier database caller) true))
+	(if (and (equal? invoked_database database) (equal? addressed_database database)) true
+		(tsql_raise_error 15250 "The database name must be the current database." 1))
+	(if (equal?? namespace "dbo") true
+		(tsql_raise_error 15248 "The object is not in the requested schema." 1))
+	(list database (nth reversed (- minimum 1)) (if column (car reversed) nil)))))
+/* The existing logical view binder validates the complete stored declaration.
+Only current-database views are admitted, as required by sp_refreshview.
+The system command owns no data query or physical materialization.
+https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp-refreshview-transact-sql */
+(define tsql_execute_refreshview (lambda (schema arguments statement caller) (begin
+	(define declarations (list
+		(list "viewname" (tsql_parameter_declaration (caller "schema") "NVARCHAR" '(776)) nil false)))
+	(define binding (tsql_bind_call arguments declarations statement caller))
+	(define name (cadr (car (car binding))))
+	(if (nil? name) (error "view name cannot be NULL") true)
+	(define address (tsql_current_object_address schema name "OBJECT" caller))
+	(define policy (sql_policy (caller "username")))
+	(policy (car address) (cadr address) true)
+	(tsql_statement_call statement caller "refresh view" false (lambda (tx)
+		(refresh_sql_view tx (car address) (cadr address) policy caller))))))
+
+(define tsql_execute_rename (lambda (schema arguments statement caller) (begin
+	(define declarations (list
+		(list "objname" (tsql_parameter_declaration (caller "schema") "NVARCHAR" '(776)) nil false)
+		(list "newname" (tsql_parameter_declaration (caller "schema") "NVARCHAR" '(128)) nil false)
+		(list "objtype" (tsql_parameter_declaration (caller "schema") "VARCHAR" '(13)) "NULL" false)))
+	(define binding (tsql_bind_call arguments declarations statement caller))
+	(define values (car binding))
+	(define name (cadr (nth values 0)))
+	(define replacement (cadr (nth values 1)))
+	(define kind (toUpper (sql_rtrim (coalesceNil (cadr (nth values 2)) "OBJECT"))))
+	(if (has? '("COLUMN" "OBJECT") kind) true
+		(error "sp_rename object type is not supported: " kind))
+	(define address (tsql_current_object_address schema name kind caller))
+	/* @newname is one literal SYSNAME, not a multipart address. Dots and
+	brackets remain part of that name, unlike the parsed @objname argument.
+	SQL Server 2022 reference: https://dbfiddle.uk/NdvHBCtS */
+	(if (or (nil? replacement) (equal? replacement "") (sql_private_relation? replacement))
+		(tsql_raise_error 15248 "The new name must be a nonempty public identifier." 1) true)
+	(define database (car address))
+	((sql_policy (caller "username")) database (cadr address) true)
+	(tsql_statement_call statement caller "rename object" false (lambda (tx) (begin
+		(if (tsql_temporary_name? (cadr address)) (error "temporary table rename requires temporary namespace rebinding") true)
+		(define handle (table database false (cadr address) true tx))
+		(if (nil? handle) (tsql_raise_error 15248 "The rename target does not exist or is ambiguous." 1) true)
+		(if (equal? kind "COLUMN") (begin
+			(define declaration (show handle "column" (nth address 2) true tx))
+			(if (nil? declaration) (tsql_raise_error 15248 "The column to rename does not exist." 1) true)
+			(if (find (show handle "columns" tx) (lambda (column)
+				(and (equal?? (column "Field") replacement)
+					(not (equal? (column "Field") (declaration "Field"))))) nil)
+				(tsql_raise_error 15335 "The new column name is already in use." 1) true)
+			(renamecolumn handle (declaration "Field") replacement true
+				(coalesceNil (declaration "StorageField") (declaration "Field"))
+				(tsql_column_declaration_tuple declaration) tx))
+			(begin
+				(if (tsql_temporary_name? replacement)
+					(error "temporary table rename requires temporary namespace rebinding") true)
+				(define occupied (table database false replacement true tx))
+				(if (and occupied (not (identical? occupied handle)))
+					(tsql_raise_error 15335 "The new object name is already in use." 1) true)
+				(if (tsql_view_name database replacement tx)
+					(tsql_raise_error 15335 "The new object name is already in use." 1) true)
+				(renametable handle replacement true (show handle "identity" tx) tx)))
+		0))))))
+
 (define tsql_invoke_procedure (lambda (schema name arguments statement caller resultrow resultfields) (begin
 	(define metadata_call (has? '("sp_describe_undeclared_parameters" "sp_tables" "sp_columns" "sp_pkeys" "sp_statistics" "sp_fkeys" "sp_datatype_info" "sp_datatype_info_100" "sp_special_columns") (toLower name)))
 	/* sys is a virtual owner only for supported system calls. Other owners
 	use the same import binding as ordinary SQL, before any invocation runs. */
 	(define schema (if (and (equal?? schema "sys")
-		(or metadata_call (equal? (toLower name) "sp_executesql"))) (caller "schema")
+		(or metadata_call (has? '("sp_executesql" "sp_rename" "sp_refreshview") (toLower name)))) (caller "schema")
 		(tsql_qualifier_database schema (caller "schema") caller)))
 	(if (equal? (toLower name) "sp_executesql")
 		(tsql_execute_parameterized (if (equal?? schema "sys") (caller "schema") schema)
 			arguments statement caller resultrow resultfields)
+		(equal? (toLower name) "sp_refreshview")
+		(tsql_execute_refreshview schema arguments statement caller)
+		(equal? (toLower name) "sp_rename")
+		(tsql_execute_rename schema arguments statement caller)
 		metadata_call
 		(tsql_statement_call statement caller "metadata procedure" false (lambda (tx) (begin
 			(define values (map arguments (lambda (argument) (begin
