@@ -1,4 +1,4 @@
-# Copyright (C) 2026  Carl-Philip Hänsch
+# Copyright (C) 2026-2027  Carl-Philip Hänsch
 #
 # Query-local RecSet storage primitive tests. RecSets are intentionally SCM
 # values only; the tests exercise public scans without exposing recids.
@@ -68,6 +68,7 @@ setup:
         (insert (table "memcp-tests" false "recset_project_target" false nil) '("id" "k1" "k2") rows '() (lambda () true) false))
 
 cleanup:
+  - sql: "DROP TABLE IF EXISTS rs_unbound_target"
   - sql: "DROP TABLE IF EXISTS recset_project_target"
   - sql: "DROP TABLE IF EXISTS recset_project_source"
   - sql: "DROP TABLE IF EXISTS recset_adaptive"
@@ -714,6 +715,33 @@ test_cases:
           nil))
     expect:
       error: true
+
+  - name: A raw RecSet callback has no executor and is refused before any row effect
+    scm: "(begin\n\t(define target (table \"memcp-tests\" false \"rs_unbound_target\"\
+      \ false nil))\n\t(define access (eval (compile_scan_access '(\"id\") (scheme \"\
+      (lambda (id) (equal? id 1))\"))))\n\t(define selected (scan_recset nil target\
+      \ (car access) (cadr access) '(\"id\") (lambda (id) (equal? id 1))))\n\t(define\
+      \ all_access (eval (compile_scan_access '() (scheme \"(lambda () true)\"))))\n\
+      \t(scan nil selected (car all_access) (cadr all_access) '() (lambda () true) '(\"\
+      $update\")\n\t\t(lambda (acc update) (begin (update) acc)) nil))\n"
+    expect:
+      error: true
+      contains:
+      - actual transaction
+    setup:
+    - sql: DROP TABLE IF EXISTS rs_unbound_target
+    - sql: CREATE TABLE rs_unbound_target(id INT PRIMARY KEY,payload INT)
+    - sql: INSERT INTO rs_unbound_target VALUES(1,10),(2,20)
+
+  - name: Refused raw mutation preserves every original row
+    sql: SELECT id,payload FROM rs_unbound_target ORDER BY id
+    expect:
+      rows: 2
+      data:
+      - id: 1
+        payload: 10
+      - id: 2
+        payload: 20
 
   - name: "Signed projection preserves gaps, duplicates and transaction visibility after rebuild"
     setup:

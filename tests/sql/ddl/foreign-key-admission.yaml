@@ -17,13 +17,11 @@ setup:
 test_cases:
   - name: Existing valid references and NULL exemptions install a checked constraint
     sql: ALTER TABLE dbo.fk_admit_valid WITH CHECK ADD CONSTRAINT fk_admit_valid_parent FOREIGN KEY (parent_id) REFERENCES dbo.fk_admit_parent (id)
-    noncritical: true
   - name: Checked admission rejects future orphan writes
     sql: INSERT INTO dbo.fk_admit_valid VALUES (3,99)
     expect:
       error: true
       contains: foreign key constraint
-    noncritical: true
   - name: Checked admission preserves preexisting rows
     sql: SELECT id,parent_id FROM dbo.fk_admit_valid ORDER BY id
     expect:
@@ -31,13 +29,11 @@ test_cases:
       data:
         - {id: 1, parent_id: 1}
         - {id: 2, parent_id: null}
-    noncritical: true
   - name: Checked admission reports an actual old-row reference violation
     sql: ALTER TABLE dbo.fk_admit_invalid WITH CHECK ADD CONSTRAINT fk_admit_invalid_parent FOREIGN KEY (parent_id) REFERENCES dbo.fk_admit_parent (id)
     expect:
       error: true
       contains: foreign key constraint
-    noncritical: true
   - name: Failed admission leaves no enforcement residue
     sql: INSERT INTO dbo.fk_admit_invalid VALUES (2,98)
   - name: Failed admission preserves existing data
