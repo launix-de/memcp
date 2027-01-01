@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -30,6 +30,8 @@ const (
 	JITIntAnd
 	JITIntOr
 	JITIntXor
+	JITIntGreater
+	JITIntEqual
 )
 
 type jitIntOperandKind uint8

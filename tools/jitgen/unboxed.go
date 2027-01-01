@@ -15,9 +15,9 @@ import (
 )
 
 // Uniform values (type tags, arities, argument indices) stay in Go constant
-// space. Only lane-dependent instructions produce code in the JIT emitter.
+// space. Only payload operations survive in the generated emitter.
 // This runs in jitgen, never in the query compiler.
-type vectorValue struct {
+type unboxedValue struct {
 	uniform   *ssa.Const
 	expr      string
 	directory bool
@@ -26,9 +26,10 @@ type vectorValue struct {
 	boolean   bool
 }
 
-type vectorUnsupported struct{}
+type unboxedUnsupported struct{}
 
-type vectorRenderer struct {
+type unboxedRenderer struct {
+	*codeGen
 	body   strings.Builder
 	arity  int
 	budget int
@@ -36,26 +37,26 @@ type vectorRenderer struct {
 	pkg    *types.Package
 }
 
-func vectorReject() { panic(vectorUnsupported{}) }
+func unboxedReject() { panic(unboxedUnsupported{}) }
 
-// An unavailable specialization is still callable. All unsupported shapes
-// share the same panic emitter instead of duplicating its body per builtin.
-func generateVectorClosure(fn *ssa.Function) string {
+// Render a straight-line specialization inside the ordinary declaration
+// emitter. Operand descriptors decide the width independently at every op.
+func (cg *codeGen) unboxedSpecialization(fn *ssa.Function) string {
 	if !fn.Signature.Variadic() || len(fn.Params) != 1 || fn.Signature.Results().Len() != 1 || fn.Pkg == nil {
-		return "jitUnsupportedVector"
+		return ""
 	}
 	pkg := fn.Pkg.Pkg
 	scmer := pkg.Scope().Lookup("Scmer")
 	if scmer == nil || !types.Identical(fn.Signature.Results().At(0).Type(), scmer.Type()) ||
 		!types.Identical(fn.Params[0].Type(), types.NewSlice(scmer.Type())) {
-		return "jitUnsupportedVector"
+		return ""
 	}
 	var b strings.Builder
 	var variants []string
 	cases := map[string][]string{}
 	// Bound virtual argument unrolling just like scalar helper inlining.
 	for arity := 1; arity <= 4; arity++ {
-		g := vectorRenderer{arity: arity, budget: 256, pkg: pkg}
+		g := unboxedRenderer{codeGen: cg, arity: arity, budget: 256, pkg: pkg}
 		code := g.render(fn)
 		if code == "" {
 			continue
@@ -69,61 +70,61 @@ func generateVectorClosure(fn *ssa.Function) string {
 		fmt.Fprintf(&b, "case %s:\n%s\n", strings.Join(cases[code], ","), code)
 	}
 	if b.Len() == 0 {
-		return "jitUnsupportedVector"
+		return ""
 	}
-	return "func(ctx *jitVectorContext, args []jitVectorValue) jitVectorValue {\n" + generatedBanner + "\nswitch len(args) {\n" + b.String() + "}\nreturn jitUnsupportedVector(ctx,args)\n}"
+	return "if jitUnboxedOperands(args,result) {\n switch len(args) {\n" + b.String() + "}\n panic(jitVectorUnsupported{})\n}\n"
 }
 
-func (g *vectorRenderer) render(fn *ssa.Function) (result string) {
+func (g *unboxedRenderer) render(fn *ssa.Function) (result string) {
 	defer func() {
 		if r := recover(); r != nil {
-			if _, ok := r.(vectorUnsupported); !ok {
+			if _, ok := r.(unboxedUnsupported); !ok {
 				panic(r)
 			}
 			result = ""
 		}
 	}()
-	out := g.call(fn, []vectorValue{{directory: true}})
+	out := g.call(fn, []unboxedValue{{directory: true}})
 	if !out.boxed || out.expr == "" || g.temp == 0 {
-		vectorReject()
+		unboxedReject()
 	}
 	fmt.Fprintf(&g.body, "return %s", out.expr)
 	return g.body.String()
 }
 
-type vectorFrame struct {
-	*vectorRenderer
-	values    map[ssa.Value]vectorValue
+type unboxedFrame struct {
+	*unboxedRenderer
+	values    map[ssa.Value]unboxedValue
 	successor int
-	result    vectorValue
+	result    unboxedValue
 	returned  bool
 }
 
-func (f *vectorFrame) read(v ssa.Value) vectorValue {
+func (f *unboxedFrame) read(v ssa.Value) unboxedValue {
 	if c, ok := v.(*ssa.Const); ok {
-		return vectorValue{uniform: c}
+		return unboxedValue{uniform: c}
 	}
 	val, ok := f.values[v]
 	if !ok {
-		vectorReject()
+		unboxedReject()
 	}
 	return val
 }
 
-func (g *vectorRenderer) call(fn *ssa.Function, args []vectorValue) vectorValue {
+func (g *unboxedRenderer) call(fn *ssa.Function, args []unboxedValue) unboxedValue {
 	if functionHasJITGenAnnotation(fn, "jitgen:noinline") || len(fn.Blocks) == 0 || len(args) != len(fn.Params) || len(fn.FreeVars) != 0 {
-		vectorReject()
+		unboxedReject()
 	}
-	values := map[ssa.Value]vectorValue{}
+	values := map[ssa.Value]unboxedValue{}
 	for i, arg := range args {
 		values[fn.Params[i]] = arg
 	}
-	frame := vectorFrame{vectorRenderer: g, values: values}
+	frame := unboxedFrame{unboxedRenderer: g, values: values}
 	var prev *ssa.BasicBlock
 	block := fn.Blocks[0]
 	for {
 		// Read every loop-carried operand before replacing any phi result.
-		var incoming []vectorValue
+		var incoming []unboxedValue
 		for _, ins := range block.Instrs {
 			phi, ok := ins.(*ssa.Phi)
 			if !ok {
@@ -131,7 +132,7 @@ func (g *vectorRenderer) call(fn *ssa.Function, args []vectorValue) vectorValue 
 			}
 			pred := slices.Index(block.Preds, prev)
 			if pred < 0 {
-				vectorReject()
+				unboxedReject()
 			}
 			incoming = append(incoming, frame.read(phi.Edges[pred]))
 		}
@@ -142,7 +143,7 @@ func (g *vectorRenderer) call(fn *ssa.Function, args []vectorValue) vectorValue 
 		for _, ins := range block.Instrs {
 			g.budget--
 			if g.budget < 0 {
-				vectorReject()
+				unboxedReject()
 			}
 			emitSSAInstruction(&frame, ins)
 		}
@@ -150,73 +151,73 @@ func (g *vectorRenderer) call(fn *ssa.Function, args []vectorValue) vectorValue 
 			return frame.result
 		}
 		if frame.successor >= len(block.Succs) {
-			vectorReject()
+			unboxedReject()
 		}
 		prev, block = block, block.Succs[frame.successor]
 	}
 }
 
-func (*vectorFrame) emitOther(ssa.Instruction)  { vectorReject() }
-func (*vectorFrame) EmitPhi(*ssa.Phi)           {} // resolved in parallel on block entry
-func (*vectorFrame) EmitJump(*ssa.Jump)         {}
-func (f *vectorFrame) EmitReturn(v *ssa.Return) { f.result = f.read(v.Results[0]); f.returned = true }
+func (*unboxedFrame) emitOther(ssa.Instruction)  { unboxedReject() }
+func (*unboxedFrame) EmitPhi(*ssa.Phi)           {} // resolved in parallel on block entry
+func (*unboxedFrame) EmitJump(*ssa.Jump)         {}
+func (f *unboxedFrame) EmitReturn(v *ssa.Return) { f.result = f.read(v.Results[0]); f.returned = true }
 
-func (f *vectorFrame) EmitIf(v *ssa.If) {
+func (f *unboxedFrame) EmitIf(v *ssa.If) {
 	c := f.read(v.Cond).uniform
 	// Divergent branches need an active-lane mask. Never execute both arms.
 	if c == nil || c.Value == nil || c.Value.Kind() != constant.Bool {
-		vectorReject()
+		unboxedReject()
 	}
 	if !constant.BoolVal(c.Value) {
 		f.successor = 1
 	}
 }
 
-func (f *vectorFrame) EmitIndexAddr(v *ssa.IndexAddr) {
+func (f *unboxedFrame) EmitIndexAddr(v *ssa.IndexAddr) {
 	index := f.read(v.Index).uniform
 	if !f.read(v.X).directory || index == nil || index.Value == nil {
-		vectorReject()
+		unboxedReject()
 	}
 	n, ok := constant.Int64Val(index.Value)
 	if !ok || n < 0 || n >= int64(f.arity) {
-		vectorReject()
+		unboxedReject()
 	}
-	f.values[v] = vectorValue{expr: fmt.Sprintf("args[%d]", n), address: true}
+	f.values[v] = unboxedValue{expr: fmt.Sprintf("args[%d]", n), address: true}
 }
 
-func (f *vectorFrame) EmitUnOp(v *ssa.UnOp) {
+func (f *unboxedFrame) EmitUnOp(v *ssa.UnOp) {
 	a := f.read(v.X)
 	if v.Op == token.MUL && a.address {
 		a.address = false
 		a.boxed = true
 		f.values[v] = a
 	} else if a.uniform != nil && v.Op == token.NOT {
-		f.values[v] = vectorValue{uniform: foldSSAConstant(v.Type(), v.Op, a.uniform, nil).value}
+		f.values[v] = unboxedValue{uniform: foldSSAConstant(v.Type(), v.Op, a.uniform, nil).value}
 	} else {
-		vectorReject()
+		unboxedReject()
 	}
 }
 
-func (f *vectorFrame) EmitCall(v *ssa.Call) {
-	operands := make([]vectorValue, len(v.Call.Args))
+func (f *unboxedFrame) EmitCall(v *ssa.Call) {
+	operands := make([]unboxedValue, len(v.Call.Args))
 	for i, a := range v.Call.Args {
 		operands[i] = f.read(a)
 	}
 	f.values[v] = f.emitCall(v, operands)
 }
 
-func (f *vectorFrame) EmitBinOp(v *ssa.BinOp) {
+func (f *unboxedFrame) EmitBinOp(v *ssa.BinOp) {
 	f.values[v] = f.emitBinOp(v, f.read(v.X), f.read(v.Y))
 }
 
-func (g *vectorRenderer) emitCall(v *ssa.Call, args []vectorValue) vectorValue {
-	scalar := func(c constant.Value) vectorValue { return vectorValue{uniform: ssa.NewConst(c, v.Type())} }
+func (g *unboxedRenderer) emitCall(v *ssa.Call, args []unboxedValue) unboxedValue {
+	scalar := func(c constant.Value) unboxedValue { return unboxedValue{uniform: ssa.NewConst(c, v.Type())} }
 	if builtin, ok := v.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" && args[0].directory {
 		return scalar(constant.MakeInt64(int64(g.arity)))
 	}
 	fn := v.Call.StaticCallee()
 	if fn == nil || fn.Pkg == nil || fn.Pkg.Pkg != g.pkg || fn.Signature.Results().Len() != 1 {
-		vectorReject()
+		unboxedReject()
 	}
 	if len(args) == 1 {
 		a := args[0]
@@ -233,12 +234,12 @@ func (g *vectorRenderer) emitCall(v *ssa.Call, args []vectorValue) vectorValue {
 				}
 				info, ok := g.pkg.Scope().Lookup(tag).(*types.Const)
 				if !ok {
-					vectorReject()
+					unboxedReject()
 				}
 				return scalar(info.Val())
 			case "Int":
 				if a.boolean {
-					vectorReject()
+					unboxedReject()
 				}
 				a.boxed = false
 				return a
@@ -253,55 +254,40 @@ func (g *vectorRenderer) emitCall(v *ssa.Call, args []vectorValue) vectorValue {
 	return g.call(fn, args)
 }
 
-func (g *vectorRenderer) emitBinOp(v *ssa.BinOp, a, b vectorValue) vectorValue {
+func (g *unboxedRenderer) emitBinOp(v *ssa.BinOp, a, b unboxedValue) unboxedValue {
 	if a.uniform != nil && b.uniform != nil {
 		c := foldSSAConstant(v.Type(), v.Op, a.uniform, b.uniform).value
 		if c == nil {
-			vectorReject()
+			unboxedReject()
 		}
-		return vectorValue{uniform: c}
+		return unboxedValue{uniform: c}
 	}
 	if !types.Identical(v.X.Type(), types.Typ[types.Int64]) || !types.Identical(v.Y.Type(), types.Typ[types.Int64]) {
-		vectorReject()
+		unboxedReject()
 	}
-	operand := func(x vectorValue) string {
+	operand := func(x unboxedValue) string {
 		if x.expr != "" && !x.boxed && !x.address {
 			return x.expr
 		}
 		if x.uniform != nil && x.uniform.Value != nil {
 			if n, ok := constant.Int64Val(x.uniform.Value); ok {
-				return fmt.Sprintf("ctx.integer(%d)", n)
+				return fmt.Sprintf("jitIntImmediate(%d)", n)
 			}
 		}
-		vectorReject()
+		unboxedReject()
 		return ""
 	}
-	op := ""
-	switch v.Op {
-	case token.MUL:
-		op = "Mul"
-	case token.ADD:
-		op = "Add"
-	case token.SUB:
-		op = "Sub"
-	case token.AND:
-		op = "And"
-	case token.OR:
-		op = "Or"
-	case token.XOR:
-		op = "Xor"
+	op := v.Op
+	switch op {
 	case token.LSS:
-		op = "Greater"
+		op = token.GTR
 		a, b = b, a
-	case token.GTR:
-		op = "Greater"
-	case token.EQL:
-		op = "Equal"
+	case token.ADD, token.SUB, token.MUL, token.AND, token.OR, token.XOR, token.GTR, token.EQL:
 	default:
-		vectorReject()
+		unboxedReject()
 	}
 	g.temp++
 	name := fmt.Sprintf("v%d", g.temp)
-	fmt.Fprintf(&g.body, "%s := ctx.binary(jitVector%s,%s,%s)\n", name, op, operand(a), operand(b))
-	return vectorValue{expr: name}
+	fmt.Fprintf(&g.body, "%s := ctx.emitIntValue(%s,%s,%s)\n", name, g.intAluEnum(op), operand(a), operand(b))
+	return unboxedValue{expr: name}
 }

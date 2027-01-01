@@ -20,13 +20,12 @@ func (jitNativeVector) begin(*JITContext)            {}
 func (jitNativeVector) end(*JITContext)              {}
 func (jitNativeVector) load(c *JITContext, r uint8)  { emitARM64(c, 0x3dc00080|uint32(r)) }
 func (jitNativeVector) store(c *JITContext, r uint8) { emitARM64(c, 0x3d800060|uint32(r)) }
-func (jitNativeVector) broadcast(c *JITContext, r uint8, n int64) {
-	c.EmitMovRegImm64(GoABIIntRegs[4], uint64(n))
+func (jitNativeVector) broadcast(c *JITContext, r uint8) {
 	emitARM64(c, 0x4e080c80|uint32(r)) // DUP Vd.2D,X4
 }
-func (jitNativeVector) binary(c *JITContext, op jitVectorOp, d, a, b uint8) {
+func (jitNativeVector) binary(c *JITContext, op JITIntOp, d, a, b uint8) {
 
-	if op == jitVectorMul {
+	if op == JITIntMul {
 		// Sum cross products in the upper half, then add low*low.
 		x, y, z := uint32(a), uint32(b), uint32(d)
 		emitARM64(c, 0x4ea00800|x<<5)         // REV64
@@ -38,6 +37,6 @@ func (jitNativeVector) binary(c *JITContext, op jitVectorOp, d, a, b uint8) {
 		emitARM64(c, 0x2eb08000|z)            // UMLAL
 		return
 	}
-	opcode := [...]uint32{jitVectorAdd: 0x4ee08400, jitVectorSub: 0x6ee08400, jitVectorAnd: 0x4e201c00, jitVectorOr: 0x4ea01c00, jitVectorXor: 0x6e201c00, jitVectorGreater: 0x4ee03400, jitVectorEqual: 0x6ee08c00}
+	opcode := [...]uint32{JITIntAdd: 0x4ee08400, JITIntSub: 0x6ee08400, JITIntAnd: 0x4e201c00, JITIntOr: 0x4ea01c00, JITIntXor: 0x6e201c00, JITIntGreater: 0x4ee03400, JITIntEqual: 0x6ee08c00}
 	emitARM64(c, opcode[op]|uint32(b)<<16|uint32(a)<<5|uint32(d))
 }

@@ -5,13 +5,12 @@ package main
 
 import (
 	"go/parser"
-	"os"
-	"path/filepath"
+
 	"strings"
 	"testing"
 )
 
-func TestVectorRenderer(t *testing.T) {
+func TestUnboxedRenderer(t *testing.T) {
 	const input = `package sample
  type Scmer struct { x int64 }
  const tagInt = 4
@@ -32,39 +31,21 @@ func TestVectorRenderer(t *testing.T) {
  func endless(a ...Scmer) Scmer {for { }}
  `
 	for _, tc := range []struct{ name, op string }{
-		{"inline", "jitVectorGreater,args[0],args[1]"}, {"fold", "jitVectorAdd"},
+		{"inline", "JITIntGreater,args[0],args[1]"}, {"fold", "JITIntAdd"},
 		{"divergent", ""}, {"unsupported", ""}, {"external", ""}, {"effect", ""}, {"endless", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code := generateVectorClosure(buildTestSSAFunction(t, input, tc.name))
-			if _, err := parser.ParseExpr(code); err != nil {
+			code := (&codeGen{}).unboxedSpecialization(buildTestSSAFunction(t, input, tc.name))
+			if _, err := parser.ParseExpr("func(){" + code + "}"); err != nil {
 				t.Fatalf("invalid emitter %s: %v", code, err)
 			}
 			if tc.op == "" {
-				if code != "jitUnsupportedVector" {
+				if code != "" {
 					t.Fatalf("expected rejection, got %s", code)
 				}
 			} else if !strings.Contains(code, tc.op) || strings.Contains(code, "GetTag") || strings.Contains(code, "IsNil") {
 				t.Fatalf("unexpected vector specialization %s", code)
 			}
 		})
-	}
-}
-
-func TestVectorRendererOverlay(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "example.go")
-	const src = "package sample\nvar x = T{jitEmitVector: func(){ staleInstruction() }, Other: 42}"
-	if err := os.WriteFile(path, []byte(src), 0600); err != nil {
-		t.Fatal(err)
-	}
-	overlay, ends, err := generatedEmitterOverlay(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	code := string(overlay[path])
-	start := strings.Index(code, "jitUnsupportedVector")
-	if start != strings.Index(src, "func()") || ends[path][start] != strings.Index(src, ", Other") || strings.Index(code, "Other") != strings.Index(src, "Other") || strings.Contains(code, "staleInstruction") {
-		t.Fatalf("invalid vector overlay %q, offsets %v", code, ends)
 	}
 }

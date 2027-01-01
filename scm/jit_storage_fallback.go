@@ -56,3 +56,7 @@ func CompileJITFilterStorage(*Proc, []uint8, []JITStorageGetValueEmitter) JITFil
 }
 
 func CompileJITVectorFilter(*Proc, []JITVectorColumn) *JITVectorFilter { return nil }
+
+func (*JITContext) emitVectorBinary(JITIntOp, uint8, JITValueDesc, JITValueDesc) JITValueDesc {
+	panic(jitVectorUnsupported{})
+}

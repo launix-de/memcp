@@ -3,102 +3,123 @@
 
 package scm
 
-type jitVectorOp uint8
-
-const (
-	jitVectorAdd jitVectorOp = iota
-	jitVectorMul
-	jitVectorSub
-	jitVectorAnd
-	jitVectorOr
-	jitVectorXor
-	jitVectorGreater
-	jitVectorEqual
-)
-
-type jitVectorEmitter func(*jitVectorContext, []jitVectorValue) jitVectorValue
 type jitVectorUnsupported struct{}
 
-func jitUnsupportedVector(*jitVectorContext, []jitVectorValue) jitVectorValue {
-	panic(jitVectorUnsupported{})
+// Borrow the inputs for the duration of a call-free expression. LocUnboxed
+// allows a scalar subtree to stay scalar even when its parent consumes SIMD.
+func (t *TypeDescriptor) emitUnboxed(ctx *JITContext, source []Scmer, args []JITValueDesc) JITValueDesc {
+	if t == nil || !t.jitUnboxed || t.JITEmit == nil {
+		panic(jitVectorUnsupported{})
+	}
+	return t.JITEmit(ctx, source, args, JITValueDesc{Loc: LocUnboxed})
 }
 
-// All declarations expose the same emission contract, including those for
-// which jitgen could not lower a particular control flow or operation.
-func (t *TypeDescriptor) JITEmitVector(c *jitVectorContext, args []jitVectorValue) jitVectorValue {
-	if t == nil || t.jitEmitVector == nil {
-		return jitUnsupportedVector(c, args)
+// A vector argument implies an unboxed result. The caller can also request
+// this representation for an entirely scalar subtree of a larger expression.
+func jitUnboxedOperands(args []JITValueDesc, result JITValueDesc) bool {
+	unboxed := result.Loc == LocUnboxed
+	var lanes uint8
+	for i := range args {
+		if w := args[i].Lanes; w != 0 {
+			if lanes != 0 && lanes != w {
+				panic(jitVectorUnsupported{})
+			}
+			lanes = w
+			unboxed = true
+		}
 	}
-	for _, arg := range args {
-		if arg.tag != tagInt {
+	if !unboxed {
+		return false
+	}
+	if result.Loc != LocUnboxed && result.Loc != LocAny {
+		panic(jitVectorUnsupported{})
+	}
+	for i := range args {
+		a := &args[i]
+		if a.Type != tagInt || (a.Loc != LocImm && a.Loc != LocReg && a.Loc != LocVector) || (a.Loc == LocVector) != (a.Lanes != 0) {
 			panic(jitVectorUnsupported{})
 		}
 	}
-	return t.jitEmitVector(c, args)
+	return true
 }
 
-// A uniform tag is compiler metadata. A uniform payload stays scalar until a
-// lane operation requires a broadcast.
-type jitVectorValue struct {
-	tag     uint8
-	reg     uint8
-	uniform bool
-	value   int64
+func jitIntImmediate(n int64) JITValueDesc {
+	return JITValueDesc{Type: tagInt, Loc: LocImm, Imm: NewInt(n)}
 }
 
-// The backend owns register encodings and lane width. No SIMD value can
-// survive a call into Go. A rejected specialization discards the whole leaf.
-type jitVectorBackend interface {
-	broadcast(*JITContext, uint8, int64)
-	binary(*JITContext, jitVectorOp, uint8, uint8, uint8)
-}
-type jitVectorContext struct {
-	*JITContext
-	backend jitVectorBackend
-	next    uint8
-}
-
-func (c *jitVectorContext) alloc() uint8 {
-	// Reserve v0 for masks and keep live values in the caller-saved low bank.
-	if c.next >= 7 {
+// Width is local to this operation. Constants are folded before the first
+// broadcast and a scalar register is read without consuming its owner.
+func (ctx *JITContext) emitIntValue(op JITIntOp, a, b JITValueDesc) JITValueDesc {
+	if a.Type != tagInt || b.Type != tagInt {
 		panic(jitVectorUnsupported{})
 	}
-	c.next++
-	return c.next
-}
-func (c *jitVectorContext) integer(n int64) jitVectorValue {
-	return jitVectorValue{tag: tagInt, uniform: true, value: n}
-}
-func (c *jitVectorContext) register(x jitVectorValue) uint8 {
-	if !x.uniform {
-		return x.reg
-	}
-	r := c.alloc()
-	c.backend.broadcast(c.JITContext, r, x.value)
-	return r
-}
-func (c *jitVectorContext) binary(op jitVectorOp, a, b jitVectorValue) jitVectorValue {
-	if a.tag != tagInt || b.tag != tagInt {
-		panic(jitVectorUnsupported{})
-	}
-	if op == jitVectorAdd || op == jitVectorMul {
+	if op == JITIntAdd || op == JITIntMul {
 		identity := int64(0)
-		if op == jitVectorMul {
+		if op == JITIntMul {
 			identity = 1
 		}
-		if a.uniform && a.value == identity {
+		if a.Loc == LocImm && a.Imm.Int() == identity {
 			return b
 		}
-		if b.uniform && b.value == identity {
+		if b.Loc == LocImm && b.Imm.Int() == identity {
 			return a
 		}
 	}
-	dst := jitVectorValue{tag: tagInt, reg: c.alloc()}
-	if op == jitVectorGreater || op == jitVectorEqual {
-		dst.tag = tagBool
+	if a.Loc == LocImm && b.Loc == LocImm {
+		x, y := a.Imm.Int(), b.Imm.Int()
+		switch op {
+		case JITIntAdd:
+			return jitIntImmediate(x + y)
+		case JITIntSub:
+			return jitIntImmediate(x - y)
+		case JITIntMul:
+			return jitIntImmediate(x * y)
+		case JITIntAnd:
+			return jitIntImmediate(x & y)
+		case JITIntOr:
+			return jitIntImmediate(x | y)
+		case JITIntXor:
+			return jitIntImmediate(x ^ y)
+		case JITIntGreater:
+			return JITValueDesc{Type: tagBool, Loc: LocImm, Imm: NewBool(x > y)}
+		case JITIntEqual:
+			return JITValueDesc{Type: tagBool, Loc: LocImm, Imm: NewBool(x == y)}
+		default:
+			panic(jitVectorUnsupported{})
+		}
 	}
-	c.backend.binary(c.JITContext, op, dst.reg, c.register(a), c.register(b))
-	return dst
+	typ := uint8(tagInt)
+	if op == JITIntGreater || op == JITIntEqual {
+		typ = tagBool
+	}
+	if a.Lanes != 0 || b.Lanes != 0 {
+		return ctx.emitVectorBinary(op, typ, a, b)
+	}
+	if ctx.FreeRegs&^ctx.ProtectedRegs == 0 {
+		panic(jitVectorUnsupported{})
+	}
+	r := ctx.AllocReg()
+	if a.Loc == LocImm {
+		ctx.EmitMovRegImm64(r, uint64(a.Imm.Int()))
+	} else {
+		ctx.EmitMovRegReg(r, a.Reg)
+	}
+	if typ == tagBool {
+		right := b.Reg
+		if b.Loc == LocImm {
+			right = ctx.ScratchReg
+			ctx.EmitMovRegImm64(right, uint64(b.Imm.Int()))
+		}
+		ctx.EmitCmpInt64(r, right)
+		cc := CondEqual
+		if op == JITIntGreater {
+			cc = CondSignedGreater
+		}
+		ctx.EmitSetcc(r, cc)
+	} else {
+		ctx.EmitIntBinary(op, 64, r, &b)
+	}
+	return JITValueDesc{Loc: LocReg, Type: typ, Reg: r, NoHeapPointer: true}
 }
 
 // JITVectorColumn describes consecutive integer payloads with a uniform
