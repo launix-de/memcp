@@ -127,7 +127,8 @@ func init_alu() {
 				if jitUnboxedOperands(args, result) {
 					switch len(args) {
 					case 2, 3, 4:
-						v1 := ctx.emitIntValue(JITIntAnd, args[0], args[1])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntAnd, args[0], args[1])
 						return v1
 					}
 					panic(jitVectorUnsupported{})
@@ -728,7 +729,8 @@ func init_alu() {
 				if jitUnboxedOperands(args, result) {
 					switch len(args) {
 					case 2, 3, 4:
-						v1 := ctx.emitIntValue(JITIntOr, args[0], args[1])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntOr, args[0], args[1])
 						return v1
 					}
 					panic(jitVectorUnsupported{})
@@ -1337,7 +1339,8 @@ func init_alu() {
 				if jitUnboxedOperands(args, result) {
 					switch len(args) {
 					case 2, 3, 4:
-						v1 := ctx.emitIntValue(JITIntXor, args[0], args[1])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntXor, args[0], args[1])
 						return v1
 					}
 					panic(jitVectorUnsupported{})
@@ -1924,7 +1927,8 @@ func init_alu() {
 				if jitUnboxedOperands(args, result) {
 					switch len(args) {
 					case 1, 2, 3, 4:
-						v1 := ctx.emitIntValue(JITIntSub, jitIntImmediate(-1), args[0])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntSub, JITIntImmediate(-1), args[0])
 						return v1
 					}
 					panic(jitVectorUnsupported{})
@@ -4750,22 +4754,26 @@ func init_alu() {
 				if jitUnboxedOperands(args, result) {
 					switch len(args) {
 					case 1:
-						v1 := ctx.emitIntValue(JITIntAdd, jitIntImmediate(0), args[0])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntAdd, JITIntImmediate(0), args[0])
 						return v1
 					case 2:
-						v1 := ctx.emitIntValue(JITIntAdd, jitIntImmediate(0), args[0])
-						v2 := ctx.emitIntValue(JITIntAdd, v1, args[1])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntAdd, JITIntImmediate(0), args[0])
+						v2 := ctx.EmitIntValue(JITIntAdd, v1, args[1])
 						return v2
 					case 3:
-						v1 := ctx.emitIntValue(JITIntAdd, jitIntImmediate(0), args[0])
-						v2 := ctx.emitIntValue(JITIntAdd, v1, args[1])
-						v3 := ctx.emitIntValue(JITIntAdd, v2, args[2])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntAdd, JITIntImmediate(0), args[0])
+						v2 := ctx.EmitIntValue(JITIntAdd, v1, args[1])
+						v3 := ctx.EmitIntValue(JITIntAdd, v2, args[2])
 						return v3
 					case 4:
-						v1 := ctx.emitIntValue(JITIntAdd, jitIntImmediate(0), args[0])
-						v2 := ctx.emitIntValue(JITIntAdd, v1, args[1])
-						v3 := ctx.emitIntValue(JITIntAdd, v2, args[2])
-						v4 := ctx.emitIntValue(JITIntAdd, v3, args[3])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntAdd, JITIntImmediate(0), args[0])
+						v2 := ctx.EmitIntValue(JITIntAdd, v1, args[1])
+						v3 := ctx.EmitIntValue(JITIntAdd, v2, args[2])
+						v4 := ctx.EmitIntValue(JITIntAdd, v3, args[3])
 						return v4
 					}
 					panic(jitVectorUnsupported{})
@@ -5918,7 +5926,8 @@ func init_alu() {
 				if jitUnboxedOperands(args, result) {
 					switch len(args) {
 					case 2, 3, 4:
-						v1 := ctx.emitIntValue(JITIntAdd, args[0], args[1])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntAdd, args[0], args[1])
 						return v1
 					}
 					panic(jitVectorUnsupported{})
@@ -6730,16 +6739,19 @@ func init_alu() {
 				if jitUnboxedOperands(args, result) {
 					switch len(args) {
 					case 2:
-						v1 := ctx.emitIntValue(JITIntSub, args[0], args[1])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntSub, args[0], args[1])
 						return v1
 					case 3:
-						v1 := ctx.emitIntValue(JITIntSub, args[0], args[1])
-						v2 := ctx.emitIntValue(JITIntSub, v1, args[2])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntSub, args[0], args[1])
+						v2 := ctx.EmitIntValue(JITIntSub, v1, args[2])
 						return v2
 					case 4:
-						v1 := ctx.emitIntValue(JITIntSub, args[0], args[1])
-						v2 := ctx.emitIntValue(JITIntSub, v1, args[2])
-						v3 := ctx.emitIntValue(JITIntSub, v2, args[3])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntSub, args[0], args[1])
+						v2 := ctx.EmitIntValue(JITIntSub, v1, args[2])
+						v3 := ctx.EmitIntValue(JITIntSub, v2, args[3])
 						return v3
 					}
 					panic(jitVectorUnsupported{})
@@ -11047,22 +11059,26 @@ func init_alu() {
 				if jitUnboxedOperands(args, result) {
 					switch len(args) {
 					case 1:
-						v1 := ctx.emitIntValue(JITIntMul, jitIntImmediate(1), args[0])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntMul, JITIntImmediate(1), args[0])
 						return v1
 					case 2:
-						v1 := ctx.emitIntValue(JITIntMul, jitIntImmediate(1), args[0])
-						v2 := ctx.emitIntValue(JITIntMul, v1, args[1])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntMul, JITIntImmediate(1), args[0])
+						v2 := ctx.EmitIntValue(JITIntMul, v1, args[1])
 						return v2
 					case 3:
-						v1 := ctx.emitIntValue(JITIntMul, jitIntImmediate(1), args[0])
-						v2 := ctx.emitIntValue(JITIntMul, v1, args[1])
-						v3 := ctx.emitIntValue(JITIntMul, v2, args[2])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntMul, JITIntImmediate(1), args[0])
+						v2 := ctx.EmitIntValue(JITIntMul, v1, args[1])
+						v3 := ctx.EmitIntValue(JITIntMul, v2, args[2])
 						return v3
 					case 4:
-						v1 := ctx.emitIntValue(JITIntMul, jitIntImmediate(1), args[0])
-						v2 := ctx.emitIntValue(JITIntMul, v1, args[1])
-						v3 := ctx.emitIntValue(JITIntMul, v2, args[2])
-						v4 := ctx.emitIntValue(JITIntMul, v3, args[3])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntMul, JITIntImmediate(1), args[0])
+						v2 := ctx.EmitIntValue(JITIntMul, v1, args[1])
+						v3 := ctx.EmitIntValue(JITIntMul, v2, args[2])
+						v4 := ctx.EmitIntValue(JITIntMul, v3, args[3])
 						return v4
 					}
 					panic(jitVectorUnsupported{})
@@ -19652,7 +19668,8 @@ func init_alu() {
 				if jitUnboxedOperands(args, result) {
 					switch len(args) {
 					case 2, 3, 4:
-						v1 := ctx.emitIntValue(JITIntEqual, args[1], jitIntImmediate(0))
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntEqual, args[1], JITIntImmediate(0))
 						if v1.Loc != LocImm || v1.Imm.Bool() {
 							panic(jitVectorUnsupported{})
 						}
@@ -20966,7 +20983,8 @@ func init_alu() {
 				if jitUnboxedOperands(args, result) {
 					switch len(args) {
 					case 2, 3, 4:
-						v1 := ctx.emitIntValue(JITIntGreater, args[1], args[0])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntGreater, args[1], args[0])
 						return v1
 					}
 					panic(jitVectorUnsupported{})
@@ -21303,7 +21321,8 @@ func init_alu() {
 				if jitUnboxedOperands(args, result) {
 					switch len(args) {
 					case 2, 3, 4:
-						v1 := ctx.emitIntValue(JITIntGreater, args[0], args[1])
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntGreater, args[0], args[1])
 						return v1
 					}
 					panic(jitVectorUnsupported{})

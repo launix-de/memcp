@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2024-2026  Carl-Philip Hänsch
+Copyright (C) 2024-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -3268,6 +3268,12 @@ const jitCallbackInlineCost = 256
 // evaluated again. The declaration decides whether the resulting Proc funcval
 // may live in the current JIT frame or needs one typed heap allocation.
 func jitEmitGeneratedCallBoundary(ctx *JITContext, declaration *Declaration, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+	if result.Loc == LocUnboxed {
+		if result.Type != tagBool || !jitLanePredicate(declaration) {
+			return JITVectorUnsupported()
+		}
+		return ctx.emitPredicateLanes(declaration, args)
+	}
 	for index := range args {
 		if args[index].Loc != LocLambdaTemplate {
 			continue
@@ -3296,6 +3302,9 @@ func jitGeneratedEmitterInline(ctx *JITContext, declaration *Declaration, args [
 	// their SerialProc path needs a real callable. Materialize callbacks once
 	// at the declaration boundary instead of abandoning the enclosing JIT proc.
 	for index, arg := range args {
+		if arg.Lanes != 0 {
+			return false
+		}
 		if arg.Loc == LocLambdaTemplate {
 			if param := jitDeclarationParam(declaration, index, len(args)); param != nil && hasTypeKind(param.Kind, "func") {
 				for _, input := range param.Params {

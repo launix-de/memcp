@@ -418,12 +418,19 @@ func measureMapReduceBufferCalibration(source string, width int, direct *JITCost
 	return compileNS, currentNS, fusedNS, expressionUnits
 }
 
+type calibrationWords []uint64
+
+func (words *calibrationWords) JITEmit(ctx *JITContext, idx, result JITValueDesc) JITValueDesc {
+	return ctx.VectorLoadUint64(*words, idx)
+}
+
 // Use the same SUM probe and sample count as the direct scalar reducer.
 // The direct reader also pays for materialization, omitted conservatively.
 func measureVectorReducer(proc *Proc, rows int) (float64, float64) {
-	columns := []JITVectorColumn{{Words: make([]uint64, rows), Offset: -1}}
-	for i := range columns[0].Words {
-		columns[0].Words[i] = uint64(i&255) + 1
+	words := make(calibrationWords, rows)
+	columns := []JITVectorColumn{&words}
+	for i := range words {
+		words[i] = uint64(i & 255)
 	}
 	var compile, run [jitCalibrationSamples]float64
 	for i := range compile {
@@ -619,7 +626,7 @@ func jitExpressionCost(expression Scmer, vector *bool) int {
 	cost := 1
 	declaration := DeclarationForValue(list[0])
 	if vector != nil && *vector {
-		if declaration == nil || declaration.Type == nil || !declaration.Type.jitUnboxed {
+		if declaration == nil || declaration.Type == nil || (!declaration.Type.jitUnboxed && !jitLanePredicate(declaration)) {
 			*vector = false
 		} else if required := declaration.Type.jitNonzeroArgs; required != 0 {
 			// Discard a known failure before reserving executable memory. Nested

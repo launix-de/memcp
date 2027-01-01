@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -57,6 +57,9 @@ func (s *StorageSparse) String() string {
 //	reading legacy data forever.
 
 func (s *StorageSparse) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result scm.JITValueDesc) scm.JITValueDesc {
+	if idx.Lanes != 0 {
+		return ctx.EmitGetterLanes(jitGoABI_547e824077c6209b, unsafe.Pointer(s), idx, s.JITValueType())
+	}
 	var d3 scm.JITValueDesc
 	_ = d3
 	var d4 scm.JITValueDesc
@@ -1593,4 +1596,11 @@ func (s *StorageSparse) proposeCompression(i uint32) ColumnStorage {
 
 func (s *StorageSparse) DistinctCount() uint {
 	return uint(len(s.values)) + 1 // +1 for nil values
+}
+
+// BEGIN jitgen prepared Go ABI entries
+var jitGoABI_547e824077c6209b uint64
+
+func init() {
+	jitGoABI_547e824077c6209b = scm.GoFuncAddr((*StorageSparse).GetValue)
 }

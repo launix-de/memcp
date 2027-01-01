@@ -10,13 +10,21 @@ import (
 	"unsafe"
 )
 
+type testVectorSource struct {
+	Words  []uint64
+	Offset int64
+}
+
+func (s *testVectorSource) JITEmit(ctx *JITContext, idx, result JITValueDesc) JITValueDesc {
+	return ctx.EmitIntValue(JITIntAdd, ctx.VectorLoadUint64(s.Words, idx), JITIntImmediate(s.Offset))
+}
 func TestJITVectorFilter(t *testing.T) {
 	if jitVectorLanes() == 0 {
 		t.Skip("no supported SIMD extension")
 	}
 	columns := []JITVectorColumn{
-		{Words: []uint64{3, 0, 9, 10, 1, 1 << 63, 1<<63 - 1, 2, 11, 101}, Offset: -1},
-		{Words: []uint64{1, 0, 8, 7, 0, 1<<63 - 1, 1 << 63, 1, 1, 0}},
+		&testVectorSource{Words: []uint64{3, 0, 9, 10, 1, 1 << 63, 1<<63 - 1, 2, 11, 101}, Offset: -1},
+		&testVectorSource{Words: []uint64{1, 0, 8, 7, 0, 1<<63 - 1, 1 << 63, 1, 1, 0}},
 	}
 	for _, expr := range []string{
 		"(> x y)", "(> (mod x 7) y)", "(< (mod x -3) 0)", "(> 5 x)", "(> (- 9 x) y)",
@@ -39,7 +47,7 @@ func TestJITVectorFilter(t *testing.T) {
 			}
 			for i, got := range mask[:8] {
 				want := uint64(0)
-				if ToBool(Apply(fn, NewInt(int64(columns[0].Words[i+1])-1), NewInt(int64(columns[1].Words[i+1])))) {
+				if ToBool(Apply(fn, NewInt(int64(columns[0].(*testVectorSource).Words[i+1])-1), NewInt(int64(columns[1].(*testVectorSource).Words[i+1])))) {
 					want = ^uint64(0)
 				}
 				if got != want {
@@ -58,11 +66,11 @@ func TestJITVectorUnsupported(t *testing.T) {
 		reason, op string
 		args       []JITValueDesc
 	}{
-		{"no specialization", "bit_shift_left", []JITValueDesc{jitIntImmediate(2), jitIntImmediate(1)}},
-		{"uniform float", ">", []JITValueDesc{jitIntImmediate(2), {Type: tagFloat, Loc: LocImm}}},
-		{"zero divisor", "mod", []JITValueDesc{jitIntImmediate(2), jitIntImmediate(0)}},
+		{"no specialization", "bit_shift_left", []JITValueDesc{JITIntImmediate(2), JITIntImmediate(1)}},
+		{"uniform float", ">", []JITValueDesc{JITIntImmediate(2), {Type: tagFloat, Loc: LocImm}}},
+		{"zero divisor", "mod", []JITValueDesc{JITIntImmediate(2), JITIntImmediate(0)}},
 		{"inconsistent lanes", "-", []JITValueDesc{wrongWidth, narrow}},
-		{"unsupported arity", ">", []JITValueDesc{jitIntImmediate(2)}},
+		{"unsupported arity", ">", []JITValueDesc{JITIntImmediate(2)}},
 		{"no register available", "+", []JITValueDesc{wrongWidth, wrongWidth}},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
@@ -82,7 +90,7 @@ func TestJITVectorUnsupported(t *testing.T) {
 	if _, ok := JITVectorExpressionCost(fn.Proc().Body); ok {
 		t.Fatal("scalar opcode passed admission")
 	}
-	col := JITVectorColumn{Words: make([]uint64, 8)}
+	col := &testVectorSource{Words: make([]uint64, 8)}
 	if k := CompileJITVectorFilter(fn.Proc(), []JITVectorColumn{col, col}); k != nil {
 		t.Fatal("incomplete kernel was published")
 	}
@@ -93,8 +101,8 @@ func TestJITVectorBounds(t *testing.T) {
 		return
 	}
 	fn := Eval(Optimize(Read(t.Name(), "(lambda (a b) (> a b))", true), &Globalenv, nil), &Globalenv)
-	short := JITVectorColumn{Words: make([]uint64, 8)}
-	long := JITVectorColumn{Words: make([]uint64, 12)}
+	short := &testVectorSource{Words: make([]uint64, 8)}
+	long := &testVectorSource{Words: make([]uint64, 12)}
 	k := CompileJITVectorFilter(fn.Proc(), []JITVectorColumn{long, short})
 	if k == nil {
 		t.Fatal("no vector kernel")
@@ -128,7 +136,7 @@ func TestJITVectorOperandWidths(t *testing.T) {
 		t.Skip("no supported SIMD extension")
 	}
 	sub := declarations["-"].Type
-	folded := sub.emitUnboxed(&JITContext{}, nil, []JITValueDesc{jitIntImmediate(3), jitIntImmediate(7)})
+	folded := sub.emitUnboxed(&JITContext{}, nil, []JITValueDesc{JITIntImmediate(3), JITIntImmediate(7)})
 	if folded.Loc != LocImm || folded.Lanes != 0 || folded.Imm.Int() != -4 {
 		t.Fatalf("bad scalar fold %+v", folded)
 	}
@@ -160,10 +168,10 @@ func TestJITVectorOperandWidths(t *testing.T) {
 		t.Fatal("no mixed kernel")
 	}
 	fn := jitRuntimeFunction[jitVectorKernel](unsafe.Pointer(holders[0]))
-	col := JITVectorColumn{Words: []uint64{3, 1<<63 + 7, 49, 1<<63 - 1}}
+	col := &testVectorSource{Words: []uint64{3, 1<<63 + 7, 49, 1<<63 - 1}}
 	var got [4]uint64
 	for _, n := range []uintptr{2, 11, 101} {
-		fn(n, 7, &col, &got[0])
+		fn(n, 7, unsafe.Pointer(col), &got[0])
 		for i, v := range got[:width] {
 			if want := 2 * (uint64(n) - 7 - col.Words[i]); v != want {
 				t.Fatalf("n=%d lane %d: got %d want %d", n, i, v, want)
@@ -176,7 +184,7 @@ func TestJITVectorMapReduce(t *testing.T) {
 	if jitVectorLanes() == 0 {
 		t.Skip("no supported SIMD extension")
 	}
-	input := []JITVectorColumn{{Words: []uint64{3, 0, 9, 10, 1, 1 << 63, 1<<63 - 1, 2, 11, 101}, Offset: -1}, {Words: []uint64{1, 0, 8, 7, 0, 1<<63 - 1, 1 << 63, 1, 1, 0}, Offset: 3}}
+	input := []JITVectorColumn{&testVectorSource{Words: []uint64{3, 0, 9, 10, 1, 1 << 63, 1<<63 - 1, 2, 11, 101}, Offset: -1}, &testVectorSource{Words: []uint64{1, 0, 8, 7, 0, 1<<63 - 1, 1 << 63, 1, 1, 0}, Offset: 3}}
 	lambda := func(source string) Scmer {
 		return Eval(Optimize(Read(t.Name(), source, true), &Globalenv, nil), &Globalenv)
 	}
@@ -202,7 +210,7 @@ func TestJITVectorMapReduce(t *testing.T) {
 			expected := start
 			hits := 0
 			for i := 1; i < 9; i++ {
-				x, y := NewInt(int64(input[0].Words[i])-1), NewInt(int64(input[1].Words[i])+3)
+				x, y := NewInt(int64(input[0].(*testVectorSource).Words[i])-1), NewInt(int64(input[1].(*testVectorSource).Words[i])+3)
 				if p == nil || ToBool(Apply(f, x, y)) {
 					expected = Apply(fn, expected, x, y)
 					hits++

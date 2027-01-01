@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -89,6 +89,9 @@ func (s *StorageSCMER) String() string {
 //	line. This adds a representation for the new Scmer tag without changing the
 //	legacy framing or the decoding of any previously supported Scmer value.
 func (s *StorageSCMER) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result scm.JITValueDesc) scm.JITValueDesc {
+	if idx.Lanes != 0 {
+		return ctx.EmitGetterLanes(jitGoABI_ddf09b941d92fa75, unsafe.Pointer(s), idx, s.JITValueType())
+	}
 	/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
 	ctx.TrackPointer(unsafe.Pointer(s))
 	thisptr := scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uintptr(unsafe.Pointer(s)))), NoHeapPointer: true}
@@ -651,4 +654,11 @@ func decodePersistentColumnValue(line []byte) scm.Scmer {
 		panic(err)
 	}
 	return value
+}
+
+// BEGIN jitgen prepared Go ABI entries
+var jitGoABI_ddf09b941d92fa75 uint64
+
+func init() {
+	jitGoABI_ddf09b941d92fa75 = scm.GoFuncAddr((*StorageSCMER).GetValue)
 }

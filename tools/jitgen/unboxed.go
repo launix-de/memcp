@@ -18,7 +18,9 @@ import (
 // space. Only payload operations survive in the generated emitter.
 // This runs in jitgen, never in the query compiler.
 type unboxedValue struct {
-	argBit    uint8 // direct argument provenance for admission guards
+	text      bool
+	field     string // immutable receiver path, evaluated at specialization
+	argBit    uint8  // direct argument provenance for admission guards
 	uniform   *ssa.Const
 	expr      string
 	directory bool
@@ -30,7 +32,10 @@ type unboxedValue struct {
 type unboxedUnsupported struct{}
 
 type unboxedRenderer struct {
-	nonzero uint8
+	stringInputs, usedLength bool
+	choices                  []bool
+	branch                   int
+	nonzero                  uint8
 	*codeGen
 	body   strings.Builder
 	arity  int
@@ -67,7 +72,16 @@ func (cg *codeGen) unboxedSpecialization(fn *ssa.Function) (string, unboxedPolic
 		g := unboxedRenderer{codeGen: cg, arity: arity, budget: 256, pkg: pkg}
 		code := g.render(fn)
 		if code == "" {
+			g = unboxedRenderer{codeGen: cg, arity: arity, budget: 256, pkg: pkg, stringInputs: true}
+			if candidate := g.render(fn); candidate != "" && g.usedLength {
+				code = "jitRequireRawStrings(args)\n" + candidate
+			}
+		}
+		if code == "" {
 			continue
+		}
+		if !g.stringInputs {
+			code = "jitRequireInts(args)\n" + code
 		}
 		// Only advertise facts required by every supported arity.
 		policy.enabled = true
@@ -75,6 +89,7 @@ func (cg *codeGen) unboxedSpecialization(fn *ssa.Function) (string, unboxedPolic
 		if _, exists := cases[code]; !exists {
 			variants = append(variants, code)
 		}
+
 		cases[code] = append(cases[code], fmt.Sprint(arity))
 	}
 	for _, code := range variants {
@@ -175,6 +190,16 @@ func (f *unboxedFrame) EmitReturn(v *ssa.Return) { f.result = f.read(v.Results[0
 
 func (f *unboxedFrame) EmitIf(v *ssa.If) {
 	cond := f.read(v.Cond)
+	if f.storageMode && cond.field != "" {
+		if f.branch == len(f.choices) {
+			panic(vectorBranch(cond.field))
+		}
+		if !f.choices[f.branch] {
+			f.successor = 1
+		}
+		f.branch++
+		return
+	}
 	c := cond.uniform
 	if c == nil {
 		// A nullable guard may fold only once actual operand descriptors are
@@ -208,6 +233,19 @@ func (f *unboxedFrame) returnsNil(block *ssa.BasicBlock) bool {
 }
 
 func (f *unboxedFrame) EmitIndexAddr(v *ssa.IndexAddr) {
+	if f.storageMode {
+		base := f.read(v.X)
+		if base.field == "" {
+			unboxedReject()
+		}
+		slice, ok := v.X.Type().Underlying().(*types.Slice)
+		if !ok || !types.Identical(slice.Elem(), types.Typ[types.Uint64]) {
+			unboxedReject()
+		}
+		index := f.read(v.Index)
+		f.values[v] = unboxedValue{expr: f.tempExpr("ctx.VectorLoadUint64(" + base.field + "," + storageOperand(index) + ")"), address: true}
+		return
+	}
 	index := f.read(v.Index).uniform
 	if !f.read(v.X).directory || index == nil || index.Value == nil {
 		unboxedReject()
@@ -221,9 +259,16 @@ func (f *unboxedFrame) EmitIndexAddr(v *ssa.IndexAddr) {
 
 func (f *unboxedFrame) EmitUnOp(v *ssa.UnOp) {
 	a := f.read(v.X)
-	if v.Op == token.MUL && a.address {
+	if f.storageMode && v.Op == token.MUL && a.field != "" {
+		if isScmerType(v.Type()) {
+			a.boxed = true
+			a.expr = "scm.JITValueDesc{Loc:scm.LocImm,Type:" + a.field + ".GetTag(),Imm:" + a.field + "}"
+		}
+		f.values[v] = a
+	} else if v.Op == token.MUL && a.address {
 		a.address = false
-		a.boxed = true
+		a.boxed = !f.storageMode
+		a.text = f.stringInputs
 		f.values[v] = a
 	} else if a.uniform != nil && v.Op == token.NOT {
 		f.values[v] = unboxedValue{uniform: foldSSAConstant(v.Type(), v.Op, a.uniform, nil).value}
@@ -249,15 +294,38 @@ func (g *unboxedRenderer) emitCall(v *ssa.Call, args []unboxedValue) unboxedValu
 	if builtin, ok := v.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" && args[0].directory {
 		return scalar(constant.MakeInt64(int64(g.arity)))
 	}
+	if builtin, ok := v.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" && len(args) == 1 && args[0].text && !args[0].boxed && types.Identical(v.Call.Args[0].Type(), types.Typ[types.String]) {
+		g.usedLength = true
+		return unboxedValue{expr: g.tempExpr("ctx.emitStringLength(" + args[0].expr + ")")}
+	}
 	fn := v.Call.StaticCallee()
+	if g.storageMode && fn != nil && fn.Pkg != nil && fn.Pkg.Pkg.Path() == "github.com/launix-de/memcp/scm" && fn.Name() == "NewInt" && len(args) == 1 {
+		return unboxedValue{expr: storageOperand(args[0]), boxed: true}
+	}
 	if fn == nil || fn.Pkg == nil || fn.Pkg.Pkg != g.pkg || fn.Signature.Results().Len() != 1 {
 		unboxedReject()
 	}
 	if len(args) == 1 {
 		a := args[0]
+		if a.boxed && a.text {
+			if fn.Name() == "String" && types.Identical(v.Type(), types.Typ[types.String]) {
+				a.boxed = false
+				return a
+			}
+			if fn.Signature.Recv() == nil {
+				unboxedReject()
+			}
+			switch fn.Name() {
+			case "IsBufferString", "IsCString", "IsBString", "IsNil", "IsSourceInfo":
+				return scalar(constant.MakeBool(false))
+			case "IsString":
+				return scalar(constant.MakeBool(true))
+			}
+			unboxedReject()
+		}
 		if a.boxed && fn.Signature.Recv() != nil && types.Identical(fn.Signature.Recv().Type(), g.pkg.Scope().Lookup("Scmer").Type()) {
 			switch fn.Name() {
-			case "IsNil", "IsFloat":
+			case "IsNil", "IsFloat", "IsSourceInfo", "IsString":
 				return scalar(constant.MakeBool(false))
 			case "IsInt":
 				return scalar(constant.MakeBool(!a.boolean))
@@ -303,7 +371,7 @@ func unboxedOperand(x unboxedValue) string {
 	}
 	if x.uniform != nil && x.uniform.Value != nil {
 		if n, ok := constant.Int64Val(x.uniform.Value); ok {
-			return fmt.Sprintf("jitIntImmediate(%d)", n)
+			return fmt.Sprintf("JITIntImmediate(%d)", n)
 		}
 	}
 	unboxedReject()
@@ -330,6 +398,9 @@ func (g *unboxedRenderer) emitBinOp(v *ssa.BinOp, a, b unboxedValue) unboxedValu
 		}
 		return unboxedValue{uniform: c}
 	}
+	if g.storageMode {
+		return g.storageBinary(v, a, b)
+	}
 	if !types.Identical(v.X.Type(), types.Typ[types.Int64]) || !types.Identical(v.Y.Type(), types.Typ[types.Int64]) {
 		unboxedReject()
 	}
@@ -355,6 +426,113 @@ func (g *unboxedRenderer) emitBinOp(v *ssa.BinOp, a, b unboxedValue) unboxedValu
 	}
 	g.temp++
 	name := fmt.Sprintf("v%d", g.temp)
-	fmt.Fprintf(&g.body, "%s := ctx.emitIntValue(%s,%s,%s)\n", name, g.intAluEnum(op), unboxedOperand(a), unboxedOperand(b))
+	fmt.Fprintf(&g.body, "%s := ctx.EmitIntValue(%s,%s,%s)\n", name, g.intAluEnum(op), unboxedOperand(a), unboxedOperand(b))
 	return unboxedValue{expr: name}
+}
+
+// A receiver-dependent branch runs in the generated emitter, never in the
+// row loop. Explore only bounded, immutable choices at generator build time.
+type vectorBranch string
+
+func storageVectorEmitter(fn *ssa.Function, receiver string) string {
+	reject := "return ctx.EmitGetterLanes(scm.GoFuncAddr((*" + receiver + ").GetValue),unsafe.Pointer(s),idx,s.JITValueType())\n"
+	var render func([]bool) string
+	render = func(path []bool) (code string) {
+		defer func() {
+			switch r := recover().(type) {
+			case nil:
+			case unboxedUnsupported:
+				code = reject
+			case vectorBranch:
+				if len(path) >= 4 {
+					code = reject
+					return
+				}
+				yes, no := render(append(path, true)), render(append(path, false))
+				if yes == no {
+					code = yes
+					return
+				}
+				code = fmt.Sprintf("if %s {\n%s}\n%s", r, yes, no)
+			default:
+				panic(r)
+			}
+		}()
+		if len(fn.Params) != 2 || fn.Pkg == nil {
+			return reject
+		}
+		g := unboxedRenderer{codeGen: &codeGen{storageMode: true}, budget: 256, pkg: fn.Pkg.Pkg, choices: path}
+		out := g.call(fn, []unboxedValue{{field: "s"}, {expr: "idx"}})
+		if !out.boxed || out.expr == "" {
+			return reject
+		}
+		return g.body.String() + "return " + out.expr + "\n"
+	}
+	return "if idx.Lanes!=0 {\n" + render(nil) + "}\n"
+}
+
+func (f *unboxedFrame) EmitFieldAddr(v *ssa.FieldAddr) {
+	base := f.read(v.X)
+	if !f.storageMode || base.field == "" {
+		unboxedReject()
+	}
+	st, ok := v.X.Type().Underlying().(*types.Pointer)
+	if !ok {
+		unboxedReject()
+	}
+	t, ok := st.Elem().Underlying().(*types.Struct)
+	if !ok || !strings.Contains(t.Tag(v.Field), `jit:"immutable-after-finish"`) {
+		unboxedReject()
+	}
+	f.values[v] = unboxedValue{field: base.field + "." + t.Field(v.Field).Name()}
+}
+
+func (f *unboxedFrame) EmitConvert(v *ssa.Convert) {
+	if f.stringInputs && types.Identical(v.X.Type(), types.Typ[types.Int]) && types.Identical(v.Type(), types.Typ[types.Int64]) && targetSizes.Sizeof(v.X.Type()) == 8 {
+		f.values[v] = f.read(v.X)
+		return
+	}
+	if !f.storageMode || !integerType(v.X.Type()) || !integerType(v.Type()) || targetSizes.Sizeof(v.Type()) != 8 {
+		unboxedReject()
+	}
+	f.values[v] = f.read(v.X)
+}
+
+func integerType(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsInteger != 0
+}
+
+func (g *unboxedRenderer) tempExpr(expr string) string {
+	g.temp++
+	name := fmt.Sprintf("v%d", g.temp)
+	fmt.Fprintf(&g.body, "%s := %s\n", name, expr)
+	return name
+}
+func storageOperand(v unboxedValue) string {
+	if v.field != "" && !v.boxed {
+		return "scm.JITIntImmediate(int64(" + v.field + "))"
+	}
+	if v.uniform != nil {
+		return "scm." + unboxedOperand(v)
+	}
+	return unboxedOperand(v)
+}
+func (g *unboxedRenderer) storageBinary(v *ssa.BinOp, a, b unboxedValue) unboxedValue {
+	if !integerType(v.X.Type()) || !integerType(v.Y.Type()) || targetSizes.Sizeof(v.X.Type()) != 8 {
+		unboxedReject()
+	}
+	var op string
+	switch v.Op {
+	case token.ADD, token.SUB, token.MUL, token.OR, token.AND, token.XOR:
+		op = g.intAluEnum(v.Op)
+	case token.QUO, token.REM, token.SHL, token.SHR:
+		if v.X.Type().Underlying().(*types.Basic).Info()&types.IsUnsigned == 0 {
+			unboxedReject()
+		}
+		op = map[token.Token]string{token.QUO: "scm.JITUintQuo", token.REM: "scm.JITUintRem", token.SHL: "scm.JITUintShl", token.SHR: "scm.JITUintShr"}[v.Op]
+	default:
+		unboxedReject()
+	}
+	return unboxedValue{expr: g.tempExpr(fmt.Sprintf("ctx.EmitIntValue(%s,%s,%s)", op, storageOperand(a), storageOperand(b)))}
 }

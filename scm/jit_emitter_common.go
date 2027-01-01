@@ -32,6 +32,10 @@ const (
 	JITIntXor
 	JITIntGreater
 	JITIntEqual
+	JITUintQuo
+	JITUintRem
+	JITUintShl
+	JITUintShr
 )
 
 type jitIntOperandKind uint8

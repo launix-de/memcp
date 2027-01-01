@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -1176,6 +1176,9 @@ func (s *StorageString) DistinctCount() uint {
 
 // JITEmit currently preserves the complete string decoding path through GetValue.
 func (s *StorageString) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result scm.JITValueDesc) scm.JITValueDesc {
+	if idx.Lanes != 0 {
+		return ctx.EmitGetterLanes(jitGoABI_c0c7a147cb272f9b, unsafe.Pointer(s), idx, s.JITValueType())
+	}
 	var d0 scm.JITValueDesc
 	_ = d0
 	var d1 scm.JITValueDesc
@@ -10016,7 +10019,9 @@ func base64Encoding(format StringFormat) *base64.Encoding {
 
 // BEGIN jitgen prepared Go ABI entries
 var jitGoABI_abee595aa8f5322c uint64
+var jitGoABI_c0c7a147cb272f9b uint64
 
 func init() {
 	jitGoABI_abee595aa8f5322c = scm.GoFuncAddr(scm.NewString)
+	jitGoABI_c0c7a147cb272f9b = scm.GoFuncAddr((*StorageString).GetValue)
 }

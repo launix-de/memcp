@@ -2262,13 +2262,11 @@ func (t *storageShard) prepareTypedScanFilter(condition scm.Scmer, ccols []Colum
 // A vector load must describe the actual prepared reader. Proxies, overlays
 // and nullable encodings must never be bypassed by reading a backing column.
 func boundVectorColumn(col ColumnStorage, reader ColumnReader) (scm.JITVectorColumn, bool) {
-	source, ok := col.(interface {
-		vectorColumn(ColumnReader) (scm.JITVectorColumn, bool)
-	})
-	if !ok {
-		return scm.JITVectorColumn{}, false
+	owner, ok := col.(interface{ ownsJITReader(ColumnReader) bool })
+	if !ok || (reader != col && !owner.ownsJITReader(reader)) || !scm.JITVectorInputType(col.JITValueType()) {
+		return nil, false
 	}
-	return source.vectorColumn(reader)
+	return col, true
 }
 
 func vectorColumns(cols []ColumnStorage, readers []ColumnReader) []scm.JITVectorColumn {

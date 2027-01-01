@@ -57,6 +57,25 @@ const storageIntVersion = 0
 //	             padding byte, so all pre-versioning data reads correctly as v0.
 
 func (s *StorageInt) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result scm.JITValueDesc) scm.JITValueDesc {
+	if idx.Lanes != 0 {
+		if s.hasNull {
+			return ctx.EmitGetterLanes(jitGoABI_827b93dbd9d44970, unsafe.Pointer(s), idx, s.JITValueType())
+		}
+		v1 := ctx.EmitIntValue(scm.JITIntMul, idx, scm.JITIntImmediate(int64(s.bitsize)))
+		v2 := ctx.EmitIntValue(scm.JITUintQuo, v1, scm.JITIntImmediate(64))
+		v3 := ctx.EmitIntValue(scm.JITUintRem, v1, scm.JITIntImmediate(64))
+		v4 := ctx.VectorLoadUint64(s.chunk, v2)
+		v5 := ctx.EmitIntValue(scm.JITUintShl, v4, v3)
+		v6 := ctx.EmitIntValue(scm.JITIntAdd, v2, scm.JITIntImmediate(1))
+		v7 := ctx.VectorLoadUint64(s.chunk, v6)
+		v8 := ctx.EmitIntValue(scm.JITIntSub, scm.JITIntImmediate(64), v3)
+		v9 := ctx.EmitIntValue(scm.JITUintShr, v7, v8)
+		v10 := ctx.EmitIntValue(scm.JITIntOr, v5, v9)
+		v11 := ctx.EmitIntValue(scm.JITIntSub, scm.JITIntImmediate(64), scm.JITIntImmediate(int64(s.bitsize)))
+		v12 := ctx.EmitIntValue(scm.JITUintShr, v10, v11)
+		v13 := ctx.EmitIntValue(scm.JITIntAdd, v12, scm.JITIntImmediate(int64(s.offset)))
+		return v13
+	}
 	var d0 scm.JITValueDesc
 	_ = d0
 	var d1 scm.JITValueDesc
@@ -1530,15 +1549,6 @@ func (s *StorageInt) String() string {
 	}
 }
 
-// Full-width integers are stored as one word per row, plus a uniform
-// signed offset. Exclude the sentinel word from the accessible range.
-func (s *StorageInt) vectorColumn(reader ColumnReader) (scm.JITVectorColumn, bool) {
-	if s.bitsize != 64 || s.hasNull || (reader != s && reader != &s.storageJITFunctions) {
-		return scm.JITVectorColumn{}, false
-	}
-	return scm.JITVectorColumn{Words: s.chunk[:s.count], Offset: s.offset}, true
-}
-
 func (s *StorageInt) GetCachedReader(hints ColumnReadHints) ColumnReader {
 	return s.storageJITFunctions.reader(s)
 }
@@ -1906,3 +1916,10 @@ func (s *StorageInt) proposeCompression(i uint32) ColumnStorage {
 }
 
 func (s *StorageInt) DistinctCount() uint { return uint(s.count) }
+
+// BEGIN jitgen prepared Go ABI entries
+var jitGoABI_827b93dbd9d44970 uint64
+
+func init() {
+	jitGoABI_827b93dbd9d44970 = scm.GoFuncAddr((*StorageInt).GetValue)
+}

@@ -47,6 +47,8 @@ type perSSAInstrEmitter struct {
 // Only operations with both scalar and vector lowering belong in the shared
 // dispatch. Each renderer owns its handling of the remaining instructions.
 type ssaInstructionEmitter interface {
+	EmitFieldAddr(*ssa.FieldAddr)
+	EmitConvert(*ssa.Convert)
 	EmitIndexAddr(*ssa.IndexAddr)
 	EmitUnOp(*ssa.UnOp)
 	EmitCall(*ssa.Call)
@@ -60,6 +62,10 @@ type ssaInstructionEmitter interface {
 
 func emitSSAInstruction(e ssaInstructionEmitter, instr ssa.Instruction) {
 	switch v := instr.(type) {
+	case *ssa.FieldAddr:
+		e.EmitFieldAddr(v)
+	case *ssa.Convert:
+		e.EmitConvert(v)
 	case *ssa.IndexAddr:
 		e.EmitIndexAddr(v)
 	case *ssa.UnOp:
@@ -89,10 +95,6 @@ func (e perSSAInstrEmitter) emitOther(instr ssa.Instruction) {
 		e.EmitLookup(v)
 	case *ssa.Index:
 		e.EmitIndex(v)
-	case *ssa.FieldAddr:
-		e.EmitFieldAddr(v)
-	case *ssa.Convert:
-		e.EmitConvert(v)
 	case *ssa.ChangeType:
 		e.EmitChangeType(v)
 	case *ssa.Alloc:

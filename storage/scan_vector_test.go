@@ -43,7 +43,7 @@ func TestVectorScanVisibleIDs(t *testing.T) {
 	}
 	for _, input := range [][]scm.Scmer{{scm.NewInt(0), scm.NewInt(1)}, {a[0], a[1], scm.NewNil()}} {
 		other := buildStorageInt(input)
-		if _, ok := other.vectorColumn(other); ok {
+		if k := scm.CompileJITVectorFilter(proc.Proc(), vectorColumns([]ColumnStorage{other, right}, []ColumnReader{other, readers[1]})); k != nil {
 			t.Fatal("unrepresentable input admitted")
 		}
 	}
@@ -120,5 +120,37 @@ func TestVectorScanShardMapReducer(t *testing.T) {
 	got, n, hits := m.reduceVisiblePrefix(scm.NewInt(0), ids)
 	if n != rows || hits != rows/2 || got.Int() != rows/2*128 {
 		t.Fatalf("filtered map got %v %d %d", got, n, hits)
+	}
+}
+
+func TestVectorScanText(t *testing.T) {
+	if !scm.JITEnabled() {
+		t.Skip("requires JIT")
+	}
+	var data []scm.Scmer
+	for i := range 33 {
+		data = append(data, scm.NewString([]string{"alpha", "NiEdLe", "needle", "nÉédle", "⚙needle!", "", "needle_"}[i%7]))
+	}
+	col := buildStorageString(data)
+	reader := col.GetCachedReader(ReadAuto)
+	defer ReleaseColumnReader(reader)
+	for _, src := range []string{`(lambda (x) (> (strlen x) 6))`, `(lambda (x) (strlike x "%needle%" "utf8mb4_general_ci" "\\"))`, `(lambda (x) (strlike_cs x "needle%"))`} {
+		p := optimizedScanProc(t, src)
+		k := scm.CompileJITVectorFilter(p.Proc(), vectorColumns([]ColumnStorage{col}, []ColumnReader{reader}))
+		if k == nil {
+			t.Fatalf("missing kernel for %s tag %d", src, col.JITValueType())
+		}
+		mask := make([]uint64, 32)
+		for range 4 {
+			if k.Filter(1, mask) != 32 {
+				t.Fatal("lost batch")
+			}
+			for i, v := range mask {
+				want := scm.Apply(p, data[i+1]).Bool()
+				if (v != 0) != want {
+					t.Fatalf("%s row %d mask %x want %v", src, i+1, v, want)
+				}
+			}
+		}
 	}
 }

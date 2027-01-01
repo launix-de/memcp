@@ -5,6 +5,8 @@
 
 package scm
 
+import "unsafe"
+
 // emitIntLaneCall is the scalar boundary of the vector storage ABI. The
 // generator supplies a pure, statically bound int64 helper. Each enabled
 // lane calls the ordinary Go ABI in row order, with zero for disabled lanes.
@@ -149,4 +151,98 @@ func (frame *jitLaneFrame) operand(arg *JITValueDesc, lane int32) goCallArgWord 
 		off += lane
 	}
 	return goCallArgWord{loc: LocStack, stackOff: off, groupWords: 1}
+}
+
+// EmitGetterLanes preserves opaque boxed values across the group's calls.
+// Each completed Scmer becomes a stack root before the next safepoint.
+func (ctx *JITContext) EmitGetterLanes(address uint64, receiver unsafe.Pointer, index JITValueDesc, tag uint8) JITValueDesc {
+	width := index.Lanes
+	if !JITVectorInputType(tag) || tag == tagInt || int(width) != jitVectorLanes() || index.Loc != LocSeries || index.Imm.Int() != 1 || index.MemPtr != 0 {
+		return JITVectorUnsupported()
+	}
+	ctx.TrackPointer(receiver)
+	frame := ctx.spillLaneFrame(width)
+	if frame.homes[index.Reg] < 0 {
+		return JITVectorUnsupported()
+	}
+	base := ctx.AllocStack(16 * int32(width))
+	row := ctx.AllocStack(8)
+	words := [2]goCallArgWord{{loc: LocImm, imm: uint64(uintptr(receiver)), groupWords: 1}, {loc: LocStack, stackOff: row, groupWords: 1}}
+	for i := int32(0); i < int32(width); i++ {
+		ctx.EmitMovRegMem(RegR11, RegRSP, frame.homes[index.Reg])
+		ctx.EmitShrRegImm8(RegR11, 3)
+		ctx.EmitAddRegImm32(RegR11, i)
+		ctx.EmitStoreRegMem(RegR11, RegRSP, row)
+		off := base + i*16
+		ctx.EmitGoCallToStack(address, words[:], []int32{off, off + 8})
+		ctx.setStackPointer(jitStackRootFrameSP, off, true)
+	}
+	frame.restore(ctx)
+	return JITValueDesc{Loc: LocLanePairs, Type: tag, Lanes: width, StackOff: base, Rooted: true}
+}
+
+// Keep string formats, collations, escape handling and NULL semantics in
+// the declared function. Only an exact true makes it into the filter mask.
+func (ctx *JITContext) emitPredicateLanes(d *Declaration, args []JITValueDesc) JITValueDesc {
+	width := uint8(jitVectorLanes())
+	varying := false
+	for _, a := range args {
+		if a.Loc == LocLanePairs && a.Lanes == width {
+			varying = true
+		} else if a.Loc == LocImm {
+			ctx.TrackPointer(unsafe.Pointer(a.Imm.ptr))
+		} else {
+			return JITVectorUnsupported()
+		}
+	}
+	if !varying {
+		return JITVectorUnsupported()
+	}
+	frame := ctx.spillLaneFrame(width)
+	base := ctx.AllocStack(8 * int32(width))
+	result := JITValueDesc{Loc: LocStackPair, StackOff: ctx.AllocStack(16), Rooted: true}
+	var operands [5]JITValueDesc
+	for i := int32(0); i < int32(width); i++ {
+		for j, a := range args {
+			if a.Loc == LocLanePairs {
+				a.Loc = LocStackPair
+				a.StackOff += 16 * i
+				a.Lanes = 0
+			}
+			operands[j] = a
+		}
+		jitEmitGoVariadicCallFromDescs(ctx, d.Fn, operands[:len(args)], result)
+		ctx.EmitMovRegMem(RegR11, RegRSP, result.StackOff+8)
+		ctx.EmitStoreRegMem(RegR11, RegRSP, base+i*8)
+	}
+	frame.restore(ctx)
+	raw := ctx.vectorValue(tagInt, width)
+	ctx.EmitLeaRegMem(GoABIIntRegs[4], RegRSP, base)
+	jitNativeVector{}.load(ctx, uint8(raw.Reg-RegX0))
+	return ctx.EmitIntValue(JITIntEqual, raw, JITIntImmediate(int64(NewBool(true).aux)))
+}
+
+// len(String(x)) for a proven plain string reads the existing Scmer
+// length without materializing the string or calling a Go helper.
+func (ctx *JITContext) emitStringLength(x JITValueDesc) JITValueDesc {
+	if x.Type != tagString {
+		return JITVectorUnsupported()
+	}
+	if x.Loc == LocImm {
+		return JITIntImmediate(int64(auxVal(x.Imm.aux)))
+	}
+	if x.Loc != LocLanePairs || int(x.Lanes) != jitVectorLanes() {
+		return JITVectorUnsupported()
+	}
+	base := ctx.AllocStack(8 * int32(x.Lanes))
+	tmp := GoABIIntRegs[4]
+	for i := int32(0); i < int32(x.Lanes); i++ {
+		ctx.EmitMovRegMem(tmp, RegRSP, x.StackOff+16*i+8)
+		ctx.EmitShrRegImm8(tmp, 8)
+		ctx.EmitStoreRegMem(tmp, RegRSP, base+8*i)
+	}
+	dst := ctx.vectorValue(tagInt, x.Lanes)
+	ctx.EmitLeaRegMem(tmp, RegRSP, base)
+	jitNativeVector{}.load(ctx, uint8(dst.Reg-RegX0))
+	return dst
 }

@@ -30,15 +30,15 @@ func TestJITLaneCall(t *testing.T) {
 		ctx.EmitMovRegMem(GoABIIntRegs[4], RegRCX, 0)
 		v := ctx.vectorValue(tagInt, width)
 		arch.load(ctx, uint8(v.Reg-RegX0))
-		mask := ctx.emitIntValue(JITIntGreater, v, jitIntImmediate(0))
-		extra := ctx.emitIntLaneCall(addr, []JITValueDesc{x, jitIntImmediate(7), jitIntImmediate(5)}, JITValueDesc{})
+		mask := ctx.EmitIntValue(JITIntGreater, v, JITIntImmediate(0))
+		extra := ctx.emitIntLaneCall(addr, []JITValueDesc{x, JITIntImmediate(7), JITIntImmediate(5)}, JITValueDesc{})
 		if extra.Loc != LocReg || extra.Lanes != 0 {
 			t.Fatal("uniform call widened its result")
 		}
 		q := ctx.emitIntLaneCall(addr, []JITValueDesc{x, v, extra}, mask)
 		// Both the original vector and the input register must survive the group.
-		out := ctx.emitIntValue(JITIntAdd, q, v)
-		out = ctx.emitIntValue(JITIntSub, out, x)
+		out := ctx.EmitIntValue(JITIntAdd, q, v)
+		out = ctx.EmitIntValue(JITIntSub, out, x)
 		arch.store(ctx, uint8(out.Reg-RegX0))
 		arch.end(ctx)
 	}
@@ -48,9 +48,9 @@ func TestJITLaneCall(t *testing.T) {
 	}
 	fn := jitRuntimeFunction[jitVectorKernel](unsafe.Pointer(holders[0]))
 	for _, words := range [][]uint64{{0, 3, 7, 0}, {9, 0, 0, 11}, {0, 0, 0, 0}, {1, 2, 3, 4}} {
-		col := JITVectorColumn{Words: words}
+		col := words
 		var got [4]uint64
-		fn(42, 0, &col, &got[0])
+		fn(42, 0, unsafe.Pointer(&col), &got[0])
 		for i, v := range got[:width] {
 			want := words[i] - 42
 			if words[i] != 0 {

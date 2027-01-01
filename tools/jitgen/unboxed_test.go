@@ -57,3 +57,31 @@ func TestUnboxedRenderer(t *testing.T) {
 		})
 	}
 }
+
+func TestUnboxedRendererStorage(t *testing.T) {
+	const input = "package sample\ntype Scmer struct{}\n" +
+		"type Arbitrary struct { Fixed Scmer `jit:\"immutable-after-finish\"`; Ready bool `jit:\"immutable-after-finish\"`; Mutable Scmer }\n" +
+		`func get(s *Arbitrary,i uint32) Scmer {if s.Ready{return s.Fixed};return s.Mutable}
+ func opaque(s *Arbitrary,i uint32) Scmer {if i!=0{return s.Fixed};return s.Mutable}`
+	for _, name := range []string{"get", "opaque"} {
+		code := storageVectorEmitter(buildTestSSAFunction(t, input, name), "Arbitrary")
+		if _, err := parser.ParseExpr("func(){" + code + "}"); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(code, "s.Mutable") || !strings.Contains(code, "EmitGetterLanes") || strings.Contains(code, "s.Fixed") != (name == "get") || strings.Contains(code, "s.Ready") != (name == "get") {
+			t.Fatalf("%s: %s", name, code)
+		}
+	}
+}
+
+func TestUnboxedRendererStringLength(t *testing.T) {
+	const input = `package sample
+ type Scmer struct{}
+ func String(x Scmer) string
+ func NewInt(x int64) Scmer
+ func measure(a ...Scmer) Scmer { return NewInt(int64(len(String(a[0])))) }`
+	code, p := (&codeGen{}).unboxedSpecialization(buildTestSSAFunction(t, input, "measure"))
+	if !p.enabled || !strings.Contains(code, "jitRequireRawStrings(args)") || !strings.Contains(code, "ctx.emitStringLength(args[0])") {
+		t.Fatalf("missing typed length: %s", code)
+	}
+}

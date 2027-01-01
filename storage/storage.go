@@ -471,6 +471,9 @@ func (j *storageJITFunctions) GetValueMulti(recids []uint32, target []scm.Scmer,
 	j.getValueMulti(recids, target, stride)
 }
 
+// Only the cached reader of this exact storage may share its emitter.
+func (j *storageJITFunctions) ownsJITReader(r ColumnReader) bool { return r == j }
+
 func (j *storageJITFunctions) reader(fallback ColumnReader) ColumnReader {
 	if j.getValue != nil && j.getValueRange != nil && j.getValueMulti != nil {
 		return j

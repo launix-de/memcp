@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2024-2026  Carl-Philip Hänsch
+Copyright (C) 2024-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -1585,6 +1585,9 @@ func (s *StorageComputeProxy) DistinctCount() uint {
 
 // JITEmit preserves lazy compute semantics by calling the ordinary reader.
 func (s *StorageComputeProxy) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result scm.JITValueDesc) scm.JITValueDesc {
+	if idx.Lanes != 0 {
+		return ctx.EmitGetterLanes(jitGoABI_8b853275ac5df1eb, unsafe.Pointer(s), idx, s.JITValueType())
+	}
 	/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
 	ctx.TrackPointer(unsafe.Pointer(s))
 	thisptr := scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uintptr(unsafe.Pointer(s)))), NoHeapPointer: true}
@@ -1650,7 +1653,9 @@ func (s *StorageComputeProxy) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc,
 
 // BEGIN jitgen prepared Go ABI entries
 var jitGoABI_768605af24b9cde2 uint64
+var jitGoABI_8b853275ac5df1eb uint64
 
 func init() {
 	jitGoABI_768605af24b9cde2 = scm.GoFuncAddr((*StorageComputeProxy).getValueTx)
+	jitGoABI_8b853275ac5df1eb = scm.GoFuncAddr((*StorageComputeProxy).GetValue)
 }

@@ -19,6 +19,8 @@ Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 package scm
 
+import "unsafe"
+
 // JITEnabled reports whether this binary contains the native JIT backend.
 //
 //jitgen:noinline
@@ -69,3 +71,11 @@ func CompileJITVectorReducer(*Proc, []JITVectorColumn, Scmer, *Proc, []JITVector
 	return nil
 }
 func (*JITContext) activeLaneMask() JITValueDesc { panic(jitVectorUnsupported{}) }
+
+func (*JITContext) EmitGetterLanes(uint64, unsafe.Pointer, JITValueDesc, uint8) JITValueDesc {
+	return JITVectorUnsupported()
+}
+func (*JITContext) emitStringLength(JITValueDesc) JITValueDesc { return JITVectorUnsupported() }
+func (*JITContext) emitPredicateLanes(*Declaration, []JITValueDesc) JITValueDesc {
+	return JITVectorUnsupported()
+}

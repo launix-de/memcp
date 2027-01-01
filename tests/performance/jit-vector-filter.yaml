@@ -1,7 +1,7 @@
 # Copyright (C) 2027 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
-  description: SIMD integer filters, maps and reductions on full-width columns
+  description: JIT scans with integer and text predicates, maps and reductions
   isolated: true
   performance_rows: 60003
 setup:
@@ -14,6 +14,15 @@ setup:
           (list (if (equal? (mod i 2) 0) (+ -6000000000000000000 i) (+ 6000000000000000000 i))
                 (if (equal? (mod i 3) 0) (+ 6100000000000000000 i) (+ -6100000000000000000 i))))))
       (rebuild (table "memcp-tests" false "vector_pairs" false nil) true false))
+- sql: DROP TABLE IF EXISTS vector_text
+- sql: CREATE TABLE vector_text (body TEXT, pattern TEXT) ENGINE=memory
+- scm: |
+    (begin
+      (insert (table "memcp-tests" false "vector_text" false nil) '("body" "pattern")
+        (map (produceN 60003) (lambda (i)
+          (list (concat i " alpha manual reference ordinary text "
+            (if (equal? (mod i 64) 0) "needle" "other")) "%z%"))))
+      (rebuild (table "memcp-tests" false "vector_text" false nil) true false))
 test_cases:
 - name: Compare signed columns with a partial final batch
   sql: SELECT COUNT(*) AS hits FROM vector_pairs WHERE lhs > rhs
@@ -76,6 +85,22 @@ test_cases:
   timing_samples: 201
   timing_aggregation: total
   threshold_ms: 5000
+# A column pattern requires a scan. Avoid group-cache reuse by
+# requesting matching rows directly, with an empty result to bound HTTP cost.
+- name: Search distinct strings for an absent infix
+  sql: SELECT body FROM vector_text WHERE body LIKE pattern
+  expect: {rows: 0}
+  warmup: 0
+  timing_samples: 51
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Count strings with a case insensitive infix
+  sql: SELECT COUNT(*) AS hits FROM vector_text WHERE body LIKE '%NEEDLE%'
+  expect: {rows: 1, data: [{hits: 938}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
 - name: Compare signed remainders in PostgreSQL
   syntax: psql
   sql: SELECT COUNT(*) AS hits FROM vector_pairs WHERE lhs % 7 > rhs % 7
@@ -114,4 +139,5 @@ test_cases:
   sql: SELECT COUNT(*) FROM vector_pairs WHERE lhs > missing_rhs
   expect: {error: true}
 cleanup:
+- sql: DROP TABLE vector_text
 - sql: DROP TABLE vector_pairs

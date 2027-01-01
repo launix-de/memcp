@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -307,6 +307,9 @@ func (s *StorageDecimal) finish() {
 //	storages[] (storage.go); keep magic 13 as a legacy reader forever.
 
 func (s *StorageDecimal) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result scm.JITValueDesc) scm.JITValueDesc {
+	if idx.Lanes != 0 {
+		return ctx.EmitGetterLanes(jitGoABI_359a59a0e58c8bf1, unsafe.Pointer(s), idx, s.JITValueType())
+	}
 	var d0 scm.JITValueDesc
 	_ = d0
 	var d1 scm.JITValueDesc
@@ -1554,3 +1557,10 @@ func (s *StorageDecimal) Deserialize(f io.Reader) uint {
 }
 
 func (s *StorageDecimal) DistinctCount() uint { return s.inner.DistinctCount() }
+
+// BEGIN jitgen prepared Go ABI entries
+var jitGoABI_359a59a0e58c8bf1 uint64
+
+func init() {
+	jitGoABI_359a59a0e58c8bf1 = scm.GoFuncAddr((*StorageDecimal).GetValue)
+}

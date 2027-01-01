@@ -446,6 +446,9 @@ func main() {
 			newText = storageFallbackEmitter(si, genErr)
 		}
 
+		if si.sourceName == "GetValue" {
+			newText = storageVectorEmitter(ssaFn, si.typeName) + newText
+		}
 		if doPatch {
 			// Patch body of JITEmit method (between { and })
 			bodyStart := fset.Position(si.emitterBody.Lbrace).Offset + 1
