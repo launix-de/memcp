@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023 - 2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027 Carl-Philip Hänsch
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -1174,6 +1174,16 @@ https://mariadb.com/docs/server/reference/sql-statements/transactions/sql-statem
 				(statement text false (lambda (_tx) (sql_transaction_end session true))) true)
 			(statement text (sql_recovery_statement? text) body))))))
 
+/* The native writer and locking reader use the same typed conflict.
+Only translate it at the reporting boundary, after statement recovery. */
+(define sql_lock_timeout? (lambda (cause) (begin
+	(define diagnostic (failure_diagnostic cause))
+	(if diagnostic (and (equal? (diagnostic "code") 1205)
+		(equal? (diagnostic "sqlstate") "HY000")) false))))
+
+(define psql_reported_failure (lambda (cause)
+	(if (sql_lock_timeout? cause) "could not obtain lock on row (SQLSTATE 55P03)" cause)))
+
 (define sql_execute_formula (lambda (session tx formula resultrow resultfields runtime_inputs)
 	(formula session tx resultrow resultfields runtime_inputs)))
 
@@ -1411,7 +1421,7 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 						(error_log (concat e) schema (req "username") query)
 						((res "header") "Content-Type" "text/plain; charset=utf-8")
 						((res "status") 500)
-						((res "print") "SQL Error: " e)
+						((res "print") "SQL Error: " (psql_reported_failure e))
 				)))
 			)
 			(begin

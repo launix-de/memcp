@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026, 2024, 2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027 Carl-Philip Hänsch
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -165,6 +165,7 @@ the ORDER BY keys and joins the texts with the separator. */
 		(atom "BY" true)
 		(atom "VALUES" true)
 		(atom "FROM" true)
+		(atom "FOR" true)
 		(atom "LEFT" true)
 		(atom "RIGHT" true)
 		(atom "INNER" true)
@@ -517,6 +518,13 @@ values by ordinal because a SELECT may project the same title twice. */
 		/* The callback outlives CREATE TRIGGER's cached plan. Its DML guards
 		belong inside the callback, rather than the creator's guard dispatcher. */
 		(define trigger_planning (if trigger_runtime_inputs planning_session (newsession)))
+		/* Bind INSERT destinations against the selected target, independently
+		of the subject table supplying OLD and NEW. CREATE retains its deferred
+		target resolution until the callback has an execution context. */
+		(define trigger_insert_columns (lambda (target names)
+			(cons (symbol "list") (if trigger_runtime_inputs
+				(sql_storage_column_names (sql_write_column_declarations schema target trigger_planning tx) names true)
+				names))))
 		(define params (list (symbol "OLD") (symbol "NEW") (symbol "session") (symbol "tx")))
 		(define is_after (or (equal? timing "after_insert") (equal? timing "after_update") (equal? timing "after_delete")))
 		(define changed_rows_sym (symbol "changed_rows"))
@@ -571,10 +579,10 @@ values by ordinal because a SELECT may project the same title twice. */
 						(define cols (car (cdr (cdr stmt))))
 						(define vals (car (cdr (cdr (cdr stmt)))))
 						(define ignore (car (cdr (cdr (cdr (cdr stmt))))))
-						(list (list (symbol "insert") (list (symbol "table") schema false tbl false)
-							(cons (symbol "list") cols)
+						(list (physical_insert_producer (list (symbol "insert") (list (symbol "table") schema false tbl false (quote tx))
+							(trigger_insert_columns tbl cols)
 							(cons (symbol "list") (map vals (lambda (row) (cons (symbol "list") (map row transform_trigger_expr)))))
-							(list (symbol "list")) (if ignore (list (symbol "lambda") '() 0) nil) false nil (symbol "tx"))))
+							(list (symbol "list")) (if ignore (list (symbol "lambda") '() 0) nil) false nil (symbol "tx")))))
 
 					/* INSERT INTO tbl (cols) <full SELECT> - stmt is (!insert_select tbl cols inner_select ignore) */
 					/* Reuses sql_select + build_queryplan_term (same as top-level INSERT...SELECT) */
@@ -608,18 +616,17 @@ values by ordinal because a SELECT may project the same title twice. */
 						/* Use the relational plan for every SELECT shape, including
 						SELECT literals without FROM. It alone owns whether zero, one,
 						or many rows are emitted. */
-						(list (list (symbol "begin")
-							(list (symbol "set") (symbol "resultrow")
-								(list (symbol "lambda") (list (symbol "item"))
-									(list (symbol "insert") (list (symbol "table") schema false tbl false)
-										(cons (symbol "list") cols)
-										(list (symbol "list")
-											(cons (symbol "list")
-												(mysql_insert_row_values (symbol "item") select_width)))
-										(list (symbol "list"))
-										(if ignore (list (symbol "lambda") '() 0) nil)
-										false nil (symbol "tx"))))
-							(build_mutation_source_plan (sql_expand_views inner_t policy trigger_planning tx) trigger_planning tx))))
+						(define target (list 'table schema false tbl false 'tx))
+						/* The complete SELECT owns one nested INSERT statement,
+						including an empty source or several emitted rows. */
+						(list (physical_mutation_producer (list target) (list "insert" '())
+							(list (list 'lambda (list 'resultrow)
+								(build_mutation_source_plan (sql_expand_views inner_t policy trigger_planning tx) trigger_planning tx))
+								(list 'lambda (list 'item)
+									(list 'insert target (trigger_insert_columns tbl cols)
+										(list 'list (cons 'list (mysql_insert_row_values 'item select_width)))
+										(list 'list) (if ignore (list 'lambda '() 0) nil)
+										false nil 'tx))))))
 
 					/* UPDATE table SET ... WHERE ... - stmt is (!update tbl assignments where) */
 					'!update
@@ -734,7 +741,12 @@ values by ordinal because a SELECT may project the same title twice. */
 									'('get_assoc 'NEW col) (list (quote get_assoc) changed_rows_sym col)
 									((symbol get_assoc) ((symbol nth) (symbol __sql_runtime_inputs) 1) col)
 									(list (quote get_assoc) changed_rows_sym col)
-									(cons head tail) (cons head (map tail current_new))
+									/* A scan reducer can be an immediately applied lambda.
+									Visit its operator too, keeping literal data and binders intact. */
+									((symbol quote) _datum) expr
+									((symbol lambda) parameters body)
+									(list 'lambda parameters (current_new body))
+									(cons head tail) (cons (current_new head) (map tail current_new))
 									expr)))
 								(current_new stmt)))))
 							changed_rows_sym)))
@@ -1467,7 +1479,7 @@ assignments. The conflict callback always uses the same physical names. */
 	(define sql_select_clear_stage (lambda (query) (match query
 		((symbol query-block) schema tables fields condition group having order limit offset hidden stages facts)
 		(list (quote query-block) schema tables fields condition group having nil nil nil '() '()
-			(filter facts (lambda (entry) (has? (list 'distinct_after_group 'distinct_projection_group) (car entry)))))
+			(filter facts (lambda (entry) (has? (list 'distinct_after_group 'distinct_projection_group 'row_reservation) (car entry)))))
 		'(schema tables fields condition group having order limit offset) (list schema tables fields condition group having nil nil nil)
 		_ query
 	)))
@@ -1622,14 +1634,13 @@ assignments. The conflict callback always uses the same physical names. */
 			(define having sql_expression)
 		)
 		(define window sql_select_window)
-		/* Locking reads are accepted for MySQL compatibility. MemCP's
-		transaction layer owns visibility and write serialization. */
-		(? (atom "FOR" true) (atom "UPDATE" true))
+		(? (atom "FOR" true) (define locking (atom "UPDATE" true))
+			(? (define immediate (atom "NOWAIT" true))))
 	) (begin
 			(define projected_exprs (extract_assoc (merge cols) (lambda (_title expr) expr)))
 			(define sources (if (nil? from) '() (merge from)))
 			(define mode (if distinct (projection_distinct_mode group projected_exprs) nil))
-			(list (quote query-block) schema sources (merge cols) condition
+			(define block (list (quote query-block) schema sources (merge cols) condition
 				(if (equal? mode 'distinct_projection_group) projected_exprs group)
 				having (car window) (cadr window) (nth window 2) '() '()
 				(merge (list
@@ -1641,7 +1652,8 @@ assignments. The conflict callback always uses the same physical names. */
 						(list (list (quote group_projection_mode) (quote representative)))
 						'())
 					(if calc_found_rows (list (list (quote sql_calc_found_rows) true)) '())
-					(if distinct (projection_distinct_facts mode) '())))))))
+					(if distinct (projection_distinct_facts mode) '())))))
+			(if locking (query_block_with_row_reservation block (not (nil? immediate)) true false tx) block))))
 	(define sql_union_left (parser (or sql_select_core
 		(parser '("(" (define branch sql_select) ")") branch))))
 	(define sql_union_term (parser '(
@@ -2606,11 +2618,21 @@ different frontend (for example RDF) is used. */
 
 (define sql_trigger_discard_result (lambda (_value) nil))
 
-(define sql_trigger_invoke (lambda (source context OLD NEW session tx) (begin
+(define sql_trigger_execute (lambda (source context OLD NEW session tx) (begin
 	(define formula (cached_parse sql_trigger_queryplan_cache "sql-trigger"
 		(list sql_parse_trigger_invocation (list "exact_guards" true)) (context "schema")
 		(json_encode (list source context)) (sql_trigger_source_policy context) "" session false tx))
 	(sql_execute_formula session tx formula sql_trigger_discard_result sql_trigger_discard_result (list OLD NEW)))))
+
+/* A native row callback can arrive without a statement transaction.
+In that case schema_read would retain no definitions between compilation
+and execution. Give that SQL invocation its own autocommit scope. Never
+enter another statement or finish a transaction supplied by the caller. */
+(define sql_trigger_invoke (lambda (source context OLD NEW session tx)
+	(if (nil? tx)
+		(with_autocommit (newsession) nil 0 "SQL row trigger" (lambda (implicit)
+			(sql_trigger_execute source context OLD NEW session implicit)))
+		(sql_trigger_execute source context OLD NEW session tx))))
 
 (define sql_trigger_source_compile (lambda (source context) (begin
 	(define semantic_context (sql_trigger_semantic_context context))

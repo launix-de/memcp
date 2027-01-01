@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027 Carl-Philip Hänsch
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -145,7 +145,7 @@ https://www.postgresql.org/docs/18/sql-createindex.html */
 	(atom "HAVING" true)
 	(atom "BY" true)
 	(atom "VALUES" true)
-	(atom "FROM" true)
+	(atom "FOR" true)
 	(atom "FROM" true)
 	(atom "LEFT" true)
 	(atom "RIGHT" true)
@@ -878,13 +878,17 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(define having psql_expression)
 		)
 		(define window psql_select_window)
+		(? (atom "FOR" true) (define locking (atom "UPDATE" true))
+			(? (define immediate (atom "NOWAIT" true))))
 	) (begin
 			(define fields (merge cols))
 			(define projected (if distinct (extract_assoc fields (lambda (_title expr) expr)) '()))
 			(define mode (if distinct (projection_distinct_mode group projected) nil))
-			(list (quote query-block) schema (if (nil? from) '() (merge from)) fields condition
+			(define block (list (quote query-block) schema (if (nil? from) '() (merge from)) fields condition
 				(if (equal? mode 'distinct_projection_group) projected group)
-				having (car window) (cadr window) (nth window 2) '() '() (if distinct (projection_distinct_facts mode) '())))))
+				having (car window) (cadr window) (nth window 2) '() '() (if distinct (projection_distinct_facts mode) '())))
+			(if locking (query_block_with_row_reservation block (not (nil? immediate)) false true tx) block))))
+
 	(define psql_union_left (parser (or psql_select_core
 		(parser '("(" (define branch psql_select) ")") branch))))
 	(define psql_union_term (parser '(
@@ -1031,6 +1035,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 	) (begin
 			/* policy: write access check */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
+			(define target_columns (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx))
 			(set do_nothing (match onconflict '(do_nothing) true _ false))
 			(set conflictupdates (match onconflict '(do_update u) u _ nil))
 			(set updaterows3 (coalesce conflictupdates updaterows))
@@ -1038,10 +1043,10 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 				(map_assoc (merge updaterows3) (lambda (col value)
 					(sql_duplicate_update_value (coalesce schema2 schema) tbl value
 						(if (nil? conflictupdates) nil "excluded") tx planning_session)))))
-			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 false))
+			(set updaterows2 (sql_storage_assignments target_columns updaterows2 false))
 			(set updatecols (if (nil? updaterows3) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) false))
-			(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (cons list (map (sql_type_lower_annotations '() datasets) (lambda (dataset) (cons list dataset)))) (cons list updatecols)
+			(define coldesc (sql_storage_column_names target_columns (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) false))
+			(physical_insert_producer '('insert '('table (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (sql_insert_values_expr datasets) (cons list updatecols)
 				(if (or do_nothing (and ignoreexists (nil? updaterows3)))
 					'((quote lambda) '() 0)
 					(if ignoreexists '('lambda '() true) (if (nil? updaterows3) nil '('lambda (map updatecols (lambda (c) (symbol c))) '('$update (cons 'list (map_assoc updaterows2 (lambda (k v) (replace_stupid v)))))))))
@@ -1076,12 +1081,13 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 	) (begin
 			/* policy: write access check */
 			(if policy (policy (coalesce schema2 schema) tbl true) true)
+			(define target_columns (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx))
 			(set updaterows2 (if (nil? updaterows) nil
 				(map_assoc (merge updaterows) (lambda (col value)
 					(sql_duplicate_update_value (coalesce schema2 schema) tbl value nil tx planning_session)))))
-			(set updaterows2 (sql_storage_assignments (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) updaterows2 false))
+			(set updaterows2 (sql_storage_assignments target_columns updaterows2 false))
 			(set updatecols (if (nil? updaterows) '() (cons "$update" (merge_unique (extract_assoc updaterows2 (lambda (k v) (extract_stupid v)))))))
-			(define coldesc (sql_storage_column_names (sql_write_column_declarations (coalesce schema2 schema) tbl planning_session tx) (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) false))
+			(define coldesc (sql_storage_column_names target_columns (coalesce coldesc (table_insertable_columns (coalesce schema2 schema) tbl tx)) false))
 			(physical_mutation_producer (list (list (quote table) (coalesce schema2 schema) false tbl false (quote tx))) (list "insert"
 				(list))
 				(physical_insert_select_count
