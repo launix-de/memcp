@@ -4150,6 +4150,22 @@ Replacing the projection cannot cross a grouping or duplicate boundary. */
 			(list (list 'not (list 'nil? (car witness))) (cadr witness) (nth witness 2)))
 		(empty_list? (qb_group inner))
 		(make_plain_exists_stage_rewrite inner args)
+		/* A closed grouped producer may have many surviving rows. Expose one
+		presence value to the caller, never the individual group counts. */
+		(and (grouped_exists_inner_supported? inner)
+			(not (nil? (qb_having inner)))
+			(not (exists_query_has_window? inner))
+			(empty_list? (qb_stages inner))
+			(in_union_candidate_scope_closed? inner '() (if (>= (count args) 3) (nth args 2) nil))
+			(not (query_requires_fresh_invocation? inner (lambda (_id) nil) false)))
+		(begin
+			(define rows (make_scalar_aggregate_stage_rewrite_using inner args true))
+			(define count_query (make_query_block (qb_schema rows) (qb_sources rows)
+				(list "present" (cons 'aggregate aggregate_count_descriptor))
+				(qb_where rows) '() nil '() nil nil '() (qb_stages rows) (qb_facts rows)))
+			(define witness (make_scalar_aggregate_stage_rewrite count_query
+				(list (car args) count_query nil)))
+			(list (list '> (car witness) 0) (cadr witness) (nth witness 2)))
 		(make_grouped_exists_stage_rewrite inner args)))))
 
 (define combine_exists_union_results (lambda (results)

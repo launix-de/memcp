@@ -1,0 +1,101 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Grouped presence in HAVING consumes completed inner groups exactly once
+  isolated: true
+setup:
+- sql: CREATE TABLE having_parent(k INT, v INT)
+- sql: INSERT INTO having_parent VALUES(1,2),(1,3),(2,9),(3,NULL)
+- sql: CREATE TABLE having_child(k INT, v INT)
+- sql: INSERT INTO having_child VALUES(1,1),(2,1),(2,2),(3,NULL)
+test_cases:
+- name: No surviving group rejects every parent
+  syntax: tsql
+  sql: |
+    SELECT x.k, SUM(x.v) AS total FROM having_parent x
+    GROUP BY x.k HAVING SUM(x.v)>0 AND EXISTS (
+      SELECT x.k FROM having_child x GROUP BY x.k HAVING SUM(x.v)>3
+    ) ORDER BY x.k
+  expect: {rows: 0, data: []}
+- name: One surviving group admits both positive parent totals
+  syntax: tsql
+  sql: |
+    SELECT x.k, SUM(x.v) AS total FROM having_parent x
+    GROUP BY x.k HAVING SUM(x.v)>0 AND EXISTS (
+      SELECT x.k FROM having_child x GROUP BY x.k HAVING SUM(x.v)=3
+    ) ORDER BY x.k
+  expect: &positive {rows: 2, data: [{k: 1, total: 5}, {k: 2, total: 9}]}
+- name: Different inner counts cannot split or multiply outer totals
+  syntax: tsql
+  sql: &several |
+    SELECT x.k, SUM(x.v) AS total FROM having_parent x
+    GROUP BY x.k HAVING SUM(x.v)>0 AND EXISTS (
+      SELECT x.k FROM having_child x GROUP BY x.k HAVING SUM(x.v)>0
+    ) ORDER BY x.k
+  expect: *positive
+- name: MySQL multiple surviving groups preserve both totals
+  syntax: mysql
+  sql: *several
+  expect: *positive
+- name: PostgreSQL multiple surviving groups preserve both totals
+  syntax: psql
+  sql: *several
+  expect: *positive
+- name: NOT EXISTS preserves a NULL total when no inner group qualifies
+  syntax: tsql
+  sql: |
+    SELECT x.k, SUM(x.v) AS total FROM having_parent x
+    GROUP BY x.k HAVING NOT EXISTS (
+      SELECT x.k FROM having_child x GROUP BY x.k HAVING SUM(x.v)>3
+    ) ORDER BY x.k
+  expect: {rows: 3, data: [{k: 1, total: 5}, {k: 2, total: 9}, {k: 3, total: null}]}
+- name: Inner projection does not add a grouping key or a multiplicity
+  syntax: tsql
+  sql: |
+    SELECT x.k, SUM(x.v) AS total FROM having_parent x
+    GROUP BY x.k HAVING SUM(x.v)>0 AND EXISTS (
+      SELECT 1 FROM having_child y GROUP BY y.k HAVING COUNT(*) >= 1
+    ) ORDER BY x.k
+  expect: *positive
+- name: EXISTS in WHERE consumes several surviving groups only once
+  sql: |
+    SELECT k, v FROM having_parent
+    WHERE EXISTS (SELECT 1 FROM having_child GROUP BY k HAVING SUM(v) > 0)
+    ORDER BY k, v
+  expect:
+    rows: 4
+    data: [{k: 1, v: 2}, {k: 1, v: 3}, {k: 2, v: 9}, {k: 3, v: null}]
+- name: Empty input does not contribute a synthetic COUNT zero group
+  syntax: psql
+  sql: |
+    SELECT x.k, SUM(x.v) AS total FROM having_parent x
+    GROUP BY x.k HAVING EXISTS (
+      SELECT 1 FROM having_child y WHERE y.k > 10 GROUP BY y.k HAVING COUNT(*) = 0
+    ) ORDER BY x.k
+  expect: {rows: 0, data: []}
+- name: Inner GROUP BY without a filter is still a single presence test
+  syntax: tsql
+  sql: |
+    SELECT x.k, SUM(x.v) AS total FROM having_parent x
+    GROUP BY x.k HAVING SUM(x.v)>0 AND EXISTS (
+      SELECT y.k FROM having_child y GROUP BY y.k
+    ) ORDER BY x.k
+  expect: *positive
+- name: Grouping an empty inner relation does not create a witness
+  syntax: psql
+  sql: |
+    SELECT x.k, SUM(x.v) AS total FROM having_parent x
+    GROUP BY x.k HAVING EXISTS (
+      SELECT y.k FROM having_child y WHERE y.k>10 GROUP BY y.k
+    ) ORDER BY x.k
+  expect: {rows: 0, data: []}
+- name: A write removes both positive groups
+  sql: UPDATE having_child SET v=0 WHERE v>0
+  expect: {affected_rows: 3}
+- name: Repeating exactly the same predicate observes the new groups
+  syntax: tsql
+  sql: *several
+  expect: {rows: 0, data: []}
+cleanup:
+- sql: DROP TABLE having_child
+- sql: DROP TABLE having_parent
