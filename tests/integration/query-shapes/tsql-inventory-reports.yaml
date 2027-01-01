@@ -119,7 +119,6 @@ test_cases:
       value: 140
       percentage: 75
       weighted_value: 105
-  noncritical: true
 - name: Transfer UNION legs preserve both signs before location grouping
   sql: |-
     WITH movements AS (
@@ -196,7 +195,6 @@ test_cases:
       unit_cost: 4
       value: 32
       weighted_value: 16
-  noncritical: true
 - name: The inclusive booking cutoff includes the first day receipt
   sql: |-
     WITH movements AS (
@@ -234,7 +232,6 @@ test_cases:
       unit_cost: 4
       value: 40
       weighted_value: 20
-  noncritical: true
 - name: The inclusive cost cutoff selects the same day historical declaration
   sql: |-
     WITH movements AS (
@@ -274,7 +271,6 @@ test_cases:
     - location: 20
       stock: 3
       unit_cost: 5
-  noncritical: true
 - name: A cutoff before every movement returns an empty report without fabricated rows
   sql: |-
     WITH movements AS (
@@ -308,7 +304,6 @@ test_cases:
   expect:
     rows: 0
     data: []
-  noncritical: true
 - name: Future receipt and latest historical cost become eligible at the same cutoff
   sql: |-
     WITH movements AS (
@@ -352,7 +347,6 @@ test_cases:
       unit_cost: 9
       value: 27
       weighted_value: 13.5
-  noncritical: true
 - name: Latest costs remain independent for the same article in two tenants
   sql: |-
     WITH movements AS (
@@ -422,7 +416,6 @@ test_cases:
       unit_cost: 8
       cost_source: current
       weighted_value: 32
-  noncritical: true
 - name: NULL historical cost selects the declared current cost
   sql: |-
     WITH movements AS (
@@ -460,7 +453,6 @@ test_cases:
       unit_cost: 6
       cost_source: current
       weighted_value: 6
-  noncritical: true
 - name: Missing historical cost retains a zero current cost and nullable valuation weight
   sql: |-
     WITH movements AS (
@@ -499,7 +491,6 @@ test_cases:
       value: 0
       percentage: null
       weighted_value: null
-  noncritical: true
 - name: HAVING removes both exhausted and negative location balances
   sql: |-
     WITH movements AS (
@@ -587,7 +578,6 @@ test_cases:
   expect:
     rows: 0
     data: []
-  noncritical: true
 - name: Historical valuation preserves the same contract through a named TDS cutoff parameter
   tds:
     statements:
@@ -650,7 +640,6 @@ test_cases:
           article: A
           location: 10
           weighted_value: 105
-  noncritical: true
 - name: Inline table function stores the historical report with a bound cutoff
   sql: |-
     CREATE FUNCTION dbo.hist_inventory(@cutoff VARCHAR(8)) RETURNS TABLE AS RETURN (WITH movements AS (
@@ -840,7 +829,6 @@ test_cases:
       article: A
       unit_cost: 20
       cost_source: history
-  noncritical: true
 - name: A tied maximum date preserves both historical payloads rather than picking one arbitrarily
   sql: |-
     WITH movements AS (
@@ -925,7 +913,6 @@ test_cases:
       article: A
       unit_cost: 21
       cost_source: current
-  noncritical: true
 cleanup:
 - sql: DROP TABLE IF EXISTS hist_movements
 - sql: DROP TABLE IF EXISTS hist_costs

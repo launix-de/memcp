@@ -1,0 +1,361 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SQL Server comparison token references: https://dbfiddle.uk/SUaa4mGi https://dbfiddle.uk/331QkYef
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Compound operators preserve three-valued comparison results across token separators
+test_cases:
+- name: Comparison >= with adjacent tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs >= rhs THEN 1 WHEN NOT(lhs >= rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 1}, {id: 3, truth: 0}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison >= with space tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs > = rhs THEN 1 WHEN NOT(lhs > = rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 1}, {id: 3, truth: 0}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison >= with comment tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs > /* operator trivia */ = rhs THEN 1 WHEN NOT(lhs > /* operator trivia */ = rhs) THEN
+    0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 1}, {id: 3, truth: 0}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison >= with newline tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs >
+
+    = rhs THEN 1 WHEN NOT(lhs >
+
+    = rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 1}, {id: 3, truth: 0}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison <= with adjacent tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs <= rhs THEN 1 WHEN NOT(lhs <= rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 0}, {id: 2, truth: 1}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison <= with space tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs < = rhs THEN 1 WHEN NOT(lhs < = rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 0}, {id: 2, truth: 1}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison <= with comment tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs < /* operator trivia */ = rhs THEN 1 WHEN NOT(lhs < /* operator trivia */ = rhs) THEN
+    0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 0}, {id: 2, truth: 1}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison <= with newline tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs <
+
+    = rhs THEN 1 WHEN NOT(lhs <
+
+    = rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 0}, {id: 2, truth: 1}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison != with adjacent tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs != rhs THEN 1 WHEN NOT(lhs != rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 0}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison != with space tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs ! = rhs THEN 1 WHEN NOT(lhs ! = rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 0}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison != with comment tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs ! /* operator trivia */ = rhs THEN 1 WHEN NOT(lhs ! /* operator trivia */ = rhs) THEN
+    0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 0}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison != with newline tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs !
+
+    = rhs THEN 1 WHEN NOT(lhs !
+
+    = rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 0}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison <> with adjacent tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs <> rhs THEN 1 WHEN NOT(lhs <> rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 0}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison <> with space tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs < > rhs THEN 1 WHEN NOT(lhs < > rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 0}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison <> with comment tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs < /* operator trivia */ > rhs THEN 1 WHEN NOT(lhs < /* operator trivia */ > rhs) THEN
+    0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 0}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison <> with newline tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs <
+
+    > rhs THEN 1 WHEN NOT(lhs <
+
+    > rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 0}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison !> with adjacent tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs !> rhs THEN 1 WHEN NOT(lhs !> rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 0}, {id: 2, truth: 1}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison !> with space tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs ! > rhs THEN 1 WHEN NOT(lhs ! > rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 0}, {id: 2, truth: 1}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison !> with comment tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs ! /* operator trivia */ > rhs THEN 1 WHEN NOT(lhs ! /* operator trivia */ > rhs) THEN
+    0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 0}, {id: 2, truth: 1}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison !> with newline tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs !
+
+    > rhs THEN 1 WHEN NOT(lhs !
+
+    > rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 0}, {id: 2, truth: 1}, {id: 3, truth: 1}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison !< with adjacent tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs !< rhs THEN 1 WHEN NOT(lhs !< rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 1}, {id: 3, truth: 0}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison !< with space tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs ! < rhs THEN 1 WHEN NOT(lhs ! < rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 1}, {id: 3, truth: 0}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison !< with comment tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs ! /* operator trivia */ < rhs THEN 1 WHEN NOT(lhs ! /* operator trivia */ < rhs) THEN
+    0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 1}, {id: 3, truth: 0}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Comparison !< with newline tokens preserves all truth outcomes
+  sql: 'SET ANSI_NULLS ON;
+
+    SELECT id,CASE WHEN lhs !
+
+    < rhs THEN 1 WHEN NOT(lhs !
+
+    < rhs) THEN 0 ELSE -1 END AS truth
+
+    FROM (VALUES(1,2,1),(2,2,2),(3,2,3),(4,NULL,2),(5,2,NULL),(6,NULL,NULL)) AS v(id,lhs,rhs)
+
+    ORDER BY id'
+  expect:
+    rows: 6
+    data: [{id: 1, truth: 1}, {id: 2, truth: 1}, {id: 3, truth: 0}, {id: 4, truth: -1}, {id: 5, truth: -1}, {id: 6,
+        truth: -1}]
+- name: Malformed comparison => remains invalid SQL
+  sql: SELECT CASE WHEN 2 => 1 THEN 1 ELSE 0 END AS truth
+  expect:
+    error: true
+- name: Malformed comparison =< remains invalid SQL
+  sql: SELECT CASE WHEN 2 =< 1 THEN 1 ELSE 0 END AS truth
+  expect:
+    error: true
+- name: Malformed comparison >< remains invalid SQL
+  sql: SELECT CASE WHEN 2 >< 1 THEN 1 ELSE 0 END AS truth
+  expect:
+    error: true
+- name: Malformed comparison == remains invalid SQL
+  sql: SELECT CASE WHEN 2 == 1 THEN 1 ELSE 0 END AS truth
+  expect:
+    error: true
+- name: Malformed comparison ! remains invalid SQL
+  sql: SELECT CASE WHEN 2 ! 1 THEN 1 ELSE 0 END AS truth
+  expect:
+    error: true
+- name: Malformed comparison > = = remains invalid SQL
+  sql: SELECT CASE WHEN 2 > = = 1 THEN 1 ELSE 0 END AS truth
+  expect:
+    error: true
+- name: Operator spellings inside a string remain unchanged
+  sql: SELECT N'greater > = less < = different ! = ' AS spelling
+  expect:
+    rows: 1
+    data: [{spelling: 'greater > = less < = different ! = '}]
+- name: IS NULL tests the complete additive operand
+  sql: SELECT id,CASE WHEN a + b IS NULL THEN 1 ELSE 0 END AS missing FROM (VALUES(1,2,3),(2,2,NULL),(3,NULL,2)) AS v(id,a,b) ORDER BY id
+  expect: {rows: 3, data: [{id: 1, missing: 0}, {id: 2, missing: 1}, {id: 3, missing: 1}]}
+- name: IS NOT NULL tests the complete product
+  sql: SELECT id FROM (VALUES(1,2,3),(2,2,NULL),(3,NULL,2),(4,1,0),(5,0,3)) AS v(id,a,b) WHERE a * b IS NOT NULL ORDER BY id
+  expect: {rows: 3, data: [{id: 1}, {id: 4}, {id: 5}]}
