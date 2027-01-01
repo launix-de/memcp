@@ -1289,7 +1289,7 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 				(tsql_raise_error 15335 "The new column name is already in use." 1) true)
 			(renamecolumn handle (declaration "Field") replacement true
 				(coalesceNil (declaration "StorageField") (declaration "Field"))
-				(tsql_column_declaration_tuple declaration) tx))
+				(sql_column_declaration_tuple declaration) tx))
 			(begin
 				(if (tsql_temporary_name? replacement)
 					(error "temporary table rename requires temporary namespace rebinding") true)

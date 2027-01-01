@@ -1,4 +1,4 @@
-/* Copyright (C) 2026 Carl-Philip Hänsch
+/* Copyright (C) 2026-2027 Carl-Philip Hänsch
 SPDX-License-Identifier: GPL-3.0-or-later */
 
 (import "tsql-tokens.scm")
@@ -305,6 +305,10 @@ compile boundary. Byte equality reuses the native collation-aware operator;
 no SQL type wrapper survives into execution or storage. */
 (define tsql_binary_type? (lambda (type)
 	(has? '("BINARY" "VARBINARY" "IMAGE" "ROWVERSION") type)))
+(define tsql_language_order (lambda (name)
+	(if (and (not (sql_binary_collation_name? name))
+		(regexp_test name "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*(_ci|_cs)?$"))
+		(sql_character_order name false) nil)))
 /* Stored logical expressions carry global compiler names or factory syntax.
 Only the consuming compilation creates callbacks; SQL operands stay separate. */
 (define tsql_comparison_compiler (lambda (op) (lambda (infos) (begin
@@ -323,7 +327,23 @@ Only the consuming compilation creates callbacks; SQL operands stay separate. */
 	/* Explicit COLLATE also governs constants and direct column comparisons.
 	Do not lose its contract when a postfix annotation lowers to a literal. */
 	(define explicit (and (not (nil? collation)) (equal? (cadr collation) 0)))
-	(define comparison (if (or binary explicit)
+	/* Only character equality uses space padding in this slice. Keep binary
+	payloads and range comparisons on their existing contracts. Any index
+	bound must consume the normalized operands and their equality relation. */
+	(define padded (and (has? '("eq" "ne") op)
+		(tsql_character_type? left_type) (tsql_character_type? right_type)
+		(not (and (equal? left_type "NULL") (equal? right_type "NULL")))))
+	(define comparison (if padded
+		/* Expose ordinary pure operands to common scan/index lowering. Native
+		text replacement preserves NULL and removes only trailing U+0020. */
+		(begin
+			(define name (if (nil? collation) "bin" (car collation)))
+			(define order (tsql_language_order name))
+			(define left (list 'regexp_replace (sql_info_formula left_info) " +$" ""))
+			(define right (list 'regexp_replace (sql_info_formula right_info) " +$" ""))
+			(sql_info (if order (list sql_compare left right order "equal??")
+				(list 'equal_collate left right name)) "BOOLEAN" collation))
+		(or binary explicit)
 		(sql_info (if (has? '("eq" "ne") op)
 			(list (quote equal_collate) (sql_info_formula left_info) (sql_info_formula right_info)
 				(if binary "bin" (car collation)))
@@ -361,6 +381,30 @@ markers are decorrelated. No executable annotation survives SQL compilation. */
 	(if (has? '("distinct" "not_distinct") op)
 		(list 'sql_compile_expr (list 'tsql_null_comparison_compiler (if (equal? op "distinct") "ne" "eq")) left right)
 		(list (quote sql_compile_expr) (list (quote tsql_comparison_compiler) op) left right))))
+/* Literal lists have resolved element contracts. A numeric/mixed list keeps
+native IN; dynamic arrays and subqueries never pass through this compiler. */
+(define tsql_literal_in_compiler (lambda (infos) (begin
+	(define probe (car infos))
+	(define options (cdr infos))
+	(define padded (and
+		(reduce infos (lambda (valid info)
+			(and valid (tsql_character_type? (sql_info_type info)))) true)
+		(reduce infos (lambda (text info) (or text (not (equal? (sql_info_type info) "NULL")))) false)))
+	(define values (cons list (map options sql_info_formula)))
+	(if padded (begin
+		(define collation (reduce infos (lambda (current info)
+			(sql_merge_collation current (sql_info_collation info))) nil))
+		(define name (if (nil? collation) "bin" (car collation)))
+		(define order (tsql_language_order name))
+		(sql_info (list (if order tsql_ordered_text_in tsql_padded_text_in)
+			values (sql_info_formula probe) (coalesceNil order name)) "BOOLEAN" collation))
+		(sql_info (list 'sql_in values (sql_info_formula probe)) "BOOLEAN" nil)))))
+(define tsql_in_expr (lambda (values probe) (match values
+	(cons head options) (if (identical? head list)
+		(cons 'sql_compile_expr (cons 'tsql_literal_in_compiler (cons probe options)))
+		(tsql_predicate_expr (list 'sql_in values probe)))
+	_ (tsql_predicate_expr (list 'sql_in values probe)))))
+
 (define tsql_column_type (parser (define name tsql_identifier) (toUpper name)))
 (define tsql_storage_type (lambda (name)
 	/* Text declarations remain native metadata. Storage chooses its value
@@ -411,11 +455,55 @@ widths never determine a declared SQL width. */
 				(+ (if (<= precision 2) 3 (<= precision 4) 4 5)
 					(match type "DATETIME2" 3 "DATETIMEOFFSET" 5 _ 0)))
 			nil)))))
-(define tsql_column_declaration_tuple (lambda (column)
-	(list (column "RawType") (coalesceNil (column "Dimensions") '())
-		(column "Null") (coalesceNil (column "Collation") ""))))
+(define tsql_compatible_column_collation? (lambda (type previous collation)
+	(or (equal? previous collation)
+		(and (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR") type)
+			(or (has? '("NCHAR" "NVARCHAR") type)
+				(equal? (tsql_character_encoding (sql_info nil type (list previous 2)))
+					(tsql_character_encoding (sql_info nil type (list collation 2)))))))))
+/* This callback is a transient identity proof under the native endpoint lease.
+It validates the target declaration and returns the ORIGINAL native carrier;
+it does not truncate, pad, replace, encode or convert the stored value. */
+(define tsql_column_comparison_projection (lambda (type dimensions collation) (begin
+	(define national (has? '("NCHAR" "NVARCHAR" "NTEXT") type))
+	(define width (if (empty_list? dimensions) -1 (car dimensions)))
+	(define encoding (if national nil (tsql_character_encoding (sql_info nil type (list collation 2)))))
+	(close_procedure ((lambda (width national encoding encode decode raise_error)
+		(lambda (value) (if (nil? value) value (begin
+			(if (string? value) true (raise_error 245 "Comparison declaration requires a character value." 1))
+			(utf8_prefix value (strlen value))
+			(define units (if national (utf16_length value) (begin
+				/* Encoding's native value-domain refusal is this frontend's
+				conversion error. Preserve every other native failure unchanged. */
+				(define encoded (try (lambda () (encode value encoding -1))
+					(lambda (cause)
+						(if (equal? cause (concat "character is not representable in single-byte encoding: " encoding))
+							(raise_error 245 "Comparison declaration would change its encoded value." 1)
+							(error cause)))))
+				(if (equal? (decode encoded encoding) value) true
+					(raise_error 245 "Comparison declaration would change its encoded value." 1))
+				(strlen encoded))))
+			(if (and (>= width 0) (> units width))
+				(raise_error 8152 "String or binary data would be truncated." 1) true)
+			value)))) width national encoding tsql_encode_character tsql_decode_character tsql_raise_error)))))
+
 /* The frontend proves that existing values keep their type and width.
 The native declaration owner validates historical NULLs under its lease. */
+(define tsql_float_precision_class (close_procedure ((lambda (empty_list?) (lambda (dimensions)
+	(if (empty_list? dimensions) 53
+		(and (equal? (count dimensions) 1) (int? (car dimensions))
+			(>= (car dimensions) 1) (<= (car dimensions) 53))
+		(if (<= (car dimensions) 24) 24 53) nil))) empty_list?)))
+/* FLOAT defaults to 53 and admits only the 24/53 precision classes. Preserve
+the actual native header when the requested SQL contract is identical: native
+DDL must not learn dialect-specific precision equivalence or widen its proof.
+https://learn.microsoft.com/sql/t-sql/data-types/float-and-real-transact-sql */
+(define tsql_native_column_dimensions (lambda (previous type dimensions) (begin
+	(define native (coalesceNil (previous "Dimensions") '()))
+	(define old_class (if (equal? type "FLOAT") (tsql_float_precision_class native) nil))
+	(if (and (equal? type "FLOAT") (equal? (toUpper (previous "RawType")) "FLOAT")
+		(not (nil? old_class)) (equal? old_class (tsql_float_precision_class dimensions)))
+		native dimensions))))
 (define tsql_compatible_column_declaration? (lambda (previous type dimensions collation) (begin
 	(define previous_type (toUpper (previous "RawType")))
 	(define previous_dimensions (coalesceNil (previous "Dimensions") '()))
@@ -432,6 +520,19 @@ The native declaration owner validates historical NULLs under its lease. */
 			(and (equal? (cadr dimensions) (cadr previous_dimensions))
 				(>= (car dimensions) (car previous_dimensions)))
 			false)))))
+/* The comparison operation owns the index policy, while the existing
+dimension check still rules out narrowing variable character columns. */
+
+(define tsql_comparison_column_declaration? (lambda (previous type dimensions nullable collation)
+	(and (equal? (toUpper (previous "RawType")) type)
+		(or (expression_equal? (coalesceNil (previous "Dimensions") '()) dimensions)
+			(and (has? '("VARCHAR" "NVARCHAR") type)
+				(tsql_compatible_column_collation? type (coalesceNil (previous "Collation") "") collation)
+				(tsql_compatible_column_declaration? previous type dimensions (coalesceNil (previous "Collation") ""))))
+		(equal? (previous "Null") nullable)
+		(not (equal? (coalesceNil (previous "Collation") "") collation))
+		(has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "TEXT" "NTEXT") type))))
+
 (define tds_bind_declarations (lambda (_schema text)
 	(if (equal? (strtrim text) "") (list)
 		((parser (define declarations (+ (parser '(
@@ -2950,7 +3051,26 @@ Default trimming removes only ASCII space, preserving other whitespace. */
 (define tsql_upper (lambda (value) (if (nil? value) nil (toUpper value))))
 (define tsql_lower (lambda (value) (if (nil? value) nil (toLower value))))
 (define tsql_ltrim (lambda (value) (if (nil? value) nil (regexp_replace value "^ +" ""))))
-(define tsql_rtrim (lambda (value) (if (nil? value) nil (regexp_replace value " +$" ""))))
+(define tsql_rtrim (close_procedure (lambda (value) (if (nil? value) value (regexp_replace value " +$" "")))))
+/* Equality pads character operands only with U+0020, equivalently removing
+that suffix from both. Arguments are ordinary scalar inputs evaluated once.
+Collation is selected from SQL declarations at compilation, never runtime tags.
+This is not a range, LIKE, native UNIQUE or grouping policy. */
+(define tsql_padded_text_equal (close_procedure ((lambda (trim_right)
+	(lambda (left right collation)
+		(equal_collate (trim_right left) (trim_right right) collation))) tsql_rtrim)))
+(define tsql_text_membership (lambda (compare) (close_procedure
+	(lambda (values probe collation)
+		(if (nil? probe) nil
+			(reduce values (lambda (result value)
+				(if (identical? result true) true (begin
+					(define equal (compare probe value collation))
+					(if (identical? equal true) true
+						(or (nil? result) (nil? equal)) nil false)))) false))))))
+(define tsql_padded_text_in (tsql_text_membership tsql_padded_text_equal))
+(define tsql_ordered_text_in (tsql_text_membership (close_procedure ((lambda (trim_right compare)
+	(lambda (left right order)
+		(compare (trim_right left) (trim_right right) order "equal??"))) tsql_rtrim sql_compare))))
 (define tsql_trim (lambda (value) (tsql_rtrim (tsql_ltrim value))))
 /* SQL positions and conversions are frontend contracts. Native prefix operators
 supply complete UTF16 boundaries; byte offsets are used only after validation.
@@ -3863,8 +3983,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		)) (define b tsql_expression2)) (tsql_comparison_expr op a b))
 		(parser '((define a tsql_expression3) tsql_keyword_like (define b tsql_expression2)) (list (quote sql_compile_expr) (quote tsql_compile_like) a b))
 		(parser '((define a tsql_expression3) tsql_keyword_not tsql_keyword_like (define b tsql_expression2)) (list (quote sql_not) (list (quote sql_compile_expr) (quote tsql_compile_like) a b)))
-		(parser '((define a tsql_expression3) tsql_keyword_in (define b tsql_in_values)) (tsql_predicate_expr '('sql_in b a)))
-		(parser '((define a tsql_expression3) tsql_keyword_not tsql_keyword_in (define b tsql_in_values)) (list (quote sql_not) (tsql_predicate_expr (list (quote sql_in) b a))))
+		(parser '((define a tsql_expression3) tsql_keyword_in (define b tsql_in_values)) (tsql_in_expr b a))
+		(parser '((define a tsql_expression3) tsql_keyword_not tsql_keyword_in (define b tsql_in_values)) (list (quote sql_not) (tsql_in_expr b a)))
 		(parser '((define a tsql_expression3) tsql_keyword_between (define low tsql_expression3) tsql_keyword_and (define high tsql_expression3)) (list (quote and) (list (quote >=) a low) (list (quote <=) a high)))
 		(parser '((define a tsql_expression3) tsql_keyword_not tsql_keyword_between (define low tsql_expression3) tsql_keyword_and (define high tsql_expression3)) (list (quote sql_not) (list (quote and) (list (quote >=) a low) (list (quote <=) a high))))
 		tsql_expression3
@@ -5332,13 +5452,21 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(define builtin (tsql_builtin_type_declaration type))
 					(define dimensions (if builtin (builtin "dimensions") dimensions))
 					(define type (tsql_storage_type type))
+					(define dimensions (tsql_native_column_dimensions previous type dimensions))
 					(define collation (coalesceNil collation (coalesceNil (previous "Collation") "")))
-					(if (tsql_compatible_column_declaration? previous type dimensions collation) true
+					(define comparison (tsql_comparison_column_declaration? previous type dimensions nullable collation))
+					(if (or comparison (tsql_compatible_column_declaration? previous type dimensions collation)) true
 						(error "ALTER COLUMN requires native validation or conversion"))
-					(list (quote !begin) (list (quote altercolumn) (list (quote table) database false name false (quote tx))
-						(previous "Field") "declaration"
-						(list (quote quote) (list (list type dimensions nullable collation)
-							(tsql_column_declaration_tuple previous)))) true))))
+					(define before (sql_column_declaration_tuple previous))
+					(define after (list type dimensions nullable collation))
+					(define input (if comparison
+						(list 'list (list 'quote after) (list 'quote before)
+							(tsql_column_comparison_projection type dimensions collation)
+							(list 'quote (sql_column_input_recipe previous)))
+						(list 'quote (list after before))))
+					(list '!begin (list 'altercolumn (list 'table database false name false 'tx)
+						(sql_column_storage_name previous) (if comparison "comparison_declaration" "declaration")
+						input 'tx) true))))
 			(parser '(tsql_keyword_add (? tsql_keyword_constraint (define key tsql_identifier))
 				tsql_keyword_primary tsql_keyword_key tsql_key_placement "(" (define columns tsql_key_columns) ")" tsql_key_layout)
 				(lambda (database name) (begin
