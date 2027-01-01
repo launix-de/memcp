@@ -1,0 +1,81 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  requires_tds: true
+  isolated: true
+  description: Key declarations bind the table and column visible in the original transaction
+setup:
+- sql: DROP TABLE IF EXISTS replace_key_target
+- sql: DROP TABLE IF EXISTS replace_key_source
+- sql: CREATE TABLE replace_key_target(old_id INT NOT NULL PRIMARY KEY, payload INT)
+- sql: INSERT INTO replace_key_target VALUES(1,11)
+- sql: CREATE TABLE replace_key_source(src_id INT NOT NULL, payload INT)
+- sql: INSERT INTO replace_key_source VALUES(2,22),(3,33)
+test_cases:
+- name: Restore both tables and the original key on rollback
+  tds:
+    statements:
+    - {connection: owner, sql: BEGIN TRANSACTION}
+    - {connection: owner, sql: DROP TABLE replace_key_target}
+    - connection: owner
+      sql: EXEC sys.sp_rename @objname=N'dbo.replace_key_source', @newname=N'replace_key_target', @objtype=N'OBJECT'
+    - connection: owner
+      sql: EXEC sp_rename N'dbo.replace_key_target.src_id',N'Id',N'COLUMN'
+    - connection: owner
+      sql: ALTER TABLE replace_key_target ADD CONSTRAINT replacement_pk PRIMARY KEY(id)
+    - connection: owner
+      sql: SELECT Id,payload FROM replace_key_target ORDER BY Id
+      expect: {rows: 2, data: [{Id: 2, payload: 22}, {Id: 3, payload: 33}]}
+    - {connection: owner, sql: ROLLBACK TRANSACTION}
+    - connection: observer
+      sql: SELECT old_id,payload FROM replace_key_target
+      expect: {rows: 1, data: [{old_id: 1, payload: 11}]}
+    - connection: observer
+      sql: SELECT src_id,payload FROM replace_key_source ORDER BY src_id
+      expect: {rows: 2, data: [{src_id: 2, payload: 22}, {src_id: 3, payload: 33}]}
+    - connection: observer
+      sql: INSERT INTO replace_key_target VALUES(1,99)
+      expect: {error: true}
+- name: The new table owns both keys after commit
+  tds:
+    statements:
+    - {connection: owner, sql: BEGIN TRANSACTION}
+    - {connection: owner, sql: DROP TABLE replace_key_target}
+    - connection: owner
+      sql: EXEC sp_rename N'replace_key_source',N'replace_key_target'
+    - connection: owner
+      sql: EXEC sys.sp_rename N'replace_key_target.src_id',N'Id',N'COLUMN'
+    - connection: owner
+      sql: ALTER TABLE replace_key_target ADD CONSTRAINT replacement_pk PRIMARY KEY(id)
+    - connection: owner
+      sql: ALTER TABLE replace_key_target ADD CONSTRAINT replacement_uq UNIQUE(PAYLOAD)
+    - {connection: owner, sql: COMMIT TRANSACTION}
+    - connection: observer
+      sql: INSERT INTO replace_key_target VALUES(3,44)
+      expect: {error: true}
+    - connection: observer
+      sql: INSERT INTO replace_key_target VALUES(4,22)
+      expect: {error: true}
+    - connection: observer
+      sql: INSERT INTO replace_key_target VALUES(4,44)
+    - connection: observer
+      sql: SELECT Id,payload FROM replace_key_target ORDER BY Id
+      expect: &committed {rows: 3, data: [{Id: 2, payload: 22}, {Id: 3, payload: 33}, {Id: 4, payload: 44}]}
+- name: Restart after replacement
+  action: restart
+- name: The replacement and both constraints are durable
+  tds:
+    statements:
+    - connection: observer
+      sql: INSERT INTO replace_key_target VALUES(4,55)
+      expect: {error: true}
+    - connection: observer
+      sql: INSERT INTO replace_key_target VALUES(5,44)
+      expect: {error: true}
+    - connection: observer
+      sql: SELECT Id,payload FROM replace_key_target ORDER BY Id
+      expect: *committed
+cleanup:
+- sql: DROP TABLE IF EXISTS replace_key_target
+- sql: DROP TABLE IF EXISTS replace_key_source
