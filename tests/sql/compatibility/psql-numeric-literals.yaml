@@ -261,6 +261,29 @@ test_cases:
   sql: SELECT (SELECT payload FROM psql_literal_gate ORDER BY id LIMIT 2) AS chosen
   expect:
     error: true
+- name: Multirow INSERT preserves zero and NULL with reordered targets
+  sql: INSERT INTO psql_literal_target(payload,id) VALUES (0,20),(NULL,21)
+  expect: {affected_rows: 2}
+- name: A second matching VALUES template binds the new number and identifier
+  sql: INSERT INTO psql_literal_target(payload,id) VALUES (7,22),(NULL,23)
+  expect: {affected_rows: 2}
+- name: A computed cell and an incoming row use the same conflict target
+  sql: INSERT INTO psql_literal_target(payload,id) VALUES (3+5,22),(6*7,24) ON CONFLICT (id) DO UPDATE SET payload=excluded.payload
+- name: INSERT SELECT maps projected positions to the same reordered targets
+  sql: INSERT INTO psql_literal_target(payload,id) SELECT payload,id+30 FROM psql_literal_gate WHERE id IN (0,1)
+  expect: {affected_rows: 2}
+- name: All values survive literal reuse and expression lowering
+  sql: SELECT id,payload FROM psql_literal_target WHERE id>=20 ORDER BY id
+  expect:
+    rows: 7
+    data:
+    - {id: 20, payload: 0}
+    - {id: 21, payload: null}
+    - {id: 22, payload: 8}
+    - {id: 23, payload: null}
+    - {id: 24, payload: 42}
+    - {id: 30, payload: 11}
+    - {id: 31, payload: 13}
 setup:
 - sql: DROP TABLE IF EXISTS psql_literal_sequence
 - sql: DROP TABLE IF EXISTS psql_literal_defaults

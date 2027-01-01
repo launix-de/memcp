@@ -1,0 +1,81 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: mysql
+  isolated: true
+  description: Row trigger destinations use the audit table's storage columns and the caller's transaction
+setup:
+- sql: DROP TABLE IF EXISTS trigger_origin
+- sql: DROP TABLE IF EXISTS trigger_dest
+- sql: CREATE TABLE trigger_origin (id INT PRIMARY KEY, amount INT)
+- sql: CREATE TABLE trigger_dest (old_amount INT, event_id INT, kind INT, PRIMARY KEY(event_id,kind))
+- scm: |
+    (begin
+      (define s (newsession)) (s "username" "root") (tx_begin s)
+      (define tx (s "__memcp_tx"))
+      (define h (table "memcp-tests" false "trigger_dest" false tx))
+      (define c (show h "column" "old_amount" false tx))
+      (renamecolumn h "old_amount" "amount" false "old_amount"
+        (list (c "RawType") (coalesceNil (c "Dimensions") '())
+          (c "Null") (coalesceNil (c "Collation") "")) tx)
+      (tx_commit s))
+- sql: |
+    CREATE TRIGGER trigger_origin_ai AFTER INSERT ON trigger_origin FOR EACH ROW
+    BEGIN
+      INSERT INTO trigger_dest(event_id,amount,kind) VALUES(NEW.id,NEW.amount,1);
+      INSERT INTO trigger_dest(kind,amount,event_id) SELECT 2,NEW.amount+1,NEW.id;
+    END
+cleanup:
+- sql: DROP TABLE IF EXISTS trigger_origin
+- sql: DROP TABLE IF EXISTS trigger_dest
+test_cases:
+- name: Write two events with different row images
+  sql: INSERT INTO trigger_origin VALUES(1,10),(2,20)
+- name: VALUES and SELECT bind destination names independently of source order
+  sql: SELECT event_id,amount,kind FROM trigger_dest ORDER BY event_id,kind
+  expect:
+    rows: 4
+    data:
+    - {event_id: 1, amount: 10, kind: 1}
+    - {event_id: 1, amount: 11, kind: 2}
+    - {event_id: 2, amount: 20, kind: 1}
+    - {event_id: 2, amount: 21, kind: 2}
+- name: Begin a caller transaction
+  sql: START TRANSACTION
+  session_id: owner
+- name: Use both trigger destinations in the caller transaction
+  sql: INSERT INTO trigger_origin VALUES(3,30)
+  session_id: owner
+- name: Both private rows are visible to their writer
+  sql: SELECT event_id,amount,kind FROM trigger_dest WHERE event_id=3 ORDER BY kind
+  session_id: owner
+  expect:
+    rows: 2
+    data:
+    - {event_id: 3, amount: 30, kind: 1}
+    - {event_id: 3, amount: 31, kind: 2}
+- name: Roll back both nested inserts with the event
+  sql: ROLLBACK
+  session_id: owner
+- name: Neither event nor nested outputs survive
+  sql: SELECT (SELECT COUNT(*) FROM trigger_origin WHERE id=3) AS events, (SELECT COUNT(*) FROM trigger_dest WHERE event_id=3) AS outputs
+  expect:
+    rows: 1
+    data: [{events: 0, outputs: 0}]
+- name: A BEFORE trigger can read the previously assigned NEW value in an INSERT SELECT
+  sql: |
+    CREATE TRIGGER trigger_origin_bi BEFORE INSERT ON trigger_origin FOR EACH ROW
+    BEGIN
+      SET NEW.amount=NEW.amount+5;
+      INSERT INTO trigger_dest(event_id,amount,kind) SELECT NEW.id,NEW.amount,0;
+    END
+- name: Invoke both row programs after installing the BEFORE trigger
+  sql: INSERT INTO trigger_origin VALUES(4,40)
+- name: Stored row and both callbacks agree on the adjusted amount
+  sql: SELECT o.id,o.amount AS stored,d.amount AS logged,d.kind FROM trigger_origin o JOIN trigger_dest d ON d.event_id=o.id WHERE o.id=4 ORDER BY d.kind
+  expect:
+    rows: 3
+    data:
+    - {id: 4, stored: 45, logged: 45, kind: 0}
+    - {id: 4, stored: 45, logged: 45, kind: 1}
+    - {id: 4, stored: 45, logged: 46, kind: 2}
