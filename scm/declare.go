@@ -56,6 +56,7 @@ type Declaration struct {
 	// optimizer rewrite, but is not part of the Scheme source language. It stays
 	// registered so optimized code can resolve, interpret, and JIT the call.
 	OptimizerOnly   bool
+	VectorFold      JITVectorFold // associative semantics for non-null integer inputs
 	Type            *TypeDescriptor
 	RetainsCallArgs bool // native result or state may retain the variadic argument array
 	SyntaxKind      SyntaxKind

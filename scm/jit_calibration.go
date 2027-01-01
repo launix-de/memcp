@@ -52,6 +52,7 @@ type JITCostCalibration struct {
 	BufferCompileUnitNS            float64
 	BufferCurrentNS                float64
 	BufferDirectNativeNS           float64
+	VectorCompileNS, VectorRowNS   float64
 	BufferDirectJITNS              float64
 	BufferFusedNS                  float64
 	BufferSavedNS                  float64
@@ -405,6 +406,7 @@ func measureMapReduceBufferCalibration(source string, width int, direct *JITCost
 		jitCalibrationSink = acc
 	}
 	if direct != nil {
+		direct.VectorCompileNS, direct.VectorRowNS = measureVectorReducer(proc, rows)
 		direct.BufferDirectNativeNS = measureDirectReducer(PrepareSerialProc(Globalenv.Vars["sql_sum_reduce"]), values)
 		direct.BufferDirectJITNS = measureDirectReducer(PrepareSerialProc(compiled), values)
 	}
@@ -414,6 +416,63 @@ func measureMapReduceBufferCalibration(source string, width int, direct *JITCost
 	runtime.KeepAlive(compiled)
 	runtime.KeepAlive(fused)
 	return compileNS, currentNS, fusedNS, expressionUnits
+}
+
+// Use the same SUM probe and sample count as the direct scalar reducer.
+// The direct reader also pays for materialization, omitted conservatively.
+func measureVectorReducer(proc *Proc, rows int) (float64, float64) {
+	columns := []JITVectorColumn{{Words: make([]uint64, rows), Offset: -1}}
+	for i := range columns[0].Words {
+		columns[0].Words[i] = uint64(i&255) + 1
+	}
+	var compile, run [jitCalibrationSamples]float64
+	for i := range compile {
+		started := time.Now()
+		k := CompileJITVectorReducer(nil, nil, NewNil(), proc, columns, NewInt(0))
+		compile[i] = float64(time.Since(started).Nanoseconds())
+		if k == nil {
+			return 0, 0
+		}
+		started = time.Now()
+		acc, n, _ := k.Reduce(NewInt(0), 0, rows)
+		run[i] = float64(time.Since(started).Nanoseconds()) / float64(rows)
+		if n != rows {
+			return 0, 0
+		}
+		jitCalibrationSink = acc
+	}
+	return medianFloat64(compile[:]), medianFloat64(run[:])
+}
+
+// VectorReducerBreakEven applies to an independent dense map-reduction.
+// Fusing a predicate already admitted by FilterBufferBreakEven shares the
+// publication cost and does not require a separate reducer compilation.
+func (c JITCostCalibration) VectorReducerBreakEven(kind SerialProcKind, units int) int {
+	if !c.Enabled || c.VectorCompileNS <= 0 || c.VectorRowNS <= 0 {
+		return math.MaxInt
+	}
+	var current float64
+	switch kind {
+	case SerialProcNative:
+		current = c.BufferDirectNativeNS
+	case SerialProcGeneral:
+		current = c.FilterBufferInterpretedSavedNS
+	case SerialProcJIT, SerialProcJITMetadata:
+		current = c.BufferDirectJITNS
+	default:
+		return math.MaxInt
+	}
+	if current <= c.VectorRowNS {
+		return math.MaxInt
+	}
+	cost := c.VectorCompileNS
+	if units > c.BufferMaxUnits {
+		if c.BufferCompileUnitNS < 0 {
+			return math.MaxInt
+		}
+		cost += float64(units-c.BufferMaxUnits) * c.BufferCompileUnitNS
+	}
+	return int(math.Ceil(2 * cost / (current - c.VectorRowNS)))
 }
 
 func measureDirectReducer(program SerialProc, values []Scmer) float64 {
@@ -535,9 +594,9 @@ func JITExpressionCost(expression Scmer) int {
 	return jitExpressionCost(expression, nil)
 }
 
-// JITFilterExpressionCost collects vector eligibility during the existing cost
+// JITVectorExpressionCost collects vector eligibility during the existing cost
 // walk. Avoid reserving executable memory for a known scalar call boundary.
-func JITFilterExpressionCost(expression Scmer) (int, bool) {
+func JITVectorExpressionCost(expression Scmer) (int, bool) {
 	vector := true
 	units := jitExpressionCost(expression, &vector)
 	return units, vector

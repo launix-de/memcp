@@ -5,7 +5,7 @@ package scm
 
 type jitVectorUnsupported struct{}
 
-// Borrow the inputs for the duration of a call-free expression. LocUnboxed
+// Borrow inputs for the duration of an unboxed expression. LocUnboxed
 // allows a scalar subtree to stay scalar even when its parent consumes SIMD.
 func (t *TypeDescriptor) emitUnboxed(ctx *JITContext, source []Scmer, args []JITValueDesc) JITValueDesc {
 	if t == nil || !t.jitUnboxed || t.JITEmit == nil {
@@ -128,8 +128,10 @@ type JITVectorColumn struct {
 	Words  []uint64
 	Offset int64
 }
-type jitVectorKernel func(start, end uintptr, columns *JITVectorColumn, mask *uint64)
-type JITVectorFilter struct {
+type jitVectorKernel func(start, end uintptr, columns *JITVectorColumn, output *uint64)
+type JITVectorFilter jitVectorLoop
+
+type jitVectorLoop struct {
 	kernel  jitVectorKernel
 	columns []JITVectorColumn
 	rows    int
@@ -147,4 +149,58 @@ func (f *JITVectorFilter) Filter(start uint32, mask []uint64) int {
 	}
 	f.kernel(uintptr(start)*8, (uintptr(start)+uintptr(n))*8, &f.columns[0], &mask[0])
 	return n
+}
+
+// JITVectorFold describes the integer recurrence promised by a declaration.
+// Only SUM admits a nil accumulator. COUNT consumes a row without an operand.
+type JITVectorFold uint8
+
+const (
+	JITFoldNone JITVectorFold = iota
+	JITFoldAdd
+	JITFoldSum
+	JITFoldCount
+)
+
+// JITVectorReducer belongs to one shard cursor. Its output comprises at most
+// two vectors, the partial sums and the accepted counts. Neither is per row.
+type JITVectorReducer struct {
+	loop     *jitVectorLoop
+	fold     JITVectorFold
+	filtered bool
+	output   [8]uint64
+}
+
+func (r *JITVectorReducer) Reduce(acc Scmer, start uint32, rows int) (Scmer, int, int) {
+	if !acc.IsInt() && !(acc.IsNil() && r.fold == JITFoldSum) {
+		return acc, 0, 0
+	}
+	f := r.loop
+	n := rows / f.lanes * f.lanes
+	if n == 0 || int(start) > f.rows-n {
+		return acc, 0, 0
+	}
+	f.kernel(uintptr(start)*8, (uintptr(start)+uintptr(n))*8, &f.columns[0], &r.output[0])
+	accepted := n
+	if r.filtered {
+		accepted = 0
+		for _, c := range r.output[f.lanes : 2*f.lanes] {
+			accepted += int(c)
+		}
+	}
+	if accepted == 0 {
+		return acc, n, 0
+	}
+	var total int64
+	if acc.IsInt() {
+		total = acc.Int()
+	}
+	if r.fold == JITFoldCount {
+		total += int64(accepted)
+	} else {
+		for _, v := range r.output[:f.lanes] {
+			total += int64(v)
+		}
+	}
+	return NewInt(total), n, accepted
 }

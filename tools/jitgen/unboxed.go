@@ -318,7 +318,7 @@ func (g *unboxedRenderer) intCall(target string, args []unboxedValue) unboxedVal
 	}
 	g.temp++
 	name := fmt.Sprintf("v%d", g.temp)
-	fmt.Fprintf(&g.body, "%s := ctx.emitIntLaneCall(GoFuncAddr(%s),[]JITValueDesc{%s},JITValueDesc{})\n", name, target, strings.Join(operands, ","))
+	fmt.Fprintf(&g.body, "%s := ctx.emitIntLaneCall(GoFuncAddr(%s),[]JITValueDesc{%s},ctx.activeLaneMask())\n", name, target, strings.Join(operands, ","))
 	return unboxedValue{expr: name}
 }
 

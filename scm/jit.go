@@ -984,6 +984,7 @@ type JITContext struct {
 	// retries with rooted stack homes; a call-free getter keeps its incoming ABI
 	// values resident throughout the generated loop.
 	StorageInputsInRegisters bool
+	vectorMask               Reg // active lanes for scalar helpers inside a filtered map, zero outside
 	StackPhiTargets          bool
 	SelfSymbols              map[Symbol]struct{}
 	DefiningSymbol           Symbol

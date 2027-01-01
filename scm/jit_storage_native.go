@@ -35,7 +35,7 @@ const (
 	jitStorageGetValueMultiABI
 	jitMapReduceBufferABI
 	jitFilterBufferABI
-	jitVectorFilterABI
+	jitVectorLoopABI
 	jitStorageABICount
 )
 
@@ -561,8 +561,8 @@ func jitStorageABIName(abi jitStorageABI) string {
 		return "storage.GetValueMulti"
 	case jitMapReduceBufferABI:
 		return "storage.MapReduceBuffer"
-	case jitVectorFilterABI:
-		return "storage.VectorFilter"
+	case jitVectorLoopABI:
+		return "storage.VectorLoop"
 	case jitFilterBufferABI:
 		return "storage.FilterBuffer"
 	default:
@@ -577,7 +577,7 @@ func emitJITStorageFunction(buf *execBuf, abi jitStorageABI, emit jitStorageEmit
 			needsStableInputs = recovered == jitStorageNeedsStableInputs
 			// An unsupported vector operation is a normal compile-time refusal. Do
 			// not publish partial code or hide unrelated failures behind fallback.
-			if abi == jitVectorFilterABI && !overflow && !needsStableInputs {
+			if abi == jitVectorLoopABI && !overflow && !needsStableInputs {
 				if _, ok := recovered.(jitVectorUnsupported); !ok {
 					unexpected = recovered
 				}
@@ -791,7 +791,7 @@ func jitStorageSignature(abi jitStorageABI) reflect.Type {
 		return jitRuntimeSignature[JITStorageGetValueMultiFunc]()
 	case jitMapReduceBufferABI:
 		return jitRuntimeSignature[JITMapReduceBufferFunc]()
-	case jitVectorFilterABI:
+	case jitVectorLoopABI:
 		return jitRuntimeSignature[jitVectorKernel]()
 	case jitFilterBufferABI:
 		return jitRuntimeSignature[JITFilterBufferFunc]()

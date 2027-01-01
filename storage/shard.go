@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -3046,7 +3046,12 @@ type ShardMapReducer struct {
 	exactUpdate       bool                 // bound once from the actual admitted mutation event
 	dataInputReleases []func()             // operator-owned target data views, never row-owned leases
 	mutationFrame     *nativeMutationFrame // borrowed row/UNIQUE/batch callback payload
-	bufferReduceProc  *scm.Proc            // source retained for a profitable typed main-buffer specialization
+	vectorProc        *scm.Proc
+	vectorMinRows     int
+	filteredVector    *scm.JITVectorReducer
+	vectorReducer     *scm.JITVectorReducer
+
+	bufferReduceProc  *scm.Proc // source retained for a profitable typed main-buffer specialization
 	bufferReduceFn    scm.JITMapReduceBufferFunc
 	bufferValueTypes  []uint8
 	bufferColumnCount int
@@ -3159,16 +3164,38 @@ func (t *storageShard) initReadMapReducer(mr *ShardMapReducer, cols []string, ma
 
 // Keep the existing batch policy for callbacks outside the calibration.
 func (m *ShardMapReducer) needsScanEstimate() bool {
-	return m.bufferReduceProc != nil && !m.bufferBatchOnly && (m.mapReduceProgram.Kind == scm.SerialProcJIT ||
+	return m.vectorProc != nil || m.bufferReduceProc != nil && !m.bufferBatchOnly && (m.mapReduceProgram.Kind == scm.SerialProcJIT ||
 		(m.nativeColumnReducer != nil && !m.bufferProbe))
 }
 
 func (m *ShardMapReducer) prepareJITBufferReducer() {
-	if m.mapReduceProgram.Kind != scm.SerialProcJIT && m.mapReduceProgram.Kind != scm.SerialProcNative {
+	kind := m.mapReduceProgram.Kind
+	buffer := kind == scm.SerialProcJIT || kind == scm.SerialProcNative
+	vector := m.directRead && len(m.mainCols) > 0 && len(m.mainCols) <= 7 && m.mainCount > defaultScanBufferSize && scm.JITEnabled()
+	if vector {
+		for i, col := range m.mainCols {
+			if _, ok := boundVectorColumn(col, m.mainBulkReaders[i]); !ok {
+				vector = false
+				break
+			}
+		}
+	}
+	if !buffer && !vector {
 		return
 	}
 	proc := scm.PrepareJITBufferProc(m.mapReduceScmer, len(m.mainCols)+1)
 	if proc == nil {
+		return
+	}
+	costs := scm.CurrentJITCosts()
+	expressionCost, eligible := scm.JITVectorExpressionCost(proc.Body)
+	if vector && eligible {
+		m.vectorMinRows = costs.VectorReducerBreakEven(kind, expressionCost)
+		if m.vectorMinRows <= int(m.mainCount) {
+			m.vectorProc = proc
+		}
+	}
+	if !buffer {
 		return
 	}
 	m.bufferValueTypes = make([]uint8, len(m.mainCols))
@@ -3187,8 +3214,6 @@ func (m *ShardMapReducer) prepareJITBufferReducer() {
 		}
 		m.bufferValueTypes[index] = valueType
 	}
-	costs := scm.CurrentJITCosts()
-	expressionCost := scm.JITExpressionCost(proc.Body)
 	minimumRows := costs.MapReduceBufferBreakEven(expressionCost, len(m.mainCols))
 	probe := minimumRows == math.MaxInt
 	// Expression cost counts arguments, but an indirect lambda in operator
@@ -3694,6 +3719,9 @@ func (m *ShardMapReducer) prepareProjectionReaders(rows int) {
 			break
 		}
 	}
+	m.vectorProc = nil
+	m.vectorReducer = nil
+	m.filteredVector = nil
 	m.bufferReduceFn = nil
 	m.bufferReduceProc = nil
 	m.bufferValueTypes = nil
@@ -3808,8 +3836,79 @@ func (m *ShardMapReducer) reducePreparedBuffer(acc scm.Scmer, rows int) scm.Scme
 	return acc
 }
 
+func consecutiveMainRows(ids []uint32, mainCount uint32) int {
+	for i, id := range ids {
+		if id >= mainCount || id != ids[0]+uint32(i) {
+			return i
+		}
+	}
+	return len(ids)
+}
+
+// Bind the exact readers used by this cursor. A filtered kernel is invoked
+// before compaction, an unfiltered one after any selection or ordering.
+func (m *ShardMapReducer) prepareVectorReducer(filter *scm.Proc, predicates []scm.JITVectorColumn, acc scm.Scmer, rows int) bool {
+	if !m.directRead || len(m.mainCols) > 7 {
+		return false
+	}
+	values := vectorColumns(m.mainCols, m.mainBulkReaders)
+	if len(values) != len(m.mainCols) {
+		return false
+	}
+	proc := m.vectorProc
+	if proc == nil {
+		proc = m.bufferReduceProc
+	}
+	if proc == nil && len(values) > 0 {
+		proc = scm.PrepareJITBufferProc(m.mapReduceScmer, len(values)+1)
+	}
+	if len(values) > 0 && proc == nil {
+		return false
+	}
+	if filter == nil && (proc == nil || rows < m.vectorMinRows) {
+		return false
+	}
+	kernel := scm.CompileJITVectorReducer(filter, predicates, m.mapReduceScmer, proc, values, acc)
+	if filter != nil {
+		m.filteredVector = kernel
+	} else {
+		m.vectorReducer = kernel
+	}
+	return kernel != nil
+}
+
+func (m *ShardMapReducer) reduceVisiblePrefix(acc scm.Scmer, ids []uint32) (scm.Scmer, int, int) {
+	n := consecutiveMainRows(ids, m.mainCount)
+	if n == 0 {
+		return acc, 0, 0
+	}
+	return m.filteredVector.Reduce(acc, ids[0], n)
+}
+
+// A point lookup or arbitrary permutation must not trigger compilation.
+// Consume the pending procedure once, retaining the existing buffer fallback.
+func (m *ShardMapReducer) reduceDensePrefix(acc scm.Scmer, ids []uint32) (scm.Scmer, int) {
+	if m.vectorReducer == nil {
+		rows := max(len(ids), m.bufferRemainingRows)
+		if m.bufferReduceFn != nil || m.bufferRejected || rows < m.vectorMinRows || len(ids) < defaultScanBufferSize {
+			return acc, 0
+		}
+		if consecutiveMainRows(ids, m.mainCount) != len(ids) || !m.prepareVectorReducer(nil, nil, acc, rows) {
+			m.vectorProc = nil
+			return acc, 0
+		}
+		m.vectorProc = nil
+	}
+	n := consecutiveMainRows(ids, m.mainCount)
+	if n == 0 {
+		return acc, 0
+	}
+	result, consumed, _ := m.vectorReducer.Reduce(acc, ids[0], n)
+	return result, consumed
+}
+
 func (m *ShardMapReducer) processJITBuffer(acc scm.Scmer, recids []uint32) (scm.Scmer, bool) {
-	if m.bufferReduceProc == nil || m.bufferRejected {
+	if m.bufferReduceProc == nil || m.bufferRejected || m.filteredVector != nil || m.vectorReducer != nil {
 		return acc, false
 	}
 	remaining := max(len(recids), m.bufferRemainingRows)
@@ -3889,6 +3988,14 @@ func (m *ShardMapReducer) processDirectReadBlock(acc scm.Scmer, recids []uint32)
 		}
 		m.loadDirectReadArgs(recids[len(recids)-1], 0, false)
 		return m.args[argument]
+	}
+	if m.vectorReducer != nil || m.vectorProc != nil && m.filteredVector == nil {
+		var n int
+		acc, n = m.reduceDensePrefix(acc, recids)
+		recids = recids[n:]
+		if len(recids) == 0 {
+			return acc
+		}
 	}
 	if recids[0] < m.mainCount {
 		m.prefetchMainColumns(recids)
@@ -4243,6 +4350,9 @@ func (m *ShardMapReducer) Close() {
 	}
 	m.readInput = nativeTableInput{}
 	m.columnInput = nil
+	m.vectorProc = nil
+	m.vectorReducer = nil
+	m.filteredVector = nil
 	m.bufferReduceFn = nil
 	m.bufferReduceProc = nil
 	m.bufferValueTypes = nil

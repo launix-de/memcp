@@ -79,7 +79,7 @@ func TestJITVectorUnsupported(t *testing.T) {
 	}
 	// An unsupported child after both loads must discard the entire kernel.
 	fn := Eval(Optimize(Read(t.Name(), "(lambda (a b) (> (bit_shift_left a b) 3))", true), &Globalenv, nil), &Globalenv)
-	if _, ok := JITFilterExpressionCost(fn.Proc().Body); ok {
+	if _, ok := JITVectorExpressionCost(fn.Proc().Body); ok {
 		t.Fatal("scalar opcode passed admission")
 	}
 	col := JITVectorColumn{Words: make([]uint64, 8)}
@@ -117,7 +117,7 @@ func TestJITVectorUnexpectedPanic(t *testing.T) {
 			t.Fatalf("unexpected recovery %v", r)
 		}
 	}()
-	compileJITStorageBatch([]jitStorageCompileRequest{{abi: jitVectorFilterABI, emit: func(*JITContext) { panic(bug) }}})
+	compileJITStorageBatch([]jitStorageCompileRequest{{abi: jitVectorLoopABI, emit: func(*JITContext) { panic(bug) }}})
 }
 
 // Exercise the same generated subtraction with two scalars, either mixed
@@ -155,7 +155,7 @@ func TestJITVectorOperandWidths(t *testing.T) {
 		arch.store(ctx, uint8(out.Reg-RegX0))
 		arch.end(ctx)
 	}
-	entries, holders := compileJITStorageBatch([]jitStorageCompileRequest{{abi: jitVectorFilterABI, emit: emit}})
+	entries, holders := compileJITStorageBatch([]jitStorageCompileRequest{{abi: jitVectorLoopABI, emit: emit}})
 	if entries[0] == nil || holders[0] == nil {
 		t.Fatal("no mixed kernel")
 	}
@@ -168,6 +168,58 @@ func TestJITVectorOperandWidths(t *testing.T) {
 			if want := 2 * (uint64(n) - 7 - col.Words[i]); v != want {
 				t.Fatalf("n=%d lane %d: got %d want %d", n, i, v, want)
 			}
+		}
+	}
+}
+
+func TestJITVectorMapReduce(t *testing.T) {
+	if jitVectorLanes() == 0 {
+		t.Skip("no supported SIMD extension")
+	}
+	input := []JITVectorColumn{{Words: []uint64{3, 0, 9, 10, 1, 1 << 63, 1<<63 - 1, 2, 11, 101}, Offset: -1}, {Words: []uint64{1, 0, 8, 7, 0, 1<<63 - 1, 1 << 63, 1, 1, 0}, Offset: 3}}
+	lambda := func(source string) Scmer {
+		return Eval(Optimize(Read(t.Name(), source, true), &Globalenv, nil), &Globalenv)
+	}
+	for _, predicate := range []string{"", "(> x y)", "(< x x)", "(> (mod x 7) y)"} {
+		var p *Proc
+		var cols []JITVectorColumn
+		var f Scmer
+		if predicate != "" {
+			f = lambda("(lambda (x y) " + predicate + ")")
+			p = f.Proc()
+			cols = input
+		}
+		for _, body := range []string{"(+ acc (* x y))", "(sql_sum_reduce acc x)", "(+ acc (mod x 7))", "(+ acc 1)", "(+ acc (bit_and y 255))"} {
+			fn := lambda("(lambda (acc x y) " + body + ")")
+			start := NewInt(13)
+			if body == "(sql_sum_reduce acc x)" {
+				start = NewNil()
+			}
+			r := CompileJITVectorReducer(p, cols, fn, fn.Proc(), input, start)
+			if r == nil {
+				t.Fatalf("no kernel for %s / %s", predicate, body)
+			}
+			expected := start
+			hits := 0
+			for i := 1; i < 9; i++ {
+				x, y := NewInt(int64(input[0].Words[i])-1), NewInt(int64(input[1].Words[i])+3)
+				if p == nil || ToBool(Apply(f, x, y)) {
+					expected = Apply(fn, expected, x, y)
+					hits++
+				}
+			}
+			for range 2 {
+				got, n, k := r.Reduce(start, 1, 9)
+				if n != 8 || k != hits || got.GetTag() != expected.GetTag() || !Equal(got, expected) {
+					t.Fatalf("%s / %s got %s %d/%d want %s %d/8", predicate, body, String(got), k, n, String(expected), hits)
+				}
+			}
+		}
+	}
+	for _, body := range []string{"(- acc x)", "(+ acc (+ acc x))", "(+ x y)", "(+ acc (mod x y))", "(+ acc (if (> x y) x y))"} {
+		fn := lambda("(lambda (acc x y) " + body + ")")
+		if CompileJITVectorReducer(nil, nil, fn, fn.Proc(), input, NewInt(0)) != nil {
+			t.Fatal(body)
 		}
 	}
 }

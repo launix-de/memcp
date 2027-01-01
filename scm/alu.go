@@ -4709,7 +4709,8 @@ func init_alu() {
 		},
 	})
 	Declare(&Globalenv, &Declaration{
-		Name: "+",
+		Name:       "+",
+		VectorFold: JITFoldAdd,
 
 		Fn: func(a ...Scmer) Scmer {
 			// Fast path: accumulate ints until first non-int, then promote to float if needed
@@ -5882,7 +5883,8 @@ func init_alu() {
 		Optimize: optimizeAssociative,
 	})
 	Declare(&Globalenv, &Declaration{
-		Name: "sql_sum_reduce",
+		Name:       "sql_sum_reduce",
+		VectorFold: JITFoldSum,
 
 		Fn: sqlSumReduce,
 		ReduceColumn: func(acc Scmer, values []Scmer) Scmer {
@@ -19657,7 +19659,7 @@ func init_alu() {
 						if args[1].Loc != LocImm || args[1].Imm.Int() == 0 {
 							panic(jitVectorUnsupported{})
 						}
-						v2 := ctx.emitIntLaneCall(jitGoABI_ec82638356abc956, []JITValueDesc{args[0], args[1]}, JITValueDesc{})
+						v2 := ctx.emitIntLaneCall(jitGoABI_ec82638356abc956, []JITValueDesc{args[0], args[1]}, ctx.activeLaneMask())
 						return v2
 					}
 					panic(jitVectorUnsupported{})

@@ -276,7 +276,8 @@ and 20% group gates remain unchanged; no collection or first query is removed.
 - `performance/bulk-insert-compile.yaml`: Cold compilation of parameterized bulk INSERT rows.
 - `performance/jit-scan-kernel-compile.yaml`: Full scans, sorted ranges and ordered windows including per-invocation filter and reducer compilation.
 - `performance/jit-vector-filter.yaml` compares full-width integer columns in a
-  SQL count and in a direct scan. Products test overflow and a conditional exercises scalar fallback.
+  SQL count and in a direct scan. It also checks a standalone integer map, a
+  masked product sum with overflow, SQL SUM with a NULL identity and a conditional fallback.
   Signed remainders compare a nonzero constant divisor with a column whose
   zero values cannot be ruled out. Each total includes the cold request and
   100 SQL or 200 direct repetitions.

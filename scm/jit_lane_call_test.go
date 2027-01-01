@@ -42,7 +42,7 @@ func TestJITLaneCall(t *testing.T) {
 		arch.store(ctx, uint8(out.Reg-RegX0))
 		arch.end(ctx)
 	}
-	entries, holders := compileJITStorageBatch([]jitStorageCompileRequest{{abi: jitVectorFilterABI, emit: emit}})
+	entries, holders := compileJITStorageBatch([]jitStorageCompileRequest{{abi: jitVectorLoopABI, emit: emit}})
 	if entries[0] == nil || holders[0] == nil {
 		t.Fatal("no masked kernel")
 	}
@@ -70,7 +70,7 @@ func TestJITLaneCallAdmission(t *testing.T) {
 	}{{"7", true}, {"-7", true}, {"0", false}, {"y", false}} {
 		fn := Eval(Optimize(Read(t.Name(), "(lambda (x y) (> (mod x "+tc.rhs+") 0))", true), &Globalenv, nil), &Globalenv)
 		body := fn.Proc().Body
-		cost, ok := JITFilterExpressionCost(body)
+		cost, ok := JITVectorExpressionCost(body)
 		if ok != tc.allowed || cost != JITExpressionCost(body) {
 			t.Errorf("rhs %s: eligibility %v cost %d", tc.rhs, ok, cost)
 		}

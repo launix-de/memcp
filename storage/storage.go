@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -2315,7 +2315,8 @@ func Init(en scm.Env) {
 	})
 
 	scm.Declare(&en, &scm.Declaration{
-		Name: "scan_count",
+		Name:       "scan_count",
+		VectorFold: scm.JITFoldCount,
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			return scm.NewInt(a[0].Int() + 1)
 		},

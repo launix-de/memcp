@@ -1,7 +1,7 @@
 # Copyright (C) 2027 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
-  description: Ordered integer comparisons between two independent full-width columns
+  description: SIMD integer filters, maps and reductions on full-width columns
   isolated: true
   performance_rows: 60003
 setup:
@@ -80,6 +80,32 @@ test_cases:
   syntax: psql
   sql: SELECT COUNT(*) AS hits FROM vector_pairs WHERE lhs % 7 > rhs % 7
   expect: {rows: 1, data: [{hits: 32857}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Reduce an integer map over consecutive main rows
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '() (lambda () true) '("lhs") (lambda (acc x) (+ acc (bit_and x 255))) 0 + false)
+  expect: {result: 7642611}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Fuse a signed predicate with multiplication and wrapping addition
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (> x y))
+      '("lhs" "rhs") (lambda (acc x y) (+ acc (* x y))) 0 + false)
+  expect: {result: -4547318492052752347}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Sum a filtered integer column from a null identity
+  sql: SELECT SUM(lhs) AS total FROM vector_pairs WHERE lhs > rhs
+  expect: {rows: 1, data: [{total: 1200120003}]}
   warmup: 0
   timing_samples: 101
   timing_aggregation: total

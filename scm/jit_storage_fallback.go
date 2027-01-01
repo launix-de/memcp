@@ -64,3 +64,8 @@ func (*JITContext) emitVectorBinary(JITIntOp, uint8, JITValueDesc, JITValueDesc)
 func (*JITContext) emitIntLaneCall(uint64, []JITValueDesc, JITValueDesc) JITValueDesc {
 	panic(jitVectorUnsupported{})
 }
+
+func CompileJITVectorReducer(*Proc, []JITVectorColumn, Scmer, *Proc, []JITVectorColumn, Scmer) *JITVectorReducer {
+	return nil
+}
+func (*JITContext) activeLaneMask() JITValueDesc { panic(jitVectorUnsupported{}) }

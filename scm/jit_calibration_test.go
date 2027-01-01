@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -254,4 +254,22 @@ func TestJITStartupCalibrationPublishesImmutableCostModel(t *testing.T) {
 		t.Fatalf("calibration published a negative cost: %+v", first)
 	}
 	t.Logf("JIT startup calibration: %+v", first)
+}
+
+func TestVectorReducerBreakEven(t *testing.T) {
+	c := JITCostCalibration{Enabled: true, VectorCompileNS: 100, VectorRowNS: 2, BufferDirectNativeNS: 2, BufferDirectJITNS: 7, BufferMaxUnits: 2, BufferCompileUnitNS: 5, FilterBufferInterpretedSavedNS: 12}
+	for _, tc := range []struct {
+		kind        SerialProcKind
+		units, want int
+	}{
+		{SerialProcNative, 1, math.MaxInt}, {SerialProcJIT, 2, 40}, {SerialProcGeneral, 4, 22}, {SerialProcConstant, 0, math.MaxInt},
+	} {
+		if got := c.VectorReducerBreakEven(tc.kind, tc.units); got != tc.want {
+			t.Fatalf("%v cost %d got %d want %d", tc.kind, tc.units, got, tc.want)
+		}
+	}
+	c.VectorRowNS = 0
+	if c.VectorReducerBreakEven(SerialProcJIT, 1) != math.MaxInt {
+		t.Fatal("missing vector calibration admitted")
+	}
 }
