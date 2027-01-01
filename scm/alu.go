@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 Copyright (C) 2013  Pieter Kelchtermans (originally licensed unter WTFPL 2.0)
 
     This program is free software: you can redistribute it and/or modify
@@ -693,6 +693,15 @@ func init_alu() {
 				result.ReturnTypeMerged = returnTypeSeen
 				return result
 			},
+			jitEmitVector: func(ctx *jitVectorContext, args []jitVectorValue) jitVectorValue {
+				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
+				switch len(args) {
+				case 2, 3, 4:
+					v1 := ctx.binary(jitVectorAnd, args[0], args[1])
+					return v1
+				}
+				return jitUnsupportedVector(ctx, args)
+			},
 		},
 	})
 
@@ -1293,6 +1302,15 @@ func init_alu() {
 				result.ReturnTypeMerged = returnTypeSeen
 				return result
 			},
+			jitEmitVector: func(ctx *jitVectorContext, args []jitVectorValue) jitVectorValue {
+				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
+				switch len(args) {
+				case 2, 3, 4:
+					v1 := ctx.binary(jitVectorOr, args[0], args[1])
+					return v1
+				}
+				return jitUnsupportedVector(ctx, args)
+			},
 		},
 	})
 
@@ -1872,6 +1890,15 @@ func init_alu() {
 				result.ReturnTypeMerged = returnTypeSeen
 				return result
 			},
+			jitEmitVector: func(ctx *jitVectorContext, args []jitVectorValue) jitVectorValue {
+				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
+				switch len(args) {
+				case 2, 3, 4:
+					v1 := ctx.binary(jitVectorXor, args[0], args[1])
+					return v1
+				}
+				return jitUnsupportedVector(ctx, args)
+			},
 		},
 	})
 
@@ -2282,6 +2309,15 @@ func init_alu() {
 				result.Type = returnType
 				result.ReturnTypeMerged = returnTypeSeen
 				return result
+			},
+			jitEmitVector: func(ctx *jitVectorContext, args []jitVectorValue) jitVectorValue {
+				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
+				switch len(args) {
+				case 1, 2, 3, 4:
+					v1 := ctx.binary(jitVectorSub, ctx.integer(-1), args[0])
+					return v1
+				}
+				return jitUnsupportedVector(ctx, args)
 			},
 		},
 	})
@@ -5818,6 +5854,30 @@ func init_alu() {
 				return result
 			},
 			JITInlineCost: 38,
+			jitEmitVector: func(ctx *jitVectorContext, args []jitVectorValue) jitVectorValue {
+				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
+				switch len(args) {
+				case 1:
+					v1 := ctx.binary(jitVectorAdd, ctx.integer(0), args[0])
+					return v1
+				case 2:
+					v1 := ctx.binary(jitVectorAdd, ctx.integer(0), args[0])
+					v2 := ctx.binary(jitVectorAdd, v1, args[1])
+					return v2
+				case 3:
+					v1 := ctx.binary(jitVectorAdd, ctx.integer(0), args[0])
+					v2 := ctx.binary(jitVectorAdd, v1, args[1])
+					v3 := ctx.binary(jitVectorAdd, v2, args[2])
+					return v3
+				case 4:
+					v1 := ctx.binary(jitVectorAdd, ctx.integer(0), args[0])
+					v2 := ctx.binary(jitVectorAdd, v1, args[1])
+					v3 := ctx.binary(jitVectorAdd, v2, args[2])
+					v4 := ctx.binary(jitVectorAdd, v3, args[3])
+					return v4
+				}
+				return jitUnsupportedVector(ctx, args)
+			},
 		},
 		Optimize: optimizeAssociative,
 	})
@@ -6612,6 +6672,15 @@ func init_alu() {
 				return result
 			},
 			JITInlineCost: 40,
+			jitEmitVector: func(ctx *jitVectorContext, args []jitVectorValue) jitVectorValue {
+				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
+				switch len(args) {
+				case 2, 3, 4:
+					v1 := ctx.binary(jitVectorAdd, args[0], args[1])
+					return v1
+				}
+				return jitUnsupportedVector(ctx, args)
+			},
 		},
 	})
 	Declare(&Globalenv, &Declaration{
@@ -8860,6 +8929,24 @@ func init_alu() {
 				return result
 			},
 			JITInlineCost: 72,
+			jitEmitVector: func(ctx *jitVectorContext, args []jitVectorValue) jitVectorValue {
+				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
+				switch len(args) {
+				case 2:
+					v1 := ctx.binary(jitVectorSub, args[0], args[1])
+					return v1
+				case 3:
+					v1 := ctx.binary(jitVectorSub, args[0], args[1])
+					v2 := ctx.binary(jitVectorSub, v1, args[2])
+					return v2
+				case 4:
+					v1 := ctx.binary(jitVectorSub, args[0], args[1])
+					v2 := ctx.binary(jitVectorSub, v1, args[2])
+					v3 := ctx.binary(jitVectorSub, v2, args[3])
+					return v3
+				}
+				return jitUnsupportedVector(ctx, args)
+			},
 		},
 	})
 	Declare(&Globalenv, &Declaration{
@@ -15841,6 +15928,30 @@ func init_alu() {
 				return result
 			},
 			JITInlineCost: 90,
+			jitEmitVector: func(ctx *jitVectorContext, args []jitVectorValue) jitVectorValue {
+				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
+				switch len(args) {
+				case 1:
+					v1 := ctx.binary(jitVectorMul, ctx.integer(1), args[0])
+					return v1
+				case 2:
+					v1 := ctx.binary(jitVectorMul, ctx.integer(1), args[0])
+					v2 := ctx.binary(jitVectorMul, v1, args[1])
+					return v2
+				case 3:
+					v1 := ctx.binary(jitVectorMul, ctx.integer(1), args[0])
+					v2 := ctx.binary(jitVectorMul, v1, args[1])
+					v3 := ctx.binary(jitVectorMul, v2, args[2])
+					return v3
+				case 4:
+					v1 := ctx.binary(jitVectorMul, ctx.integer(1), args[0])
+					v2 := ctx.binary(jitVectorMul, v1, args[1])
+					v3 := ctx.binary(jitVectorMul, v2, args[2])
+					v4 := ctx.binary(jitVectorMul, v3, args[3])
+					return v4
+				}
+				return jitUnsupportedVector(ctx, args)
+			},
 		},
 		Optimize: optimizeAssociative,
 	})
@@ -21140,6 +21251,15 @@ func init_alu() {
 				return result
 			},
 			JITInlineCost: 17,
+			jitEmitVector: func(ctx *jitVectorContext, args []jitVectorValue) jitVectorValue {
+				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
+				switch len(args) {
+				case 2, 3, 4:
+					v1 := ctx.binary(jitVectorGreater, args[1], args[0])
+					return v1
+				}
+				return jitUnsupportedVector(ctx, args)
+			},
 		},
 	})
 	Declare(&Globalenv, &Declaration{
@@ -21468,6 +21588,15 @@ func init_alu() {
 				return result
 			},
 			JITInlineCost: 17,
+			jitEmitVector: func(ctx *jitVectorContext, args []jitVectorValue) jitVectorValue {
+				/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
+				switch len(args) {
+				case 2, 3, 4:
+					v1 := ctx.binary(jitVectorGreater, args[0], args[1])
+					return v1
+				}
+				return jitUnsupportedVector(ctx, args)
+			},
 		},
 	})
 	Declare(&Globalenv, &Declaration{

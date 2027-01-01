@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -1528,6 +1528,15 @@ func (s *StorageInt) String() string {
 	} else {
 		return fmt.Sprintf("int[%d]", s.bitsize)
 	}
+}
+
+// Full-width integers are stored as one word per row, plus a uniform
+// signed offset. Exclude the sentinel word from the accessible range.
+func (s *StorageInt) vectorColumn(reader ColumnReader) (scm.JITVectorColumn, bool) {
+	if s.bitsize != 64 || s.hasNull || (reader != s && reader != &s.storageJITFunctions) {
+		return scm.JITVectorColumn{}, false
+	}
+	return scm.JITVectorColumn{Words: s.chunk[:s.count], Offset: s.offset}, true
 }
 
 func (s *StorageInt) GetCachedReader(hints ColumnReadHints) ColumnReader {

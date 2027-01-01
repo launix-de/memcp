@@ -1,0 +1,50 @@
+//go:build goexperiment.jit
+
+// Copyright (C) 2027 Carl-Philip Hänsch
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package scm
+
+import "golang.org/x/sys/cpu"
+
+type jitNativeVector struct{}
+
+// AVX2, four signed 64-bit lanes. Use YMM1..7 for values and YMM0 for scratch.
+// The fourth ABI word (DI) is the output and the fifth (SI) is scratch.
+func jitVectorLanes() int {
+	if cpu.X86.HasAVX2 {
+		return 4
+	}
+	return 0
+}
+func (jitNativeVector) begin(*JITContext)            {}
+func (jitNativeVector) end(c *JITContext)            { c.emitBytes(0xc5, 0xf8, 0x77) } // VZEROUPPER
+func (jitNativeVector) load(c *JITContext, r uint8)  { c.emitBytes(0xc5, 0xfe, 0x6f, r<<3|6) }
+func (jitNativeVector) store(c *JITContext, r uint8) { c.emitBytes(0xc5, 0xfe, 0x7f, r<<3|7) }
+func (jitNativeVector) broadcast(c *JITContext, r uint8, n int64) {
+	c.EmitMovRegImm64(RegRSI, uint64(n))
+	c.emitBytes(0xc4, 0xe1, 0xf9, 0x6e, 0xc6|r<<3)   // VMOVQ
+	c.emitBytes(0xc4, 0xe2, 0x7d, 0x59, 0xc0|r<<3|r) // VPBROADCASTQ
+}
+func (jitNativeVector) binary(c *JITContext, op jitVectorOp, d, a, b uint8) {
+
+	// Low 64 bits = low*low + ((high*low + low*high) << 32).
+	if op == jitVectorMul {
+		c.emitBytes(0xc5, 0xfd^(d<<3), 0x73, 0xd0|a, 32) // VPSRLQ
+		c.emitBytes(0xc5, 0xfd, 0x73, 0xd0|b, 32)
+		c.emitBytes(0xc5, 0xfd^(d<<3), 0xf4, 0xc0|d<<3|b) // VPMULUDQ
+		c.emitBytes(0xc5, 0xfd, 0xf4, 0xc0|a)
+		c.emitBytes(0xc5, 0xfd^(d<<3), 0xd4, 0xc0|d<<3) // VPADDQ
+		c.emitBytes(0xc5, 0xfd^(a<<3), 0xf4, 0xc0|b)
+		c.emitBytes(0xc5, 0xfd^(d<<3), 0x73, 0xf0|d, 32) // VPSLLQ
+		c.emitBytes(0xc5, 0xfd^(d<<3), 0xd4, 0xc0|d<<3)
+		return
+	}
+	opcode := [...]byte{jitVectorAdd: 0xd4, jitVectorSub: 0xfb, jitVectorAnd: 0xdb, jitVectorOr: 0xeb, jitVectorXor: 0xef, jitVectorGreater: 0x37, jitVectorEqual: 0x29}
+	if op == jitVectorGreater || op == jitVectorEqual {
+		c.emitBytes(0xc4, 0xe2, 0x7d^(a<<3))
+	} else {
+		c.emitBytes(0xc5, 0xfd^(a<<3))
+	}
+	c.emitBytes(opcode[op], 0xc0|d<<3|b)
+}

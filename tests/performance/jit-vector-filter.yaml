@@ -1,0 +1,65 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Ordered integer comparisons between two independent full-width columns
+  isolated: true
+  performance_rows: 60003
+setup:
+- sql: DROP TABLE IF EXISTS vector_pairs
+- sql: CREATE TABLE vector_pairs (lhs BIGINT, rhs BIGINT) ENGINE=memory
+- scm: |
+    (begin
+      (insert (table "memcp-tests" false "vector_pairs" false nil) '("lhs" "rhs")
+        (map (produceN 60003) (lambda (i)
+          (list (if (equal? (mod i 2) 0) (+ -6000000000000000000 i) (+ 6000000000000000000 i))
+                (if (equal? (mod i 3) 0) (+ 6100000000000000000 i) (+ -6100000000000000000 i))))))
+      (rebuild (table "memcp-tests" false "vector_pairs" false nil) true false))
+test_cases:
+- name: Compare signed columns with a partial final batch
+  sql: SELECT COUNT(*) AS hits FROM vector_pairs WHERE lhs > rhs
+  expect: {rows: 1, data: [{hits: 40002}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Compare both columns without reusing the SQL group cache
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (> x y)) '() scan_count 0 + false)
+  expect: {result: 40002}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Multiply by a uniform identity before comparing
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (> (* x 1) y)) '() scan_count 0 + false)
+  expect: {result: 40002}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Compare signed integer products
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (> (* x y) 0)) '() scan_count 0 + false)
+  expect: {result: 29988}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Lane-dependent control flow keeps the scalar scan
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (if (> x y) (< y 0) false)) '() scan_count 0 + false)
+  expect: {result: 40002}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Reject an unknown filter column
+  sql: SELECT COUNT(*) FROM vector_pairs WHERE lhs > missing_rhs
+  expect: {error: true}
+cleanup:
+- sql: DROP TABLE vector_pairs

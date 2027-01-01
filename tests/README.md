@@ -1,4 +1,4 @@
-<!-- Copyright (C) 2026 Carl-Philip Hänsch -->
+<!-- Copyright (C) 2026-2027 Carl-Philip Hänsch -->
 
 # SQL Test Taxonomy
 
@@ -275,6 +275,9 @@ and 20% group gates remain unchanged; no collection or first query is removed.
 - `sql/dml/insert-values-template.yaml`: Bulk INSERT literals, session bindings and computed cells.
 - `performance/bulk-insert-compile.yaml`: Cold compilation of parameterized bulk INSERT rows.
 - `performance/jit-scan-kernel-compile.yaml`: Full scans, sorted ranges and ordered windows including per-invocation filter and reducer compilation.
+- `performance/jit-vector-filter.yaml` compares full-width integer columns in a
+  SQL count and in a direct scan. Products test overflow and a conditional exercises scalar fallback.
+  Each total includes the cold request and 100 SQL or 200 direct repetitions.
 - `performance/joined-aggregate-driver.yaml`: Selective keyed reductions and dense
   unique/nonunique joins over 360,000 rows at the default shard size. Each new
   sparse reduction totals 101 requests; each slower dense control totals 11.

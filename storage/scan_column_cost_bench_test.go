@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -735,7 +735,7 @@ func TestTypedFilterMixedMainDelta(t *testing.T) {
 	ids := []uint32{0, 4, 3, 5, 1, 2}
 	shard.mu.RLock()
 	defer shard.mu.RUnlock()
-	count := filter.filterBatch(ids, []string{"amount"}, []ColumnStorage{column}, readers,
+	count := filter.filterBatch(ids, 6, []string{"amount"}, []ColumnStorage{column}, readers,
 		make([]mapArgGetter, 1), make([]scm.Scmer, 1), &condition)
 	want := []uint32{4, 3, 2}
 	if count != len(want) {
