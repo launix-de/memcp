@@ -3245,14 +3245,12 @@ test_cases:
       rows: 1
       data:
       - value: lo
-    noncritical: true
   - name: ISNULL character column replacement obeys its declaration width
     sql: SELECT ISNULL(txt,N'long replacement') AS value FROM tsql_null_contract_input WHERE id=2
     expect:
       rows: 1
       data:
       - value: long rep
-    noncritical: true
   - name: ISNULL lazily evaluates a row dependent numeric replacement
     sql: SELECT id,ISNULL(i,10/(id-1)) AS value FROM tsql_null_contract_input ORDER BY id
     expect:
@@ -5742,7 +5740,6 @@ test_cases:
   - name: Bitmask unsupported binary mixing fails explicitly
     sql: SELECT 0x12 & CAST(3 AS INT) AS value
     expect: {data: [{value: 2}], rows: 1}
-    noncritical: true
   - name: Bitmask empty results retain declared output types
     scm: |-
       (equal? (map (tds_describe "memcp-tests"
