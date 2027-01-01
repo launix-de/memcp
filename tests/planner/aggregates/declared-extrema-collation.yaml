@@ -107,7 +107,7 @@ test_cases:
     rows: 1
     data:
     - lo: a
-  noncritical: true
+
 - name: Declared general and binary extrema postgresql
   sql: SELECT MIN(c_ci) AS lo,MAX(c_ci) AS hi,MIN(c_bin) AS binary_lo,MAX(c_bin) AS binary_hi FROM collated_extrema WHERE g=1
   syntax: postgresql
@@ -193,7 +193,7 @@ test_cases:
     rows: 1
     data:
     - lo: a
-  noncritical: true
+
 - name: Declared general and binary extrema tsql
   sql: SELECT MIN(c_ci) AS lo,MAX(c_ci) AS hi,MIN(c_bin) AS binary_lo,MAX(c_bin) AS binary_hi FROM collated_extrema WHERE g=1
   syntax: tsql
@@ -279,7 +279,7 @@ test_cases:
     rows: 1
     data:
     - lo: a
-  noncritical: true
+
 - name: A stored view retains the compiled comparison contract
   sql: SELECT g,lo,hi FROM collated_extrema_view ORDER BY g
   syntax: mysql
@@ -536,6 +536,138 @@ test_cases:
     - 0
     - 1
     - true
+- name: Redundant extrema modifiers retain collation and all groups mysql
+  sql: SELECT g,MIN(DISTINCT c_ci) AS lo,MAX(DISTINCT c_ci) AS hi,MIN(ALL c_bin) AS binary_lo,MAX(ALL c_bin) AS binary_hi FROM collated_extrema GROUP BY g ORDER BY g
+  syntax: mysql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+      binary_lo: B
+      binary_hi: a
+    - g: 2
+      lo: C
+      hi: d
+      binary_lo: C
+      binary_hi: d
+    - g: 3
+      lo: null
+      hi: null
+      binary_lo: null
+      binary_hi: null
+- name: Redundant extrema modifiers preserve the empty aggregate row mysql
+  sql: SELECT MIN(DISTINCT c_ci) AS lo,MAX(DISTINCT c_ci) AS hi,MIN(ALL n) AS number_lo,MAX(ALL n) AS number_hi FROM collated_extrema WHERE id=99
+  syntax: mysql
+  expect:
+    rows: 1
+    data:
+    - lo: null
+      hi: null
+      number_lo: null
+      number_hi: null
+- name: Distinct extrema keep declared numeric reductions mysql
+  sql: SELECT MIN(DISTINCT n) AS lo,MAX(DISTINCT n) AS hi FROM collated_extrema
+  syntax: mysql
+  expect:
+    rows: 1
+    data:
+    - lo: -3
+      hi: 40
+- name: Conflicting extrema modifiers are refused mysql
+  sql: SELECT MIN(ALL DISTINCT c_ci) AS lo FROM collated_extrema
+  syntax: mysql
+  expect:
+    error: true
+- name: Redundant extrema modifiers retain collation and all groups postgresql
+  sql: SELECT g,MIN(DISTINCT c_ci) AS lo,MAX(DISTINCT c_ci) AS hi,MIN(ALL c_bin) AS binary_lo,MAX(ALL c_bin) AS binary_hi FROM collated_extrema GROUP BY g ORDER BY g
+  syntax: postgresql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+      binary_lo: B
+      binary_hi: a
+    - g: 2
+      lo: C
+      hi: d
+      binary_lo: C
+      binary_hi: d
+    - g: 3
+      lo: null
+      hi: null
+      binary_lo: null
+      binary_hi: null
+- name: Redundant extrema modifiers preserve the empty aggregate row postgresql
+  sql: SELECT MIN(DISTINCT c_ci) AS lo,MAX(DISTINCT c_ci) AS hi,MIN(ALL n) AS number_lo,MAX(ALL n) AS number_hi FROM collated_extrema WHERE id=99
+  syntax: postgresql
+  expect:
+    rows: 1
+    data:
+    - lo: null
+      hi: null
+      number_lo: null
+      number_hi: null
+- name: Distinct extrema keep declared numeric reductions postgresql
+  sql: SELECT MIN(DISTINCT n) AS lo,MAX(DISTINCT n) AS hi FROM collated_extrema
+  syntax: postgresql
+  expect:
+    rows: 1
+    data:
+    - lo: -3
+      hi: 40
+- name: Conflicting extrema modifiers are refused postgresql
+  sql: SELECT MIN(ALL DISTINCT c_ci) AS lo FROM collated_extrema
+  syntax: postgresql
+  expect:
+    error: true
+- name: Redundant extrema modifiers retain collation and all groups tsql
+  sql: SELECT g,MIN(DISTINCT c_ci) AS lo,MAX(DISTINCT c_ci) AS hi,MIN(ALL c_bin) AS binary_lo,MAX(ALL c_bin) AS binary_hi FROM collated_extrema GROUP BY g ORDER BY g
+  syntax: tsql
+  expect:
+    rows: 3
+    data:
+    - g: 1
+      lo: a
+      hi: B
+      binary_lo: B
+      binary_hi: a
+    - g: 2
+      lo: C
+      hi: d
+      binary_lo: C
+      binary_hi: d
+    - g: 3
+      lo: null
+      hi: null
+      binary_lo: null
+      binary_hi: null
+- name: Redundant extrema modifiers preserve the empty aggregate row tsql
+  sql: SELECT MIN(DISTINCT c_ci) AS lo,MAX(DISTINCT c_ci) AS hi,MIN(ALL n) AS number_lo,MAX(ALL n) AS number_hi FROM collated_extrema WHERE id=99
+  syntax: tsql
+  expect:
+    rows: 1
+    data:
+    - lo: null
+      hi: null
+      number_lo: null
+      number_hi: null
+- name: Distinct extrema keep declared numeric reductions tsql
+  sql: SELECT MIN(DISTINCT n) AS lo,MAX(DISTINCT n) AS hi FROM collated_extrema
+  syntax: tsql
+  expect:
+    rows: 1
+    data:
+    - lo: -3
+      hi: 40
+- name: Conflicting extrema modifiers are refused tsql
+  sql: SELECT MIN(ALL DISTINCT c_ci) AS lo FROM collated_extrema
+  syntax: tsql
+  expect:
+    error: true
 cleanup:
 - sql: DROP VIEW IF EXISTS collated_extrema_postgresql_view
 - sql: DROP VIEW IF EXISTS collated_extrema_tsql_view

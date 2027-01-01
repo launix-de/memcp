@@ -154,6 +154,13 @@ test_cases:
   - name: "Restart after buffered schema flush"
     action: restart
 
+  - name: 'MySQL declaration state after restart: Durable DDL flushes the complete buffered schema'
+    syntax: mysql
+    sql: SHOW CREATE TABLE buffered_schema_flush
+    expect:
+      rows: 1
+      data:
+      - Table: buffered_schema_flush
   - name: "Idempotent temp create reruns persisted initialization"
     scm: *create_temp_table
 

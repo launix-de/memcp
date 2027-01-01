@@ -1,0 +1,180 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Shared proven-empty selection avoids unreachable join search while retaining bound SQL semantics
+setup:
+- sql: DROP TABLE IF EXISTS empty_selection_marker
+- sql: DROP TABLE IF EXISTS empty_selection_values
+- sql: CREATE TABLE empty_selection_values(id INT PRIMARY KEY,v INT)
+- sql: CREATE TABLE empty_selection_marker(id INT)
+- sql: INSERT INTO empty_selection_values VALUES(1,10),(2,20),(3,NULL)
+test_cases:
+- name: A bound false join selection emits no rows
+  sql: SELECT a.id FROM empty_selection_values a JOIN empty_selection_values b ON a.id=b.id WHERE 1=0
+  expect:
+    rows: 0
+    data: []
+- name: SQL UNKNOWN selection retains its ordinary rejection semantics
+  sql: SELECT a.id FROM empty_selection_values a JOIN empty_selection_values b ON a.id=b.id WHERE NULL
+  expect:
+    rows: 0
+    data: []
+- name: A scalar aggregate over the false join retains its neutral row
+  sql: SELECT COUNT(*) AS n,SUM(a.v) AS total FROM empty_selection_values a JOIN empty_selection_values b ON a.id=b.id WHERE
+    1=0
+  expect:
+    rows: 1
+    data:
+    - n: 0
+      total: null
+- name: An explicit group over the false join remains an empty bag
+  sql: SELECT a.id,COUNT(*) AS n FROM empty_selection_values a JOIN empty_selection_values b ON a.id=b.id WHERE 1=0 GROUP
+    BY a.id
+  expect:
+    rows: 0
+    data: []
+- name: HAVING observes the scalar aggregate empty-input row
+  sql: SELECT COUNT(*) AS n FROM empty_selection_values a JOIN empty_selection_values b ON a.id=b.id WHERE 1=0 HAVING COUNT(*)=0
+  expect:
+    rows: 1
+    data:
+    - n: 0
+- name: False HAVING removes the completed scalar aggregate row
+  sql: SELECT COUNT(*) AS n FROM empty_selection_values a JOIN empty_selection_values b ON a.id=b.id WHERE 1=0 HAVING COUNT(*)>0
+  expect:
+    rows: 0
+    data: []
+- name: A row window over an impossible input remains empty
+  sql: SELECT a.id,ROW_NUMBER() OVER(ORDER BY a.id) AS rn FROM empty_selection_values a
+    WHERE 1=0
+  expect:
+    rows: 0
+    data: []
+- name: A total window does not create an empty-input scalar row
+  sql: SELECT COUNT(*) OVER() AS n FROM empty_selection_values a WHERE 1=0
+  expect:
+    rows: 0
+    data: []
+- name: Live window values remain complete for a possible input
+  sql: SELECT id,COUNT(*) OVER() AS n FROM empty_selection_values ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      n: 3
+    - id: 2
+      n: 3
+    - id: 3
+      n: 3
+- name: Dead UNION join families preserve surviving duplicates
+  sql: SELECT a.id FROM (SELECT id,'A' AS kind FROM empty_selection_values UNION ALL SELECT id,'B' AS kind FROM empty_selection_values
+    UNION ALL SELECT id,'B' AS kind FROM empty_selection_values) a JOIN (SELECT id,'X' AS kind FROM empty_selection_values
+    UNION ALL SELECT id,'Y' AS kind FROM empty_selection_values) b ON a.id=b.id WHERE a.kind='B' AND b.kind='Y' ORDER BY a.id
+  expect:
+    rows: 6
+    data:
+    - id: 1
+    - id: 1
+    - id: 2
+    - id: 2
+    - id: 3
+    - id: 3
+- name: Closed padded comparison keeps possible rows
+  sql: SELECT id FROM empty_selection_values WHERE 'F '='f' ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+    - id: 2
+    - id: 3
+- name: Finite pure conditional arms can prove an impossible selection
+  sql: SELECT a.id FROM empty_selection_values a JOIN empty_selection_values b ON a.id=b.id WHERE CASE WHEN a.id>2 THEN 'C'
+    ELSE 'F' END='U'
+  expect:
+    rows: 0
+    data: []
+- name: False selection does not conceal an unknown projected column
+  sql: SELECT a.missing_column FROM empty_selection_values a JOIN empty_selection_values b ON a.id=b.id WHERE 1=0
+  expect:
+    error: true
+- name: False selection does not conceal an unknown join column
+  sql: SELECT a.id FROM empty_selection_values a JOIN empty_selection_values b ON a.missing_column=b.id WHERE 1=0
+  expect:
+    error: true
+- name: Impossible outer input does not run a scalar overflow preparation
+  sql: SELECT (SELECT id FROM empty_selection_values) AS scalar_value FROM empty_selection_values a JOIN empty_selection_values
+    b ON a.id=b.id WHERE 1=0
+  expect:
+    rows: 0
+    data: []
+- name: A chosen scalar overflow still raises its cardinality error
+  sql: SELECT (SELECT id FROM empty_selection_values) AS scalar_value FROM empty_selection_values WHERE id=1
+  expect:
+    error: true
+- name: A volatile catalog input keeps its empty aggregate row
+  sql: SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_catalog=N'memcp-tests' AND table_name=N'empty_selection_marker'
+    AND 1=0
+  expect:
+    rows: 1
+    data:
+    - n: 0
+- name: A possible volatile catalog input remains visible
+  sql: SELECT table_name FROM information_schema.tables WHERE table_catalog=N'memcp-tests' AND table_name=N'empty_selection_marker'
+  expect:
+    rows: 1
+    data:
+    - table_name: empty_selection_marker
+- name: False UPDATE retains every actual target row
+  sql: UPDATE empty_selection_values SET v=99 WHERE 1=0; SELECT id,v FROM empty_selection_values ORDER BY id
+  expect:
+    rows: 3
+    data: &id001
+    - id: 1
+      v: 10
+    - id: 2
+      v: 20
+    - id: 3
+      v: null
+- name: False DELETE retains every actual target row
+  sql: DELETE FROM empty_selection_values WHERE 1=0; SELECT id,v FROM empty_selection_values ORDER BY id
+  expect:
+    rows: 3
+    data: *id001
+- name: False INSERT SELECT retains actual source and target cardinality
+  sql: INSERT INTO empty_selection_values(id,v) SELECT id+10,v FROM empty_selection_values WHERE 1=0; SELECT id,v FROM empty_selection_values
+    ORDER BY id
+  expect:
+    rows: 3
+    data: *id001
+- name: False DML does not waive target-column binding
+  sql: UPDATE empty_selection_values SET missing_column=1 WHERE 1=0
+  expect:
+    error: true
+- name: A possible UPDATE retains its genuine mutation owner
+  sql: UPDATE empty_selection_values SET v=v+1 WHERE id=2; SELECT id,v FROM empty_selection_values ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: 10
+    - id: 2
+      v: 21
+    - id: 3
+      v: null
+- name: PostgreSQL false selection remains an empty join
+  sql: SELECT a.id FROM empty_selection_values a JOIN empty_selection_values b ON a.id=b.id WHERE 1=0
+  expect:
+    rows: 0
+    data: []
+  syntax: psql
+- name: MySQL false selection remains an empty join
+  sql: SELECT a.id FROM empty_selection_values a JOIN empty_selection_values b ON a.id=b.id WHERE 1=0
+  expect:
+    rows: 0
+    data: []
+  syntax: sql
+cleanup:
+- sql: DROP TABLE IF EXISTS empty_selection_marker
+- sql: DROP TABLE IF EXISTS empty_selection_values

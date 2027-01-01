@@ -309,6 +309,26 @@ test_cases:
     expect: {result: true}
     cleanup:
       - sql: DROP TABLE IF EXISTS snapshot_unique_source
+  - name: Multiple aggregate extensions retain the first position and every unkeyed entry
+    scm: |
+      (begin
+        (define source (list "src" "memcp-tests" "aggregate_source" false nil
+          (sql_relation_declarations "memcp-tests" "aggregate_source" nil)))
+        (define group (lambda (id aggregates)
+          (make_group_stage id source (list) (list 1) aggregates nil
+            (list "count" "count-expression") (list) nil nil
+            (list (list 'merge-aggregate-extensions true)))))
+        (define small (group "a" (list "count")))
+        (define second (group "b" (list "min")))
+        (define extra (group "a" (list "count" "sum")))
+        (define third (group "c" (list "max")))
+        (define fourth (group "d" (list "sum")))
+        (define complete (group "a" (list "count" "sum" "max")))
+        (define other (list "unkeyed"))
+        (define stages (unique_stages_by_id
+          (list small other second extra third fourth other complete second other)))
+        (expression_equal? stages (list complete other second third fourth other other)))
+    expect: {result: true}
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS `.creation_barrier`"

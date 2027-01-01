@@ -1437,6 +1437,31 @@ test_cases:
         label: one-a
       - id: 8
         label: one-b
+  - name: TSQL limited membership completes before outer join multiplication (OFFSET and FETCH)
+    syntax: tsql
+    sql: |-
+      SELECT x.id,r.label FROM (
+        SELECT d.id,d.partition_key FROM dtl_window_input d
+        WHERE d.member_id IN (
+          SELECT m.id FROM dtl_window_member m WHERE m.label='hit'
+          UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1
+          UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5
+        ) ORDER BY d.position,d.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+      ) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key
+      ORDER BY x.id,r.id
+    expect:
+      rows: 5
+      data:
+      - id: 2
+        label: one-a
+      - id: 2
+        label: one-b
+      - id: 6
+        label: null
+      - id: 8
+        label: one-a
+      - id: 8
+        label: one-b
   - name: TSQL limited membership remains fresh across source mutations
     syntax: tsql
     scm: "(begin\n  (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n \
@@ -1481,6 +1506,86 @@ test_cases:
           - one-a
         - - 8
           - one-b
+  - name: TSQL limited membership remains fresh across source mutations (OFFSET and FETCH)
+    syntax: tsql
+    steps:
+    - sql: |-
+        SELECT x.id,r.label FROM (
+          SELECT d.id,d.partition_key FROM dtl_window_input d
+          WHERE d.member_id IN (
+            SELECT m.id FROM dtl_window_member m WHERE m.label='hit'
+            UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1
+            UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5
+          ) ORDER BY d.position,d.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+        ) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key
+        ORDER BY x.id,r.id
+      expect:
+        rows: 5
+        data:
+        - id: 2
+          label: one-a
+        - id: 2
+          label: one-b
+        - id: 6
+          label: null
+        - id: 8
+          label: one-a
+        - id: 8
+          label: one-b
+      syntax: tsql
+      session_id: limited-membership-tsql
+    - sql: UPDATE dtl_window_member SET enabled=0
+      syntax: tsql
+      session_id: limited-membership-tsql
+    - sql: |-
+        SELECT x.id,r.label FROM (
+          SELECT d.id,d.partition_key FROM dtl_window_input d
+          WHERE d.member_id IN (
+            SELECT m.id FROM dtl_window_member m WHERE m.label='hit'
+            UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1
+            UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5
+          ) ORDER BY d.position,d.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+        ) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key
+        ORDER BY x.id,r.id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          label: one-a
+        - id: 1
+          label: one-b
+        - id: 7
+          label: null
+      syntax: tsql
+      session_id: limited-membership-tsql
+    - sql: UPDATE dtl_window_member SET enabled=1 WHERE id IN(20,40)
+      syntax: tsql
+      session_id: limited-membership-tsql
+    - sql: |-
+        SELECT x.id,r.label FROM (
+          SELECT d.id,d.partition_key FROM dtl_window_input d
+          WHERE d.member_id IN (
+            SELECT m.id FROM dtl_window_member m WHERE m.label='hit'
+            UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1
+            UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5
+          ) ORDER BY d.position,d.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+        ) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key
+        ORDER BY x.id,r.id
+      expect:
+        rows: 5
+        data:
+        - id: 2
+          label: one-a
+        - id: 2
+          label: one-b
+        - id: 6
+          label: null
+        - id: 8
+          label: one-a
+        - id: 8
+          label: one-b
+      syntax: tsql
+      session_id: limited-membership-tsql
   - name: TSQL outer predicate remains above the limited helper relation
     syntax: tsql
     sql: "SELECT x.id,r.label FROM (\n  SELECT TOP 3 d.id,d.partition_key FROM dtl_window_input d\n  WHERE\
@@ -1488,6 +1593,21 @@ test_cases:
       \    UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1\n    UNION SELECT n.member_id FROM\
       \ dtl_window_input n WHERE n.id=5\n  ) ORDER BY d.position,d.id \n) x LEFT JOIN dtl_window_ref r ON\
       \ r.partition_key=x.partition_key\nWHERE x.id=1 ORDER BY x.id,r.id"
+    expect:
+      rows: 0
+      data: []
+  - name: TSQL outer predicate remains above the limited helper relation (OFFSET and FETCH)
+    syntax: tsql
+    sql: |-
+      SELECT x.id,r.label FROM (
+        SELECT d.id,d.partition_key FROM dtl_window_input d
+        WHERE d.member_id IN (
+          SELECT m.id FROM dtl_window_member m WHERE m.label='hit'
+          UNION SELECT m.id FROM dtl_window_member m WHERE m.enabled=1
+          UNION SELECT n.member_id FROM dtl_window_input n WHERE n.id=5
+        ) ORDER BY d.position,d.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+      ) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key
+      WHERE x.id=1 ORDER BY x.id,r.id
     expect:
       rows: 0
       data: []
@@ -1516,6 +1636,32 @@ test_cases:
         flag: 1
         label: one-b
 
+  - name: TSQL limited scalar projection keeps its complete producer stages (OFFSET and FETCH)
+    syntax: tsql
+    sql: |-
+      SELECT x.id,x.flag,r.label FROM (
+       SELECT d.id,d.partition_key,(SELECT TOP 1 m.enabled FROM dtl_window_member m WHERE m.id=d.member_id) AS flag
+       FROM dtl_window_input d ORDER BY d.position,d.id OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY
+      ) x LEFT JOIN dtl_window_ref r ON r.partition_key=x.partition_key
+      ORDER BY x.id,r.id
+    expect:
+      rows: 5
+      data:
+      - id: 2
+        flag: 1
+        label: one-a
+      - id: 2
+        flag: 1
+        label: one-b
+      - id: 4
+        flag: 0
+        label: two
+      - id: 8
+        flag: 1
+        label: one-a
+      - id: 8
+        flag: 1
+        label: one-b
   - name: Local twin mysql-ordered-membership-operand-retains-null-extension
     syntax: mysql
     sql: SELECT x.id,k.id AS matched_id FROM (SELECT b.id FROM dtl_remote_items b WHERE b.id IN (SELECT id FROM dtl_remote_keys
