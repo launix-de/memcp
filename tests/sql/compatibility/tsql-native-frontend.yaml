@@ -443,11 +443,14 @@ test_cases:
     scm: |
       (expression_equal?
         (parse_tsql "memcp-tests" "CREATE UNIQUE NONCLUSTERED INDEX uq_pair ON [dbo].[tsql_index_rows] ([tenant] DESC,[code] ASC)" nil nil nil)
-        (list (quote if)
-          (list (quote createkey) (list (quote table) "memcp-tests" false "tsql_index_rows" false) "uq_pair" true
-            (list (quote list) "tenant" "Code") (quote tx) (list (quote list) "nulls_not_distinct" true))
-          true (list (quote error) "index already exists: " "uq_pair")))
-    expect: {result: true}
+        (list 'if
+          (list 'create_index (list 'table "memcp-tests" false "tsql_index_rows" false 'tx)
+            "uq_pair" (list 'list "tenant" "Code") true 'tx
+            (list 'list "included" (list 'list) "descending" (list 'list true false)
+              "placement" "nonclustered" "nulls_not_distinct" true))
+          true (list 'error "index already exists: " "uq_pair")))
+    expect:
+      result: true
   - name: Standalone unique index uses native existing-row admission
     sql: CREATE UNIQUE NONCLUSTERED INDEX uq_pair ON [dbo].[tsql_index_rows] ([tenant] DESC,[code] ASC)
     expect: {rows: 0}

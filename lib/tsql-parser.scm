@@ -8,6 +8,7 @@ existing native DDL/DML operations, as the other SQL frontends do. */
 /* Conversion closures capture the error constructor during module loading. */
 (define tsql_raise_error (lambda (number message state)
 	(error (list "tsql-error" number message state))))
+(import "tsql-row-guid.scm")
 /* Integer tokens and integer text conversions use native int64 arithmetic.
 The negative accumulator also represents the minimum int64 without overflow. */
 (define tsql_parse_integer (lambda (text) (begin
@@ -216,6 +217,7 @@ transaction-bound relation. Resolve all recipes before native publication. */
 				(show parent_handle "name" tx) (map parent sql_column_storage_name) update_mode delete_mode))
 		_ definition))))))
 (define tsql_create_relation (lambda (database name columns options ifnotexists tx) (begin
+	(tsql_validate_row_guid_definitions columns)
 	(if (tsql_view_name database name tx) (error "a view already owns this relation name: " name) true)
 	(define columns (tsql_prepare_inline_foreign database name columns tx))
 	(define publish (lambda () (begin
@@ -230,7 +232,7 @@ transaction-bound relation. Resolve all recipes before native publication. */
 		_ false)))) 1) (error "only one generated version column is allowed")
 		(find columns (lambda (column) (match column
 			'("column" _name _type _dimensions attributes) (has_assoc? attributes "__tsql_alias_id") _ false)))
-		(tsql_type_ddl database tx publish) (publish)))))
+		(tsql_type_ddl database tx (tx_requires_query_local_cache tx) publish) (publish)))))
 (define tsql_create_view_definition (lambda (tx database name dialect text query mode) (begin
 	(if (show (table database false name true tx) "name" tx) (error "a table already owns this relation name: " name) true)
 	(define existing (tsql_view_name database name tx))
@@ -286,6 +288,11 @@ https://learn.microsoft.com/sql/t-sql/data-types/constants-transact-sql */
 		(tsql_qualified_column_ref database namespace relation "*"))
 	(parser '((? (define namespace tsql_identifier)) "." (define relation tsql_identifier) "." "*")
 		(tsql_qualified_column_ref nil namespace relation "*")))))
+(define tsql_row_guid_token (tsql_keyword_parser "$ROWGUID"))
+(define tsql_row_guid_reference (parser '(
+	(? (define alias tsql_identifier) ".") tsql_row_guid_token)
+	(list 'sql_compile_column 'tsql_compile_column
+		(list 'sql_property_column alias "tsql.rowguidcol" "$ROWGUID"))))
 (define tsql_column (parser (or
 	(parser '((? (define database tsql_identifier)) "." (? (define namespace tsql_identifier)) "."
 		(define relation tsql_identifier) "." (define name tsql_identifier))
@@ -1818,6 +1825,11 @@ runtime errors are never caught and classified by their message text. */
 (define tsql_negate_expr (lambda (value)
 	(list (quote sql_compile_expr) (quote tsql_compile_negate) value)))
 (define tsql_key_placement (parser (? (or tsql_keyword_clustered tsql_keyword_nonclustered))))
+/* Logical index declarations retain directions; native autoindex selection is unchanged. */
+(define tsql_index_columns (parser (define columns (+ (parser '(
+	(define name tsql_identifier)
+	(define direction (? (or (parser tsql_keyword_asc "asc") (parser tsql_keyword_desc "desc")))))
+	(list name (equal? direction "desc"))) ",")) columns))
 (define tsql_key_columns (parser (define columns (+ (parser '(
 	(define name tsql_identifier) (? (or tsql_keyword_asc tsql_keyword_desc))) name) ",")) columns))
 /* Physical access preferences are accepted as syntax only. They do not
@@ -1881,13 +1893,16 @@ The two options which change uniqueness/admission remain explicit contracts. */
 	(parser '("(" tsql_clock_default ")") true)
 	'(tsql_keyword_getdate "(" ")") '(tsql_keyword_sysdatetime "(" ")")
 	tsql_keyword_current_timestamp)))
-(define tsql_column_attributes (lambda (default_parser) (parser (define attrs (* (or
+(define tsql_column_attributes (lambda (default_parser allow_values) (parser (define attrs (* (or
 	(parser '((? tsql_keyword_constraint (define key tsql_identifier)) tsql_keyword_primary tsql_keyword_key tsql_key_placement tsql_key_layout)
 		(if key (list "primary" true "null" false "constraint_name" key) '("primary" true "null" false)))
 	(parser '((? tsql_keyword_constraint (define key tsql_identifier)) tsql_keyword_unique tsql_key_placement tsql_key_layout)
 		(if key (list "unique" true "nulls_not_distinct" true "constraint_name" key) '("unique" true "nulls_not_distinct" true)))
 	(parser '(tsql_keyword_not tsql_keyword_null) '("null" false))
 	(parser tsql_keyword_null '("null" true))
+	(parser tsql_keyword_rowguidcol '("rowguidcol" true))
+	(parser '(tsql_keyword_with tsql_keyword_values)
+		(if allow_values '("fill_existing" true) (error "WITH VALUES requires ALTER TABLE ADD")))
 	(parser '(tsql_keyword_identity (? "(" (define seed tsql_int) "," (define increment tsql_int) ")"))
 		(if (and (or (nil? seed) (>= seed 1)) (or (nil? increment) (equal? increment 1)))
 			(list "auto_increment" true "identity_seed" (coalesceNil seed 1))
@@ -1900,6 +1915,13 @@ The two options which change uniqueness/admission remain explicit contracts. */
 		(if (> (count (filter attrs (lambda (attr)
 			(or (has_assoc? attr "default") (has_assoc? attr "default_expression"))))) 1)
 			(error "multiple DEFAULT declarations") true)
+		(if (> (count (filter attrs (lambda (attr) (attr "rowguidcol")))) 1)
+			(error "duplicate ROWGUIDCOL declaration") true)
+		(define fills (filter attrs (lambda (attr) (has_assoc? attr "fill_existing"))))
+		(if (> (count fills) 1) (error "duplicate WITH VALUES") true)
+		(if (and (> (count fills) 0) (not (find attrs (lambda (attr)
+			(or (has_assoc? attr "default") (has_assoc? attr "default_expression"))))))
+			(error "WITH VALUES requires a DEFAULT declaration") true)
 		(if (and (find attrs (lambda (attr) (attr "auto_increment")))
 			(find attrs (lambda (attr) (attr "null"))))
 			(error "IDENTITY column was declared NULL") true)
@@ -2075,13 +2097,22 @@ the exact runtime batch size without scanning or counting the source.
 The frontend checks the complete reserved block before any row publication.
 Explicit NULL must fail here: native auto_increment would otherwise allocate
 an unchecked replacement. Completion uses only this invocation's reserved range. */
-(define tsql_native_insert_expr (lambda (relation identity columns values row_count capture_identity storage_declarations) (begin
-	/* Resolve omitted clock columns from the guarded target declaration.
-	Explicit values, including NULL, always take precedence. */
+(define tsql_next_rowversion (lambda (database tx)
+	(tsql_integer_to_binary (car (sequence_reserve database "tsql.rowversion" 1 tx)) 8 8 true)))
+(define tsql_current_rowversion (lambda (database tx)
+	(tsql_integer_to_binary (sequence_current database "tsql.rowversion" tx) 8 8 true)))
+(define tsql_rowversion_expr (lambda (database)
+	(list (quote sql_type_expr) (list (quote tsql_next_rowversion) database (quote tx)) "ROWVERSION" nil)))
+(define tsql_native_insert_expr (lambda (database relation identity columns values row_count capture_identity storage_declarations) (begin
+	/* Resolve clocks and generated columns from the guarded target.
+	Keep the expression inside the row producer for every actual row. */
 	(define deferred (map (filter storage_declarations (lambda (column)
-		(and (not (column "Computed")) (equal?? (column "DefaultExpression") "CURRENT_TIMESTAMP")
+		(and (not (column "Computed"))
+			(or (equal?? (column "DefaultExpression") "CURRENT_TIMESTAMP") (equal?? (column "RawType") "ROWVERSION"))
 			(not (has? columns (column "Field"))))))
-		(lambda (column) (list (column "Field") (sql_type_formula '() (tsql_default_assignment_expr column))))))
+		(lambda (column) (list (column "Field") (sql_type_formula '()
+			(if (equal?? (column "RawType") "ROWVERSION") (tsql_rowversion_expr database)
+				(tsql_default_assignment_expr column)))))))
 	(define columns (merge (list columns (map deferred car))))
 	(define values (if (empty_list? deferred) values
 		(list (quote map) values (list (quote lambda) (list (quote __default_row))
@@ -2804,7 +2835,8 @@ row or supplied parameter value exists. */
 	(define type (sql_info_type info))
 	(define numeric (and (has? '("DECIMAL" "NUMERIC") type) (>= (count dimensions) 2)))
 	(define money (has? '("MONEY" "SMALLMONEY") type))
-	(define kind (if (has? '("INT" "INTEGER" "BIGINT" "SMALLINT" "TINYINT") type) 38
+	(define kind (if (equal? type "UNIQUEIDENTIFIER") 36
+		(has? '("INT" "INTEGER" "BIGINT" "SMALLINT" "TINYINT") type) 38
 		money 110 numeric 108 (tsql_binary_type? type) 165
 		(has? '("VARCHAR" "TEXT") type) 167 (equal? type "CHAR") 175
 		(has? '("FLOAT" "DOUBLE" "REAL" "DECIMAL" "NUMERIC") type) 109
@@ -2815,6 +2847,7 @@ row or supplied parameter value exists. */
 	(define scale (if money 4 numeric (cadr dimensions)
 		(has? '("TIME" "DATETIME2") type) (if (empty_list? dimensions) 7 (car dimensions)) 0))
 	(define size (match kind
+		36 16
 		40 3
 		41 (if (<= scale 2) 3 (<= scale 4) 4 5)
 		42 (+ 3 (if (<= scale 2) 3 (<= scale 4) 4 5))
@@ -4076,6 +4109,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(list 'sql_type_expr (list 'if (list 'session "transaction")
 				(list 'if (list 'equal? (list 'session "__tsql_native_transaction_state") "active") 1 -1) 0)
 				"SMALLINT" nil))
+		(parser (atom "@@DBTS" true)
+			(list (quote sql_type_expr) (list (quote tsql_current_rowversion) database (quote tx)) (list "VARBINARY" (list 8)) nil))
 		(parser (atom "@@TRANCOUNT" true)
 			/* Keep semantic scalar inputs visible to the ordinary Domain/read
 			visitor. The SQL expression never receives a connection capability. */
@@ -4200,6 +4235,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		tsql_hex_literal
 		tsql_number
 		tsql_text_literal
+		tsql_row_guid_reference
 		tsql_column
 	)))
 	(define tsql_rename_derived_fields (lambda (fields aliases) (match aliases
@@ -4987,7 +5023,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(define names (map cols (lambda (col) (toLower (car col)))))
 		(if (equal? (count names) (count (merge_unique (list names)))) true
 			(error "duplicate UPDATE assignment"))
-		(merge (map cols (lambda (col) (match col
+		(define assigned (merge (map cols (lambda (col) (match col
 			'(title qualifier op expression) (begin
 				(if (or (nil? qualifier) (equal?? qualifier (source_alias target))) true
 					(error "assignment qualifier must name the write target"))
@@ -5005,7 +5041,11 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					"subtract" (tsql_fold_additive old (list "sub" value))
 					_ (if (has? '("and" "or" "xor") op) (tsql_bit_expr op (list old value))
 						(tsql_fold_multiplicative old (list op value)))))
-				(list (declaration "Field") (tsql_assignment_expr assigned declaration))))))))))
+				(list (declaration "Field") (tsql_assignment_expr assigned declaration))))))))
+		(merge (list assigned (merge (map
+			(filter (sql_write_column_declarations (source_schema target) (source_relation target) planning_session tx)
+				(lambda (column) (and (not (column "Computed")) (equal?? (column "RawType") "ROWVERSION"))))
+			(lambda (column) (list (column "Field") (tsql_rowversion_expr (source_schema target)))))))))))
 	(define tsql_update (parser '(
 		tsql_keyword_update
 		(define limit tsql_write_limit)
@@ -5164,7 +5204,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 						(sql_info_datatype info) (sql_info_collation info))
 					(nth declarations i))))))))
 		(define generated (if (nil? identity) false (not (has? columns (identity "Field")))))
-		(define insert_expr (tsql_native_insert_expr (quote __tsql_insert_target) identity columns
+		(define insert_expr (tsql_native_insert_expr database (quote __tsql_insert_target) identity columns
 			(if generated (quote __tsql_batch) (list list row_expr))
 			(if generated (quote __tsql_batch_size) 1) false (sql_write_column_declarations database tbl planning_session tx)))
 		(if (equal? (count (queryplan_result_titles expanded)) (count columns)) true
@@ -5252,7 +5292,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 							(merge (map (produceN (count columns)) (lambda (i)
 								(list (nth columns i) (nth row i)))))))) true nil nil nil nil nil nil nil nil))
 						(tsql_identity_insert_statement database tbl identity explicit_columns columns
-							(tsql_native_insert_expr (quote __tsql_insert_target) identity columns (sql_insert_values_expr
+							(tsql_native_insert_expr database (quote __tsql_insert_target) identity columns (sql_insert_values_expr
 								(map typed_rows (lambda (row) (map row (lambda (value) (sql_type_formula '() value)))))) (count rows) true (sql_write_column_declarations database tbl planning_session tx))))))
 	))))
 	/* An all-default row is the native empty-column INSERT. Defaults and
@@ -5275,7 +5315,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(begin
 					(define declarations (sql_write_column_declarations database tbl planning_session tx))
 					(define emit (lambda (n)
-						(tsql_native_insert_expr (quote __tsql_insert_target) identity '()
+						(tsql_native_insert_expr database (quote __tsql_insert_target) identity '()
 							(if (equal? n 0) '('list) '('list '(list)))
 							n true declarations)))
 					/* Keep zero-row statement effects, without reserving an identity. */
@@ -5306,38 +5346,42 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(define definitions tsql_cte_definitions)
 		(define statement (or tsql_insert_into tsql_insert_default tsql_insert_select tsql_update tsql_delete))
 	) (lambda () (statement (tsql_finalize_sources definitions "definitions" '() '())))))
-	/* Only UNIQUE declarations publish native keys. Ordinary acceleration
-	declarations carry no catalog state: the common planner owns autoindexes. */
+	/* SQL names are native logical declarations. Physical autoindexes remain
+	under the common planner and never establish a name's ownership. */
 	(define tsql_create_index (parser '(
-		tsql_keyword_create (define unique (? tsql_keyword_unique)) tsql_key_placement
+		tsql_keyword_create (define unique (? tsql_keyword_unique))
+		(define placement (? (or (parser tsql_keyword_clustered "clustered") (parser tsql_keyword_nonclustered "nonclustered"))))
 		tsql_keyword_index (define name tsql_identifier) tsql_keyword_on
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
-		"(" (define columns tsql_key_columns) ")"
+		"(" (define definitions tsql_index_columns) ")"
 		(? tsql_keyword_include "(" (define included (+ tsql_identifier ",")) ")")
 		(? tsql_keyword_where (define predicate tsql_expression))
-		(? (define options tsql_index_options))
-		(? tsql_index_location)
+		(? (define options tsql_index_options)) (? tsql_index_location)
 	) (lambda () (begin
 			(define database (tsql_qualifier_database schema2 schema frontend_options))
 			(define tbl (tsql_table_name database tbl planning_session tx))
 			(if policy (policy database tbl true) true)
-			(if (and unique predicate) (error "filtered UNIQUE requires native filtered-key support") true)
+			(define filtered (not (nil? predicate)))
+			(if (and unique filtered) (error "filtered UNIQUE index requires native filtered declaration support") true)
 			(tsql_check_index_options options unique)
-			/* PRIMARY is a reserved native key identity, not an index alias. */
-			(if (and unique (equal? (toUpper name) "PRIMARY"))
-				(error "index name PRIMARY is reserved") true)
 			(define declarations (get_schema database tbl tx))
-			(define columns (map columns (lambda (name) (begin
+			(define bind (lambda (name) (begin
 				(define declaration (find declarations (lambda (column) (equal?? (column "Field") name)) nil))
-				(if declaration (declaration "Field") (error "unknown index column: " name))))))
-			(map included (lambda (name) (if (find declarations (lambda (column) (equal?? (column "Field") name)))
-				true (error "unknown included column: " name))))
-			(reduce columns (lambda (seen name)
-				(if (has? seen name) (error "duplicate index column: " name) (cons name seen))) '())
-			(if (not unique) true (list (quote if)
-				(list (quote createkey) (list (quote table) database false tbl false) name true
-					(cons (quote list) columns) (quote tx) (list (quote list) "nulls_not_distinct" true))
-				true (list (quote error) "index already exists: " name)))))))
+				(if declaration (sql_column_storage_name declaration) (error "unknown index column: " name)))))
+			(define columns (map definitions (lambda (entry) (bind (car entry)))))
+			(define includes (map (coalesceNil included '()) bind))
+			(define directions (map definitions cadr))
+			/* A filtered declaration has no unfiltered native index. Check duplicate
+			key columns here because native declaration validation will not run. */
+			(if filtered (begin
+				(reduce columns (lambda (seen name)
+					(if (has? seen name) (error "duplicate index column: " name) (cons name seen))) '())
+				true)
+				(list 'if
+					(list 'create_index (list 'table database false tbl false 'tx) name (cons 'list columns)
+						(not (nil? unique)) 'tx (list 'list "included" (cons 'list includes)
+							"descending" (cons 'list directions) "placement" (coalesceNil placement "") "nulls_not_distinct" true))
+					true (list 'error "index already exists: " name)))))))
 	(define tsql_alter_index (parser '(
 		tsql_keyword_alter tsql_keyword_index (or tsql_keyword_all tsql_identifier) tsql_keyword_on
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
@@ -5352,17 +5396,15 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			true))))
 	(define tsql_drop_index (parser '(
 		tsql_keyword_drop tsql_keyword_index
-		(? tsql_keyword_if tsql_keyword_exists)
+		(define ifexists (? tsql_keyword_if tsql_keyword_exists))
 		(define name tsql_identifier) tsql_keyword_on
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
 		(? tsql_index_options)
 	) (lambda () (begin
-			(if policy (policy (tsql_qualifier_database schema2 schema frontend_options) tbl true) true)
-			(if (equal? (toUpper name) "PRIMARY") (error "PRIMARY is a constraint, not an acceleration index") true)
-			/* A physical name carries no catalog state. Until native key removal
-			protects referenced constraints, do not guess whether this name owns
-			a real key or run a metadata check followed by an unsafe drop. */
-			(error "DROP INDEX requires native constraint-safe key removal")))))
+			(define database (tsql_qualifier_database schema2 schema frontend_options))
+			(define tbl (tsql_table_name database tbl planning_session tx))
+			(if policy (policy database tbl true) true)
+			(list 'drop_index (list 'table database false tbl false 'tx) name 'tx (not (nil? ifexists)))))))
 	(define tsql_foreign_key_mode (parser (or
 		(parser '(tsql_keyword_no tsql_keyword_action) "restrict")
 		(parser tsql_keyword_cascade "cascade")
@@ -5377,13 +5419,21 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(define info (sql_expr_info '() expression))
 			/* Keep the parsed source contract until the column's destination is
 			known. tsql_prepare_column freezes the converted native default. */
-			(list "default" (list (quote sql_type_expr) (tryfold (sql_info_formula info))
+			(list "default" (list (quote sql_type_expr) (sql_constant_value (sql_info_formula info))
 				(sql_info_datatype info) (sql_info_collation info))))))))
-	(define column_attributes (tsql_column_attributes tsql_default_value))
-	(define column_definition (parser '(
+	(define make_column_definition (lambda (column_attributes) (parser '(
 		(define name tsql_identifier) (define type tsql_schema_type)
 		(define dimensions tsql_type_dimensions) (define attributes column_attributes)
-	) (list name type (cons (quote list) dimensions) attributes)))
+	) (list name type (cons (quote list) dimensions) attributes))))
+	(define column_definition (make_column_definition (tsql_column_attributes tsql_default_value false)))
+	(define add_column_syntax (make_column_definition (tsql_column_attributes tsql_default_value true)))
+	/* Nullable ADD preserves historical NULL unless WITH VALUES was explicit.
+	NOT NULL ADD always initializes its historical rows from the default. */
+	(define add_column_definition (parser (define column add_column_syntax)
+		(match column '(name type dimensions attributes)
+			(list name type dimensions (if (or (has_assoc? attributes "fill_existing")
+				(and (has_assoc? attributes "null") (not (attributes "null")))) attributes
+				(append attributes "fill_existing" false))))))
 	(define foreign_key_definition (parser '(
 		(? tsql_keyword_constraint (define name tsql_identifier))
 		tsql_keyword_foreign tsql_keyword_key "(" (define columns (+ tsql_identifier ",")) ")"
@@ -5436,10 +5486,25 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(list (quote tsql_create_relation) target_database name
 				(cons (quote list) (map columns tsql_identity_native_column))
 				(tsql_identity_table_options columns) (if ifnotexists true false) (quote tx))))))
+	(define tsql_rebuild_table (parser '(
+		tsql_keyword_alter tsql_keyword_table
+		(? (define schema2 tsql_schema_identifier)) (define name tsql_identifier)
+		tsql_keyword_rebuild (? tsql_keyword_partition "=" tsql_keyword_all)
+	) (lambda () (begin
+			(define database (tsql_qualifier_database schema2 schema frontend_options))
+			(define target (tsql_table_name database name planning_session tx))
+			(if policy (policy database target true) true)
+			(list 'tsql_rebuild_relation database target 'tx)))))
 	(define tsql_alter_table (parser '(
 		tsql_keyword_alter tsql_keyword_table
 		(? (define schema2 tsql_schema_identifier)) (define name tsql_identifier)
 		(define changes (+ (or
+			(parser '(tsql_keyword_alter tsql_keyword_column (define column tsql_identifier)
+				tsql_keyword_add tsql_keyword_rowguidcol)
+				(lambda (database name) (list 'tsql_add_row_guid database name column 'tx)))
+			(parser '(tsql_keyword_alter tsql_keyword_column (define column tsql_identifier)
+				tsql_keyword_drop tsql_keyword_rowguidcol)
+				(lambda (database name) (list 'tsql_drop_row_guid database name column 'tx)))
 			(parser '(tsql_keyword_alter tsql_keyword_column (define column tsql_identifier)
 				(define type tsql_declared_type) (define dimensions tsql_type_dimensions)
 				(? tsql_keyword_collate (define collation tsql_identifier))
@@ -5532,26 +5597,20 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 								"expected_parent" (map parent tsql_foreign_column_facts)
 								"validate_existing" (not (equal?? validation "NOCHECK")))))
 							true (list (quote error) "foreign key already exists: " key))))))
-			(parser '(tsql_keyword_add (define columns (+ column_definition ",")))
+			(parser '(tsql_keyword_add (define columns (+ add_column_definition ",")))
 				(lambda (database name)
-					(begin
-						/* Native ADD has no identity backfill for historical rows.
-						Reject this form instead of manufacturing a parallel allocator. */
-						(if (find columns (lambda (column) ((nth column 3) "auto_increment")))
-							(error "ALTER ADD IDENTITY requires native historical-row initialization") true)
-						(list (quote tsql_add_columns) database name
-							(cons (quote list) (map columns (lambda (column)
-								(match column '(col type dimensions attributes)
-									(tsql_prepare_column database (list (quote list) "column" col type dimensions
-										(cons (quote list) attributes)) planning_session))))) (quote tx)))))
+					(list (quote tsql_add_columns) database name
+						(cons (quote list) (map columns (lambda (column)
+							(match column '(col type dimensions attributes)
+								(tsql_prepare_column database (list (quote list) "column" col type dimensions
+									(cons (quote list) attributes)) planning_session))))) (quote tx) (quote session))))
 			(parser '(tsql_keyword_drop tsql_keyword_column
 				(define ifexists (? tsql_keyword_if tsql_keyword_exists))
 				(define columns (+ tsql_identifier ",")))
 				(lambda (database name)
 					(cons (quote !begin) (map columns (lambda (col)
-						(list (quote altertable) (list (quote table) database false name false)
-							(if ifexists "drop_if_exists" "drop")
-							col (quote tx) nil true))))))
+						(list 'tsql_drop_column (list 'table database false name false 'tx)
+							col (if ifexists true false) nil 'tx))))))
 			(parser '(tsql_keyword_drop tsql_keyword_constraint
 				(define ifexists (? tsql_keyword_if tsql_keyword_exists))
 				(define keys (+ tsql_identifier ",")))
@@ -5605,7 +5664,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(lambda () (list (quote resultrow) (list (quote list) "code"
 				(pretty_print (optimize (tsql_build_select_plan query)) (settings "ExplainWidth"))))))
 		tsql_insert_into tsql_insert_default tsql_insert_select tsql_update tsql_delete tsql_truncate
-		tsql_create_view tsql_create_table tsql_alter_table tsql_create_index tsql_alter_index tsql_drop_index
+		tsql_create_view tsql_create_table tsql_rebuild_table tsql_alter_table tsql_create_index tsql_alter_index tsql_drop_index
 		(parser '(tsql_keyword_create tsql_keyword_type
 			(? (define owner tsql_identifier) ".") (define name tsql_identifier)
 			tsql_keyword_from (define base tsql_declared_type) (define dimensions tsql_type_dimensions)
@@ -5790,6 +5849,9 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(list "execute-dynamic" (car text)))
 				(parser '((or tsql_keyword_exec tsql_keyword_execute)
 					(define invocation tsql_script_invocation)) invocation)
+				/* Historical ADD requires atomic row and header publication.
+				Admit the original implicit statement before resolving a target. */
+				(parser (define statement (capture tsql_alter_table)) (list "alter-table" (strtrim (car statement))))
 				(parser (define statement (capture p)) (list "statement" (strtrim (car statement))))
 			)))
 			(define tsql_script_item (parser '((* ";") (define command tsql_script_command) (* ";")) command))

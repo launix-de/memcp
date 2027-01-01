@@ -1,0 +1,187 @@
+# Copyright (C) 2026-2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Append initialized IDENTITY values in the original transaction and validate allocator boundaries
+setup:
+- sql: DROP TABLE IF EXISTS identity_add_negative
+- sql: DROP TABLE IF EXISTS identity_add_maximum
+- sql: DROP TABLE IF EXISTS identity_add_overflow
+- sql: DROP TABLE IF EXISTS identity_add_cursor
+- sql: DROP TABLE IF EXISTS identity_add_save
+- sql: DROP TABLE IF EXISTS identity_add_rollback
+- sql: CREATE TABLE identity_add_rollback(code INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: CREATE TABLE identity_add_save(code INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: CREATE TABLE identity_add_cursor(code INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: CREATE TABLE identity_add_overflow(code INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: CREATE TABLE identity_add_maximum(code INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: CREATE TABLE identity_add_negative(code INT NOT NULL PRIMARY KEY,payload INT NOT NULL)
+- sql: INSERT identity_add_rollback VALUES(1,10),(2,20),(3,30)
+- sql: INSERT identity_add_save VALUES(1,10),(2,20),(3,30)
+- sql: INSERT identity_add_cursor VALUES(1,10),(2,20),(3,30)
+- sql: INSERT identity_add_overflow VALUES(1,10),(2,20),(3,30)
+cleanup:
+- sql: DROP TABLE IF EXISTS identity_add_negative
+- sql: DROP TABLE IF EXISTS identity_add_maximum
+- sql: DROP TABLE IF EXISTS identity_add_overflow
+- sql: DROP TABLE IF EXISTS identity_add_cursor
+- sql: DROP TABLE IF EXISTS identity_add_save
+- sql: DROP TABLE IF EXISTS identity_add_rollback
+test_cases:
+- name: Full rollback removes both realized cells and the unpublished allocator branch
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: UPDATE identity_add_rollback SET payload=11 WHERE code=1
+    - connection: owner
+      sql: ALTER TABLE identity_add_rollback ADD ID INT NOT NULL IDENTITY(50,1)
+    - connection: owner
+      sql: INSERT identity_add_rollback(code,payload) VALUES(4,40)
+    - connection: owner
+      sql: ROLLBACK TRAN
+    - connection: owner
+      sql: SELECT code,payload,COL_LENGTH(N'identity_add_rollback',N'ID') AS identity_length,@@TRANCOUNT AS depth FROM identity_add_rollback
+        ORDER BY code
+      expect:
+        rows: 3
+        data:
+        - code: 1
+          payload: 10
+          identity_length: null
+          depth: 0
+        - code: 2
+          payload: 20
+          identity_length: null
+          depth: 0
+        - code: 3
+          payload: 30
+          identity_length: null
+          depth: 0
+    - connection: owner
+      sql: ALTER TABLE identity_add_rollback ADD ID INT NOT NULL IDENTITY(5,1)
+    - connection: owner
+      sql: SELECT COUNT(*) AS n,MIN(ID) AS lo,MAX(ID) AS hi FROM identity_add_rollback
+      expect:
+        rows: 1
+        data:
+        - n: 3
+          lo: 5
+          hi: 7
+- name: Savepoint removal restores its original header rows and proven unused predecessor before a new append
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: UPDATE identity_add_save SET payload=11 WHERE code=1
+    - connection: owner
+      sql: SAVE TRAN before_identity
+    - connection: owner
+      sql: ALTER TABLE identity_add_save ADD ID INT NOT NULL IDENTITY(100,1)
+    - connection: owner
+      sql: INSERT identity_add_save(code,payload) VALUES(4,40)
+    - connection: owner
+      sql: ROLLBACK TRAN before_identity
+    - connection: owner
+      sql: SELECT code,payload,COL_LENGTH(N'identity_add_save',N'ID') AS identity_length FROM identity_add_save ORDER BY code
+      expect:
+        rows: 3
+        data:
+        - code: 1
+          payload: 11
+          identity_length: null
+        - code: 2
+          payload: 20
+          identity_length: null
+        - code: 3
+          payload: 30
+          identity_length: null
+    - connection: owner
+      sql: ALTER TABLE identity_add_save ADD ID INT NOT NULL IDENTITY(20,1)
+    - connection: owner
+      sql: COMMIT TRAN
+    - connection: owner
+      sql: SELECT COUNT(*) AS n,COUNT(DISTINCT ID) AS distinct_ids,MIN(ID) AS lo,MAX(ID) AS hi,SUM(ID) AS total FROM identity_add_save
+      expect:
+        rows: 1
+        data:
+        - n: 3
+          distinct_ids: 3
+          lo: 20
+          hi: 22
+          total: 63
+- name: A surviving append epoch consumes later rolled back reservations once
+  sql: BEGIN TRAN; ALTER TABLE identity_add_cursor ADD ID INT NOT NULL IDENTITY(5,1); SAVE TRAN after_identity; INSERT identity_add_cursor(code,payload)
+    VALUES(4,40); ROLLBACK TRAN after_identity; INSERT identity_add_cursor(code,payload) VALUES(5,50); COMMIT TRAN; SELECT code,payload,ID
+    FROM identity_add_cursor WHERE code=5
+  expect:
+    rows: 1
+    data:
+    - code: 5
+      payload: 50
+      ID: 9
+- name: Overflow rejects the complete historical range before header or allocator publication
+  sql: ALTER TABLE identity_add_overflow ADD ID TINYINT NOT NULL IDENTITY(254,1)
+  expect:
+    error: true
+    contains: generated-ID historical range exceeds its declared bound
+- name: Overflow leaves original values and no column
+  sql: SELECT code,payload,COL_LENGTH(N'identity_add_overflow',N'ID') AS identity_length FROM identity_add_overflow ORDER BY code
+  expect:
+    rows: 3
+    data:
+    - code: 1
+      payload: 10
+      identity_length: null
+    - code: 2
+      payload: 20
+      identity_length: null
+    - code: 3
+      payload: 30
+      identity_length: null
+- name: The predecessor remains usable after failed range preparation
+  sql: ALTER TABLE identity_add_overflow ADD ID INT NOT NULL IDENTITY(30,1); SELECT COUNT(*) AS n,MIN(ID) AS lo,MAX(ID) AS hi FROM identity_add_overflow
+  expect:
+    rows: 1
+    data:
+    - n: 3
+      lo: 30
+      hi: 32
+- name: The native signed maximum can be the first generated identity without predecessor arithmetic
+  sql: ALTER TABLE identity_add_maximum ADD ID BIGINT NOT NULL IDENTITY(9223372036854775807,1); INSERT identity_add_maximum(code,payload)
+    VALUES(1,10); SELECT code,payload,ID FROM identity_add_maximum
+  expect:
+    rows: 1
+    data:
+    - code: 1
+      payload: 10
+      ID: 9223372036854775807
+- name: Exhaustion rejects another row without signed wrap
+  sql: INSERT identity_add_maximum(code,payload) VALUES(2,20)
+  expect:
+    error: true
+    contains: generated ID block exceeds native integer capacity
+- name: Exhaustion leaves exactly the one accepted maximum row
+  sql: SELECT code,payload,ID FROM identity_add_maximum ORDER BY code
+  expect:
+    rows: 1
+    data:
+    - code: 1
+      payload: 10
+      ID: 9223372036854775807
+- name: Negative SQL seed remains an explicit unsupported declaration before effects
+  sql: ALTER TABLE identity_add_negative ADD ID INT NOT NULL IDENTITY(-1,1)
+  expect:
+    error: true
+    contains: IDENTITY currently requires a positive seed and increment 1
+- name: Negative SQL seed leaves the original empty header
+  sql: SELECT COL_LENGTH(N'identity_add_negative',N'ID') AS identity_length,COUNT(*) AS n FROM identity_add_negative
+  expect:
+    rows: 1
+    data:
+    - identity_length: null
+      n: 0
