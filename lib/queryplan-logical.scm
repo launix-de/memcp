@@ -8084,6 +8084,39 @@ expressions are values in their own right and stay untouched. */
 				(list (bind_union_output_expr fields carrier_alias expr) dir))
 			_ (neumann_fail "bind_query_names" "malformed UNION ORDER BY item"))))))
 
+/* Only input-scoped HAVING can use an identical aggregate from the same
+projection. Keep the ordinary binder for nested scopes and everything except
+boolean connectives and typed expressions. Reuse never evaluates a row. */
+(define bind_input_having (lambda (scopes having raw bound positions path all_strings)
+	(if (or (nil? having) (not positions) (empty_list? raw))
+		(bind_query_expr scopes having path all_strings)
+		(begin
+			/* Nested queries carry catalog declarations and their own bindings.
+			Only index scalar aggregate syntax, never a containing query tree. */
+			(define eligible (lambda (expr) (match expr
+				((symbol sql_compile_expr) _compiler ((symbol aggregate) value _reducer _neutral))
+				(not (or (expr_contains_subquery? value) (expr_contains_window? value)))
+				_ false)))
+			(define catalog (make_structural_catalog (quote ast)))
+			(mapIndex raw (lambda (i expr) (if (eligible expr) (catalog expr (nth bound i)) nil)))
+			(define lookup (catalog))
+			(define sources (map (merge scopes) binding_entry_source))
+			(define bind_arguments (lambda (arguments parent)
+				(mapIndex arguments (lambda (i item) (bind_value item (binding_path parent "expr" i))))))
+			(define bind_value (lambda (expr path) (match expr
+				(cons (symbol sql_compile_expr) (cons compiler arguments))
+				(begin
+					(define projection (if (eligible expr) (lookup expr) nil))
+					(if (and (not (nil? projection))
+						(not (query_requires_fresh_invocation? projection (lambda (_id) nil) false)))
+						projection
+						(bind_sql_expression_contract sources compiler (bind_arguments arguments path))))
+				(cons head tail) (if (has? '(and or not) head)
+					(cons head (bind_arguments tail path))
+					(bind_query_expr scopes expr path all_strings))
+				_ expr)))
+			(bind_value having path)))))
+
 (define bind_query_block_names (lambda (block outer_scopes path all_strings)
 	(begin
 		(define duplicate_alias (duplicate_source_alias (qb_sources block)))
@@ -8153,7 +8186,8 @@ expressions are values in their own right and stay untouched. */
 				(map (coalesceNil (qb_group block) '()) bind_group_value))
 			/* Name ownership is a frontend fact, not a separate planner. */
 			(if (qassoc_get (qb_facts block) (quote having_input_scope) false)
-				(bind_query_expr scopes (qb_having block) (binding_path path "having" 0) all_strings)
+				(bind_input_having scopes (qb_having block) raw_group_fields bound_group_fields group_field_positions
+					(binding_path path "having" 0) all_strings)
 				(bind_alias_first_expr (qb_having block)))
 			(begin
 				(define order (bind_query_order (qb_order block) scopes

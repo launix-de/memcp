@@ -1,0 +1,77 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  performance_shard_weight: 50
+  description: Compile repeated aggregate inputs in the projection and HAVING of a T-SQL view
+setup:
+- sql: CREATE TABLE having_input_rows(bucket INT, position_id INT, amount INT)
+- sql: INSERT INTO having_input_rows VALUES(1,0,9),(1,0,-3),(1,23,5),(2,0,-7),(3,47,NULL),(4,47,8)
+- scm: |
+    (begin
+      (define sums (map (produceN 48) (lambda (i)
+        (concat "SUM(CASE WHEN position_id=" i " AND ABS(amount)>0 THEN amount ELSE NULL END)"))))
+      (define fields (mapIndex sums (lambda (i expr) (concat expr " AS total" i))))
+      (define join_terms (lambda (terms separator)
+        (reduce (cdr terms) (lambda (out term) (concat out separator term)) (car terms))))
+      (define text (concat "CREATE OR ALTER VIEW having_input_totals AS SELECT bucket,"
+        (join_terms fields ",") " FROM having_input_rows GROUP BY bucket HAVING "
+        (join_terms (map sums (lambda (expr) (concat expr ">0"))) " OR ")))
+      (globalvars "__having_input_view" text)
+      true)
+- scm: |
+    (begin
+      (define text (globalvars "__having_input_view"))
+      (define session (newsession))
+      (session "schema" "memcp-tests")
+      (session "username" "root")
+      (with_autocommit session nil nil text (lambda (tx)
+        (sql_execute_formula session tx
+          (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" text nil session tx)
+            (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))
+          (lambda (_row) (error "unexpected declaration result")) (lambda (_fields) true) (list))))
+      true)
+test_cases:
+- name: Compile and publish 48 repeated conditional sums with a fresh compilation per invocation
+  scm: |
+    (begin
+      (define text (globalvars "__having_input_view"))
+      (define session (newsession))
+      (session "schema" "memcp-tests")
+      (session "username" "root")
+      (with_autocommit session nil nil text (lambda (tx)
+        (sql_execute_formula session tx
+          (sql_queryplan_compile_formula tx (parse_tsql "memcp-tests" text nil session tx)
+            (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_inputs))
+          (lambda (_row) (error "unexpected declaration result")) (lambda (_fields) true) (list))))
+      true)
+  expect:
+    data: [true]
+  performance_rows: 6
+  threshold_ms: 5000
+  warmup: 0
+  timing_samples: 5
+  timing_aggregation: total
+- name: Early and late predicates include exactly the two positive groups
+  sql: SELECT bucket,total0,total23,total47 FROM having_input_totals ORDER BY bucket
+  expect:
+    rows: 2
+    data:
+    - {bucket: 1, total0: 6, total23: 5, total47: null}
+    - {bucket: 4, total0: null, total23: null, total47: 8}
+- name: Add an intermediate positive sum to a group with a negative first sum
+  sql: INSERT INTO having_input_rows VALUES(2,23,1)
+  expect:
+    affected_rows: 1
+- name: A positive middle sum admits the group even though the grand total is negative
+  sql: SELECT bucket,total0,total23,total47 FROM having_input_totals ORDER BY bucket
+  expect:
+    rows: 3
+    data:
+    - {bucket: 1, total0: 6, total23: 5, total47: null}
+    - {bucket: 2, total0: -7, total23: 1, total47: null}
+    - {bucket: 4, total0: null, total23: null, total47: 8}
+cleanup:
+- sql: DROP VIEW having_input_totals
+- sql: DROP TABLE having_input_rows
