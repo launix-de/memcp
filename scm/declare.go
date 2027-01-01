@@ -127,7 +127,8 @@ type TypeDescriptor struct {
 	// Optional JIT emitter for native code generation.
 	JITEmit JITEmitter
 	// jitUnboxed advertises a straight-line, unboxed JITEmit specialization.
-	jitUnboxed bool
+	jitUnboxed     bool
+	jitNonzeroArgs uint8 // positional mask of required nonzero integer immediates
 	// Optional branch emitter for lazy boolean syntax such as if/and/or.
 	JITEmitCond JITCondEmitter
 	// JITVirtualArgs lets an emitter consume the caller's argument array as SSA

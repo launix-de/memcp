@@ -18,6 +18,7 @@ import (
 // space. Only payload operations survive in the generated emitter.
 // This runs in jitgen, never in the query compiler.
 type unboxedValue struct {
+	argBit    uint8 // direct argument provenance for admission guards
 	uniform   *ssa.Const
 	expr      string
 	directory bool
@@ -29,6 +30,7 @@ type unboxedValue struct {
 type unboxedUnsupported struct{}
 
 type unboxedRenderer struct {
+	nonzero uint8
 	*codeGen
 	body   strings.Builder
 	arity  int
@@ -39,20 +41,26 @@ type unboxedRenderer struct {
 
 func unboxedReject() { panic(unboxedUnsupported{}) }
 
+type unboxedPolicy struct {
+	enabled bool
+	nonzero uint8
+}
+
 // Render a straight-line specialization inside the ordinary declaration
 // emitter. Operand descriptors decide the width independently at every op.
-func (cg *codeGen) unboxedSpecialization(fn *ssa.Function) string {
+func (cg *codeGen) unboxedSpecialization(fn *ssa.Function) (string, unboxedPolicy) {
 	if !fn.Signature.Variadic() || len(fn.Params) != 1 || fn.Signature.Results().Len() != 1 || fn.Pkg == nil {
-		return ""
+		return "", unboxedPolicy{}
 	}
 	pkg := fn.Pkg.Pkg
 	scmer := pkg.Scope().Lookup("Scmer")
 	if scmer == nil || !types.Identical(fn.Signature.Results().At(0).Type(), scmer.Type()) ||
 		!types.Identical(fn.Params[0].Type(), types.NewSlice(scmer.Type())) {
-		return ""
+		return "", unboxedPolicy{}
 	}
 	var b strings.Builder
 	var variants []string
+	policy := unboxedPolicy{nonzero: 0xff}
 	cases := map[string][]string{}
 	// Bound virtual argument unrolling just like scalar helper inlining.
 	for arity := 1; arity <= 4; arity++ {
@@ -61,6 +69,9 @@ func (cg *codeGen) unboxedSpecialization(fn *ssa.Function) string {
 		if code == "" {
 			continue
 		}
+		// Only advertise facts required by every supported arity.
+		policy.enabled = true
+		policy.nonzero &= g.nonzero
 		if _, exists := cases[code]; !exists {
 			variants = append(variants, code)
 		}
@@ -70,9 +81,9 @@ func (cg *codeGen) unboxedSpecialization(fn *ssa.Function) string {
 		fmt.Fprintf(&b, "case %s:\n%s\n", strings.Join(cases[code], ","), code)
 	}
 	if b.Len() == 0 {
-		return ""
+		return "", unboxedPolicy{}
 	}
-	return "if jitUnboxedOperands(args,result) {\n switch len(args) {\n" + b.String() + "}\n panic(jitVectorUnsupported{})\n}\n"
+	return "if jitUnboxedOperands(args,result) {\n switch len(args) {\n" + b.String() + "}\n panic(jitVectorUnsupported{})\n}\n", policy
 }
 
 func (g *unboxedRenderer) render(fn *ssa.Function) (result string) {
@@ -163,14 +174,37 @@ func (*unboxedFrame) EmitJump(*ssa.Jump)         {}
 func (f *unboxedFrame) EmitReturn(v *ssa.Return) { f.result = f.read(v.Results[0]); f.returned = true }
 
 func (f *unboxedFrame) EmitIf(v *ssa.If) {
-	c := f.read(v.Cond).uniform
-	// Divergent branches need an active-lane mask. Never execute both arms.
-	if c == nil || c.Value == nil || c.Value.Kind() != constant.Bool {
+	cond := f.read(v.Cond)
+	c := cond.uniform
+	if c == nil {
+		// A nullable guard may fold only once actual operand descriptors are
+		// known. Continue down the non-null edge solely for a proven constant.
+		if cond.expr == "" || cond.boxed || !f.returnsNil(v.Block().Succs[0]) {
+			unboxedReject()
+		}
+		fmt.Fprintf(&f.body, "if %s.Loc != LocImm || %s.Imm.Bool() {panic(jitVectorUnsupported{})}\n", cond.expr, cond.expr)
+		f.successor = 1
+		return
+	}
+	if c.Value == nil || c.Value.Kind() != constant.Bool {
 		unboxedReject()
 	}
 	if !constant.BoolVal(c.Value) {
 		f.successor = 1
 	}
+}
+
+func (f *unboxedFrame) returnsNil(block *ssa.BasicBlock) bool {
+	if len(block.Instrs) != 2 {
+		return false
+	}
+	call, ok := block.Instrs[0].(*ssa.Call)
+	if !ok {
+		return false
+	}
+	fn := call.Call.StaticCallee()
+	ret, ok := block.Instrs[1].(*ssa.Return)
+	return ok && len(ret.Results) == 1 && ret.Results[0] == call && fn != nil && fn.Pkg != nil && fn.Pkg.Pkg == f.pkg && fn.Signature.Recv() == nil && fn.Name() == "NewNil"
 }
 
 func (f *unboxedFrame) EmitIndexAddr(v *ssa.IndexAddr) {
@@ -182,7 +216,7 @@ func (f *unboxedFrame) EmitIndexAddr(v *ssa.IndexAddr) {
 	if !ok || n < 0 || n >= int64(f.arity) {
 		unboxedReject()
 	}
-	f.values[v] = unboxedValue{expr: fmt.Sprintf("args[%d]", n), address: true}
+	f.values[v] = unboxedValue{expr: fmt.Sprintf("args[%d]", n), address: true, argBit: 1 << n}
 }
 
 func (f *unboxedFrame) EmitUnOp(v *ssa.UnOp) {
@@ -251,7 +285,41 @@ func (g *unboxedRenderer) emitCall(v *ssa.Call, args []unboxedValue) unboxedValu
 			return a
 		}
 	}
+	// Only static, non-capturing scalar helpers of a pure declaration.
+	if functionHasJITGenAnnotation(fn, "jitgen:noinline") && fn.Signature.Recv() == nil && fn.Parent() == nil && len(args) > 0 && types.Identical(fn.Signature.Results().At(0).Type(), types.Typ[types.Int64]) {
+		for _, param := range fn.Params {
+			if !types.Identical(param.Type(), types.Typ[types.Int64]) {
+				unboxedReject()
+			}
+		}
+		return g.intCall(fn.Name(), args)
+	}
 	return g.call(fn, args)
+}
+
+func unboxedOperand(x unboxedValue) string {
+	if x.expr != "" && !x.boxed && !x.address {
+		return x.expr
+	}
+	if x.uniform != nil && x.uniform.Value != nil {
+		if n, ok := constant.Int64Val(x.uniform.Value); ok {
+			return fmt.Sprintf("jitIntImmediate(%d)", n)
+		}
+	}
+	unboxedReject()
+	return ""
+}
+
+// Lane calls use the same registered scalar ABI targets as boxed lowering.
+func (g *unboxedRenderer) intCall(target string, args []unboxedValue) unboxedValue {
+	var operands []string
+	for _, a := range args {
+		operands = append(operands, unboxedOperand(a))
+	}
+	g.temp++
+	name := fmt.Sprintf("v%d", g.temp)
+	fmt.Fprintf(&g.body, "%s := ctx.emitIntLaneCall(GoFuncAddr(%s),[]JITValueDesc{%s},JITValueDesc{})\n", name, target, strings.Join(operands, ","))
+	return unboxedValue{expr: name}
 }
 
 func (g *unboxedRenderer) emitBinOp(v *ssa.BinOp, a, b unboxedValue) unboxedValue {
@@ -265,20 +333,19 @@ func (g *unboxedRenderer) emitBinOp(v *ssa.BinOp, a, b unboxedValue) unboxedValu
 	if !types.Identical(v.X.Type(), types.Typ[types.Int64]) || !types.Identical(v.Y.Type(), types.Typ[types.Int64]) {
 		unboxedReject()
 	}
-	operand := func(x unboxedValue) string {
-		if x.expr != "" && !x.boxed && !x.address {
-			return x.expr
-		}
-		if x.uniform != nil && x.uniform.Value != nil {
-			if n, ok := constant.Int64Val(x.uniform.Value); ok {
-				return fmt.Sprintf("jitIntImmediate(%d)", n)
-			}
-		}
-		unboxedReject()
-		return ""
-	}
 	op := v.Op
 	switch op {
+	case token.QUO, token.REM:
+		// Integer division can panic. Only issue a group of calls when the
+		// divisor is known to be nonzero for every row.
+		g.nonzero |= b.argBit
+		rhs := unboxedOperand(b)
+		fmt.Fprintf(&g.body, "if %s.Loc!=LocImm || %s.Imm.Int()==0 {panic(jitVectorUnsupported{})}\n", rhs, rhs)
+		target := "JITIntRem"
+		if op == token.QUO {
+			target = "JITIntDiv"
+		}
+		return g.intCall(target, []unboxedValue{a, b})
 	case token.LSS:
 		op = token.GTR
 		a, b = b, a
@@ -288,6 +355,6 @@ func (g *unboxedRenderer) emitBinOp(v *ssa.BinOp, a, b unboxedValue) unboxedValu
 	}
 	g.temp++
 	name := fmt.Sprintf("v%d", g.temp)
-	fmt.Fprintf(&g.body, "%s := ctx.emitIntValue(%s,%s,%s)\n", name, g.intAluEnum(op), operand(a), operand(b))
+	fmt.Fprintf(&g.body, "%s := ctx.emitIntValue(%s,%s,%s)\n", name, g.intAluEnum(op), unboxedOperand(a), unboxedOperand(b))
 	return unboxedValue{expr: name}
 }

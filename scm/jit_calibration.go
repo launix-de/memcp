@@ -559,8 +559,27 @@ func jitExpressionCost(expression Scmer, vector *bool) int {
 	}
 	cost := 1
 	declaration := DeclarationForValue(list[0])
-	if vector != nil && (declaration == nil || declaration.Type == nil || !declaration.Type.jitUnboxed) {
-		*vector = false
+	if vector != nil && *vector {
+		if declaration == nil || declaration.Type == nil || !declaration.Type.jitUnboxed {
+			*vector = false
+		} else if required := declaration.Type.jitNonzeroArgs; required != 0 {
+			// Discard a known failure before reserving executable memory. Nested
+			// expressions may still fold to constants inside the emitter.
+			for i := 1; required != 0; i, required = i+1, required>>1 {
+				if required&1 == 0 {
+					continue
+				}
+				if i >= len(list) {
+					*vector = false
+					break
+				}
+				arg := serialProcBody(list[i])
+				if !arg.IsSlice() && (!arg.IsInt() || arg.Int() == 0) {
+					*vector = false
+					break
+				}
+			}
+		}
 	}
 	if declaration != nil && declaration.Type != nil {
 		cost = int(declaration.Type.JITInlineCost)

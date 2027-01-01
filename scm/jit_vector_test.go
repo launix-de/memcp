@@ -19,7 +19,7 @@ func TestJITVectorFilter(t *testing.T) {
 		{Words: []uint64{1, 0, 8, 7, 0, 1<<63 - 1, 1 << 63, 1, 1, 0}},
 	}
 	for _, expr := range []string{
-		"(> x y)", "(> 5 x)", "(> (- 9 x) y)",
+		"(> x y)", "(> (mod x 7) y)", "(< (mod x -3) 0)", "(> 5 x)", "(> (- 9 x) y)",
 		"(< (- x 9) y)", "(> (* 7 y) x)", "(> (- (+ 3 7) x) y)",
 		"(> (* x y) y)", "(> (* y 7) x)", "(> (+ x y) 5)",
 		"(> (sql_sum_reduce x y) 1)", "(> (bit_not x) y)", "(< y x)",
@@ -58,8 +58,9 @@ func TestJITVectorUnsupported(t *testing.T) {
 		reason, op string
 		args       []JITValueDesc
 	}{
-		{"no specialization", "mod", []JITValueDesc{jitIntImmediate(2), jitIntImmediate(1)}},
+		{"no specialization", "bit_shift_left", []JITValueDesc{jitIntImmediate(2), jitIntImmediate(1)}},
 		{"uniform float", ">", []JITValueDesc{jitIntImmediate(2), {Type: tagFloat, Loc: LocImm}}},
+		{"zero divisor", "mod", []JITValueDesc{jitIntImmediate(2), jitIntImmediate(0)}},
 		{"inconsistent lanes", "-", []JITValueDesc{wrongWidth, narrow}},
 		{"unsupported arity", ">", []JITValueDesc{jitIntImmediate(2)}},
 		{"no register available", "+", []JITValueDesc{wrongWidth, wrongWidth}},
@@ -77,7 +78,7 @@ func TestJITVectorUnsupported(t *testing.T) {
 		return
 	}
 	// An unsupported child after both loads must discard the entire kernel.
-	fn := Eval(Optimize(Read(t.Name(), "(lambda (a b) (> (mod a b) 3))", true), &Globalenv, nil), &Globalenv)
+	fn := Eval(Optimize(Read(t.Name(), "(lambda (a b) (> (bit_shift_left a b) 3))", true), &Globalenv, nil), &Globalenv)
 	if _, ok := JITFilterExpressionCost(fn.Proc().Body); ok {
 		t.Fatal("scalar opcode passed admission")
 	}

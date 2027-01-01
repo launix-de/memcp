@@ -60,3 +60,7 @@ func CompileJITVectorFilter(*Proc, []JITVectorColumn) *JITVectorFilter { return 
 func (*JITContext) emitVectorBinary(JITIntOp, uint8, JITValueDesc, JITValueDesc) JITValueDesc {
 	panic(jitVectorUnsupported{})
 }
+
+func (*JITContext) emitIntLaneCall(uint64, []JITValueDesc, JITValueDesc) JITValueDesc {
+	panic(jitVectorUnsupported{})
+}
