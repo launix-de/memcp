@@ -1996,12 +1996,23 @@ Only the selected native operation survives the shared compile boundary. */
 	'("add" value) (tsql_add_expr acc value)
 	'(operation value) (if (has? '("and" "or" "xor" "left" "right") operation)
 		(tsql_bit_expr operation (list acc value)) (sql_fold_additive_term acc term)))))
+(define tsql_common_text_types '("NTEXT" "TEXT" "NVARCHAR" "NCHAR" "VARCHAR" "CHAR"))
+(define tsql_character_info_dimensions (lambda (info)
+	(if (equal? (count (sql_info_dimensions info)) 1) (sql_info_dimensions info)
+		(and (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR") (sql_info_type info))
+			(string? (sql_info_formula info)))
+		(begin
+			(define national (has? '("NCHAR" "NVARCHAR") (sql_info_type info)))
+			(define width (if national (utf16_length (sql_info_formula info))
+				(strlen (tsql_encode_character (sql_info_formula info) (tsql_character_encoding info) -1))))
+			(list (if (> width (if national 4000 8000)) -1 width))) '())))
 /* Implicit conversions consume declared contracts, including BIT's Boolean
 carrier. Width/scale are not reconstructed from runtime values; unresolved
 character dimensions retain the existing unbounded text conversion contract. */
 (define tsql_convert_value_info (lambda (info type collation) (begin
 	(define source (tsql_addition_type (sql_info_type info)))
-	(define target (tsql_addition_type type))
+	(define target (tsql_addition_type (sql_datatype_name type)))
+	(define dimensions (match type '(_name dimensions) dimensions _ '()))
 	(define formula (sql_info_formula info))
 	(define formula (if (and (equal? source "BIT") (not (equal? target "BIT")))
 		(list (quote match) formula (quote nil) nil (quote true) 1 (quote false) 0) formula))
@@ -2011,45 +2022,78 @@ character dimensions retain the existing unbounded text conversion contract. */
 		(has? '("BIGINT" "INT" "SMALLINT" "TINYINT") target))
 		(list (quote match) formula (quote nil) nil (quote value) (list (quote round) (quote value))) formula))
 	(define typed (list (quote sql_type_expr) formula
-		(if (equal? source "BIT") "INT" (sql_info_type info)) (sql_info_collation info)))
-	(define converted (if (or (equal? source "NULL") (equal? source target)) formula
-		(and (has? tsql_addition_text_types target) (has? tsql_addition_text_types source)) formula
+		(if (equal? source "BIT") "INT" (sql_info_datatype info)) (sql_info_collation info)))
+	(define converted (if (or (equal? source "NULL")
+		(and (equal? source target)
+			(or (not (has? '("CHAR" "NCHAR") target))
+				(expression_equal? dimensions (sql_info_dimensions info))))) formula
+		(and (has? tsql_common_text_types target) (has? tsql_common_text_types source))
+		/* Fixed common contracts pad the shorter branch to their declared
+		width; ANSI inputs can also exceed a bounded national result domain. */
+		(if (and (has? '("CHAR" "NCHAR") target) (equal? (count dimensions) 1)
+			(>= (car dimensions) 0))
+			(list tsql_cast_fixed_text formula (car dimensions) (equal? target "NCHAR")
+				(tsql_character_encoding (sql_info nil type collation)))
+			(and (has? '("NCHAR" "NVARCHAR") target) (has? '("CHAR" "VARCHAR") source)
+				(equal? (count dimensions) 1) (>= (car dimensions) 0))
+			(begin
+				(define previous (tsql_character_info_dimensions info))
+				(if (and (equal? (count previous) 1)
+					(or (equal? (car previous) -1) (> (car previous) (car dimensions))))
+					(list tsql_cast_text formula (car dimensions) true "windows-1252") formula)) formula)
 		(and (has? tsql_addition_text_types target) (has? tsql_addition_numeric_types source))
-		(list (quote tsql_cast_text) formula -1 (has? '("NVARCHAR" "NCHAR") target) "windows-1252")
+		(list tsql_cast_text formula -1 (has? '("NVARCHAR" "NCHAR") target) "windows-1252")
 		(and (has? tsql_addition_numeric_types target)
 			(or (has? tsql_addition_numeric_types source) (has? tsql_addition_text_types source)
 				/* The existing integer cast selects byte decoding from the SQL
 				declaration; the same payload declared as text remains decimal text. */
 				(and (has? '("BINARY" "VARBINARY") source) (tsql_integer_width target))))
 		(if (has? '("DECIMAL" "MONEY" "SMALLMONEY") target)
-			(list (quote tsql_cast_float) formula)
+			(list tsql_cast_float formula)
 			(sql_type_lower_annotations '() (tsql_cast_expr typed target '())))
 		(tsql_temporal_type? target)
 		(sql_type_lower_annotations '() (tsql_cast_expr typed target '()))
 		(error "unsupported implicit conversion from " source " to " target)))
 	(sql_info converted type collation))))
+/* Conditional character values retain the longest declared input. Unknown
+expression dimensions stay unknown; a proven MAX remains unbounded. */
+(define tsql_common_character_datatype (lambda (target infos) (begin
+	/* A variable ANSI branch makes a fixed national contract variable. */
+	(define target (if (and (equal? target "NCHAR")
+		(find infos (lambda (info) (equal? (sql_info_type info) "VARCHAR")) nil)) "NVARCHAR" target))
+	(define dimensions (map (filter infos (lambda (info)
+		(not (equal? (sql_info_type info) "NULL")))) tsql_character_info_dimensions))
+	(if (reduce dimensions (lambda (unbounded dimension)
+		(or unbounded (equal? dimension '(-1)))) false) (list target '(-1))
+		(and (not (empty_list? dimensions))
+			(reduce dimensions (lambda (known dimension) (and known (equal? (count dimension) 1))) true))
+		(list target (list (min (if (has? '("NCHAR" "NVARCHAR") target) 4000 8000)
+			(reduce dimensions (lambda (width dimension) (max width (car dimension))) 0)))) target))))
 /* A common SQL contract for bounded syntax values. This is compile-time
 metadata, shared by COALESCE and inline row constructors. It neither samples
 runtime values nor stores a second relational representation. */
-(define tsql_common_value_infos (lambda (infos null_type) (begin
+(define tsql_common_value_contract (lambda (infos null_type) (begin
 	(define types (map infos (lambda (info) (tsql_addition_type (sql_info_type info)))))
 	(define active (filter types (lambda (type) (not (equal? type "NULL")))))
 	(define target (if (empty_list? active) (coalesceNil null_type (error "a declared non-NULL type is required"))
 		(coalesceNil
-			(find (merge (list tsql_addition_numeric_types tsql_addition_text_types))
+			(find (merge (list tsql_addition_numeric_types tsql_common_text_types))
 				(lambda (type) (has? active type)) nil)
 			(if (reduce active (lambda (same type) (and same (equal? type (car active)))) true)
 				(car active) (error "unsupported common SQL type combination")))))
-	(define collation (if (has? tsql_addition_text_types target)
+	(define collation (if (has? tsql_common_text_types target)
 		(reduce infos (lambda (collation info)
 			(sql_merge_collation collation (sql_info_collation info))) nil) nil))
-	(map infos (lambda (info) (tsql_convert_value_info info target collation))))))
-/* UNION chooses column contracts from declarations, just like CASE and
-inline values. Coercions become ordinary expressions before the shared planner;
-no runtime value tag determines a SQL type. A nested set keeps its boundary. */
-/* Keep each branch expression in its producing lexical scope. Only the
-frontend's declared target contract crosses the UNION boundary; its implicit
-conversion runs when the existing expression compiler resolves the operand. */
+	(define datatype (if (has? tsql_addition_text_types target)
+		(tsql_common_character_datatype target infos) target))
+	(sql_info nil datatype collation))))
+(define tsql_common_value_infos (lambda (infos null_type) (begin
+	(define contract (tsql_common_value_contract infos null_type))
+	(map infos (lambda (info) (tsql_convert_value_info info
+		(sql_info_datatype contract) (sql_info_collation contract)))))))
+/* Set metadata selects a target declaration, not an expression compiler scope.
+The original branch expression compiles once in its producing lexical scope;
+only then can the existing implicit-conversion owner consume its triple. */
 (define tsql_union_value_compiler (lambda (datatype collation) (lambda (infos)
 	(tsql_convert_value_info (car infos) datatype collation))))
 
@@ -2072,13 +2116,13 @@ conversion runs when the existing expression compiler resolves the operand. */
 	(define width (intdiv (count (car fields)) 2))
 	(if (reduce fields (lambda (valid field) (and valid (equal? (count field) (* width 2)))) true)
 		true (error "UNION branch column count mismatch"))
-	(define infos (map (produceN width) (lambda (column)
-		(tsql_common_value_infos (mapIndex recipes (lambda (index branch)
+	(define contracts (map (produceN width) (lambda (column)
+		(tsql_common_value_contract (mapIndex recipes (lambda (index branch)
 			(sql_expr_info (qb_sources branch) (nth (nth fields index) (+ (* column 2) 1))))) "INT"))))
 	(mapIndex templates (lambda (index branch)
 		(make_query_block (qb_schema branch) (qb_sources branch)
 			(merge (map (produceN width) (lambda (column) (begin
-				(define info (nth (nth infos column) index))
+				(define info (nth contracts column))
 				(list (nth (nth fields index) (* column 2))
 					(list 'sql_compile_expr (list 'tsql_union_value_compiler
 						(list 'quote (sql_info_datatype info)) (list 'quote (sql_info_collation info)))
@@ -2089,20 +2133,20 @@ conversion runs when the existing expression compiler resolves the operand. */
 /* NULL fallback has the same declared precedence as other T-SQL expressions.
 The shared lazy coalesce operator remains responsible for evaluation; this
 callback consumes SQL triples and leaves only converted formulas in the plan.
-Dimension merging and exact decimal precision are separate frontend work. */
+The common declaration includes character widths. */
 (define tsql_compile_coalesce (lambda (infos) (begin
 	(if (< (count infos) 2) (error "COALESCE requires at least two arguments") true)
 	(define converted (tsql_common_value_infos infos nil))
 	(sql_info (cons (quote coalesceNil) (map converted sql_info_formula))
-		(sql_info_type (car converted)) (sql_info_collation (car converted))))))
+		(sql_info_datatype (car converted)) (sql_info_collation (car converted))))))
 (define tsql_coalesce_expr (lambda (arguments)
 	(cons (quote sql_compile_expr) (cons (quote tsql_compile_coalesce) arguments))))
 
 /* ISNULL keeps its first declared contract, unlike COALESCE precedence.
 A literal NULL takes the replacement contract; two literal NULLs use INT.
 Only replacement evaluation is lazy, while compatibility is checked for every
-row shape at compilation. Width/scale propagation remains separate work; an
-unknown text width must not silently become CAST's default length of thirty. */
+row shape at compilation. Only a declared character width selects an explicit
+conversion. An unknown width must not default to CAST's length of thirty. */
 (define tsql_compile_isnull (lambda (infos) (begin
 	(if (equal? (count infos) 2) true (error "ISNULL requires two arguments"))
 	(define first (car infos))
@@ -2110,8 +2154,14 @@ unknown text width must not silently become CAST's default length of thirty. */
 	(define contract (if (equal? (sql_info_type first) "NULL") replacement first))
 	(define type (if (equal? (sql_info_type contract) "NULL") "INT" (sql_info_type contract)))
 	(define converted (tsql_convert_value_info replacement type (sql_info_collation contract)))
-	(sql_info (list (quote coalesceNil) (sql_info_formula first) (sql_info_formula converted))
-		type (sql_info_collation contract)))))
+	(define text (has? tsql_common_text_types type))
+	(define replacement_formula (if (and (has? tsql_addition_text_types type) (equal? (count (sql_info_dimensions contract)) 1))
+		(sql_type_formula '() (tsql_cast_expr
+			(list 'sql_type_expr (sql_info_formula converted) (sql_info_datatype converted) (sql_info_collation converted))
+			type (sql_info_dimensions contract)))
+		(sql_info_formula converted)))
+	(sql_info (list (quote coalesceNil) (sql_info_formula first) replacement_formula)
+		(if text (sql_info_datatype contract) type) (sql_info_collation contract)))))
 (define tsql_isnull_expr (lambda (arguments)
 	(cons (quote sql_compile_expr) (cons (quote tsql_compile_isnull) arguments))))
 /* NULLIF compares converted declared operands but returns its original first
@@ -2148,7 +2198,7 @@ wrapper or a second evaluator. Exact decimal dimensions remain separate work. */
 		(merge (map (produceN size) (lambda (i)
 			(list (sql_info_formula (nth predicates i)) (sql_info_formula (nth values i))))))
 		(sql_info_formula (nth values size))))
-		(sql_info_type (car values)) (sql_info_collation (car values)))))))
+		(sql_info_datatype (car values)) (sql_info_collation (car values)))))))
 (define tsql_case_expr (lambda (conditions otherwise) (begin
 	(define size (count conditions))
 	(cons (quote sql_compile_expr) (cons (list (quote tsql_case_compiler) size)
@@ -2170,7 +2220,7 @@ contracts are resolved for every value before this ordinary expression exists. *
 		(merge (map (produceN (count branches)) (lambda (i)
 			(list (+ i 1) (sql_info_formula (nth branches i))))))
 		(list (quote _) nil)))))
-		(sql_info_type (car branches)) (sql_info_collation (car branches))))))
+		(sql_info_datatype (car branches)) (sql_info_collation (car branches))))))
 (define tsql_choose_expr (lambda (index values)
 	(cons (quote sql_compile_expr) (cons (quote tsql_compile_choose)
 		(cons index values)))))
@@ -2275,21 +2325,46 @@ dimensions are metadata only and are absent from the executable plan. */
 	_ nil)))
 /* Provenance is a declaration fact. Computed values never inherit a base
 column's editability, and an outer source remains nullable after binding. */
-(define tsql_result_origin (lambda (sources info follow_derived) (match (sql_info_formula info)
+(define tsql_result_derived_scope (lambda (sources src inner_sources)
+	(merge (list inner_sources
+		(if (source_lateral? src) (source_prefix_for_alias sources (source_alias src)) '())))))
+/* Resolve one result column in the producer's scope. Keep every matching
+pair until ambiguity is checked, including declarations whose expression
+is NULL. The same name rules apply to origin, dimensions and nullability. */
+(define tsql_result_export_expression (lambda (sources fields name ignorecase outer_sources) (begin
+	(define candidates (filter_assoc (expand_query_block_fields sources fields outer_sources)
+		(lambda (title _expression) (if ignorecase (equal?? title name) (equal? title name)))))
+	(match candidates
+		'() (sql_binding_error "missing-column" (concat "Column does not exist: " name))
+		'(_title _expression) (field_expr_by_title candidates name ignorecase)
+		_ (error "ambiguous generated-source column: " name)))))
+/* Parentheses own a join boundary even on the preserved side. A
+non-FULL operand extends all its members with NULL only when its head
+is an outer input. Nested LEFT children also carry their own outer flag. */
+(define tsql_result_source_nullable? (lambda (sources source facts)
+	(or (source_outer? source)
+		(not (nil? (find (qassoc_get facts 'full_join_scopes '()) (lambda (unit)
+			(has? (merge (list (cadr unit) (nth unit 2))) (source_alias source))) nil)))
+		(not (nil? (find (merge (list
+			(qassoc_get facts 'nullable_join_scopes '())
+			(qassoc_get facts 'join_operand_scopes '())))
+			(lambda (unit) (and (has? (cadr unit) (source_alias source))
+				(source_outer? (source_for_alias sources nil (car unit) false)))) nil))))))
+(define tsql_result_origin (lambda (sources facts info follow_derived) (match (sql_info_formula info)
 	((symbol get_column) alias alias_ic name name_ic) (begin
 		(define source (source_for_alias sources (if (empty_list? sources) nil (source_alias (car sources))) alias alias_ic))
 		(if (nil? source) nil
 			(source_is_base_table? source) (begin
 				(define column (source_column_declaration source name name_ic))
-				(if column (list source column) nil))
+				(if column (list source (if (tsql_result_source_nullable? sources source facts)
+					(set_assoc column "Null" true) column)) nil))
 			follow_derived (match (source_relation source)
-				((symbol query-block) _schema inner_sources fields _where _group _having _order _limit _offset _hidden _stages _facts)
+				((symbol query-block) _schema inner_sources fields _where _group _having _order _limit _offset _hidden _stages inner_facts)
 				(begin
-					(define scope (merge (list inner_sources
-						(if (source_lateral? source) (source_prefix_for_alias sources (source_alias source)) '()))))
-					(define expression ((expand_query_block_fields inner_sources fields scope) name))
-					(define origin (tsql_result_origin scope (sql_expr_info scope expression) true))
-					(if (and origin (source_outer? source))
+					(define scope (tsql_result_derived_scope sources source inner_sources))
+					(define expression (tsql_result_export_expression inner_sources fields name name_ic scope))
+					(define origin (tsql_result_origin scope inner_facts (sql_expr_info scope expression) true))
+					(if (and origin (tsql_result_source_nullable? sources source facts))
 						(list (car origin) (set_assoc (cadr origin) "Null" true)) origin))
 				_ nil)
 			nil))
@@ -2298,11 +2373,42 @@ column's editability, and an outer source remains nullable after binding. */
 native declaration is permitted only for its column catalog, never to infer
 editability or keys for a derived result. */
 (define tsql_result_entries (lambda (query follow_derived) (match query
-	((symbol query-block) _schema sources fields _where _group _having _order _limit _offset _hidden _stages _facts)
+	((symbol query-block) _schema sources fields _where _group _having _order _limit _offset _hidden _stages facts)
 	(extract_assoc (logical_relation_fields query '()) (lambda (name expression) (begin
 		(define info (sql_expr_info sources expression))
-		(list name expression info (tsql_result_origin sources info follow_derived)))))
+		(list name expression info (tsql_result_origin sources facts info follow_derived)))))
 	_ (error "unsupported result projection contract"))))
+/* Nullability is a declaration property independent of editability and
+native result provenance. Follow direct derived exports only to read this one
+property; a preserved LEFT/RIGHT side keeps its declaration while each absent
+operand makes every exported member nullable. Unknown expressions stay nullable.
+https://learn.microsoft.com/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-describe-first-result-set-transact-sql */
+(define tsql_result_declared_nullable (lambda (sources facts info)
+	(match (sql_info_formula info)
+		((symbol get_column) alias alias_ic name name_ic) (begin
+			(define source (source_for_alias sources (if (empty_list? sources) nil (source_alias (car sources))) alias alias_ic))
+			(if (nil? source) nil
+				(tsql_result_source_nullable? sources source facts) (list true)
+				(source_is_base_table? source) (begin
+					(define column (source_column_declaration source name name_ic))
+					(if column (list (column "Null")) nil))
+				(match (source_relation source)
+					((symbol query-block) _schema inner_sources fields _where _group _having _order _limit _offset _hidden _stages inner_facts)
+					(begin
+						/* A virtual relation owns this output contract; it never
+						changes the native input's nullability or editability. */
+						(define column (find (qassoc_get inner_facts 'tsql_output_columns '()) (lambda (column)
+							(if name_ic (equal?? (car column) name) (equal? (car column) name))) nil))
+						(if column (list (nth column 3))
+							(begin
+								(define scope (tsql_result_derived_scope sources source inner_sources))
+								(tsql_result_declared_nullable scope inner_facts
+									(sql_expr_info scope (tsql_result_export_expression inner_sources fields name name_ic scope))))))
+					_ nil)))
+		_ nil)))
+(define tsql_result_nullable? (lambda (sources facts info) (begin
+	(define declared (tsql_result_declared_nullable sources facts info))
+	(if declared (car declared) true))))
 (define tsql_result_flags (lambda (origin editable) (if (nil? origin) '(1 nil) (begin
 	(define source (car origin))
 	(define column (cadr origin))
@@ -2349,7 +2455,7 @@ row or supplied parameter value exists. */
 			(list "collation" (hex2bin (if (equal? (tsql_character_encoding info) "utf-8")
 				"0904000400" "0904d00034"))) '())))))
 (define tsql_result_columns (lambda (query parameters) (match query
-	((symbol query-block) _schema sources fields _where _group _having _order _limit _offset _hidden _stages _facts)
+	((symbol query-block) _schema sources fields _where _group _having _order _limit _offset _hidden _stages facts)
 	(begin
 		(define entries (tsql_result_entries query false))
 		(define origins (map entries (lambda (entry) (nth entry 3))))
@@ -2367,6 +2473,10 @@ row or supplied parameter value exists. */
 			(define info (nth entry 2))
 			(define origin (nth entry 3))
 			(define flags (tsql_result_flags origin editable))
+			/* Keep native origin, identity, editability and user type on their
+			existing direct-result path. Only bit zero follows derived declarations. */
+			(define nullable (tsql_result_nullable? sources facts info))
+			(define flags (list (+ (- (car flags) (mod (car flags) 2)) (if nullable 1 0)) (cadr flags)))
 			(define type (sql_info_type info))
 			/* ENUM's descriptor payload is its ordered labels, not dimensions. */
 			(define declared_dimensions (if (equal? type "ENUM") '() (sql_info_dimensions info)))
