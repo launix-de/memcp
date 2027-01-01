@@ -83,6 +83,19 @@ func roundSQLDecimalOutput(value float64, scale int) float64 {
 	return math.Round(scaled) / factor
 }
 
+func sqlSumReduce(a ...Scmer) Scmer {
+	if a[0].IsNil() {
+		return a[1]
+	}
+	if a[1].IsNil() {
+		return a[0]
+	}
+	if a[0].IsInt() && a[1].IsInt() {
+		return NewInt(a[0].Int() + a[1].Int())
+	}
+	return NewFloat(a[0].Float() + a[1].Float())
+}
+
 func init_alu() {
 	// string functions
 	DeclareTitle("Arithmetic / Logic")
@@ -5811,17 +5824,25 @@ func init_alu() {
 	Declare(&Globalenv, &Declaration{
 		Name: "sql_sum_reduce",
 
-		Fn: func(a ...Scmer) Scmer {
-			if a[0].IsNil() {
-				return a[1]
+		Fn: sqlSumReduce,
+		ReduceColumn: func(acc Scmer, values []Scmer) Scmer {
+			// Keep each integer run in a scalar accumulator. Handle NULLs
+			// and type transitions in order with the ordinary binary reducer.
+			for len(values) > 0 {
+				if acc.IsInt() && values[0].IsInt() {
+					sum := acc.Int() + values[0].Int()
+					values = values[1:]
+					for len(values) > 0 && values[0].IsInt() {
+						sum += values[0].Int()
+						values = values[1:]
+					}
+					acc = NewInt(sum)
+					continue
+				}
+				acc = sqlSumReduce(acc, values[0])
+				values = values[1:]
 			}
-			if a[1].IsNil() {
-				return a[0]
-			}
-			if a[0].IsInt() && a[1].IsInt() {
-				return NewInt(a[0].Int() + a[1].Int())
-			}
-			return NewFloat(a[0].Float() + a[1].Float())
+			return acc
 		},
 		Type: &TypeDescriptor{Kind: "func", Description: "adds two SQL SUM values while treating NULL as the empty aggregate identity",
 			Params: []*TypeDescriptor{

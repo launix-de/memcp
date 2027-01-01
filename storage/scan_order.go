@@ -441,6 +441,14 @@ type shardqueue struct {
 	tableIdx        int       // index into scanOrderMulti tables slice; 0 for single-table scan_order
 }
 
+// Ordered runs can interleave main and delta IDs. Discount all possible
+// delta rows once, using the bound captured when the queue was built.
+// Stream consumes the estimate only for main blocks.
+func (s *shardqueue) remainingMainRows(window int) int {
+	delta := max(0, int64(s.universe)-int64(s.shard.main_count))
+	return max(0, window-int(delta))
+}
+
 // A queue owns prepared comparison readers until its ordered consumer finishes.
 // Shard construction releases them on panic; successful construction transfers
 // them to global/direct consumption, including early LIMIT and cancellation.
@@ -1400,6 +1408,12 @@ func mergeScanOrderQueues(currentTx *TxContext, tables []scanOrderTableSpec, q g
 		if spec.recordVisitor == nil {
 			sq.mapper = sq.shard.OpenMapReducer(sq.callbackCols, sq.callback, false, 0, nil, inputTx, tables[sq.tableIdx].columnInput)
 			sq.mapper.exactUpdate = sq.mapper.exactUpdate || spec.producerInput.exactEventFor(sq.shard.t, inputTx, nativeMutationUpdate)
+			// A shared LIMIT or a post-order predicate can discard an entire
+			// run. Only charge work known to reach this local reducer.
+			if sq.mapper.needsScanEstimate() && limitPartitionCols == 0 && offset == 0 && limit < 0 &&
+				spec.perTableOffset <= 0 && spec.perTableLimit < 0 && spec.postOrderFilter.IsNil() {
+				sq.mapper.bufferRemainingRows = sq.remainingMainRows(len(sq.items))
+			}
 		}
 		if !spec.postOrderFilter.IsNil() {
 			sq.postOrderMapper = sq.shard.OpenMapper(
@@ -1683,6 +1697,9 @@ func consumeDirectScanOrder(queue *shardqueue, spec *scanOrderTableSpec, current
 		}
 		accumulator := scm.ApplyOnce(neutral, nil)
 		hadValue := false
+		if mapper.needsScanEstimate() {
+			mapper.bufferRemainingRows = queue.remainingMainRows(end - start)
+		}
 		for start < end {
 			batchEnd := start + defaultScanBufferSize
 			if batchEnd > end {

@@ -92,6 +92,30 @@ func TestJITCalibrationMapReduceBufferBestOf(t *testing.T) {
 	}
 }
 
+func TestDirectReducerBreakEven(t *testing.T) {
+	costs := JITCostCalibration{
+		Enabled: true, BufferCompileNS: 100, BufferFusedNS: 5,
+		BufferDirectNativeNS: 4, BufferDirectJITNS: 8,
+	}
+	if got := costs.DirectReducerBreakEven(SerialProcJIT); got != 67 {
+		t.Fatalf("JIT threshold = %d, want 67 rows", got)
+	}
+	for _, nativeNS := range []float64{0, 4, 5} {
+		costs.BufferDirectNativeNS = nativeNS
+		if got := costs.DirectReducerBreakEven(SerialProcNative); got != math.MaxInt {
+			t.Fatalf("native cost %g ns admitted fusion at %d rows", nativeNS, got)
+		}
+	}
+	costs.BufferDirectNativeNS = 6
+	if got := costs.DirectReducerBreakEven(SerialProcNative); got != 200 {
+		t.Fatalf("native threshold = %d, want 200 rows", got)
+	}
+	costs.Enabled = false
+	if costs.DirectReducerBreakEven(SerialProcJIT) != math.MaxInt {
+		t.Fatal("disabled calibration admitted a direct reducer")
+	}
+}
+
 func TestJITBufferProbeRequiresPureNumericExpression(t *testing.T) {
 	for _, test := range []struct {
 		source string

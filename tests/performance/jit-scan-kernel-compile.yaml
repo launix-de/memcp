@@ -4,7 +4,7 @@ metadata:
   performance_shard_weight: 13
   reuse_fixture: true
   restart_after_setup: true
-  description: Scan-local typed filter and reducer compilation over full column scans
+  description: Scan-local typed filter and reducer compilation over full scans, sorted ranges and ordered windows
   isolated: true
   performance_rows: 60000
   max_regression_pct: 20
@@ -75,6 +75,50 @@ test_cases:
   expect: {result: 59999}
   warmup: 0
   timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: 'Perf: reduce a sorted range across scan batches'
+  scm: |
+    (begin
+      (define access (eval (compile_scan_access '("value") (scheme "(lambda (v) (> v 127))"))))
+      (scan nil (table "memcp-tests" false "kernel_values" false nil) (car access) (cadr access)
+        '("value") (lambda (v) (> v 127))
+        '("weight") sql_sum_reduce 0 + false))
+  expect: {result: 1800021744}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: 'Perf: reduce an ordered window across scan batches'
+  scm: |
+    (scan_order nil (table "memcp-tests" false "kernel_values" false nil) '() '()
+      '() (lambda () true) '("value") '(<) 0 128 59872
+      '("weight") sql_sum_reduce 0 false 0)
+  expect: {result: 1800021744}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: 'Perf: JIT reducer over a sorted range across scan batches'
+  scm: |
+    (begin
+      (define access (eval (compile_scan_access '("value") (scheme "(lambda (v) (> v 127))"))))
+      (scan nil (table "memcp-tests" false "kernel_values" false nil) (car access) (cadr access)
+        '("value") (lambda (v) (> v 127))
+        '("weight") (jit (lambda (acc w) (sql_sum_reduce acc w))) 0 + false))
+  expect: {result: 1800021744}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: 'Perf: JIT reducer over an ordered window across scan batches'
+  scm: |
+    (scan_order nil (table "memcp-tests" false "kernel_values" false nil) '() '()
+      '() (lambda () true) '("value") '(<) 0 128 59872
+      '("weight") (jit (lambda (acc w) (sql_sum_reduce acc w))) 0 false 0)
+  expect: {result: 1800021744}
+  warmup: 0
+  timing_samples: 201
   timing_aggregation: total
   threshold_ms: 5000
 - name: Reject missing scan column

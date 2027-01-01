@@ -700,3 +700,41 @@ func TestReducerInitialValueRetainsFreshEscapingState(t *testing.T) {
 		t.Fatal("independent reducer factories shared their mutable state")
 	}
 }
+
+func TestReduceColumnMatchesScalarCalls(t *testing.T) {
+	program := PrepareSerialProc(Globalenv.Vars["sql_sum_reduce"])
+	values := []Scmer{
+		NewNil(), NewInt(3), NewInt(-2), NewNil(),
+		NewInt(1<<63 - 1), NewInt(1), NewInt(2), NewFloat(0.25), NewInt(5),
+	}
+	for _, initial := range []Scmer{NewNil(), NewInt(4), NewFloat(-0.5)} {
+		want := initial
+		for n := 0; n <= len(values); n++ {
+			if n > 0 {
+				want = program.Function(want, values[n-1])
+			}
+			got := program.ReduceColumn(initial, make([]Scmer, 2), values[:n], program.NativeColumnReducer())
+			if got.GetTag() != want.GetTag() || !Equal(got, want) {
+				t.Fatalf("prefix %d from %s: got %s, want %s", n, String(initial), String(got), String(want))
+			}
+		}
+	}
+}
+
+func TestReduceColumnRespectsPreparedFunctionAndFrame(t *testing.T) {
+	program := PrepareSerialProc(Globalenv.Vars["sql_sum_reduce"])
+	program.Function = func(args ...Scmer) Scmer {
+		return NewInt(args[0].Int() - args[1].Int())
+	}
+	values := []Scmer{NewInt(1), NewInt(2)}
+	if got := program.ReduceColumn(NewInt(4), make([]Scmer, 2), values, program.NativeColumnReducer()); !Equal(got, NewInt(1)) {
+		t.Fatalf("used declaration instead of prepared function: %s", String(got))
+	}
+	program.Function = func(args ...Scmer) Scmer {
+		return NewInt(args[0].Int() + args[1].Int()*args[2].Int())
+	}
+	frame := []Scmer{NewNil(), NewNil(), NewInt(3)}
+	if got := program.ReduceColumn(NewInt(4), frame, values, program.NativeColumnReducer()); !Equal(got, NewInt(13)) {
+		t.Fatalf("lost trailing argument: %s", String(got))
+	}
+}

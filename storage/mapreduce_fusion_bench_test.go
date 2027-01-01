@@ -163,6 +163,105 @@ func TestJITMapReduceBufferBestOf(t *testing.T) {
 	}
 }
 
+func TestDirectColumnReducerAdmission(t *testing.T) {
+	shard := benchmarkMapReduceFusionShard(60000)
+	var mapper ShardMapReducer
+	var workspace shardMapReducerWorkspace
+	prepareReadMapReducerStorage(&mapper, &workspace, 1)
+	sum := scm.Globalenv.FindRead("sql_sum_reduce").Vars["sql_sum_reduce"]
+	shard.initReadMapReducer(&mapper, []string{"amount"}, sum, false, nil, shard.t.bindColumnInput(nil))
+	defer mapper.Close()
+	if mapper.nativeColumnReducer == nil {
+		t.Fatal("direct reader did not bind the column reducer")
+	}
+	costs := scm.CurrentJITCosts()
+	threshold := costs.DirectReducerBreakEven(scm.SerialProcNative)
+	if mapper.needsScanEstimate() != (threshold <= int(shard.main_count)) {
+		t.Fatalf("direct admission does not match native threshold %d", threshold)
+	}
+	mapper.bufferRemainingRows = int(shard.main_count)
+	got := mapper.Stream(scm.NewNil(), []uint32{0, 3, 5}, nil)
+	got = mapper.Stream(got, []uint32{7, 8}, nil)
+	if !scm.Equal(got, scm.NewInt(28)) {
+		t.Fatalf("native sum over two batches = %s, want 28", scm.String(got))
+	}
+}
+
+func TestScanEstimateRequiresCalibratedReducer(t *testing.T) {
+	m := ShardMapReducer{bufferReduceProc: &scm.Proc{}}
+	m.mapReduceProgram.Kind = scm.SerialProcNative
+	if m.needsScanEstimate() {
+		t.Fatal("native loop used JIT callback savings")
+	}
+	m.directRead = true
+	m.bufferColumnCount = 1
+	m.nativeColumnReducer = func(acc scm.Scmer, values []scm.Scmer) scm.Scmer { return acc }
+	if !m.needsScanEstimate() {
+		t.Fatal("calibrated direct native reducer ignored remaining work")
+	}
+	m.bufferProbe = true
+	if m.needsScanEstimate() {
+		t.Fatal("native expression used a generic probe for restricted work")
+	}
+	m.mapReduceProgram.Kind = scm.SerialProcJIT
+	if !m.needsScanEstimate() {
+		t.Fatal("prepared JIT reducer ignored remaining work")
+	}
+	m.bufferReduceProc = nil
+	if m.needsScanEstimate() {
+		t.Fatal("unprepared reducer requested an estimate")
+	}
+}
+
+func TestRestrictedReducerLambdaCost(t *testing.T) {
+	if !scm.JITEnabled() {
+		t.Skip("requires the JIT experiment")
+	}
+	shard := benchmarkMapReduceFusionShard(20000)
+	for _, tc := range []struct {
+		source    string
+		batchOnly bool
+	}{
+		{"(lambda (acc v) (sql_sum_reduce acc v))", false},
+		// COUNT over a RecSet calls a reducer and a projection per row.
+		{"(lambda (acc v) ((lambda (a b) (if (and (symbol? b) (equal? b (quote __join_scan_reduce_skip))) a (+ a b))) acc ((lambda (x) x) 1)))", true},
+	} {
+		fn := benchmarkMapReduceFusionProc(t, tc.source)
+		mapper := shard.OpenMapReducer([]string{"amount"}, fn, false, 0, nil, nil, shard.t.bindColumnInput(nil))
+		defer mapper.Close()
+		if mapper.bufferBatchOnly != tc.batchOnly || (tc.batchOnly && mapper.needsScanEstimate()) {
+			t.Fatalf("batch-only policy for %s = %v, want %v", tc.source, mapper.bufferBatchOnly, tc.batchOnly)
+		}
+	}
+}
+
+func TestRemainingScanRows(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		candidates, visited, accepted int64
+		batch, want                   int
+	}{
+		{"unrestricted range", 60000, 1024, 1024, 1024, 60000},
+		{"residual rejects three quarters", 60000, 2048, 512, 256, 14744},
+		{"last batch", 60000, 60000, 60000, 608, 608},
+		{"unknown span", 0, 1024, 512, 512, 512},
+		{"delta tail", 100, 110, 108, 10, 10},
+	} {
+		if got := remainingScanRows(tc.candidates, tc.visited, tc.accepted, tc.batch); got != tc.want {
+			t.Errorf("%s: got %d remaining rows, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestOrderedReducerMainWindow(t *testing.T) {
+	queue := shardqueue{shard: &storageShard{main_count: 60000}, universe: 60100}
+	for _, tc := range []struct{ window, want int }{{0, 0}, {64, 0}, {1000, 900}, {60100, 60000}} {
+		if got := queue.remainingMainRows(tc.window); got != tc.want {
+			t.Errorf("ordered window %d: got %d main rows, want %d", tc.window, got, tc.want)
+		}
+	}
+}
+
 func TestJITMapReduceCompilationUsesRemainingRows(t *testing.T) {
 	if !scm.JITEnabled() {
 		t.Skip("requires the JIT experiment")

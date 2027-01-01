@@ -3054,7 +3054,9 @@ type ShardMapReducer struct {
 	// Scan-local estimate including the current batch. Zero means that only
 	// this batch is known; never infer remaining work from shard population.
 	bufferRemainingRows int
+	nativeColumnReducer func(scm.Scmer, []scm.Scmer) scm.Scmer
 	bufferProbe         bool
+	bufferBatchOnly     bool
 	bufferRejected      bool
 	deleteBatch         *triggerBatch // when set, DELETE triggers are batched instead of per-row
 	deletedRows         uint64        // applied DELETEs, published once when the mapper flushes
@@ -3129,6 +3131,9 @@ func (t *storageShard) initReadMapReducer(mr *ShardMapReducer, cols []string, ma
 	mr.projectionRows = 0
 	mr.shardWriteLocked = alreadyLocked
 	mr.directRead = true
+	if len(cols) == 1 {
+		mr.nativeColumnReducer = mr.mapReduceProgram.NativeColumnReducer()
+	}
 	mr.mainValuesCompiled = true
 
 	for i, colName := range cols {
@@ -3150,6 +3155,12 @@ func (t *storageShard) initReadMapReducer(mr *ShardMapReducer, cols []string, ma
 		}
 	}
 	mr.prepareJITBufferReducer()
+}
+
+// Keep the existing batch policy for callbacks outside the calibration.
+func (m *ShardMapReducer) needsScanEstimate() bool {
+	return m.bufferReduceProc != nil && !m.bufferBatchOnly && (m.mapReduceProgram.Kind == scm.SerialProcJIT ||
+		(m.nativeColumnReducer != nil && !m.bufferProbe))
 }
 
 func (m *ShardMapReducer) prepareJITBufferReducer() {
@@ -3180,7 +3191,18 @@ func (m *ShardMapReducer) prepareJITBufferReducer() {
 	expressionCost := scm.JITExpressionCost(proc.Body)
 	minimumRows := costs.MapReduceBufferBreakEven(expressionCost, len(m.mainCols))
 	probe := minimumRows == math.MaxInt
-	if probe {
+	// Expression cost counts arguments, but an indirect lambda in operator
+	// position can allocate a frame per row even for a two-unit expression.
+	// Only extend the horizon for the numeric subset known to the probe.
+	m.bufferBatchOnly = m.mapReduceProgram.Kind == scm.SerialProcJIT && expressionCost <= costs.BufferMaxUnits &&
+		!scm.JITBufferProbeSafe(proc, len(m.mainCols)+1)
+	if !m.bufferBatchOnly && m.directRead && len(m.mainCols) == 1 && expressionCost <= costs.BufferMaxUnits &&
+		(m.mapReduceProgram.Kind == scm.SerialProcJIT || m.nativeColumnReducer != nil) {
+		// A losing direct comparison is final. A generic probe would
+		// charge the more expensive multi-column loop to this callback.
+		minimumRows = costs.DirectReducerBreakEven(m.mapReduceProgram.Kind)
+		probe = false
+	} else if probe {
 		minimumRows = costs.MapReduceBufferProbeBreakEven(expressionCost, len(m.mainCols), defaultScanBufferSize)
 	}
 	if minimumRows > int(m.mainCount) {
@@ -3767,6 +3789,9 @@ func (m *ShardMapReducer) loadDirectReadArgs(id uint32, rowOffset int, useBulkVa
 
 func (m *ShardMapReducer) reducePreparedBuffer(acc scm.Scmer, rows int) scm.Scmer {
 	width := m.bufferColumnCount
+	if m.directRead && width == 1 {
+		return m.mapReduceProgram.ReduceColumn(acc, m.args, m.mainBulkValues[:rows], m.nativeColumnReducer)
+	}
 	if width == 0 {
 		for range rows {
 			m.args[0] = acc
@@ -3876,19 +3901,14 @@ func (m *ShardMapReducer) processDirectReadBlock(acc scm.Scmer, recids []uint32)
 	if m.mapReduceProgram.Kind == scm.SerialProcNative || m.mapReduceProgram.Kind == scm.SerialProcJIT {
 		// The serial program and its prepared frame are fixed for the block.
 		// Keep the full argument slice, including any prepared trailing slots.
-		reduce, args := m.mapReduceProgram.Function, m.args
 		if recids[0] < m.mainCount && len(m.mainBulkReaders) == 1 {
-			_ = args[1]
-			for _, value := range m.mainBulkValues {
-				args[0], args[1] = acc, value
-				acc = reduce(args...)
-			}
-		} else {
-			for rowOffset, id := range recids {
-				m.loadDirectReadArgs(id, rowOffset, true)
-				args[0] = acc
-				acc = reduce(args...)
-			}
+			return m.mapReduceProgram.ReduceColumn(acc, m.args, m.mainBulkValues, m.nativeColumnReducer)
+		}
+		reduce, args := m.mapReduceProgram.Function, m.args
+		for rowOffset, id := range recids {
+			m.loadDirectReadArgs(id, rowOffset, true)
+			args[0] = acc
+			acc = reduce(args...)
 		}
 		runtime.KeepAlive(&m.mapReduceProgram)
 		return acc

@@ -514,6 +514,35 @@ func (p *SerialProc) PrepareCallFrame(args []Scmer) []Scmer {
 	return args
 }
 
+// NativeColumnReducer resolves the actual callable once during setup.
+// A forwarding lambda can have its own argument conversions even when
+// Value names the same builtin.
+func (p *SerialProc) NativeColumnReducer() func(Scmer, []Scmer) Scmer {
+	if p.Kind == SerialProcNative {
+		if decl := declarationsByFunction[FunctionIdentity(p.Function)]; decl != nil {
+			return decl.ReduceColumn
+		}
+	}
+	return nil
+}
+
+// ReduceColumn folds a single column for a native or JIT serial callback.
+// The prepared frame can include trailing slots beyond the two operands.
+// Calibration and storage must measure and execute the same direct loop.
+func (p *SerialProc) ReduceColumn(acc Scmer, args, values []Scmer, native func(Scmer, []Scmer) Scmer) Scmer {
+	if native != nil {
+		return native(acc, values)
+	}
+	reduce := p.Function
+	_ = args[1]
+	for _, value := range values {
+		args[0], args[1] = acc, value
+		acc = reduce(args...)
+	}
+	runtime.KeepAlive(p)
+	return acc
+}
+
 // CallPrepared executes a frame returned by PrepareCallFrame. Physical loops
 // use Function directly after dispatching on Kind; this method covers their
 // shared slow path without appending the already installed bound arguments a

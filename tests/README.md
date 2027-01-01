@@ -249,8 +249,10 @@ baseline timings before A/B measurement, then freeze the same count for both
 revisions and all verification pairs. Do not force collection, discard slow
 samples, or retry until a green result appears.
 
-The scan-kernel suite measures 1001 SQL requests and 101 direct SCM scans per
-case. Typed-filter totals use 101 scans/transactional requests and 1001 cached
+The scan-kernel suite measures 1001 SQL requests per case, 101 direct full
+scans per case and 201 scans per range or ordered window case. The latter
+compare native and JIT reducers over the same 59,872 rows.
+Typed-filter totals use 101 scans/transactional requests and 1001 cached
 SQL requests. Literal dead-branch coverage measures 51 requests; cached
 range-first cases measure 501. The two longer range-first mapping cases retain
 11 requests. These counts amortize fixed disturbances without repeating the
@@ -272,7 +274,7 @@ and 20% group gates remain unchanged; no collection or first query is removed.
 
 - `sql/dml/insert-values-template.yaml`: Bulk INSERT literals, session bindings and computed cells.
 - `performance/bulk-insert-compile.yaml`: Cold compilation of parameterized bulk INSERT rows.
-- `performance/jit-scan-kernel-compile.yaml`: Full column scans including per-invocation filter and reducer compilation; one cold request plus 1000 SQL or 100 SCM repetitions.
+- `performance/jit-scan-kernel-compile.yaml`: Full scans, sorted ranges and ordered windows including per-invocation filter and reducer compilation.
 - `performance/joined-aggregate-driver.yaml`: Selective keyed reductions and dense
   unique/nonunique joins over 360,000 rows at the default shard size. Each new
   sparse reduction totals 101 requests; each slower dense control totals 11.

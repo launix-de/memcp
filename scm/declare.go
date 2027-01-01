@@ -70,6 +70,9 @@ type Declaration struct {
 	// SerializeCall returns equivalent source for an optimized call. The operator
 	// owns its portable representation; receivers optimize the source normally.
 	SerializeCall func([]Scmer) (Scmer, error)
+	// ReduceColumn optionally folds a borrowed column in order, with exactly
+	// the result of successive binary Fn calls starting at the given value.
+	ReduceColumn func(Scmer, []Scmer) Scmer
 }
 
 // MinParams returns the minimum number of required parameters.
