@@ -104,5 +104,88 @@ test_cases:
         data: [{precise_mean: '1.50000000'}]
         column_types:
         - {name: precise_mean, type: DECIMAL, precision: 38, scale: 8, nullable: true}
+- name: Repeated typed aggregates in HAVING keep their input scope even with a shadowing output alias
+  tds:
+    statements:
+    - sql: |
+        SELECT id, SUM(value) AS id_total, MAX(id) AS value
+        FROM aggregate_operand_contracts
+        GROUP BY id
+        HAVING SUM(value) IS NULL
+        ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - {id: 3, id_total: null, value: 3}
+        column_types:
+        - {name: id, type: INT}
+        - {name: id_total, type: INT}
+        - {name: value, type: INT}
+- name: HAVING distinguishes a different aggregate operand from a repeated typed projection
+  sql: |
+    SELECT id, SUM(value) AS total, SUM(id) AS key_total
+    FROM aggregate_operand_contracts
+    GROUP BY id
+    HAVING SUM(value) IS NULL AND SUM(id) = 3
+  expect:
+    rows: 1
+    data: [{id: 3, total: null, key_total: 3}]
+- name: Matching and distinct declared scales remain separate in a grouped projection
+  tds:
+    statements:
+    - sql: |
+        SELECT id, SUM(CAST(value AS DECIMAL(12,2))) AS amount, SUM(CAST(value AS DECIMAL(12,3))) AS precise_amount
+        FROM aggregate_operand_contracts
+        GROUP BY id
+        HAVING SUM(CAST(value AS DECIMAL(12,2))) > 1
+      expect:
+        rows: 1
+        data: [{id: 2, amount: '2.00', precise_amount: '2.000'}]
+        column_types:
+        - {name: id, type: INT}
+        - {name: amount, type: DECIMAL, precision: 38, scale: 2, nullable: true}
+        - {name: precise_amount, type: DECIMAL, precision: 38, scale: 3, nullable: true}
+- name: Nested HAVING scopes resolve the same qualified aggregate against their own source
+  sql: |
+    SELECT x.id, SUM(x.value) AS total
+    FROM aggregate_operand_contracts x
+    GROUP BY x.id
+    HAVING SUM(x.value) > 0 AND EXISTS (
+      SELECT x.id FROM aggregate_operand_contracts x
+      WHERE x.id = 2 GROUP BY x.id HAVING SUM(x.value) = 2
+    )
+    ORDER BY x.id
+  expect:
+    rows: 2
+    data: [{id: 1, total: 1}, {id: 2, total: 2}]
+- name: A different comparison constant leaves a repeated projection bound to the same input
+  sql: |
+    SELECT id, SUM(value) AS total, MAX(value) AS maximum
+    FROM aggregate_operand_contracts
+    GROUP BY id
+    HAVING (SUM(value) > 1 OR SUM(value) IS NULL) AND MAX(value) IS NOT NULL
+    ORDER BY id
+  expect:
+    rows: 1
+    data: [{id: 2, total: 2, maximum: 2}]
+- name: Repeated aggregates retain input ownership beside a nested group with the same alias
+  sql: |
+    SELECT x.id, SUM(x.value) AS total, SUM(x.id) AS key_total,
+           MIN(x.value) AS low_value, MAX(x.value) AS high_value,
+           COUNT(x.value) AS present_values, COUNT(x.id) AS key_count
+    FROM aggregate_operand_contracts x
+    GROUP BY x.id
+    HAVING COUNT(x.id) = 1 AND SUM(x.id) > 0
+       AND (MIN(x.value) = 1 OR SUM(x.value) IS NULL)
+       AND EXISTS (
+         SELECT x.id FROM aggregate_operand_contracts x
+         WHERE x.id = 2 GROUP BY x.id HAVING SUM(x.value) = 2
+       )
+    ORDER BY x.id
+  expect:
+    rows: 2
+    data:
+    - {id: 1, total: 1, key_total: 1, low_value: 1, high_value: 1, present_values: 1, key_count: 1}
+    - {id: 3, total: null, key_total: 3, low_value: null, high_value: null, present_values: 0, key_count: 1}
 cleanup:
 - sql: DROP TABLE IF EXISTS aggregate_operand_contracts
