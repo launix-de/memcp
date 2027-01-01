@@ -715,7 +715,13 @@ https://learn.microsoft.com/sql/t-sql/statements/set-xact-abort-transact-sql */
 		'("catalog-declaration-conflict" "standalone-index-ownership" _message) "runtime"
 		'("catalog-declaration-conflict" "standalone-index-missing" _message) "runtime"
 		'("column-property-conflict" _table _column "tsql.rowguidcol" true _owner) "runtime"
-		_ "native"))))
+		/* Native uniqueness and foreign-key errors carry SQLSTATE 23000.
+		Only the statement owner can attest restoration. Leave transaction
+		conflicts and non-integrity failures on their native disposition. */
+		_ (begin
+			(define diagnostic (failure_diagnostic failure))
+			(if (nil? diagnostic) "native"
+				(equal? (diagnostic "sqlstate") "23000") "runtime" "native"))))))
 /* A propagated failure retains its originating policy. Bare THROW starts
 a new runtime statement under its caller's current options, preserving the
 original diagnostic and native completion through the annotation chain. */
@@ -725,6 +731,16 @@ original diagnostic and native completion through the annotation chain. */
 			(list (if rethrow "runtime" (tsql_failure_origin failure))
 				(tsql_xact_abort session)
 				(coalesceNil (session "__tsql_handler_active") false))))))
+/* A nested T-SQL BEGIN cannot take over a transaction opened through
+another frontend. Only the outer BEGIN establishes the error policy. */
+(define tsql_statement_failure_policy (lambda (session policy) (begin
+	(define connection (tsql_connection_session session))
+	(if (connection "transaction") (begin
+		(define tx (connection "__memcp_tx"))
+		(if (equal? (tx_state tx) "active")
+			(if ((tsql_transaction_controls tx) "tsql_begin") policy nil)
+			policy))
+		policy))))
 (define tsql_statement_call (lambda (owner session text recovery body)
 	/* The native request only invokes disposition for a transaction already
 	explicit on entry. Implicit calls keep their ordinary diagnostic value. */
@@ -740,7 +756,7 @@ original diagnostic and native completion through the annotation chain. */
 				(not (cadr profile)) "preserve"
 				(nth profile 2) "rollback-only" "rollback"))))
 		(owner text recovery (lambda (tx)
-			(try (lambda () (body tx)) record)) policy)))))
+			(try (lambda () (body tx)) record)) (tsql_statement_failure_policy session policy))))))
 
 /* A lexical handler flag follows procedure/dynamic/trigger calls but is not
 connection state. CATCH itself runs under the enclosing handler, if any. */

@@ -238,3 +238,60 @@ test_cases:
       data:
         - {number: 50127, state: 1}
         - {number: 50127, message: procedure diagnostic, code: 7, state: -1}
+  - name: The outer transaction selects error handling across nested controls and connection reuse
+    session_id: xact_mixed_owner
+    syntax: tsql
+    steps:
+    - {syntax: mysql, sql: START ACID TRANSACTION}
+    - sql: SET XACT_ABORT OFF
+    - sql: INSERT INTO xact_option_rows VALUES(701,11)
+    - sql: BEGIN TRANSACTION
+    - sql: SAVE TRANSACTION point_one
+    - sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+      expect: {rows: 1, data: [{state: 1, depth: 2}]}
+    - sql: INSERT INTO xact_option_rows VALUES(702,22),(701,33)
+      expect: {error: true, contains: [Duplicate entry, xact_option_rows, PRIMARY]}
+    - sql: SELECT id,value FROM xact_option_rows WHERE id>=701 ORDER BY id
+      expect: {error: true, contains: aborted}
+    - {syntax: mysql, sql: ROLLBACK}
+    - sql: SELECT id,value FROM xact_option_rows WHERE id>=701 ORDER BY id
+      expect: {rows: 0, data: []}
+    - sql: BEGIN TRANSACTION
+    - sql: INSERT INTO xact_option_rows VALUES(701,44)
+    - sql: SAVE TRANSACTION point_one
+    - sql: INSERT INTO xact_option_rows VALUES(702,55),(701,66)
+      expect: {error: true, contains: [Duplicate entry, xact_option_rows, PRIMARY]}
+    - sql: SELECT id,value,XACT_STATE() AS state,@@TRANCOUNT AS depth FROM xact_option_rows WHERE id>=701 ORDER BY id
+      expect: {rows: 1, data: [{id: 701, value: 44, state: 1, depth: 1}]}
+    - sql: ROLLBACK TRANSACTION point_one
+    - sql: COMMIT TRANSACTION
+    - sql: SELECT id,value FROM xact_option_rows WHERE id>=701 ORDER BY id
+      session_id: xact_mixed_observer
+      expect: {rows: 1, data: [{id: 701, value: 44}]}
+    cleanup:
+    - {syntax: mysql, sql: ROLLBACK, session_id: xact_mixed_owner}
+  - name: Duplicate keys under the default option preserve the caller until a real rollback
+    tds:
+      statements:
+        - sql: BEGIN TRANSACTION; INSERT xact_option_rows VALUES(901,71)
+        - sql: INSERT xact_option_rows VALUES(902,72),(901,73)
+          expect: {error: true, contains: [Duplicate entry, xact_option_rows, PRIMARY]}
+        - sql: SELECT N'ROLLBACK' AS value
+          expect: {rows: 1, data: [{value: ROLLBACK}]}
+        - sql: SELECT id,value,XACT_STATE() AS state,@@TRANCOUNT AS depth FROM xact_option_rows WHERE id IN (901,902) ORDER BY id
+          expect: {rows: 1, data: [{id: 901, value: 71, state: 1, depth: 1}]}
+        - sql: /* recover */ ROLLBACK TRANSACTION
+        - sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+          expect: {rows: 1, data: [{state: 0, depth: 0}]}
+        - sql: SELECT id,value FROM xact_option_rows WHERE id IN (901,902) ORDER BY id
+          expect: {rows: 0, data: []}
+  - name: An uncaught duplicate under XACT_ABORT ON rolls back the outer transaction
+    tds:
+      statements:
+        - sql: SET XACT_ABORT ON; BEGIN TRANSACTION; INSERT xact_option_rows VALUES(903,74)
+        - sql: INSERT xact_option_rows VALUES(904,75),(903,76)
+          expect: {error: true, contains: [Duplicate entry, xact_option_rows, PRIMARY]}
+        - sql: SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth
+          expect: {rows: 1, data: [{state: 0, depth: 0}]}
+        - sql: SELECT id,value FROM xact_option_rows WHERE id IN (903,904) ORDER BY id
+          expect: {rows: 0, data: []}
