@@ -46,8 +46,13 @@ derived SELECT before untangle_query sees the complete query. */
 		(map sources (lambda (source) (match source
 			'(alias schema relation outer join)
 			(list alias schema (sql_restore_view_sources relation) outer (sql_restore_view_sources join) nil)
+			/* Keep the declared SQL name, but rebind physical metadata
+			against the transaction reading this view. */
 			'(alias schema relation outer join _declarations)
-			(list alias schema (sql_restore_view_sources relation) outer (sql_restore_view_sources join) nil)
+			(begin
+				(define binding_name (source_binding_name source))
+				(list alias schema (sql_restore_view_sources relation) outer (sql_restore_view_sources join)
+					(if (nil? binding_name) nil (list "binding_name" binding_name))))
 			_ (error "invalid stored view source declaration"))))
 		(sql_restore_view_sources fields) (sql_restore_view_sources condition)
 		(sql_restore_view_sources grouping) (sql_restore_view_sources having)

@@ -54,7 +54,7 @@ Reference: https://learn.microsoft.com/sql/relational-databases/databases/databa
 /* A statement keyword cannot become an implicit alias when a batch omits a semicolon. */
 (define tsql_identifier_unquoted (parser (define token (capture (not
 	(regex "[\\p{L}\\p{Nl}_][\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]*" false false)
-	(regex "(?:NOT|IN|BETWEEN|AS|ON|WHERE|GROUP|BY|VALUES|FROM|LEFT|RIGHT|INNER|OUTER|CROSS|JOIN|SELECT|UNION|ALL|INSERT|SET|ORDER|LIMIT|TRIM|LTRIM|RTRIM|TOP|OFFSET|FETCH|ROWS|ROW|ONLY|CASE|WHEN|THEN|ELSE|END|HAVING|WITH|OPTION|IF|BEGIN|DECLARE|EXEC|EXECUTE|CREATE|ALTER|DROP|UPDATE|DELETE|COMMIT|ROLLBACK|WHILE|BREAK|CONTINUE|RETURN|THROW)(?:[^\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]|$)" true false))))
+	(regex "(?:NOT|IN|BETWEEN|AS|ON|WHERE|GROUP|BY|VALUES|FROM|FULL|LEFT|RIGHT|INNER|OUTER|CROSS|JOIN|SELECT|UNION|ALL|INSERT|SET|ORDER|LIMIT|TRIM|LTRIM|RTRIM|TOP|OFFSET|FETCH|ROWS|ROW|ONLY|CASE|WHEN|THEN|ELSE|END|HAVING|WITH|OPTION|IF|BEGIN|DECLARE|EXEC|EXECUTE|CREATE|ALTER|DROP|UPDATE|DELETE|COMMIT|ROLLBACK|WHILE|BREAK|CONTINUE|RETURN|THROW)(?:[^\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]|$)" true false))))
 	(tsql_identifier_bmp (cadr token))))
 (define tsql_identifier_quoted (parser (or
 	(parser '("[" (define id (regex "(?:[^\\]]|\\]\\])+" false false)) "]") (replace id "]]" "]"))
@@ -229,7 +229,21 @@ https://learn.microsoft.com/sql/t-sql/data-types/constants-transact-sql */
 		string?)) "]"))))
 (define tsql_text_literal (parser (define token tsql_string_token)
 	(list (quote sql_type_expr) (car token) (if (cadr token) "NVARCHAR" "VARCHAR") nil)))
+(define tsql_qualified_column_ref (lambda (database namespace relation column)
+	(list 'sql_compile_column 'tsql_compile_column
+		(list 'get_column (list 'qualified-relation database (coalesceNil namespace "dbo") relation) true column true))))
+(define tsql_qualified_star (parser (or
+	(parser '((? (define database tsql_identifier)) "." (? (define namespace tsql_identifier)) "."
+		(define relation tsql_identifier) "." "*")
+		(tsql_qualified_column_ref database namespace relation "*"))
+	(parser '((? (define namespace tsql_identifier)) "." (define relation tsql_identifier) "." "*")
+		(tsql_qualified_column_ref nil namespace relation "*")))))
 (define tsql_column (parser (or
+	(parser '((? (define database tsql_identifier)) "." (? (define namespace tsql_identifier)) "."
+		(define relation tsql_identifier) "." (define name tsql_identifier))
+		(tsql_qualified_column_ref database namespace relation name))
+	(parser '((? (define namespace tsql_identifier)) "." (define relation tsql_identifier) "." (define name tsql_identifier))
+		(tsql_qualified_column_ref nil namespace relation name))
 	(parser '((define alias tsql_identifier) "." (define name tsql_identifier))
 		(list (quote sql_compile_column) (quote tsql_compile_column) '('get_column alias true name true)))
 	(parser (define name tsql_identifier)
@@ -2046,7 +2060,7 @@ conversion runs when the existing expression compiler resolves the operand. */
 		(sql_bind_catalog_declarations (sql_expand_views branch policy planning_session tx) tx planning_session))))
 	(define fields (map recipes (lambda (recipe) (logical_relation_fields recipe '()))))
 	(define original_fields (mapIndex templates (lambda (index branch)
-		(expand_query_block_fields (qb_sources (nth recipes index)) (qb_fields branch) '()))))
+		(expand_query_block_fields (query_block_export_sources (nth recipes index)) (qb_fields branch) '()))))
 	(define width (intdiv (count (car fields)) 2))
 	(if (reduce fields (lambda (valid field) (and valid (equal? (count field) (* width 2)))) true)
 		true (error "UNION branch column count mismatch"))
@@ -2156,17 +2170,14 @@ contracts are resolved for every value before this ordinary expression exists. *
 /* Bind the shared logical tree for metadata only. No physical plan, compiled
 row evaluator or native mutation is constructed by this analysis path. The
 caller's policy remains explicit through every nested view expansion. */
-(define tsql_describe_sources (lambda (node tx) (match node
-	((symbol quote) _datum) node
-	(cons (symbol query-block) _tail) (begin
+(define tsql_describe_sources (lambda (node tx) (begin
+	(if (query_block? node)
 		(map (qb_sources node) (lambda (source)
 			(if (and (source_is_base_table? source)
 				(nil? (table (source_schema source) false (source_relation source) false tx)))
-				(error "description table does not exist: " (source_relation source)) true)))
-		(map (cdr node) (lambda (child) (tsql_describe_sources child tx)))
-		node)
-	(cons _head _tail) (begin (map node (lambda (child) (tsql_describe_sources child tx))) node)
-	_ node)))
+				(error "description table does not exist: " (source_relation source)) true))) true)
+	(tsql_map_executable_children node (lambda (child) (tsql_describe_sources child tx)))
+	node)))
 (define tsql_describe_query (lambda (query policy planning_session tx)
 	(bind_query_names (tsql_describe_sources (tsql_bind_column_compilers
 		(sql_bind_catalog_declarations (sql_expand_views query policy planning_session tx) tx planning_session) (tsql_column_compiler planning_session)) tx) '() planning_session)))
@@ -2280,7 +2291,7 @@ native declaration is permitted only for its column catalog, never to infer
 editability or keys for a derived result. */
 (define tsql_result_entries (lambda (query follow_derived) (match query
 	((symbol query-block) _schema sources fields _where _group _having _order _limit _offset _hidden _stages _facts)
-	(extract_assoc (expand_query_block_fields sources fields '()) (lambda (name expression) (begin
+	(extract_assoc (logical_relation_fields query '()) (lambda (name expression) (begin
 		(define info (sql_expr_info sources expression))
 		(list name expression info (tsql_result_origin sources info follow_derived)))))
 	_ (error "unsupported result projection contract"))))
@@ -3630,32 +3641,136 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			order limit offset facts)
 		_ (error "derived table column aliases require a SELECT query")
 	)))
-	(define tabledefs (parser (or
-		(parser '((define l tabledefs) (define x (or
-			(parser '((atom "CROSS" true) (atom "APPLY" true) (define r tabledef)) (list (list (source_alias r) (source_schema r)
-				(list (quote tsql_pending_apply) (source_relation r)) false nil (source_declarations r))))
-			(parser '((atom "OUTER" true) (atom "APPLY" true) (define r tabledef)) (list (list (source_alias r) (source_schema r)
-				(list (quote tsql_pending_apply) (source_relation r)) true nil (source_declarations r))))
-			(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e tsql_expression)) (match r '(id schema tbl _ nil declarations) '('(id schema tbl true e declarations))))
-			(parser '((? (atom "INNER" true)) (atom "JOIN" true) (define r tabledefs) (atom "ON" true) (define e tsql_expression))
-				(begin
-					/* Associative inner joins share one logical predicate cloud.
-					A nested nullable unit needs an explicit join boundary instead. */
-					(if (reduce r (lambda (inner src) (and inner (not (source_outer? src)))) true) true
-						(error "nested outer join units are not supported yet"))
+	(define tsql_join_operand_source? (lambda (src) (match (source_relation src)
+		((symbol tsql_pending_source_order) _names relation)
+		(tsql_join_operand_source? (source_with_relation src relation))
+		((symbol tsql_pending_nullable_join) _left _right) true
+		((symbol tsql_pending_join_operand) _left _right) true
+		((symbol tsql_pending_full_join) _left _right _predicate) true
+		_ false)))
+	(define tsql_join_operand_aliases (lambda (sources)
+		(merge (map sources (lambda (src) (match (source_relation src)
+			((symbol tsql_pending_source_order) _names relation)
+			(tsql_join_operand_aliases (list (source_with_relation src relation)))
+			((symbol tsql_pending_nullable_join) _left right) (tsql_join_operand_aliases right)
+			((symbol tsql_pending_join_operand) _left right) (tsql_join_operand_aliases right)
+			((symbol tsql_pending_full_join) left right _predicate)
+			(merge (list (tsql_join_operand_aliases left) (tsql_join_operand_aliases right)))
+			_ (list (source_alias src))))))))
+	(define tsql_join_export_order (lambda (sources)
+		(reduce sources (lambda (ordered src) (begin
+			(define names (match (source_relation src)
+				((symbol tsql_pending_source_order) names _relation) names
+				((symbol tsql_pending_nullable_join) _left right) (tsql_join_export_order right)
+				((symbol tsql_pending_join_operand) _left right) (tsql_join_export_order right)
+				((symbol tsql_pending_full_join) left right _predicate)
+				(merge (list (tsql_join_export_order left) (tsql_join_export_order right)))
+				_ (list (source_alias src))))
+			(reduce names (lambda (current name)
+				(if (has? current name) current (append current name))) ordered))) '())))
+	(define tsql_with_join_export_order (lambda (src names)
+		(source_with_relation src (list 'tsql_pending_source_order names
+			(match (source_relation src)
+				((symbol tsql_pending_source_order) _names relation) relation
+				_ (source_relation src))))))
+	(define tsql_attach_join_suffix (lambda (left suffix)
+		(match suffix
+			'((symbol tsql_pending_full_suffix) right predicate)
+			(list (list (source_alias (car left)) (source_schema (car left))
+				(list 'tsql_pending_full_join left right predicate) false nil nil))
+			'((symbol tsql_pending_right_suffix) preserved predicate)
+			(begin
+				/* Preserve the complete right cloud before appending the nullable
+				left unit. Its internal ONs cannot see that left unit's aliases. */
+				(define order (merge (list (tsql_join_export_order left) (tsql_join_export_order preserved))))
+				(define preserved (cons (tsql_with_join_export_order (car preserved) order) (cdr preserved)))
+				(tsql_attach_join_suffix preserved (list (if (equal? (count left) 1)
+					(match (car left) '(id database relation _ _join declarations)
+						(list id database relation true predicate declarations))
+					(list (source_alias (car left)) (source_schema (car left))
+						(list 'tsql_pending_join_operand (tsql_join_operand_aliases preserved) left)
+						true predicate nil)))))
+			(cons src '()) (match (source_relation src)
+				((symbol tsql_pending_full_join) _left _right _predicate)
+				(append left (list (source_alias src) (source_schema src)
+					(list 'tsql_pending_join_operand (tsql_join_operand_aliases left)
+						(list (list (source_alias src) (source_schema src) (source_relation src) false true
+							(source_declarations src))))
+					(source_outer? src) (source_join_expr src) nil))
+				((symbol tsql_pending_nullable_join) _left right)
+				(append left (source_with_relation src (list 'tsql_pending_nullable_join
+					(tsql_join_operand_aliases left) right)))
+				((symbol tsql_pending_join_operand) _left right)
+				(append left (source_with_relation src (list 'tsql_pending_join_operand
+					(tsql_join_operand_aliases left) right)))
+				_ (append left src))
+			_ (merge left suffix))))
+
+	/* A joined table is an operand on either side of JOIN. Parentheses delimit
+	that operand; they do not turn its aliases into a derived SELECT scope. */
+	(define tsql_join_input (parser (define input tabledefs) input))
+	(define tsql_join_suffix (parser (or
+		(parser '((atom "FULL" true) (? (atom "OUTER" true)) (atom "JOIN" true)
+			(define right tsql_join_input) (atom "ON" true) (define predicate tsql_expression))
+			(list 'tsql_pending_full_suffix right predicate))
+		(parser '((atom "RIGHT" true) (? (atom "OUTER" true)) (atom "JOIN" true)
+			(define preserved tsql_join_input) (atom "ON" true) (define predicate tsql_expression))
+			(list 'tsql_pending_right_suffix preserved predicate))
+		(parser '((atom "CROSS" true) (atom "APPLY" true) (define r tabledef)) (list (list (source_alias r) (source_schema r)
+			(list (quote tsql_pending_apply) (source_relation r)) false nil (source_declarations r))))
+		(parser '((atom "OUTER" true) (atom "APPLY" true) (define r tabledef)) (list (list (source_alias r) (source_schema r)
+			(list (quote tsql_pending_apply) (source_relation r)) true nil (source_declarations r))))
+		(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e tsql_expression)) (match r '(id schema tbl _ nil declarations) '('(id schema tbl true e declarations))))
+		(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true)
+			(define right tsql_join_input)
+			(atom "ON" true) (define predicate tsql_expression))
+			(match right
+				(cons head children) (begin
+					(if (and (not (source_outer? head)) (or (not (empty_list? children))
+						(tsql_join_operand_source? head))) true
+						(error "nested LEFT JOIN requires a preserved head and a joined right operand"))
+					/* Only a flat LEFT chain is a candidate for the optional guard
+					rewrite. Recursive operands retain their complete QB boundary. */
+					(define recipe (if (and (nil? (find right tsql_join_operand_source? nil))
+						(reduce children (lambda (valid child) (and valid (source_outer? child))) true))
+						'tsql_pending_nullable_join 'tsql_pending_join_operand))
+					(list (list (source_alias head) (source_schema head)
+						(list recipe nil right) true predicate nil)))
+				_ (error "nested LEFT JOIN requires a preserved head and a joined right operand")))
+		(parser '((? (atom "INNER" true)) (atom "JOIN" true) (define r tsql_join_input) (atom "ON" true) (define e tsql_expression))
+			(begin
+				/* Associative inner joins share one predicate cloud. A right
+				operand containing a nullable input instead keeps its complete
+				query-block boundary, with a non-nullable enclosing INNER ON. */
+				(if (and (equal? (count r) 1) (tsql_join_operand_source? (car r)))
+					(list (source_with_join_expr (car r) e))
+					(find r (lambda (src) (or (source_outer? src) (tsql_join_operand_source? src))) nil)
+					(list (list (source_alias (car r)) (source_schema (car r))
+						(list 'tsql_pending_join_operand nil r) false e nil))
 					/* The enclosing ON sees the complete right input. Attach it after
 					that input so the common binder sees every referenced alias. */
 					(mapIndex r (lambda (index src)
 						(if (equal? index (- (count r) 1))
 							(match src '(id database relation _ join declarations)
-								(list id database relation false (combine_where join e) declarations)) src)))))
-			(parser '((? (atom "CROSS" true)) (atom "JOIN" true) (define r tabledefs)) r)
-		))) (merge l x))
-		(parser '((define l tabledef) (atom "RIGHT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledefs) (atom "ON" true) (define e tsql_expression))
-			(match l '(id schema tbl _ nil declarations)
-				(merge r '('(id schema tbl true e declarations)))))
-		(parser (define t tabledef) '(t))
+								(list id database relation false (combine_where join e) declarations)) src))))))
+		(parser '((? (atom "CROSS" true)) (atom "JOIN" true) (define r tsql_join_input)) r)
 	)))
+	/* Parentheses delimit joined-table operands at any recursive depth.
+	Their native source aliases remain visible through the existing operand
+	certificates; they never acquire a derived SELECT alias scope. */
+	(define tabledefs (parser (or
+		(parser '((define l tabledefs) (define r tsql_join_suffix)) (tsql_attach_join_suffix l r))
+		(parser (define t tabledef) '(t))
+		(parser '("(" (define grouped tabledefs) ")") (begin
+			(if (and (equal? (count grouped) 1) (tsql_join_operand_source? (car grouped))) grouped
+				(> (count grouped) 1) (list (list (source_alias (car grouped)) (source_schema (car grouped))
+					(list 'tsql_pending_join_operand nil grouped) false true nil))
+				(error "parenthesized source requires a joined table"))))
+	)))
+	(define tsql_from_sources (parser '(
+		(define first tabledefs)
+		(define rest (* (parser '("," (define next tabledefs)) next) empty)))
+		(cons first rest)))
 	/* Lateral visibility is a logical source fact. The common binder and
 	decorrelator own dependency elimination; APPLY emits no execution code. */
 	(define tsql_apply_source (lambda (src outer) (match src
@@ -3673,6 +3788,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(qassoc_set facts (quote lateral) true))
 				_ (error "APPLY currently requires a SELECT query"))
 			outer nil nil))))
+	(define tsql_named_source (lambda (src namespace relation visible)
+		(source_with_binding_name src (source_schema src) namespace relation visible)))
 	(define tsql_read_source (lambda (alias owner name) (begin
 		(define canonical (tsql_relation_name owner name tx))
 		(planner_record_guard_condition
@@ -3697,12 +3814,12 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(list id schema (list (quote tsql_pending_aliases) query aliases) false nil nil))
 		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) (atom "AS" true) (define id tsql_identifier)) '(id schema query false nil nil))
 		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) (define id tsql_identifier)) '(id schema query false nil nil))
-		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (atom "AS" true) (define id tsql_identifier) (? tsql_table_hints)) (tsql_read_source id (tsql_qualifier_database owner database frontend_options) tbl))
-		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (define id tsql_identifier) (? tsql_table_hints)) (tsql_read_source id (tsql_qualifier_database owner database frontend_options) tbl))
-		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (? tsql_table_hints)) (tsql_read_source tbl (tsql_qualifier_database owner database frontend_options) tbl))
-		(parser '((define tbl tsql_identifier) (atom "AS" true) (define id tsql_identifier) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl) false nil nil))
-		(parser '((define tbl tsql_identifier) (define id tsql_identifier) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl) false nil nil))
-		(parser '((define tbl tsql_identifier) (? tsql_table_hints)) (list tbl schema (list (quote tsql_source_name) tbl) false nil nil))
+		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (atom "AS" true) (define id tsql_identifier) (? tsql_table_hints)) (tsql_named_source (tsql_read_source id (tsql_qualifier_database owner database frontend_options) tbl) (if (equal?? owner "information_schema") "information_schema" "dbo") tbl false))
+		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (define id tsql_identifier) (? tsql_table_hints)) (tsql_named_source (tsql_read_source id (tsql_qualifier_database owner database frontend_options) tbl) (if (equal?? owner "information_schema") "information_schema" "dbo") tbl false))
+		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (? tsql_table_hints)) (tsql_named_source (tsql_read_source tbl (tsql_qualifier_database owner database frontend_options) tbl) (if (equal?? owner "information_schema") "information_schema" "dbo") tbl true))
+		(parser '((define tbl tsql_identifier) (atom "AS" true) (define id tsql_identifier) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl false) false nil nil))
+		(parser '((define tbl tsql_identifier) (define id tsql_identifier) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl false) false nil nil))
+		(parser '((define tbl tsql_identifier) (? tsql_table_hints)) (list tbl schema (list (quote tsql_source_name) tbl true) false nil nil))
 	)))
 	(define from nil)
 	(define condition nil)
@@ -3789,6 +3906,47 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		((symbol union-block) _mode branches _order _limit _offset _facts)
 		(tsql_cte_unnamed_output? (car branches))
 		_ false)))
+	/* Right-associated nullable inputs may themselves contain a nullable
+	operand. Emit their lexical certificates inside-out, before binding any
+	names; the shared binder packages the same boundaries in that order. */
+	(define tsql_expand_join_operands (lambda (sources)
+		(reduce sources (lambda (state src) (begin
+			(define src (match (source_relation src)
+				((symbol tsql_pending_source_order) _names relation) (source_with_relation src relation)
+				_ src))
+			(match (source_relation src)
+				((symbol tsql_pending_full_join) left right predicate) (begin
+					(define l (tsql_expand_join_operands left))
+					(define r (tsql_expand_join_operands right))
+					(define lh (car (car l)))
+					(define rh (car (car r)))
+					(define scope (list 'full_join (source_aliases (car l)) (source_aliases (car r))))
+					(list
+						(merge (list (car state)
+							(cons (list (source_alias lh) (source_schema lh) (source_relation lh)
+								(source_outer? src) (source_join_expr src) (source_declarations lh)) (cdr (car l)))
+							(cons (source_with_join_expr rh predicate) (cdr (car r)))))
+						(merge (list (cadr state) (cadr l) (cadr r)))
+						(merge (list (nth state 2) (nth l 2) (nth r 2)))
+						(merge (list (nth state 3) (nth l 3) (nth r 3) (list scope)))
+						(merge (list (nth state 4) (nth l 4) (nth r 4) (list scope)))))
+				_ (if (tsql_join_operand_source? src)
+					(match (source_relation src) '(recipe left right) (begin
+						(define expanded (tsql_expand_join_operands right))
+						(define head (car (car expanded)))
+						(define children (cdr (car expanded)))
+						(define scope (list (source_alias head) (source_aliases children) left))
+						(list (merge (list (car state) (cons (list (source_alias head) (source_schema head)
+							(source_relation head) (source_outer? src) (source_join_expr src) (source_declarations head)) children)))
+							(merge (list (cadr state) (cadr expanded)
+								(if (equal? recipe 'tsql_pending_nullable_join) (list scope) '())))
+							(merge (list (nth state 2) (nth expanded 2)
+								(if (equal? recipe 'tsql_pending_join_operand) (list scope) '())))
+							(merge (list (nth state 3) (nth expanded 3)))
+							(merge (list (nth state 4) (nth expanded 4) (list scope))))))
+					(list (append (car state) src) (cadr state) (nth state 2) (nth state 3) (nth state 4))))))
+			(list '() '() '() '() '()))))
+
 	/* Parser-only source recipes are bound once at the statement's compile
 	boundary. Local definitions become ordinary derived logical queries; native
 	names retain the existing catalog, policy and schema-guard path. Nothing here
@@ -3818,21 +3976,25 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 							(tsql_apply_derived_column_aliases exported aliases))) available)))) bindings))
 			"source" (match node '(id database relation outer join declarations) (begin
 				(define resolved (match relation
-					((symbol tsql_source_name) name) (begin
+					((symbol tsql_source_name) name qualified_visible) (begin
 						(define local (find bindings (lambda (entry) (equal?? (car entry) name)) nil))
 						(if local (list id database (cadr local) outer nil nil)
 							(find blocked (lambda (entry) (equal?? entry name)) nil)
 							(error "recursive or forward CTE reference is unsupported: " name)
 							(begin
-								(define native (tsql_read_source id database name))
-								(list id database (source_relation native) outer nil nil))))
+								(define native (tsql_named_source (tsql_read_source id database name) "dbo" name qualified_visible))
+								(list id (source_schema native) (source_relation native) outer nil (source_declarations native)))))
 					((symbol tsql_pending_apply) inner)
 					(tsql_apply_source (tsql_finalize_sources (list id database inner outer nil nil)
 						source_kind bindings blocked) outer)
-					_ (list id database (tsql_finalize_sources relation child_kind bindings blocked) outer nil nil)))
+					_ (list id database (tsql_finalize_sources relation child_kind bindings blocked) outer nil declarations)))
 				(list (source_alias resolved) (source_schema resolved) (source_relation resolved)
 					(source_outer? resolved) (tsql_finalize_sources join child_kind bindings blocked) (source_declarations resolved))))
 			_ (match node
+				((symbol get_column) ((symbol qualified-relation) database namespace relation) relation_ic column column_ic)
+				(list 'get_column (list 'qualified-relation
+					(if (nil? database) nil (tsql_qualifier_database database schema frontend_options))
+					namespace relation) relation_ic column column_ic)
 				((symbol quote) _literal) node
 				((symbol tsql_pending_with) definitions body) (begin
 					(define available (tsql_finalize_sources definitions "definitions" bindings blocked))
@@ -3850,17 +4012,45 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 							(error "CTE ORDER BY requires TOP or OFFSET") true)
 						(if (qassoc_get facts (quote tsql_parser_query_hint) false)
 							(error "OPTION is not allowed in a CTE definition") true)) true)
-					(define bound_sources (if (equal? kind "exports") sources
-						(map sources (lambda (source) (tsql_finalize_sources source source_kind bindings blocked)))))
+					(define logical_facts facts)
+					(define scoped_sources sources)
+					/* Flat sources already carry their SQL export order. Only
+					joined operands and normalized RIGHT joins need expansion. */
+					(define pending (find scoped_sources (lambda (src)
+						(match (source_relation src)
+							((symbol tsql_pending_source_order) _names _relation) true
+							_ (tsql_join_operand_source? src))) nil))
+					(define expanded (if (nil? pending) (list scoped_sources '() '() '() '())
+						(tsql_expand_join_operands scoped_sources)))
+					(define logical_facts (if (nil? pending) logical_facts (begin
+						(define export_order (qassoc_get logical_facts 'source_export_order
+							(tsql_join_export_order scoped_sources)))
+						(if (equal? export_order (source_aliases (car expanded))) logical_facts
+							(qassoc_set logical_facts 'source_export_order export_order)))))
+					(define logical_facts (if (empty_list? (cadr expanded)) logical_facts
+						(qassoc_set logical_facts 'nullable_join_scopes (cadr expanded))))
+					(define logical_facts (if (empty_list? (nth expanded 2)) logical_facts
+						(qassoc_set logical_facts 'join_operand_scopes (nth expanded 2))))
+					(define logical_facts (if (empty_list? (nth expanded 3)) logical_facts
+						(qassoc_set logical_facts 'full_join_scopes (nth expanded 3))))
+					(define logical_facts (if (empty_list? (nth expanded 4)) logical_facts
+						(qassoc_set logical_facts 'join_scope_order (nth expanded 4))))
+					(define scoped_sources (car expanded))
+					(define bound_sources (if (equal? kind "exports") scoped_sources
+						(map scoped_sources (lambda (source) (tsql_finalize_sources source source_kind bindings blocked)))))
+					(define export_sources (if (not (nil? (qassoc_get logical_facts 'source_export_order nil)))
+						(map (qassoc_get logical_facts 'source_export_order '()) (lambda (name)
+							(find bound_sources (lambda (src) (equal? (source_alias src) name)) nil)))
+						bound_sources))
 					(make_query_block db bound_sources
-						(if (equal? kind "exports") (expand_query_block_fields bound_sources fields '())
+						(if (equal? kind "exports") (expand_query_block_fields export_sources fields '())
 							(tsql_finalize_sources fields child_kind bindings blocked))
 						(tsql_finalize_sources condition child_kind bindings blocked)
 						(tsql_finalize_sources group child_kind bindings blocked)
 						(tsql_finalize_sources having child_kind bindings blocked)
 						(tsql_finalize_sources order child_kind bindings blocked)
 						limit offset hidden stages
-						(filter facts (lambda (fact) (and
+						(filter logical_facts (lambda (fact) (and
 							(not (equal? (car fact) (quote tsql_parser_query_hint)))
 							(not (equal? (car fact) (quote tsql_parser_unnamed_output))))))))
 				((symbol union-block) mode branches order limit offset facts) (begin
@@ -3891,6 +4081,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(define cols (+ (or
 			/* Assignment aliases must precede expression comparisons. */
 			(parser '((define title (or tsql_result_identifier tsql_string)) "=" (define e tsql_expression)) '(title e))
+			(parser (define qualified tsql_qualified_star) (list "*" qualified))
 			(parser "*" (list "*" (list (quote sql_compile_column) (quote tsql_compile_column) (list (quote get_column) nil false "*" false))))
 			(parser '((define tbl tsql_identifier_quoted) "." "*")
 				(list "*" (list (quote sql_compile_column) (quote tsql_compile_column) '('get_column tbl true "*" false))))
@@ -3912,7 +4103,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		) ","))
 		(?
 			(atom "FROM" true)
-			(define from (+ tabledefs ","))
+			(define from tsql_from_sources)
 		)
 		(define condition (or (parser '(
 			(atom "WHERE" true)
@@ -4093,7 +4284,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(define target tsql_write_target)
 		(atom "SET" true)
 		(define cols (+ tsql_update_assignment ","))
-		(? (atom "FROM" true) (define from (+ tabledefs ",")))
+		(? (atom "FROM" true) (define from tsql_from_sources))
 		(? (atom "WHERE" true) (define condition tsql_expression))
 		(? tsql_query_hints)
 	) (lambda cte_arguments (begin
@@ -4118,7 +4309,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(define limit tsql_write_limit)
 		(? (atom "FROM" true))
 		(define target tsql_write_target)
-		(? (atom "FROM" true) (define from (+ tabledefs ",")))
+		(? (atom "FROM" true) (define from tsql_from_sources))
 		(? (atom "WHERE" true) (define condition tsql_expression))
 		(? tsql_query_hints)
 	) (lambda cte_arguments (begin

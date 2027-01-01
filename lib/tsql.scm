@@ -98,11 +98,55 @@ the common binder consumes the temporary callback before planning. */
 				(if (sql_text_type? (alias "base_type"))
 					(list (coalesce (declaration "Collation") "utf8mb4_general_ci") 2) nil)))))))))
 (define tsql_compile_column (tsql_column_compiler nil))
-(define tsql_bind_column_compilers (lambda (node compiler) (match node
+/* Logical records contain executable operands alongside declaration/fact
+containers. All T-SQL expression walkers use this boundary rather than treating
+source metadata as an expression list. A source is visited only in its typed
+owner slot; arbitrary six-element expressions are never inferred as sources. */
+(define tsql_map_source_expressions (lambda (source visit)
+	(source_with_join_expr (source_with_relation source (visit (source_relation source)))
+		(visit (source_join_expr source)))))
+(define tsql_map_executable_children (lambda (node visit) (match node
 	((symbol quote) _datum) node
-	((symbol sql_compile_column) _previous expression) (list (quote sql_compile_column) compiler expression)
-	(cons _head _tail) (map node (lambda (item) (tsql_bind_column_compilers item compiler)))
+	((symbol literal-rows) _columns _rows) node
+	((symbol local-relation) _name _columns) node
+	((symbol stage-output) _id) node
+	((symbol sql-typed-operation) _expression _metadata)
+	(sql_typed_operation_map_formula node visit)
+	((symbol sql_type_expr) expression type collation)
+	(list 'sql_type_expr (visit expression) type collation)
+	((symbol sql_compile_column) compiler expression)
+	(list 'sql_compile_column compiler (visit expression))
+	((symbol query-block) database sources fields condition grouping having ordering limit offset hidden stages facts)
+	(make_query_block database (map sources (lambda (source) (tsql_map_source_expressions source visit)))
+		(map_assoc fields (lambda (_title expression) (visit expression)))
+		(visit condition) (visit grouping) (visit having)
+		(map ordering (lambda (item) (list (visit (car item)) (cadr item))))
+		(visit limit) (visit offset) (map_assoc hidden (lambda (_title expression) (visit expression)))
+		(map stages visit) facts)
+	((symbol union-block) mode branches ordering limit offset facts)
+	(make_union_block mode (map branches visit)
+		(map ordering (lambda (item) (list (visit (car item)) (cadr item))))
+		(visit limit) (visit offset) facts)
+	((symbol group-stage) id input domain keys aggregates having output ordering limit offset facts)
+	(make_group_stage id
+		(if (or (query_block? input) (union_block? input)) (visit input)
+			(tsql_map_source_expressions input visit))
+		(visit domain) (visit keys) (visit aggregates) (visit having) (visit output)
+		(map ordering (lambda (item) (list (visit (car item)) (cadr item))))
+		(visit limit) (visit offset)
+		(if (nil? (qassoc_get facts 'iteration_predicate nil)) facts
+			(qassoc_set facts 'iteration_predicate (visit (qassoc_get facts 'iteration_predicate nil)))))
+	((symbol window-stage) id source column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit facts)
+	(make_window_stage id (tsql_map_source_expressions source visit) column sortcols sortdirs partitioncount
+		mapcols (visit mapfn) (visit reducefn) (visit reduceinit) facts)
+	((symbol orc-stage) id source column sortcols sortdirs partitioncount mapcols mapfn reducefn reduceinit)
+	(make_orc_stage id (tsql_map_source_expressions source visit) column sortcols sortdirs partitioncount
+		mapcols (visit mapfn) (visit reducefn) (visit reduceinit))
+	(cons head tail) (cons (visit head) (map tail visit))
 	_ node)))
+(define tsql_bind_column_compilers (lambda (node compiler) (match node
+	((symbol sql_compile_column) _previous expression) (list (quote sql_compile_column) compiler expression)
+	_ (tsql_map_executable_children node (lambda (child) (tsql_bind_column_compilers child compiler))))))
 (define tsql_build_dml_plan (lambda (name alias query planning_session tx) (begin
 	(define compiler (tsql_column_compiler planning_session))
 	(build_dml_plan name alias (tsql_bind_column_compilers query compiler) planning_session tx))))
