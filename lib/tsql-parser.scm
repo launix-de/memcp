@@ -42,71 +42,29 @@ The negative accumulator also represents the minimum int64 without overflow. */
 	(if (nil? name) nil
 		(and (string? name) (<= (utf16_length name) 128)) name
 		(error "login name is outside the supported NVARCHAR(128) domain"))))
-(define tsql_identifier_unquoted (parser (not
-	(regex "[a-zA-Z_][a-zA-Z0-9_]*")
-	(atom "NOT" true)
-	(atom "IN" true)
-	(atom "BETWEEN" true)
-	(atom "AS" true)
-	(atom "ON" true)
-	(atom "WHERE" true)
-	(atom "GROUP" true)
-	(atom "BY" true)
-	(atom "VALUES" true)
-	(atom "FROM" true)
-	(atom "LEFT" true)
-	(atom "RIGHT" true)
-	(atom "INNER" true)
-	(atom "OUTER" true)
-	(atom "CROSS" true)
-	(atom "JOIN" true)
-	(atom "SELECT" true)
-	(atom "UNION" true)
-	(atom "ALL" true)
-	(atom "INSERT" true)
-	(atom "SET" true)
-	(atom "ORDER" true)
-	(atom "LIMIT" true)
-	(atom "TRIM" true)
-	(atom "LTRIM" true)
-	(atom "RTRIM" true)
-	(atom "TOP" true)
-	(atom "OFFSET" true)
-	(atom "FETCH" true)
-	(atom "ROWS" true)
-	(atom "ROW" true)
-	(atom "ONLY" true)
-	(atom "CASE" true)
-	(atom "WHEN" true)
-	(atom "THEN" true)
-	(atom "ELSE" true)
-	(atom "END" true)
-	(atom "HAVING" true)
-	(atom "WITH" true)
-	(atom "OPTION" true)
-	(atom "IF" true)
-	(atom "BEGIN" true)
-	(atom "DECLARE" true)
-	(atom "EXEC" true)
-	(atom "EXECUTE" true)
-	(atom "CREATE" true)
-	(atom "ALTER" true)
-	(atom "DROP" true)
-	(atom "UPDATE" true)
-	(atom "DELETE" true)
-	(atom "COMMIT" true)
-	(atom "ROLLBACK" true)
-	(atom "WHILE" true)
-	(atom "BREAK" true)
-	(atom "CONTINUE" true)
-	(atom "RETURN" true)
-	(atom "THROW" true)
-
-)))
+/* Regular identifiers use the Unicode identifier categories observed by
+SQL Server: letters/Nl initially, then decimal digits, Mn/Mc/Pc/Cf as well.
+The runtime's Unicode version supplies categories; this does not freeze its
+character age to SQL Server's documented Unicode 3.2. Delimited names retain
+their existing grammar. Supplementary regular characters are not admitted.
+Reference: https://learn.microsoft.com/sql/relational-databases/databases/database-identifiers */
+(define tsql_identifier_bmp (lambda (name)
+	(if (regexp_test name "[\\x{10000}-\\x{10FFFF}]")
+		(error "supplementary characters are not supported in regular identifiers") name)))
+/* A statement keyword cannot become an implicit alias when a batch omits a semicolon. */
+(define tsql_identifier_unquoted (parser (define token (capture (not
+	(regex "[\\p{L}\\p{Nl}_][\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]*" false false)
+	(regex "(?:NOT|IN|BETWEEN|AS|ON|WHERE|GROUP|BY|VALUES|FROM|LEFT|RIGHT|INNER|OUTER|CROSS|JOIN|SELECT|UNION|ALL|INSERT|SET|ORDER|LIMIT|TRIM|LTRIM|RTRIM|TOP|OFFSET|FETCH|ROWS|ROW|ONLY|CASE|WHEN|THEN|ELSE|END|HAVING|WITH|OPTION|IF|BEGIN|DECLARE|EXEC|EXECUTE|CREATE|ALTER|DROP|UPDATE|DELETE|COMMIT|ROLLBACK|WHILE|BREAK|CONTINUE|RETURN|THROW)(?:[^\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]|$)" true false))))
+	(tsql_identifier_bmp (cadr token))))
 (define tsql_identifier_quoted (parser (or
 	(parser '("[" (define id (regex "(?:[^\\]]|\\]\\])+" false false)) "]") (replace id "]]" "]"))
 	(parser '("\"" (define id (regex "(?:[^\"]|\"\")+" false false)) "\"") (replace id "\"\"" "\"")))))
 (define tsql_identifier (parser (or tsql_identifier_quoted tsql_identifier_unquoted)))
+/* A hash is legal in a result name. Accepting it as a table name
+requires temporary relation ownership. */
+(define tsql_result_identifier (parser (or tsql_identifier
+	(parser (define name (regex "#[\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]*"))
+		(tsql_identifier_bmp name)))))
 /* Resolve spelling at the frontend boundary. Native metadata owns table and
 column names; views remain definitions in the existing system.views table.
 Only consumed name bindings enter the shared plan guards, never catalog epochs. */
@@ -246,8 +204,8 @@ explicit database strings remain distinct even when they equal the request. */
 
 /* The @ prefix makes this a variable token; SQL keywords need no identifier
 escaping here. Consume it as one token so whitespace cannot split the name. */
-(define tsql_variable_name (parser (define name (regex "@[a-zA-Z_][a-zA-Z0-9_]*"))
-	(toLower (substr name 1))))
+(define tsql_variable_name (parser (define name (regex "@[\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]+"))
+	(toLower (substr (tsql_identifier_bmp name) 1))))
 (define tsql_string_token (parser '((define national (or
 	(parser (atom "N'" true) true) (parser (atom "'" false) false)))
 	(define value (regex "(?:''|[^'])*" false false)) (atom "'" false false))
@@ -2218,6 +2176,7 @@ never from the first row. Unknown expression types stay text in this first slice
 The shared expression compiler still owns the SQL type; these additional wire
 dimensions are metadata only and are absent from the executable plan. */
 (define tsql_result_dimensions (lambda (sources expression parameters) (match expression
+	(cons (symbol sql_compile_expr) (cons (symbol tsql_compile_format) _arguments)) '(4000)
 	((symbol sql_compile_column) _compiler column) (tsql_result_dimensions sources column parameters)
 	((symbol sql_compile_expr) ((symbol tsql_text_compiler) length _national _fixed) _value) (list length)
 	((symbol sql_type_expr) formula _type _collation) (tsql_result_dimensions sources formula parameters)
@@ -3337,6 +3296,25 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(list 'equal? (column "table_schema") database)
 		nil nil nil nil nil '() '() '()) false nil nil))))
 
+(define tsql_language_formula (lambda ()
+	(list (quote coalesceNil) (list (quote session) "__tsql_language") "us_english")))
+(define tsql_calendar_full_month_names '("January" "February" "March" "April" "May" "June" "July" "August" "September" "October" "November" "December"))
+(define tsql_calendar_weekday_names '("Monday" "Tuesday" "Wednesday" "Thursday" "Friday" "Saturday" "Sunday"))
+(define tsql_german_month_names '("Januar" "Februar" "März" "April" "Mai" "Juni" "Juli" "August" "September" "Oktober" "November" "Dezember"))
+(define tsql_german_short_month_names '("Jan" "Feb" "Mär" "Apr" "Mai" "Jun" "Jul" "Aug" "Sep" "Okt" "Nov" "Dez"))
+(define tsql_german_weekday_names '("Montag" "Dienstag" "Mittwoch" "Donnerstag" "Freitag" "Samstag" "Sonntag"))
+(define tsql_language_months (close_procedure ((lambda (tsql_german_short_month_names tsql_german_month_names tsql_calendar_month_names tsql_calendar_full_month_names)
+	(lambda (language short)
+		(if (equal? language "Deutsch")
+			(if short tsql_german_short_month_names tsql_german_month_names)
+			(if short tsql_calendar_month_names tsql_calendar_full_month_names)))) tsql_german_short_month_names tsql_german_month_names tsql_calendar_month_names tsql_calendar_full_month_names)))
+(define tsql_datename_month (lambda (value language) (if (nil? value) nil
+	(nth (tsql_language_months language false) (- (extract_date value "MONTH") 1)))))
+(define tsql_datename_weekday (lambda (value language) (if (nil? value) nil
+	(nth (if (equal? language "Deutsch") tsql_german_weekday_names tsql_calendar_weekday_names)
+		(extract_date value "WEEKDAY")))))
+(import "tsql-format.scm")
+
 (define parse_tsql (lambda (database s policy planning_session tx) (begin
 	(define schema database)
 	(define parse_started_ns (nanotime))
@@ -3531,6 +3509,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 						(tsql_rand_expression schema occurrence expression_only function_body)))))
 		(parser '((atom "DATEPART" true) "(" (define unit tsql_identifier) "," (define value tsql_expression) ")")
 			(tsql_datepart_expr unit value))
+		(parser '((atom "FORMAT" true) "(" (define arguments (* tsql_expression ",")) ")")
+			(cons 'sql_compile_expr (cons 'tsql_compile_format arguments)))
 		(parser '((atom "DATEFROMPARTS" true) "(" (define year tsql_expression) ","
 			(define month tsql_expression) "," (define day tsql_expression) ")") (tsql_datefromparts_expr year month day))
 		(parser '((atom "EOMONTH" true) "(" (define value tsql_expression)
@@ -3910,15 +3890,15 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(define prefix_limit tsql_select_prefix)
 		(define cols (+ (or
 			/* Assignment aliases must precede expression comparisons. */
-			(parser '((define title (or tsql_identifier tsql_string)) "=" (define e tsql_expression)) '(title e))
+			(parser '((define title (or tsql_result_identifier tsql_string)) "=" (define e tsql_expression)) '(title e))
 			(parser "*" (list "*" (list (quote sql_compile_column) (quote tsql_compile_column) (list (quote get_column) nil false "*" false))))
 			(parser '((define tbl tsql_identifier_quoted) "." "*")
 				(list "*" (list (quote sql_compile_column) (quote tsql_compile_column) '('get_column tbl true "*" false))))
 			(parser '((define tbl tsql_identifier_unquoted) "." "*")
 				(list "*" (list (quote sql_compile_column) (quote tsql_compile_column) '('get_column tbl true "*" false))))
-			(parser '((define e tsql_expression) (atom "AS" true) (define title tsql_identifier)) '(title e))
+			(parser '((define e tsql_expression) (atom "AS" true) (define title tsql_result_identifier)) '(title e))
 			(parser '((define e tsql_expression) (atom "AS" true) (define title tsql_string)) '(title e))
-			(parser '((define e tsql_expression) (define title tsql_identifier)) '(title e))
+			(parser '((define e tsql_expression) (define title tsql_result_identifier)) '(title e))
 			(parser '((define e tsql_expression) (define title tsql_string)) '(title e))
 			(parser (define captured (capture tsql_expression)) (begin
 				(define expr (nth captured 1))
