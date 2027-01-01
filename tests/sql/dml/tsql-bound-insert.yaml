@@ -1,0 +1,66 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://learn.microsoft.com/sql/t-sql/queries/top-transact-sql
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Runtime counts bound default rows, VALUES batches and SELECT sources before identity allocation
+setup:
+- sql: CREATE TABLE bounded_target(id INT PRIMARY KEY,value INT)
+- sql: INSERT INTO bounded_target VALUES(2,20),(4,40)
+- sql: CREATE TABLE bounded_identity(id INT IDENTITY(1,1) PRIMARY KEY,value INT DEFAULT 42)
+test_cases:
+- name: A variable limit of zero inserts no VALUES rows
+  sql: DECLARE @n INT=0; INSERT TOP(@n) INTO bounded_identity(value) VALUES(210),(220); SELECT COUNT(*) AS n FROM bounded_identity
+  expect: {rows: 1,data: [{n: 0}]}
+- name: Two VALUES rows receive consecutive identities without consuming a skipped ID
+  sql: DECLARE @n INT=2; INSERT TOP(@n) INTO bounded_identity(value) VALUES(310),(310),(310); SELECT id,value FROM bounded_identity ORDER BY id
+  expect: {rows: 2,data: [{id: 1,value: 310},{id: 2,value: 310}]}
+- name: Negative INSERT TOP fails before a VALUES write
+  sql: DECLARE @n INT=-1; INSERT TOP(@n) INTO bounded_identity(value) VALUES(410)
+  expect: {error: true,contains: nonnegative count}
+- name: Invalid INSERT limits leave the previous batch intact
+  sql: SELECT id,value FROM bounded_identity ORDER BY id
+  expect: {rows: 2,data: [{id: 1,value: 310},{id: 2,value: 310}]}
+- name: Zero applies to the single all-default row
+  sql: DECLARE @n INT=0; INSERT TOP(@n) INTO bounded_identity DEFAULT VALUES; SELECT id,value FROM bounded_identity ORDER BY id
+  expect: {rows: 2,data: [{id: 1,value: 310},{id: 2,value: 310}]}
+- name: A NULL count must reject the all-default row
+  sql: DECLARE @n INT=NULL; INSERT TOP(@n) INTO bounded_identity DEFAULT VALUES
+  expect: {error: true,contains: nonnegative count}
+- name: A positive limit permits exactly one default row and the next available ID
+  sql: DECLARE @n INT=4; INSERT TOP(@n) INTO bounded_identity DEFAULT VALUES; SELECT id,value FROM bounded_identity ORDER BY id
+  expect: {rows: 3,data: [{id: 1,value: 310},{id: 2,value: 310},{id: 3,value: 42}]}
+- name: A dynamic target count can narrow a larger source TOP
+  sql: DECLARE @n INT=1; INSERT TOP(@n) INTO bounded_identity(value) SELECT TOP (2) 510 FROM bounded_target; SELECT id,value FROM bounded_identity ORDER BY id
+  expect: {rows: 4,data: [{id: 1,value: 310},{id: 2,value: 310},{id: 3,value: 42},{id: 4,value: 510}]}
+- name: A dynamic source TOP can narrow a larger target count
+  sql: DECLARE @n INT=1; INSERT TOP(2) INTO bounded_identity(value) SELECT TOP (@n) 610 FROM bounded_target; SELECT id,value FROM bounded_identity ORDER BY id
+  expect: {rows: 5,data: [{id: 1,value: 310},{id: 2,value: 310},{id: 3,value: 42},{id: 4,value: 510},{id: 5,value: 610}]}
+- name: A zero source count excludes all rows under a positive target bound
+  sql: DECLARE @n INT=2,@m INT=0; INSERT TOP(@n) INTO bounded_identity(value) SELECT TOP (@m) 710 FROM bounded_target; SELECT id,value FROM bounded_identity ORDER BY id
+  expect: {rows: 5,data: [{id: 1,value: 310},{id: 2,value: 310},{id: 3,value: 42},{id: 4,value: 510},{id: 5,value: 610}]}
+- name: A literal one on the target wins over the larger runtime source
+  sql: DECLARE @n INT=2; INSERT TOP(1) INTO bounded_identity(value) SELECT TOP (@n) 810 FROM bounded_target; SELECT COUNT(*) AS n FROM bounded_identity WHERE value=810
+  expect: {rows: 1,data: [{n: 1}]}
+- name: A dynamic target count of zero wins even with a nonempty dynamic source
+  sql: DECLARE @n INT=0,@m INT=2; INSERT TOP(@n) INTO bounded_identity(value) SELECT TOP (@m) 910 FROM bounded_target; SELECT COUNT(*) AS n FROM bounded_identity WHERE value=910
+  expect: {rows: 1,data: [{n: 0}]}
+- name: Both runtime bounds permit two rows
+  sql: DECLARE @n INT=2,@m INT=3; INSERT TOP(@n) INTO bounded_identity(value) SELECT TOP (@m) 1010 FROM bounded_target; SELECT COUNT(*) AS n FROM bounded_identity WHERE value=1010
+  expect: {rows: 1,data: [{n: 2}]}
+- name: A zero mutation count leaves all rows untouched
+  sql: DECLARE @n INT=0; DELETE TOP(@n) FROM bounded_target; SELECT id,value FROM bounded_target ORDER BY id
+  expect: {rows: 2,data: [{id: 2,value: 20},{id: 4,value: 40}]}
+- name: Scalar count expressions apply to matching update targets
+  sql: DECLARE @n INT=1; UPDATE TOP(@n+1) bounded_target SET value=value+1; SELECT id,value FROM bounded_target ORDER BY id
+  expect: {rows: 2,data: [{id: 2,value: 21},{id: 4,value: 41}]}
+- name: Negative counts fail before modifying the target
+  sql: DECLARE @n INT=-1; UPDATE TOP(@n) bounded_target SET value=0
+  expect: {error: true,contains: nonnegative count}
+- name: Bounded deletes see both original values after a rejected update
+  sql: DECLARE @n INT=1; DELETE TOP(@n) FROM bounded_target WHERE value=21; SELECT id,value FROM bounded_target ORDER BY id
+  expect: {rows: 1,data: [{id: 4,value: 41}]}
+cleanup:
+- sql: DROP TABLE IF EXISTS bounded_identity
+- sql: DROP TABLE IF EXISTS bounded_target
