@@ -113,3 +113,31 @@ test_cases:
 - name: Sign function arity is validated before execution
   sql: SELECT SIGN(1,2)
   expect: {error: true}
+
+- name: Monetary products retain declared width scale and NULL semantics
+  sql: SELECT CAST(1.25 AS MONEY)*CAST(2 AS SMALLMONEY) AS amount,CAST(2 AS SMALLMONEY)*CAST(3 AS SMALLMONEY) AS small_amount,CAST(NULL AS MONEY)*CAST(3 AS MONEY) AS missing
+  expect: {rows: 1,data: [{amount: 2.5,small_amount: 6,missing: null}]}
+- name: Monetary multiplication preserves SQL byte lengths before an enclosing scalar
+  sql: SELECT DATALENGTH(CAST(1.25 AS MONEY)*CAST(2 AS SMALLMONEY)) AS money_bytes,DATALENGTH(CAST(2 AS SMALLMONEY)*CAST(3 AS SMALLMONEY)) AS small_bytes,CEILING(CAST(1.2345 AS MONEY)*CAST(100 AS SMALLMONEY)) AS rounded
+  expect: {rows: 1,data: [{money_bytes: 8,small_bytes: 4,rounded: 124}]}
+- name: Monetary product narrowing uses the existing four decimal place cast
+  sql: SELECT CAST(0.3333 AS MONEY)*CAST(0.3333 AS MONEY) AS rounded,CAST(-0.3333 AS MONEY)*CAST(0.3333 AS MONEY) AS negative
+  expect: {rows: 1,data: [{rounded: 0.1111,negative: -0.1111}]}
+- name: Resolved integer columns use the higher currency declaration on either side
+  sql: |
+    SELECT id, amount * CAST(1.25 AS SMALLMONEY) AS product,
+           DATALENGTH(amount * CAST(1.25 AS SMALLMONEY)) AS small_bytes,
+           DATALENGTH(CAST(1.25 AS MONEY) * amount) AS large_bytes
+    FROM numeric_samples ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, product: -3.75, small_bytes: 4, large_bytes: 8}
+    - {id: 2, product: 0, small_bytes: 4, large_bytes: 8}
+    - {id: 3, product: 5, small_bytes: 4, large_bytes: 8}
+- name: A SMALLMONEY product must fit the declared range
+  sql: SELECT CAST(200000 AS SMALLMONEY) * CAST(2 AS SMALLMONEY) AS product
+  expect: {error: true}
+- name: MONEY widens a SMALLMONEY product before the range check
+  sql: SELECT CAST(200000 AS SMALLMONEY) * CAST(2 AS MONEY) AS product
+  expect: {rows: 1, data: [{product: 400000}]}

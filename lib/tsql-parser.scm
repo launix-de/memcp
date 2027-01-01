@@ -797,16 +797,22 @@ rounding, before native insertion. Full precision-limit emulation is deferred. *
 				(* 0.5 (simplify (concat "1e-" scale)))))
 			(list (quote sql_type_expr) (list (quote tsql_assignment_decimal) value threshold) type nil))
 		value))))
+/* T-SQL local clock functions return server-local civil fields. UTC clock
+functions retain the native UTC value; neither reads generic display settings.
+Keep the sample executable so cached/prepared plans cannot retain an instant. */
+(define tsql_system_clock_expr (lambda (type utc)
+	(list (quote sql_type_expr) (if utc (list (quote now))
+		(list (quote convert_tz) (list (quote now)) "UTC" "SYSTEM")) type nil)))
 /* DEFAULT is frontend syntax for the existing column declaration. Share this
 translation between explicit INSERT cells and UPDATE assignments; omitted
-INSERT columns continue through the native default mechanism unchanged. */
+clock values use the same local time as an explicit DEFAULT. */
 (define tsql_default_assignment_expr (lambda (declaration)
 	(if (has? '("NEWID" "UUIDV7" "UUID_V7" "UUID_V4") (toUpper (declaration "DefaultExpression")))
 		(list (quote sql_type_expr)
 			(list (if (has? '("NEWID" "UUID_V4") (toUpper (declaration "DefaultExpression"))) (quote uuid_v4) (quote uuid_v7)))
 			"UNIQUEIDENTIFIER" nil)
 		(equal?? (declaration "DefaultExpression") "CURRENT_TIMESTAMP")
-		(list (quote sql_type_expr) (list (quote now)) "DATETIME" nil)
+		(tsql_system_clock_expr "DATETIME" false)
 		(and (nil? (declaration "Default")) (not (declaration "Null")))
 		(error "nonnullable column has no usable DEFAULT: " (declaration "Field"))
 		(list (quote sql_type_expr) (declaration "Default") (declaration "Type") (declaration "Collation")))))
@@ -1153,10 +1159,43 @@ operators supply the values; the result SQL contract is always explicit INT. */
 	(if (nil? value) nil (+ (* (extract_date value "YEAR") 12) (- (extract_date value "MONTH") 1)))))
 (define tsql_calendar_quarter_index (lambda (value)
 	(if (nil? value) nil (intdiv (tsql_calendar_month_index value) 3))))
+(define tsql_numeric_calendar_fields (close_procedure (lambda (text)
+	/* Only a complete numeric date may discard separator padding. A clock,
+	ISO T, zone, named month or split digit keeps its original text. */
+	(if (regexp_test text "^ *[0-9]{1,4} *[-/.] *[0-9]{1,4} *[-/.] *[0-9]{1,4} *$")
+		(replace text " " "") text))))
+(define tsql_english_year (close_procedure ((lambda (tsql_parse_integer)
+	(lambda (value)
+		(if (regexp_test value "^[0-9]{4}$") value
+			(regexp_test value "^[0-9]{2}$") (concat (if (< (tsql_parse_integer value) 50) "20" "19") value)
+			nil))) tsql_parse_integer)))
+(define tsql_calendar_pad (lambda (value)
+	(if (equal? (strlen value) 1) (concat "0" value) value)))
+(define tsql_english_date_parts (close_procedure ((lambda (tsql_english_year tsql_calendar_pad)
+	(lambda (year month day) (begin
+		(define year (tsql_english_year year))
+		(if year (concat year "-" (tsql_calendar_pad month) "-" (tsql_calendar_pad day)) nil)))) tsql_english_year tsql_calendar_pad)))
+(define tsql_numeric_date (close_procedure ((lambda (tsql_english_date_parts)
+	(lambda (parts order legacy) (begin
+		/* Four-digit years are unambiguous. The remaining fields retain the
+		language/dateformat day/month order; never guess DMY from a large day. */
+		(define year_index (find '(0 1 2) (lambda (index) (equal? (strlen (nth parts index)) 4)) nil))
+		(define year_index (if (nil? year_index) (match order "mdy" 2 "dmy" 2 "myd" 1 "dym" 1 _ 0) year_index))
+		(define others (filter '(0 1 2) (lambda (index) (not (equal? index year_index)))))
+		(define month_first (has? '("mdy" "myd" "ymd") order))
+		(if (and (not legacy) (equal? order "ydm")) nil
+			(tsql_english_date_parts (nth parts year_index)
+				(nth parts (nth others (if month_first 0 1)))
+				(nth parts (nth others (if month_first 1 0)))))))) tsql_english_date_parts)))
 /* Conversion is selected from the SQL declaration, never the runtime carrier.
 Numeric dates count days from 1900; native DATE/DATETIME values are Unix values. */
 (define tsql_calendar_text (lambda (value) (if (nil? value) nil (begin
-	(define text (sql_trim value))
+	(define text (tsql_numeric_calendar_fields (sql_trim value)))
+	/* The default US English date order applies to complete numeric dates.
+	Leave clocks and named dates with their own parsers. */
+	(define text (if (regexp_test text "^[0-9]{1,4}[-/.][0-9]{1,4}[-/.][0-9]{1,4}$")
+		(tsql_numeric_date (split (regexp_replace text "[-/.]" " ") " ") "mdy" true) text))
+	(if (nil? text) (tsql_raise_error 241 "invalid calendar input" 1) true)
 	(if (regexp_test text "^[A-Za-z]{3}\\s") (tsql_calendar_month_input text) (begin
 		(define anchored (if (regexp_test text "^[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?$")
 			(concat "1900-01-01 " text) text))
@@ -1225,8 +1264,8 @@ No row-level datatype dispatch or alternate temporal representation is needed. *
 		value (tsql_raise_error 242 "calendar result overflow" 1)))))
 /* The frontend chooses scale and rounding from the resolved declaration.
 The native date stores the resulting seconds and nanoseconds. */
-(define tsql_temporal_type? (lambda (type)
-	(has? '("DATE" "DATETIME" "DATETIME2" "SMALLDATETIME" "TIME") type)))
+(define tsql_temporal_types '("DATETIME2" "DATETIME" "SMALLDATETIME" "DATE" "TIME"))
+(define tsql_temporal_type? (lambda (type) (has? tsql_temporal_types type)))
 (define tsql_calendar_time_only (lambda (value) (if (nil? value) nil
 	(date_from_parts (+ -2208988800 (mod (+ (mod (unix_timestamp value) 86400) 86400) 86400))
 		(cadr (date_parts value)) 0))))
@@ -1936,6 +1975,17 @@ The frontend checks the complete reserved block before any row publication.
 Explicit NULL must fail here: native auto_increment would otherwise allocate
 an unchecked replacement. Completion uses only this invocation's reserved range. */
 (define tsql_native_insert_expr (lambda (relation identity columns values row_count capture_identity storage_declarations) (begin
+	/* Resolve omitted clock columns from the guarded target declaration.
+	Explicit values, including NULL, always take precedence. */
+	(define deferred (map (filter storage_declarations (lambda (column)
+		(and (not (column "Computed")) (equal?? (column "DefaultExpression") "CURRENT_TIMESTAMP")
+			(not (has? columns (column "Field"))))))
+		(lambda (column) (list (column "Field") (sql_type_formula '() (tsql_default_assignment_expr column))))))
+	(define columns (merge (list columns (map deferred car))))
+	(define values (if (empty_list? deferred) values
+		(list (quote map) values (list (quote lambda) (list (quote __default_row))
+			(list (quote merge) (list (quote list) (quote __default_row)
+				(cons (quote list) (map deferred cadr))))))))
 	(define native_insert (lambda (names rows callback)
 		(list (quote insert) relation
 			(list (quote quote) (sql_storage_column_names storage_declarations names true)) rows
@@ -2002,30 +2052,157 @@ Only the selected native operation survives the shared compile boundary. */
 (define tsql_addition_type (lambda (type) (match type
 	"INTEGER" "INT" "DOUBLE" "FLOAT" "NUMERIC" "DECIMAL"
 	"BOOLEAN" "BIT" "BOOL" "BIT" _ type)))
+(define tsql_temporal_numeric_target? (lambda (type) (has? '("DATETIME" "SMALLDATETIME") type)))
+(define tsql_arithmetic_temporal? (lambda (info)
+	(or (tsql_temporal_type? (sql_info_type info)) (equal? (sql_info_type info) "DATETIMEOFFSET"))))
+/* Numeric operands denote days, independent of the native Unix carrier.
+Split whole days and fractional nanoseconds before the existing result-type
+quantizer applies DATETIME ticks and the declaration's calendar range. */
+(define tsql_shift_numeric_days (close_procedure ((lambda (raise_error)
+	(lambda (value amount direction) (if (or (nil? value) (nil? amount)) nil (begin
+		/* No valid legacy input can survive an offset this large. Validate it
+		before constructing integer parts, including very large FLOATs. */
+		(if (and (>= amount -6000000) (<= amount 6000000)) true
+			(raise_error 242 "temporal day arithmetic overflow" 1))
+		(define days (* amount direction))
+		(define whole (intdiv days 1))
+		(define fraction (round (* (- days whole) 86400000000000)))
+		(define parts (date_parts value))
+		(define nanos (+ (cadr parts) fraction))
+		(define carry (floor (/ nanos 1000000000)))
+		(date_from_parts (+ (car parts) (* whole 86400) carry)
+			(- nanos (* carry 1000000000)) (nth parts 2)))))) tsql_raise_error)))
+/* Legacy arithmetic uses days since 1900, while native calendar values use
+Unix seconds. Combine their integer seconds and normalized subsecond parts;
+never turn an absolute calendar into a floating-point day counter.
+SQL Server 2022 reference: https://dbfiddle.uk/GmtTRq-M */
+(define tsql_legacy_temporal_pair (close_procedure (lambda (left right direction)
+	(if (or (nil? left) (nil? right)) nil (begin
+		(define first (date_parts left))
+		(define second (date_parts right))
+		(define nanos (+ (cadr first) (* direction (cadr second))))
+		(define carry (floor (/ nanos 1000000000)))
+		(date_from_parts (+ (car first) (* direction (+ (car second) 2208988800)) carry)
+			(- nanos (* carry 1000000000)) (nth first 2)))))))
+(define tsql_compile_legacy_temporal_pair (lambda (infos subtract) (begin
+	(define type (if (find infos (lambda (info) (equal? (sql_info_type info) "DATETIME")) nil)
+		"DATETIME" "SMALLDATETIME"))
+	(define value (cons tsql_legacy_temporal_pair
+		(append (map infos tsql_calendar_formula) (if subtract -1 1))))
+	(sql_info (if (equal? type "SMALLDATETIME") (list tsql_calendar_small_datetime value)
+		(list tsql_temporal_quantize value 300 -6847804800)) type nil))))
+(define tsql_compile_temporal_day_arithmetic (lambda (infos subtract) (begin
+	(define left (car infos))
+	(define right (cadr infos))
+	(define left_type (tsql_addition_type (sql_info_type left)))
+	(define right_type (tsql_addition_type (sql_info_type right)))
+	(if (reduce infos (lambda (valid info)
+		(and valid (or (not (tsql_arithmetic_temporal? info))
+			(tsql_temporal_numeric_target? (sql_info_type info))))) true) true
+		(error "day arithmetic is only supported for DATETIME and SMALLDATETIME"))
+	(define left_date (tsql_temporal_numeric_target? left_type))
+	(define right_date (tsql_temporal_numeric_target? right_type))
+	(if (and left_date right_date) (tsql_compile_legacy_temporal_pair infos subtract) (begin
+		(if (and subtract right_date) (error "numeric minus temporal arithmetic is not implemented") true)
+		(define temporal (if left_date left right))
+		(define interval (if left_date right left))
+		(define type (sql_info_type temporal))
+		(define interval_type (tsql_addition_type (sql_info_type interval)))
+		(if (or (equal? interval_type "NULL") (has? tsql_addition_numeric_types interval_type)) true
+			(error "legacy temporal arithmetic requires a declared numeric day offset"))
+		/* SMALLDATETIME's fractional arithmetic has a distinct rounding policy
+		from its conversion operator. Keep that profile explicit until modeled. */
+		(if (and (equal? type "SMALLDATETIME")
+			(not (has? '("NULL" "BIT" "TINYINT" "SMALLINT" "INT" "BIGINT") interval_type)))
+			(error "fractional SMALLDATETIME arithmetic is not implemented") true)
+		(define amount (sql_info_formula (tsql_convert_value_info interval "FLOAT" nil)))
+		(define shifted (list tsql_shift_numeric_days (tsql_calendar_formula temporal) amount (if subtract -1 1)))
+		(sql_info (if (equal? type "SMALLDATETIME") (list tsql_calendar_small_datetime shifted)
+			(list tsql_temporal_quantize shifted 300 -6847804800)) (sql_info_datatype temporal) nil))))))
 (define tsql_compile_addition (lambda (infos) (begin
-	(define types (map infos (lambda (info) (tsql_addition_type (sql_info_type info)))))
-	(define active (filter types (lambda (type) (not (equal? type "NULL")))))
-	(define numeric (if (empty_list? active) "INT"
-		(find tsql_addition_numeric_types (lambda (type) (has? active type)) nil)))
-	(define text (find tsql_addition_text_types (lambda (type) (has? active type)) nil))
-	(define target (if (empty_list? active) "INT" numeric numeric text text
-		(error "unresolved or unsupported SQL type for +")))
-	(if (or (equal? target "BIT")
-		(not (reduce active (lambda (valid type) (and valid
-			(or (has? tsql_addition_numeric_types type) (has? tsql_addition_text_types type)))) true)))
-		(error "unsupported SQL operands for +") true)
-	(define formulas (map infos (lambda (info) (begin
-		(define type (tsql_addition_type (sql_info_type info)))
-		(define formula (sql_info_formula info))
-		(if (and numeric (or (has? tsql_addition_text_types type) (equal? type "BIT")))
-			(sql_type_formula '() (tsql_cast_expr formula
-				(if (has? '("DECIMAL" "MONEY" "SMALLMONEY") target) "FLOAT" target) '()))
-			formula)))))
-	(sql_info (cons (if numeric (quote +) (quote concat)) formulas) target
-		(if numeric nil (reduce infos (lambda (collation info)
-			(sql_merge_collation collation (sql_info_collation info))) nil))))))
+	(if (find infos tsql_arithmetic_temporal? nil) (tsql_compile_temporal_day_arithmetic infos false) (begin
+		(define types (map infos (lambda (info) (tsql_addition_type (sql_info_type info)))))
+		(define active (filter types (lambda (type) (not (equal? type "NULL")))))
+		(define numeric (if (empty_list? active) "INT"
+			(find tsql_addition_numeric_types (lambda (type) (has? active type)) nil)))
+		(define text (find tsql_addition_text_types (lambda (type) (has? active type)) nil))
+		(define target (if (empty_list? active) "INT" numeric numeric text text
+			(error "unresolved or unsupported SQL type for +")))
+		(if (or (equal? target "BIT")
+			(not (reduce active (lambda (valid type) (and valid
+				(or (has? tsql_addition_numeric_types type) (has? tsql_addition_text_types type)))) true)))
+			(error "unsupported SQL operands for +") true)
+		(define formulas (map infos (lambda (info) (begin
+			(define type (tsql_addition_type (sql_info_type info)))
+			(define formula (sql_info_formula info))
+			(if (and numeric (or (has? tsql_addition_text_types type) (equal? type "BIT")))
+				(sql_type_formula '() (tsql_cast_expr formula
+					(if (has? '("DECIMAL" "MONEY" "SMALLMONEY") target) "FLOAT" target) '()))
+				formula)))))
+		(sql_info (cons (if numeric (quote +) (quote concat)) formulas) target
+			(if numeric nil (reduce infos (lambda (collation info)
+				(sql_merge_collation collation (sql_info_collation info))) nil))))))))
 (define tsql_add_expr (lambda (left right)
 	(list (quote sql_compile_expr) (quote tsql_compile_addition) left right)))
+/* Character/integer subtraction uses the INT operand's SQL precedence.
+The generic dynamically typed arithmetic contract deliberately leaves mixed
+text/numeric inputs as any. Convert both operands here, before MIN/derived
+projection typing, and check the INT result range through the existing cast
+owner. No input row value participates in result-type selection.
+https://learn.microsoft.com/en-us/sql/t-sql/language-elements/subtract-transact-sql */
+(define tsql_compile_text_integer_subtraction (lambda (infos) (begin
+	(define operands (map infos (lambda (info) (tsql_convert_value_info info "INT" nil))))
+	(define difference (cons (quote -) (map operands sql_info_formula)))
+	/* Two checked INT operands subtract exactly in the native int64 carrier.
+	The resulting value must still fit the declared SQL INT domain. */
+	(tsql_convert_value_info (sql_info difference "BIGINT" nil) "INT" nil))))
+/* Currency is a frontend declaration, absent from the common arithmetic type
+taxonomy. Resolve its numeric precedence here, before a scalar consumer such as
+ABS or a correlated projection compiles the difference. Native value tags do
+not choose the result type. */
+(define tsql_nullable_difference (close_procedure (lambda (left right)
+	(if (or (nil? left) (nil? right)) nil (- left right)))))
+(define tsql_compile_monetary_subtraction (lambda (infos) (begin
+	(define types (map infos (lambda (info) (tsql_addition_type (sql_info_type info)))))
+	(if (reduce types (lambda (valid type) (and valid
+		(or (equal? type "NULL") (has? tsql_addition_text_types type)
+			(has? tsql_addition_numeric_types type)))) true) true
+		(error "unsupported SQL operands for -"))
+	(define target (find tsql_addition_numeric_types (lambda (type) (has? types type)) nil))
+	(define dimensions (if (equal? target "DECIMAL") (begin
+		(define inputs (map infos (lambda (info)
+			(if (equal? (sql_info_type info) "MONEY") '(19 4)
+				(equal? (sql_info_type info) "SMALLMONEY") '(10 4)
+				(if (empty_list? (sql_info_dimensions info)) '(18 0) (sql_info_dimensions info))))))
+		(define scale (max (cadr (car inputs)) (cadr (cadr inputs))))
+		(define precision (+ scale 1 (max (- (car (car inputs)) (cadr (car inputs)))
+			(- (car (cadr inputs)) (cadr (cadr inputs))))))
+		(list (min precision 38) (max 0 (- scale (max 0 (- precision 38)))))) '()))
+	(define operands (map infos (lambda (info)
+		(if (has? '("MONEY" "SMALLMONEY") target)
+			(sql_type_lower_annotations '() (tsql_cast_expr
+				(list 'sql_type_expr (sql_info_formula info) (sql_info_datatype info) nil) target '()))
+			(equal? target "DECIMAL") (sql_info_formula info)
+			(sql_info_formula (tsql_convert_value_info info target nil))))))
+	(define formula (cons tsql_nullable_difference operands))
+	(sql_info (if (has? '("MONEY" "SMALLMONEY") target)
+		(list tsql_cast_money formula (equal? target "SMALLMONEY"))
+		(equal? target "DECIMAL") (sql_type_lower_annotations '()
+			(tsql_cast_expr (list 'sql_type_expr formula (list target dimensions) nil) target dimensions))
+		(equal? target "REAL") (sql_type_lower_annotations '()
+			(tsql_cast_expr (list 'sql_type_expr formula "FLOAT" nil) "REAL" '())) formula)
+		(if (empty_list? dimensions) target (list target dimensions)) nil))))
+(define tsql_compile_subtraction (lambda (infos)
+	(if (find infos tsql_arithmetic_temporal? nil) (tsql_compile_temporal_day_arithmetic infos true)
+		(and (equal? (count infos) 2)
+			(or (and (has? tsql_addition_text_types (sql_info_type (car infos)))
+				(equal? (tsql_addition_type (sql_info_type (cadr infos))) "INT"))
+				(and (equal? (tsql_addition_type (sql_info_type (car infos))) "INT")
+					(has? tsql_addition_text_types (sql_info_type (cadr infos))))))
+		(tsql_compile_text_integer_subtraction infos)
+		(find infos (lambda (info) (has? '("MONEY" "SMALLMONEY") (sql_info_type info))) nil)
+		(tsql_compile_monetary_subtraction infos)
+		(sql_call_info '- infos))))
 (define tsql_integer_divide (lambda (left right)
 	(if (or (nil? left) (nil? right)) nil
 		(equal? right 0) (tsql_raise_error 8134 "division by zero" 1)
@@ -2054,11 +2231,35 @@ Only the selected native operation survives the shared compile boundary. */
 	(sql_info (if integer (sql_type_formula '() (tsql_cast_expr formula target '())) formula) target nil))))
 (define tsql_divide_expr (lambda (left right)
 	(list (quote sql_compile_expr) (quote tsql_compile_divide) left right)))
+/* Currency multiplication keeps the higher declared monetary type rather
+than asking the common arithmetic compiler to infer one from native values.
+https://learn.microsoft.com/en-us/sql/t-sql/language-elements/multiply-transact-sql */
+(define tsql_nullable_product (close_procedure (lambda (left right)
+	(if (or (nil? left) (nil? right)) nil (* left right)))))
+(define tsql_compile_multiplication (lambda (infos) (begin
+	(define types (map infos (lambda (info) (tsql_addition_type (sql_info_type info)))))
+	(define target (find tsql_addition_numeric_types (lambda (type) (has? types type)) nil))
+	(if (has? '("MONEY" "SMALLMONEY") target) (begin
+		(if (reduce types (lambda (valid type) (and valid
+			(or (equal? type "NULL")
+				(and (not (equal? type "BIT")) (has? tsql_addition_numeric_types type))
+				(has? tsql_addition_text_types type)))) true) true
+			(error "unsupported SQL operands for *"))
+		(define operands (map infos (lambda (info)
+			(sql_type_formula '() (tsql_cast_expr
+				(list 'sql_type_expr (sql_info_formula info) (sql_info_datatype info) (sql_info_collation info))
+				target '())))))
+		(sql_info (list tsql_cast_money (cons tsql_nullable_product operands)
+			(equal? target "SMALLMONEY")) target nil))
+		(sql_call_info '* infos)))))
 (define tsql_fold_multiplicative (lambda (acc term) (match term
 	'("divide" value) (tsql_divide_expr acc value)
+	'("multiply" value) (list 'sql_compile_expr 'tsql_compile_multiplication acc value)
 	_ (sql_fold_multiplicative_term acc term))))
 (define tsql_fold_additive (lambda (acc term) (match term
 	'("add" value) (tsql_add_expr acc value)
+	'("sub" value) (if (and (number? acc) (number? value)) (sql_sub_expr acc value)
+		(list 'sql_compile_expr 'tsql_compile_subtraction acc value))
 	'(operation value) (if (has? '("and" "or" "xor" "left" "right") operation)
 		(tsql_bit_expr operation (list acc value)) (sql_fold_additive_term acc term)))))
 (define tsql_common_text_types '("NTEXT" "TEXT" "NVARCHAR" "NCHAR" "VARCHAR" "CHAR"))
@@ -2090,7 +2291,7 @@ character dimensions retain the existing unbounded text conversion contract. */
 		(if (equal? source "BIT") "INT" (sql_info_datatype info)) (sql_info_collation info)))
 	(define converted (if (or (equal? source "NULL")
 		(and (equal? source target)
-			(or (not (has? '("CHAR" "NCHAR") target))
+			(or (and (not (tsql_temporal_type? target)) (not (has? '("CHAR" "NCHAR") target)))
 				(expression_equal? dimensions (sql_info_dimensions info))))) formula
 		(and (has? tsql_common_text_types target) (has? tsql_common_text_types source))
 		/* Fixed common contracts pad the shorter branch to their declared
@@ -2116,10 +2317,23 @@ character dimensions retain the existing unbounded text conversion contract. */
 		(if (has? '("DECIMAL" "MONEY" "SMALLMONEY") target)
 			(list tsql_cast_float formula)
 			(sql_type_lower_annotations '() (tsql_cast_expr typed target '())))
-		(tsql_temporal_type? target)
-		(sql_type_lower_annotations '() (tsql_cast_expr typed target '()))
+		(and (tsql_temporal_type? target)
+			(or (tsql_temporal_numeric_target? target)
+				(not (or (equal? source "BIT") (sql_numeric_type? (sql_info_type info))))))
+		(sql_type_lower_annotations '() (tsql_cast_expr typed target dimensions))
 		(error "unsupported implicit conversion from " source " to " target)))
 	(sql_info converted type collation))))
+/* Common temporal precision belongs to declared inputs. Legacy DATETIME
+contributes three fractional digits; DATE/SMALLDATETIME have no fraction.
+Character widths and native value carriers never infer calendar precision. */
+(define tsql_common_temporal_datatype (lambda (target infos)
+	(if (has? '("DATETIME2" "TIME") target)
+		(list target (list (reduce infos (lambda (scale info) (begin
+			(define type (sql_info_type info))
+			(max scale (if (equal? type "DATETIME") 3
+				(has? '("DATETIME2" "TIME") type)
+				(if (empty_list? (sql_info_dimensions info)) 7 (car (sql_info_dimensions info))) 0)))) 0)))
+		target)))
 /* Conditional character values retain the longest declared input. Unknown
 expression dimensions stay unknown; a proven MAX remains unbounded. */
 (define tsql_common_character_datatype (lambda (target infos) (begin
@@ -2142,7 +2356,7 @@ runtime values nor stores a second relational representation. */
 	(define active (filter types (lambda (type) (not (equal? type "NULL")))))
 	(define target (if (empty_list? active) (coalesceNil null_type (error "a declared non-NULL type is required"))
 		(coalesceNil
-			(find (merge (list tsql_addition_numeric_types tsql_common_text_types))
+			(find (merge (list tsql_temporal_types tsql_addition_numeric_types tsql_common_text_types))
 				(lambda (type) (has? active type)) nil)
 			(if (reduce active (lambda (same type) (and same (equal? type (car active)))) true)
 				(car active) (error "unsupported common SQL type combination")))))
@@ -2150,7 +2364,8 @@ runtime values nor stores a second relational representation. */
 		(reduce infos (lambda (collation info)
 			(sql_merge_collation collation (sql_info_collation info))) nil) nil))
 	(define datatype (if (has? tsql_addition_text_types target)
-		(tsql_common_character_datatype target infos) target))
+		(tsql_common_character_datatype target infos)
+		(tsql_common_temporal_datatype target infos)))
 	(sql_info nil datatype collation))))
 (define tsql_common_value_infos (lambda (infos null_type) (begin
 	(define contract (tsql_common_value_contract infos null_type))
@@ -2504,6 +2719,8 @@ row or supplied parameter value exists. */
 		42 (+ 3 (if (<= scale 2) 3 (<= scale 4) 4 5))
 		111 (if (equal? type "SMALLDATETIME") 4 8)
 		110 (if (equal? type "SMALLMONEY") 4 8)
+		109 (if (has? '("REAL" "FLOAT" "DOUBLE") type)
+			(tsql_declared_byte_length (list "RawType" type "Dimensions" dimensions)) 8)
 		108 (if (<= precision 9) 5 (<= precision 19) 9 (<= precision 28) 13 17)
 		165 (if (equal? type "ROWVERSION") 8
 			(and (not (empty_list? dimensions)) (> (car dimensions) 0)) (car dimensions) 65535)
@@ -2973,6 +3190,34 @@ The frontend chooses accepted declarations and every SQL return contract. */
 	(if (nil? value) nil (strlen (tsql_encode_character value encoding -1)))))
 (define tsql_national_datalength (lambda (value) (if (nil? value) nil (* 2 (utf16_length value)))))
 (define tsql_binary_datalength (lambda (value) (if (nil? value) nil (strlen value))))
+/* HASHBYTES owns SQL spellings and byte encodings here. In particular an
+NVARCHAR declaration hashes UTF16LE even though its runtime carrier is UTF8.
+https://learn.microsoft.com/en-us/sql/t-sql/functions/hashbytes-transact-sql
+SQL Server 2022 references: https://dbfiddle.uk/83dFd0KH and
+https://dbfiddle.uk/qVU206sE */
+(define tsql_hashbytes (lambda (algorithm bytes)
+	(if (or (nil? algorithm) (nil? bytes)) nil
+		(begin
+			(define algorithm (toUpper (tsql_rtrim algorithm)))
+			(define digest (match algorithm
+				"MD4" "md4" "MD5" "md5" "SHA" "sha1" "SHA1" "sha1"
+				"SHA2_256" "sha256" "SHA2_512" "sha512"
+				/* MD2 remains a genuine implementation gap, tracked by a positive
+				noncritical exact-digest case rather than a fabricated digest. */
+				"MD2" (error "HASHBYTES MD2 is not implemented") _ nil))
+			(if digest (hash_digest bytes digest) nil)))))
+(define tsql_compile_hashbytes (lambda (infos) (begin
+	(if (equal? (count infos) 2) true (error "HASHBYTES requires two arguments"))
+	(define algorithm (car infos))
+	(define input (cadr infos))
+	(if (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR") (sql_info_type algorithm)) true
+		(error "HASHBYTES algorithm requires a character declaration"))
+	(define type (sql_info_type input))
+	(if (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "BINARY" "VARBINARY" "ROWVERSION") type) true
+		(error "HASHBYTES requires a character or binary input declaration"))
+	(define bytes (tsql_input_byte_formula input))
+	(sql_info (list tsql_hashbytes (sql_info_formula algorithm) bytes) (list "VARBINARY" '(8000)) nil))))
+
 /* Unseeded RAND is one volatile scalar value per syntactic occurrence and
 statement. Its singleton logical producer goes
 through ordinary decorrelation and invocation lifetime, so scan workers consume
@@ -3045,6 +3290,7 @@ SQL Server 2022 reference: https://dbfiddle.uk/inz585N_ */
 		(equal? name "CHAR") (tsql_compile_char infos)
 		(equal? name "ASCII") (tsql_compile_ascii infos)
 		(equal? name "DATALENGTH") (tsql_compile_datalength infos)
+		(equal? name "HASHBYTES") (tsql_compile_hashbytes infos)
 		(equal? name "LEN") (tsql_compile_len infos)
 		(equal? name "ISNUMERIC") (tsql_compile_isnumeric infos)
 		(equal? name "SIGN") (tsql_compile_sign infos)
@@ -3267,6 +3513,7 @@ remain explicit unsupported cases rather than guessed native aliases. */
 	"CHAR" tsql_char
 	"ASCII" tsql_ascii
 	"DATALENGTH" tsql_binary_datalength
+	"HASHBYTES" tsql_hashbytes
 	"LEN" (lambda (value) (tsql_len value "byte" "windows-1252"))
 	"ISNUMERIC" tsql_isnumeric_text
 	"SIGN" tsql_sign
@@ -3291,7 +3538,12 @@ a separator is recognized only on a physical line containing no SQL text. */
 	(parser (define text (regex "(?:--[^\\r\\n]*)" false false)) (list "comment" text))
 	(parser (define text (regex "(?:'(?:''|[^'])*'|\\\"(?:\\\"\\\"|[^\\\"])*\\\"|\\[(?:\\]\\]|[^\\]])*\\])" false false)) (list "quoted" text))
 	(parser (define text (regex "(?:\\r\\n|\\r|\\n)" false false)) (list "newline" text))
-	(parser (define text (regex "(?:[^'\\\"\\[\\r\\n/-]+|/[^*]|-[^-]|[/-]$)" false false)) (list "text" text))
+	/* Punctuation is one token: consuming its next character could swallow
+	the opening quote of an adjacent literal or a physical newline. */
+	(parser (define text (or
+		(regex "[^'\\\"\\[\\r\\n/-]+" false false)
+		(not (regex "[/-]" false false) (atom "/*" false false) (atom "--" false false))))
+		(list "text" text))
 ) empty)) tokens "^$"))
 (define tsql_script_flush_line (lambda (state newline) (begin
 	(define line (apply concat (reverse (nth state 2))))
@@ -3675,12 +3927,12 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(tsql_convert_expr value type dimensions style))
 		(parser '(tsql_keyword_col_length "(" (define relation tsql_expression) ","
 			(define column tsql_expression) ")") (column_length_expr relation column))
-		/* Atom result values encode constant contracts directly, so keyword
-		alternatives do not need their own parser generators. */
-		(parser '((define type (or (atom "GETDATE" true true "DATETIME")
-			(atom "GETUTCDATE" true true "DATETIME") (atom "SYSDATETIME" true true "DATETIME2")
-			(atom "SYSUTCDATETIME" true true "DATETIME2"))) "(" ")")
-			(list (quote sql_type_expr) (list (quote now)) type nil))
+		/* Lexical alternatives retain the builtin's declared result contract. */
+		(parser '((define clock (or (parser tsql_keyword_getdate (list "DATETIME" false))
+			(parser tsql_keyword_getutcdate (list "DATETIME" true))
+			(parser tsql_keyword_sysdatetime (list "DATETIME2" false))
+			(parser tsql_keyword_sysutcdatetime (list "DATETIME2" true)))) "(" ")")
+			(tsql_system_clock_expr (car clock) (cadr clock)))
 		(parser '(tsql_keyword_xact_state "(" ")")
 			/* Native lifecycle is bound once by the statement owner. SQL nesting
 			and the absence of an explicit transaction remain frontend semantics. */
@@ -3776,7 +4028,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(parser '(tsql_keyword_nullif "(" (define args (* tsql_expression ",")) ")") (tsql_nullif_expr args))
 		(parser '(tsql_keyword_nchar "(" (define value tsql_expression) ")") (tsql_nchar_expr value))
 		(parser tsql_keyword_null (sql_null_literal))
-		(parser tsql_keyword_current_timestamp (list (quote sql_type_expr) (list (quote now)) "DATETIME" nil))
+		(parser tsql_keyword_current_timestamp (tsql_system_clock_expr "DATETIME" false))
 		/* Current database is invocation context, bound by the shared planner.
 		Its SQL declaration is independent of the session value carrier. */
 		(parser '(tsql_keyword_db_name "(" ")")
@@ -4105,6 +4357,14 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	/* Export names belong to SELECT syntax, not the rendered expression title.
 	UNION uses its first branch's names; an explicit CTE column list supplies
 	the contract for otherwise unnamed expressions. */
+	(define tsql_select_logical_facts (lambda (facts)
+		(filter facts (lambda (fact) (not (has?
+			(list 'tsql_parser_query_hint 'tsql_parser_unnamed_output
+				'tsql_parser_top_all 'tsql_parser_set_tail_top)
+			(car fact)))))))
+	(define tsql_check_nested_order (lambda (order has_window)
+		(if (and (not (empty_list? (coalesceNil order '()))) (not has_window))
+			(error "ORDER BY in a view, derived table or CTE requires TOP or OFFSET") true)))
 	(define tsql_cte_unnamed_output? (lambda (query) (match query
 		((symbol query-block) _db _sources _fields _where _group _having _order _limit _offset _hidden _stages facts)
 		(qassoc_get facts (quote tsql_parser_unnamed_output) false)
@@ -4232,7 +4492,9 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	is retained by a row callback or published as a separate relation catalog. */
 	(define tsql_finalize_sources (lambda (node kind bindings blocked) (begin
 		(define definition_scope (or (equal? kind "definition") (equal? kind "definition_source")))
+		(define relation_scope (or definition_scope (equal? kind "relation")))
 		(define child_kind (if definition_scope "definition" "query"))
+		(define relation_kind (if definition_scope "definition" "relation"))
 		(define source_kind (if definition_scope "definition_source" "source"))
 		(match (if (equal? kind "definition_source") "source" kind)
 			"definitions" (begin
@@ -4278,7 +4540,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					((symbol tsql_pending_apply) inner)
 					(tsql_apply_source (tsql_finalize_sources (list id database inner outer nil nil)
 						source_kind bindings blocked) outer)
-					_ (list id database (tsql_finalize_sources relation child_kind bindings blocked) outer nil declarations)))
+					_ (list id database (tsql_finalize_sources relation relation_kind bindings blocked) outer nil declarations)))
 				(list (source_alias resolved) (source_schema resolved) (source_relation resolved)
 					(source_outer? resolved) (tsql_finalize_sources join child_kind bindings blocked) (source_declarations resolved))))
 			_ (match node
@@ -4292,18 +4554,21 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(tsql_finalize_sources body "query" available '()))
 				((symbol tsql_pending_aliases) body aliases)
 				(tsql_apply_derived_column_aliases
-					(tsql_finalize_sources (tsql_finalize_sources body child_kind bindings blocked)
+					(tsql_finalize_sources (tsql_finalize_sources body kind bindings blocked)
 						"exports" bindings blocked) aliases)
 				((symbol tsql_pending_values) aliases rows)
 				(tsql_inline_values_query aliases (tsql_finalize_sources rows child_kind bindings blocked))
 				((symbol query-block) db sources fields condition group having order limit offset hidden stages facts)
 				(begin
-					(if definition_scope (begin
-						(if (and (not (empty_list? (coalesceNil order '()))) (nil? limit) (nil? offset))
-							(error "CTE ORDER BY requires TOP or OFFSET") true)
-						(if (qassoc_get facts (quote tsql_parser_query_hint) false)
-							(error "OPTION is not allowed in a CTE definition") true)) true)
-					(define logical_facts facts)
+					(define top_all (qassoc_get facts 'tsql_parser_top_all false))
+					(if relation_scope (tsql_check_nested_order order
+						(or top_all (not (nil? limit)) (not (nil? offset)))) true)
+					(if (and relation_scope (qassoc_get facts 'tsql_parser_query_hint false))
+						(error (if definition_scope "OPTION is not allowed in a CTE definition"
+							"OPTION is not allowed in a derived table")) true)
+					(define logical_facts (tsql_select_logical_facts facts))
+					(define logical_facts (if (and relation_scope top_all (not (empty_list? (coalesceNil order '()))))
+						(qassoc_set logical_facts 'validate_order_only true) logical_facts))
 					(define scoped_sources sources)
 					/* Flat sources already carry their SQL export order. Only
 					joined operands and normalized RIGHT joins need expansion. */
@@ -4341,34 +4606,50 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 						(tsql_finalize_sources having child_kind bindings blocked)
 						(tsql_finalize_sources order child_kind bindings blocked)
 						limit offset hidden stages
-						(filter logical_facts (lambda (fact) (and
-							(not (equal? (car fact) (quote tsql_parser_query_hint)))
-							(not (equal? (car fact) (quote tsql_parser_unnamed_output))))))))
+						logical_facts))
 				((symbol union-block) mode branches order limit offset facts) (begin
-					(if (and definition_scope (not (empty_list? (coalesceNil order '())))
-						(nil? limit) (nil? offset)) (error "CTE ORDER BY requires TOP or OFFSET") true)
-					(list (quote union-block) mode
-						(tsql_union_contracts schema (map branches (lambda (branch) (tsql_finalize_sources branch kind bindings blocked))) policy planning_session tx)
-						(tsql_finalize_sources order child_kind bindings blocked) limit offset
-						(filter facts (lambda (fact) (and
-							(not (equal? (car fact) (quote tsql_parser_query_hint)))
-							(not (equal? (car fact) (quote tsql_parser_unnamed_output))))))))
+					(define tail_owns_order (and relation_scope (qassoc_get facts 'tsql_parser_set_tail_top false)))
+					(if relation_scope (tsql_check_nested_order order
+						(or tail_owns_order (not (nil? limit)) (not (nil? offset)))) true)
+					(if (and tail_owns_order (not (nil? offset))) (error "TOP cannot be combined with OFFSET") true)
+					/* A nested set's trailing ORDER belongs to the final SELECT's
+					TOP. Its names resolve against that branch, including inputs
+					that are absent from the UNION output. */
+					(define tail_index (- (count branches) 1))
+					(define branches (if tail_owns_order (mapIndex branches (lambda (i branch)
+						(if (equal? i tail_index)
+							(make_query_block (qb_schema branch) (qb_sources branch) (qb_fields branch)
+								(qb_where branch) (qb_group branch) (qb_having branch) order
+								(qb_limit branch) (qb_offset branch) (qb_hidden branch) (qb_stages branch) (qb_facts branch))
+							branch))) branches))
+					(define branches (map branches (lambda (branch)
+						(tsql_finalize_sources branch kind bindings blocked))))
+					(make_union_block mode
+						(tsql_union_contracts schema branches policy planning_session tx)
+						(if tail_owns_order nil (tsql_finalize_sources order child_kind bindings blocked))
+						limit offset (tsql_select_logical_facts facts)))
 				(cons _head _tail) (map node (lambda (item) (tsql_finalize_sources item child_kind bindings blocked)))
 				_ node)))))
-	(define tsql_select_prefix (parser (? tsql_keyword_top
-		(define top_count (or
+	(define tsql_select_prefix (parser (? (parser '(
+		tsql_keyword_top
+		(define amount (or
 			(parser '("(" (define count tsql_int) ")") count)
-			(parser '("(" (define expression tsql_expression) ")") (begin
-				(if (tsql_scalar_expression_allowed? expression) true
-					(error "TOP requires an invocation scalar"))
-				(list (quote sql_compile_expr) (quote tsql_compile_row_count) expression)))
-			tsql_int)))
-		(if (and (number? top_count) (< top_count 0)) (error "TOP requires a nonnegative count") top_count)))
+			(parser '("(" (define expression tsql_expression) ")") expression)
+			tsql_int))
+		(? (define percent tsql_keyword_percent))
+	) (if percent (begin
+			(define literal (match amount ((symbol sql_type_expr) value _type _collation) value _ amount))
+			(if (and (number? literal) (equal? literal 100)) (list nil true)
+				(error "TOP PERCENT currently requires a literal 100")))
+			(number? amount) (if (< amount 0) (error "TOP requires a nonnegative count") (list amount false))
+			(tsql_scalar_expression_allowed? amount) (list (list 'sql_compile_expr 'tsql_compile_row_count amount) false)
+			(error "TOP requires an invocation scalar"))))))
+
 	(define tsql_select_core (parser '(
 		tsql_keyword_select
 		(define distinct (or (parser tsql_keyword_distinct true)
 			(parser (? tsql_keyword_all) false)))
-		(define prefix_limit tsql_select_prefix)
+		(define top tsql_select_prefix)
 		(define cols (+ (or
 			/* Assignment aliases must precede expression comparisons. */
 			(parser '((define title (or tsql_result_identifier tsql_string)) "=" (define e tsql_expression)) '(title e))
@@ -4421,11 +4702,12 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(list (quote query-block) schema sources fields condition
 				(if (equal? mode 'distinct_projection_group) projected_exprs group)
 				having
-				nil prefix_limit nil '() '()
+				nil (if top (car top) nil) nil '() '()
 				(merge (list
 					/* The common name binder resolves all joined/derived sources.
 					HAVING names belong to the input scope in this frontend. */
 					(list (list (quote having_input_scope) true) (list 'order_alias_standalone true))
+					(if (and (not (nil? top)) (cadr top)) (list (list 'tsql_parser_top_all true)) '())
 					(if distinct (projection_distinct_facts mode) '())
 					(if unnamed_output (list (list (quote tsql_parser_unnamed_output) true)) '())))))))
 	/* Parentheses delimit query expressions. Keep this parser-only bit until
@@ -4433,7 +4715,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	(define tsql_select_branch (parser (or
 		(parser (define query tsql_select_core) (list query false))
 		(parser '("(" (define query tsql_select) ")") (list query true)))))
-	(define tsql_select_window (lambda (query order suffix_stage parenthesized) (begin
+	(define tsql_select_window (lambda (query order suffix_stage parenthesized set_tail_top) (begin
 		(if (and suffix_stage (nil? order)) (error "OFFSET requires ORDER BY") true)
 		(if (and (nil? order) (nil? suffix_stage)) query (begin
 			/* An outer window over a bracketed query is an ordinary derived source.
@@ -4442,21 +4724,23 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(match query
 				((symbol query-block) database sources fields condition group having previous_order limit offset hidden stages facts)
 				(begin
-					(if (and suffix_stage (not (nil? limit))) (error "TOP cannot be combined with OFFSET") true)
+					(if (and suffix_stage (or (not (nil? limit)) (qassoc_get facts 'tsql_parser_top_all false)))
+						(error "TOP cannot be combined with OFFSET") true)
 					(make_query_block database sources fields condition group having order
 						(if suffix_stage (car suffix_stage) limit)
 						(if suffix_stage (cadr suffix_stage) offset) hidden stages facts))
 				((symbol union-block) mode branches previous_order limit offset facts)
 				(list (quote union-block) mode branches order
 					(if suffix_stage (car suffix_stage) limit)
-					(if suffix_stage (cadr suffix_stage) offset) facts)))))))
+					(if suffix_stage (cadr suffix_stage) offset)
+					(if set_tail_top (qassoc_set facts 'tsql_parser_set_tail_top true) facts))))))))
 	(define tsql_select (parser '(
 		(define left tsql_select_branch)
 		(define terms (* (parser '(
 			tsql_keyword_union
 			(define mode (or (parser tsql_keyword_all (quote all)) (parser empty (quote distinct))))
 			(define right tsql_select_branch)
-		) (list mode (car right))) empty true))
+		) (list mode (car right) (cadr right))) empty true))
 		(?
 			tsql_keyword_order
 			tsql_keyword_by
@@ -4484,9 +4768,12 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(define suffix_stage tsql_select_suffix)
 		(? (define query_hint tsql_query_hints))
 	) (begin
+			(define tail (if (empty_list? terms) nil (nth terms (- (count terms) 1))))
+			(define tail_top (and (not (nil? tail)) (not (nth tail 2)) (query_block? (cadr tail))
+				(or (not (nil? (qb_limit (cadr tail)))) (qassoc_get (qb_facts (cadr tail)) 'tsql_parser_top_all false))))
 			(define query (tsql_select_window
 				(reduce terms (lambda (query term) (append_union_branch (car term) query (cadr term) nil nil nil)) (car left))
-				order suffix_stage (and (empty_list? terms) (cadr left))))
+				order suffix_stage (and (empty_list? terms) (cadr left)) tail_top))
 			(if query_hint (match query
 				((symbol query-block) db sources fields condition group having order limit offset hidden stages facts)
 				(make_query_block db sources fields condition group having order limit offset hidden stages
@@ -4543,6 +4830,12 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	(define tsql_write_limit (parser (or
 		(parser '(tsql_keyword_top "(" (define n tsql_int) ")")
 			(if (< n 0) (error "DML TOP must be nonnegative") n))
+		(parser '(tsql_keyword_top "(" (define amount tsql_expression) ")")
+			/* DML counts use the same invocation-scalar conversion as SELECT;
+			the shared mutation planner still owns target deduplication and TOP. */
+			(if (tsql_scalar_expression_allowed? amount)
+				(list 'sql_compile_expr 'tsql_compile_row_count amount)
+				(error "DML TOP requires an invocation scalar")))
 		(parser empty nil))))
 	(define tsql_update_assignment (parser '(
 		(? (define qualifier tsql_identifier) ".")
@@ -4671,7 +4964,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(if (and (equal? mode "alter") ifnotexists)
 				(error "ALTER VIEW does not accept IF NOT EXISTS") true)
 			(define query (sql_apply_view_column_aliases
-				(tsql_finalize_sources (nth captured 1) "query" '() '()) aliases))
+				(tsql_finalize_sources (nth captured 1) "relation" '() '()) aliases))
 			(if (tsql_view_has_metadata_scalar? query)
 				(error "COL_LENGTH in stored views requires a consuming compile policy") true)
 			(bind_query_names (tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views query policy planning_session tx) tx planning_session)
@@ -4771,14 +5064,20 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	))
 	/* INSERT TOP constrains the existing source query's final window. It does
 	not count, materialize, or reserve IDs for rows which the planner will skip. */
+	/* Only two literals have an ordering at compile time. Keep both
+	row-count conversions in the invocation for parameterized windows. */
+	(define tsql_insert_bound (lambda (source target)
+		(if (nil? source) target
+			(and (number? source) (number? target)) (min source target)
+			(list 'min source target))))
 	(define tsql_insert_limit_query (lambda (query limit)
 		(if (nil? limit) query (match query
 			((symbol query-block) db sources fields where group having order old_limit offset hidden stages facts)
 			(make_query_block db sources fields where group having order
-				(if (nil? old_limit) limit (min old_limit limit)) offset hidden stages facts)
+				(tsql_insert_bound old_limit limit) offset hidden stages facts)
 			((symbol union-block) mode branches order old_limit offset facts)
 			(list (quote union-block) mode branches order
-				(if (nil? old_limit) limit (min old_limit limit)) offset facts)
+				(tsql_insert_bound old_limit limit) offset facts)
 			_ (error "INSERT TOP requires a SELECT source")))))
 	(define tsql_insert_into (parser '(
 		tsql_keyword_insert (define limit tsql_write_limit) (? tsql_keyword_into)
@@ -4799,14 +5098,17 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(define columns (map declarations (lambda (column) (column "Field"))))
 			(if (reduce rows (lambda (valid row) (and valid (equal? (count row) (count columns)))) true)
 				true (error "INSERT column count does not match value count"))
-			/* VALUES is a syntax-bounded batch. Limit that batch before native ID
-			reservation; SELECT limits stay in the shared logical query block. */
-			(define rows (map (if (nil? limit) rows (slice rows 0 limit)) (lambda (row)
+			/* Only literal counts can truncate the syntax here. Invocation bounds
+			belong to the same query window as INSERT SELECT, before ID allocation. */
+			(define dynamic_limit (and (not (nil? limit)) (not (number? limit))))
+			(define rows (map (if (number? limit) (slice rows 0 limit) rows) (lambda (row)
 				(map (produceN (count columns)) (lambda (i)
 					(tsql_assignment_value
 						(tsql_finalize_sources (nth row i) "query" cte_bindings '()) (nth declarations i)))))))
-			(if (reduce rows (lambda (found row) (or found (tsql_dataset_contains_inner_select row))) false)
-				(tsql_insert_select_plan database tbl columns explicit_columns (tsql_values_to_select_query database columns rows))
+			(if (or dynamic_limit
+				(reduce rows (lambda (found row) (or found (tsql_dataset_contains_inner_select row))) false))
+				(tsql_insert_select_plan database tbl columns explicit_columns
+					(tsql_insert_limit_query (tsql_values_to_select_query database columns rows) (if dynamic_limit limit nil)))
 				(begin
 					(define typed_rows (map rows (lambda (row) (map (produceN (count columns))
 						(lambda (i) (tsql_assignment_expr (nth row i) (nth declarations i)))))))
@@ -4835,10 +5137,17 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(if describe (begin
 				(tsql_insert_declarations database tbl '() planning_session tx)
 				(list (quote quote) '()))
-				(tsql_identity_insert_statement database tbl identity false '()
-					(tsql_native_insert_expr (quote __tsql_insert_target) identity '()
-						(if (equal?? limit 0) '('list) '('list '(list)))
-						(if (equal?? limit 0) 0 1) true (sql_write_column_declarations database tbl planning_session tx))))))))
+				(begin
+					(define declarations (sql_write_column_declarations database tbl planning_session tx))
+					(define emit (lambda (n)
+						(tsql_native_insert_expr (quote __tsql_insert_target) identity '()
+							(if (equal? n 0) '('list) '('list '(list)))
+							n true declarations)))
+					/* Keep zero-row statement effects, without reserving an identity. */
+					(tsql_identity_insert_statement database tbl identity false '()
+						(if (nil? limit) (emit 1)
+							(number? limit) (emit (min 1 limit))
+							(list 'if (list '> (sql_type_formula '() limit) 0) (emit 1) (emit 0))))))))))
 	(define tsql_insert_select (parser '(
 		tsql_keyword_insert (define limit tsql_write_limit) (? tsql_keyword_into)
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
