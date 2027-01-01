@@ -59,12 +59,50 @@ Reference: https://learn.microsoft.com/sql/relational-databases/databases/databa
 (define tsql_identifier_bmp (lambda (name)
 	(if (regexp_test name "[\\x{10000}-\\x{10FFFF}]")
 		(error "supplementary characters are not supported in regular identifiers") name)))
+/* SQL source names share the native folded identifier relation. Sorting once
+keeps export validation linear after sorting without approximating Unicode
+folding through lowercase strings. */
+(define tsql_unique_source_names? (lambda (names)
+	(cadr (reduce (sort names (collate "unicode-simple-fold" false))
+		(lambda (state name) (list name (and (cadr state)
+			(or (nil? (car state)) (not (equal?? (car state) name)))))) (list nil true)))))
+/* Resolve finite generated-source directories with the actual folded name
+relation. Each lookup is logarithmic, including wide UNPIVOT input lists. */
+(define tsql_source_name_directory (lambda (names) (begin
+	(define less (collate "unicode-simple-fold" false))
+	(define ordered (sort names less))
+	(define lookup (lambda (name low high)
+		(if (>= low high) nil (begin
+			(define middle (floor (/ (+ low high) 2)))
+			(define candidate (nth ordered middle))
+			(if (equal?? name candidate)
+				(if (or (and (> middle 0) (equal?? name (nth ordered (- middle 1))))
+					(and (< (+ middle 1) (count ordered)) (equal?? name (nth ordered (+ middle 1)))))
+					(error "ambiguous generated-source column: " name) candidate)
+				(less name candidate) (lookup name low middle)
+				(lookup name (+ middle 1) high))))))
+	(lambda (name) (lookup name 0 (count ordered))))))
+/* UNPIVOT requires identical input declarations, rather than UNION's ordinary
+common-type promotion. The second direct input reference is a type witness;
+only the selected value's formula survives annotation lowering. */
+(define tsql_unpivot_value_compiler (lambda (infos) (begin
+	(define selected (car infos))
+	(define reference (cadr infos))
+	(if (and (expression_equal? (sql_info_datatype selected) (sql_info_datatype reference))
+		(expression_equal? (sql_info_collation selected) (sql_info_collation reference))) selected
+		(tsql_raise_error 8167 "conflicting column types in the UNPIVOT list" 1)))))
+/* A PIVOT discriminator has its own documented type restriction, independent
+of whether the ordinary comparison operator could compare its native bytes. */
+(define tsql_pivot_comparison_compiler (lambda (infos)
+	(if (has? '("IMAGE" "ROWVERSION" "TIMESTAMP") (sql_info_type (car infos)))
+		(error "PIVOT discriminator cannot be image or rowversion")
+		((tsql_comparison_compiler "eq") infos))))
 /* A statement keyword cannot become an implicit alias when a batch omits a semicolon. */
 /* OFFSET and ROW remain ordinary names outside a paging clause.
 The SELECT suffix consumes them after its ordering expressions. */
 (define tsql_identifier_unquoted (parser (define token (capture (not
 	(regex "[\\p{L}\\p{Nl}_][\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]*" false false)
-	(regex "(?:NOT|IN|BETWEEN|AS|ON|WHERE|GROUP|BY|VALUES|FROM|FULL|LEFT|RIGHT|INNER|OUTER|CROSS|JOIN|SELECT|UNION|ALL|INSERT|SET|ORDER|LIMIT|TRIM|LTRIM|RTRIM|TOP|FETCH|ROWS|ONLY|CASE|WHEN|THEN|ELSE|END|HAVING|WITH|OPTION|IF|BEGIN|DECLARE|EXEC|EXECUTE|CREATE|ALTER|DROP|UPDATE|DELETE|COMMIT|ROLLBACK|WHILE|BREAK|CONTINUE|RETURN|THROW)(?:[^\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]|$)" true false))))
+	(regex "(?:NOT|IN|BETWEEN|AS|ON|WHERE|GROUP|BY|VALUES|FROM|FOR|PIVOT|UNPIVOT|FULL|LEFT|RIGHT|INNER|OUTER|CROSS|JOIN|SELECT|UNION|ALL|INSERT|SET|ORDER|LIMIT|TRIM|LTRIM|RTRIM|TOP|FETCH|ROWS|ONLY|CASE|WHEN|THEN|ELSE|END|HAVING|WITH|OPTION|IF|BEGIN|DECLARE|EXEC|EXECUTE|CREATE|ALTER|DROP|UPDATE|DELETE|COMMIT|ROLLBACK|WHILE|BREAK|CONTINUE|RETURN|THROW)(?:[^\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]|$)" true false))))
 	(tsql_identifier_bmp (cadr token))))
 (define tsql_identifier_quoted (parser (or
 	(parser '("[" (define id (regex "(?:[^\\]]|\\]\\])+" false false)) "]") (replace id "]]" "]"))
@@ -3827,6 +3865,10 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				_ (source_relation src))))))
 	(define tsql_attach_join_suffix (lambda (left suffix)
 		(match suffix
+			'((symbol tsql_pending_unpivot_suffix) value pivot columns alias)
+			(list (list alias schema (list 'tsql_pending_unpivot left value pivot columns) false nil nil))
+			'((symbol tsql_pending_pivot_suffix) aggregate value pivot columns alias)
+			(list (list alias schema (list 'tsql_pending_pivot left aggregate value pivot columns) false nil nil))
 			'((symbol tsql_pending_full_suffix) right predicate)
 			(list (list (source_alias (car left)) (source_schema (car left))
 				(list 'tsql_pending_full_join left right predicate) false nil nil))
@@ -3862,6 +3904,17 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	that operand; they do not turn its aliases into a derived SELECT scope. */
 	(define tsql_join_input (parser (define input tabledefs) input))
 	(define tsql_join_suffix (parser (or
+		(parser '(tsql_keyword_unpivot "(" (define value tsql_identifier)
+			tsql_keyword_for (define pivot tsql_identifier) tsql_keyword_in
+			"(" (define columns (+ tsql_identifier ",")) ")" ")"
+			(? tsql_keyword_as) (define alias tsql_identifier))
+			(list 'tsql_pending_unpivot_suffix value pivot columns alias))
+		(parser '(tsql_keyword_pivot "("
+			(define aggregate tsql_identifier_unquoted) "(" (define value tsql_identifier) ")"
+			tsql_keyword_for (define pivot tsql_identifier) tsql_keyword_in
+			"(" (define columns (+ tsql_identifier ",")) ")" ")"
+			(? tsql_keyword_as) (define alias tsql_identifier))
+			(list 'tsql_pending_pivot_suffix (toUpper aggregate) value pivot columns alias))
 		(parser '(tsql_keyword_full (? tsql_keyword_outer) tsql_keyword_join
 			(define right tsql_join_input) tsql_keyword_on (define predicate tsql_expression))
 			(list 'tsql_pending_full_suffix right predicate))
@@ -4099,6 +4152,80 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(list (append (car state) src) (cadr state) (nth state 2) (nth state 3) (nth state 4))))))
 			(list '() '() '() '() '()))))
 
+	/* Capture the visible column names for this compilation only. Stored
+	views keep the lexical source instead of its bound catalog snapshot. */
+	(define tsql_pivot_input_names (lambda (input)
+		(queryplan_result_titles (sql_bind_catalog_declarations
+			(sql_expand_views input policy planning_session tx) tx planning_session))))
+	/* PIVOT is a grouped logical projection. Every non-pivot/value input column
+	is a grouping column, including columns the outer SELECT does not project.
+	No physical table or frontend row loop is needed; the ordinary planner owns
+	conditional aggregates, joins, windows in the input and group caches.
+	https://learn.microsoft.com/sql/t-sql/queries/from-transact-sql */
+	(define tsql_pivot_query (lambda (input aggregate value pivot columns) (begin
+		(if (has? '("SUM" "AVG" "MIN" "MAX" "COUNT" "COUNT_BIG") aggregate) true
+			(error "unsupported PIVOT aggregate: " aggregate))
+		(define names (tsql_pivot_input_names input))
+		(map (list value pivot) (lambda (name)
+			(if (equal? (count (filter names (lambda (candidate) (equal?? candidate name)))) 1) true
+				(error "PIVOT requires one input column named " name))))
+		(define value (find names (lambda (name) (equal?? name value)) nil))
+		(define pivot (find names (lambda (name) (equal?? name pivot)) nil))
+		(define groups (filter names (lambda (name) (not (or (equal?? name value) (equal?? name pivot))))))
+		(define outputs (merge (list groups columns)))
+		(if (tsql_unique_source_names? outputs) true
+			(error "duplicate PIVOT output column"))
+		(define alias "__tsql_pivot_input")
+		(define column (lambda (name) (list 'sql_compile_column 'tsql_compile_column
+			(list 'get_column alias false name false))))
+		(define grouped_fields (merge (map groups (lambda (name) (list name (column name))))))
+		(define pivot_fields (merge (map columns (lambda (name) (begin
+			/* SQL Server compares each output name after conversion to the
+			discriminator's datatype. Reuse the frontend's declared comparison
+			conversion, including numeric discriminator values and collation. */
+			(define matches (list 'sql_compile_expr 'tsql_pivot_comparison_compiler (column pivot)
+				(list 'sql_type_expr name (list "NVARCHAR" '(128)) nil)))
+			(define selected (tsql_case_expr (list (list matches (column value))) nil))
+			(define expression (if (has? '("COUNT" "COUNT_BIG") aggregate)
+				(list 'sql_type_expr (list 'aggregate (list 'if (list 'nil? selected) 0 1) '+ 0)
+					(if (equal? aggregate "COUNT_BIG") "BIGINT" "INT") nil)
+				(equal? aggregate "AVG")
+				(tsql_aggregate_expr aggregate (sql_avg_expr selected (sql_aggregates "SUM") (sql_aggregates "COUNT")) selected)
+				(begin (define reducer (sql_aggregates aggregate))
+					(tsql_aggregate_expr aggregate (list 'aggregate selected (car reducer) (cadr reducer)) selected))))
+			(list name expression))))))
+		(make_query_block schema (list (list alias schema input false nil nil))
+			(merge (list grouped_fields pivot_fields)) true (map groups column) nil nil nil nil nil nil nil))))
+	/* Narrowing is ordinary UNION ALL over projections. NULL source values
+	disappear; duplicates remain duplicates. The common multi-scan planner can
+	choose execution without a frontend materialization or row callback. */
+	(define tsql_unpivot_query (lambda (input value pivot columns) (begin
+		(define names (tsql_pivot_input_names input))
+		(if (and (not (equal?? value pivot))
+			(nil? (find names (lambda (name) (or (equal?? name value) (equal?? name pivot))) nil))) true
+			(error "UNPIVOT output column already exists"))
+		(if (tsql_unique_source_names? columns) true (error "duplicate UNPIVOT input column"))
+		(define directory (tsql_source_name_directory names))
+		(define selected (map columns (lambda (name) (begin
+			(define actual (directory name))
+			(if actual actual
+				(error "UNPIVOT requires one input column named " name))))))
+		(define selected_directory (tsql_source_name_directory selected))
+		(define remaining (filter names (lambda (name)
+			(nil? (selected_directory name)))))
+		(define alias "__tsql_unpivot_input")
+		(define column (lambda (name) (list 'sql_compile_column 'tsql_compile_column
+			(list 'get_column alias false name false))))
+		(define fields (merge (map remaining (lambda (name) (list name (column name))))))
+		(make_union_block 'all (mapIndex selected (lambda (index name)
+			(make_query_block schema (list (list alias schema input false nil nil))
+				(merge (list fields (list value
+					(list 'sql_compile_expr 'tsql_unpivot_value_compiler (column name) (column (car selected)))
+					pivot (list 'sql_type_expr (nth columns index) (list "NVARCHAR" '(128))
+						(list "utf8mb4_general_ci" 2)))))
+				(tsql_predicate_expr (list 'not (list 'nil? (column name))))
+				nil nil nil nil nil nil nil nil))) nil nil nil nil))))
+
 	/* Parser-only source recipes are bound once at the statement's compile
 	boundary. Local definitions become ordinary derived logical queries; native
 	names retain the existing catalog, policy and schema-guard path. Nothing here
@@ -4128,6 +4255,18 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 							(tsql_apply_derived_column_aliases exported aliases))) available)))) bindings))
 			"source" (match node '(id database relation outer join declarations) (begin
 				(define resolved (match relation
+					((symbol tsql_pending_unpivot) sources value pivot columns)
+					(list id database (tsql_unpivot_query
+						(tsql_finalize_sources (make_query_block database sources
+							(list "*" (list 'sql_compile_column 'tsql_compile_column
+								(list 'get_column nil false "*" false))) true nil nil nil nil nil nil nil nil)
+							child_kind bindings blocked) value pivot columns) outer nil nil)
+					((symbol tsql_pending_pivot) sources aggregate value pivot columns)
+					(list id database (tsql_pivot_query
+						(tsql_finalize_sources (make_query_block database sources
+							(list "*" (list 'sql_compile_column 'tsql_compile_column
+								(list 'get_column nil false "*" false))) true nil nil nil nil nil nil nil nil)
+							child_kind bindings blocked) aggregate value pivot columns) outer nil nil)
 					((symbol tsql_source_name) name qualified_visible) (begin
 						(define local (find bindings (lambda (entry) (equal?? (car entry) name)) nil))
 						(if local (list id database (cadr local) outer nil nil)
