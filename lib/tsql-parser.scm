@@ -1,6 +1,8 @@
 /* Copyright (C) 2026 Carl-Philip Hänsch
 SPDX-License-Identifier: GPL-3.0-or-later */
 
+(import "tsql-tokens.scm")
+
 /* Independent T-SQL grammar. Statements emit the canonical query AST and
 existing native DDL/DML operations, as the other SQL frontends do. */
 /* Conversion closures capture the error constructor during module loading. */
@@ -20,11 +22,17 @@ The negative accumulator also represents the minimum int64 without overflow. */
 		(define coefficient (reduce (produceN (strlen digits)) (lambda (acc i)
 			(- (* acc 10) (intdiv (simplify (substr digits i 1)) 1))) 0))
 		(if negative coefficient (- 0 coefficient)))))))
-(define tsql_int (parser (define value (regex "-?[0-9]+")) (tsql_parse_integer value)))
-(define tsql_number (parser (define value (regex "-?(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:e-?[0-9]+)?" true))
+(define tsql_int (parser (define token (capture (regex "-?[0-9]+" false false)))
+	(tsql_parse_integer (cadr token))))
+/* An exponent marker with no digits denotes exponent zero in SQL Server.
+Consume it maximally: 12ELSE is not the integer 12 followed by ELSE. */
+(define tsql_number (parser (define token (capture
+	(regex "-?(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:e[+-]?[0-9]*)?" true false)))
 	(begin
+		(define value (cadr token))
+		(define numeric_text (regexp_replace value "[eE][+-]?$" "e0"))
 		(define integer (regexp_test value "^-?[0-9]+$"))
-		(define number (if integer (tsql_parse_integer value) (simplify value)))
+		(define number (if integer (tsql_parse_integer value) (simplify numeric_text)))
 		/* Syntax owns the SQL contract, including numeric zero and one.
 		The shared scalar equality considers these equal to Boolean values. */
 		(list (quote sql_type_expr) number
@@ -251,7 +259,7 @@ https://learn.microsoft.com/sql/t-sql/data-types/constants-transact-sql */
 (define tsql_hex_literal (parser (define value sql_hex_literal)
 	(list (quote sql_type_expr) value "VARBINARY" nil)))
 (define tsql_literal (parser (or
-	(parser (atom "NULL" true) (sql_null_literal)) tsql_hex_literal tsql_number tsql_text_literal)))
+	(parser tsql_keyword_null (sql_null_literal)) tsql_hex_literal tsql_number tsql_text_literal)))
 /* Binary semantics are chosen from declared SQL contracts at the shared
 compile boundary. Byte equality reuses the native collation-aware operator;
 no SQL type wrapper survives into execution or storage. */
@@ -319,7 +327,7 @@ markers are decorrelated. No executable annotation survives SQL compilation. */
 	encoding independently; the frontend owns national-character width. */
 	(match name "BIT" "BOOLEAN" "TIMESTAMP" "ROWVERSION" _ name)))
 (define tsql_type_dimensions (parser (or
-	(parser '("(" (atom "MAX" true) ")") (list -1))
+	(parser '("(" tsql_keyword_max ")") (list -1))
 	(parser '("(" (define precision tsql_int) "," (define scale tsql_int) ")") (list precision scale))
 	(parser '("(" (define length tsql_int) ")") (list length))
 	(parser empty (list)))))
@@ -389,10 +397,10 @@ The native declaration owner validates historical NULLs under its lease. */
 		((parser (define declarations (+ (parser '(
 			(define name tsql_variable_name)
 			(define type tsql_declared_type) (define dimensions tsql_type_dimensions)
-			(define output (? (or (atom "OUTPUT" true) (atom "OUT" true))))
+			(define output (? (or tsql_keyword_output tsql_keyword_out)))
 		) (if output (list (toLower name) (tsql_parameter_declaration _schema type dimensions) true)
 				(list (toLower name) (tsql_parameter_declaration _schema type dimensions)))) ","))
-			(tsql_unique_parameters declarations) "^(?:/\\*.*?\\*/|--[^\r\n]*(?:[\r\n]|$)|[\r\n\t ]+)+") text))))
+			(tsql_unique_parameters declarations) "^(?:/\\*.*?\\*/|--[^\r\n]*(?:[\r\n]|$)|[\\x{0009}-\\x{000D}\\x{0085}\\p{Z}]+)+") text))))
 /* Identity eligibility is a declaration-time dialect rule. Allocate values
 with the existing native auto_increment option, without another allocator or
 runtime SQL type checks. Numeric declarations may only have zero scale. */
@@ -1604,53 +1612,53 @@ runtime errors are never caught and classified by their message text. */
 		(if (equal? type "TINYINT") "SMALLINT" type) nil))))
 (define tsql_negate_expr (lambda (value)
 	(list (quote sql_compile_expr) (quote tsql_compile_negate) value)))
-(define tsql_key_placement (parser (? (or (atom "CLUSTERED" true) (atom "NONCLUSTERED" true)))))
+(define tsql_key_placement (parser (? (or tsql_keyword_clustered tsql_keyword_nonclustered))))
 (define tsql_key_columns (parser (define columns (+ (parser '(
-	(define name tsql_identifier) (? (or (atom "ASC" true) (atom "DESC" true)))) name) ",")) columns))
+	(define name tsql_identifier) (? (or tsql_keyword_asc tsql_keyword_desc))) name) ",")) columns))
 /* Physical access preferences are accepted as syntax only. They do not
 enter the AST or constrain the common planner, native isolation, or autoindexes.
 Semantic requests to bypass constraints/triggers are deliberately excluded. */
 (define tsql_hint_index (parser (or tsql_int tsql_identifier)))
 (define tsql_table_hint (parser (or
-	(parser '((atom "INDEX" true) (? "=") "(" (+ tsql_hint_index ",") ")") true)
-	(parser '((atom "FORCESEEK" true) (? "(" tsql_hint_index "(" (+ tsql_identifier ",") ")" ")")) true)
+	(parser '(tsql_keyword_index (? "=") "(" (+ tsql_hint_index ",") ")") true)
+	(parser '(tsql_keyword_forceseek (? "(" tsql_hint_index "(" (+ tsql_identifier ",") ")" ")")) true)
 	(parser (regex "(?:NOEXPAND|FORCESCAN|HOLDLOCK|NOLOCK|NOWAIT|PAGLOCK|READCOMMITTEDLOCK|READCOMMITTED|READPAST|READUNCOMMITTED|REPEATABLEREAD|ROWLOCK|SERIALIZABLE|SNAPSHOT|TABLOCKX|TABLOCK|UPDLOCK|XLOCK)\\b" true) true)
 )))
 (define tsql_table_hints (parser (or
-	(parser '((atom "WITH" true) "(" (+ tsql_table_hint (? ",")) ")") true)
+	(parser '(tsql_keyword_with "(" (+ tsql_table_hint (? ",")) ")") true)
 	/* The legacy parenthesized spelling permits a single simple hint. */
 	(parser '("(" (regex "(?:NOLOCK|READUNCOMMITTED|READCOMMITTED|REPEATABLEREAD|SERIALIZABLE|HOLDLOCK|ROWLOCK|PAGLOCK|TABLOCKX|TABLOCK|UPDLOCK|XLOCK|NOWAIT)\\b" true) ")") true)
 )))
 (define tsql_query_hint (parser (or
-	(parser '((regex "(?:HASH|LOOP|MERGE)\\b" true) (atom "JOIN" true)) true)
-	(parser '((regex "(?:HASH|ORDER)\\b" true) (atom "GROUP" true)) true)
-	(parser '((regex "(?:HASH|MERGE|CONCAT)\\b" true) (atom "UNION" true)) true)
-	(parser '((atom "FORCE" true) (atom "ORDER" true)) true)
+	(parser '((regex "(?:HASH|LOOP|MERGE)\\b" true) tsql_keyword_join) true)
+	(parser '((regex "(?:HASH|ORDER)\\b" true) tsql_keyword_group) true)
+	(parser '((regex "(?:HASH|MERGE|CONCAT)\\b" true) tsql_keyword_union) true)
+	(parser '(tsql_keyword_force tsql_keyword_order) true)
 	(parser (regex "(?:RECOMPILE|ROBUST\\s+PLAN|KEEPFIXED\\s+PLAN|KEEP\\s+PLAN)\\b" true) true)
 	(parser '((regex "(?:MAXDOP|MAXRECURSION|FAST)\\b" true) tsql_int) true)
-	(parser '((atom "USE" true) (atom "HINT" true) "(" (+ tsql_string ",") ")") true)
-	(parser '((atom "OPTIMIZE" true) (atom "FOR" true) (or
-		(atom "UNKNOWN" true)
-		'("(" (+ '("@" tsql_identifier (or (atom "UNKNOWN" true) '("=" tsql_literal))) ",") ")"))) true)
-	(parser '((atom "TABLE" true) (atom "HINT" true) "(" tsql_identifier "," (+ tsql_table_hint ",") ")") true)
+	(parser '(tsql_keyword_use tsql_keyword_hint "(" (+ tsql_string ",") ")") true)
+	(parser '(tsql_keyword_optimize tsql_keyword_for (or
+		tsql_keyword_unknown
+		'("(" (+ '("@" tsql_identifier (or tsql_keyword_unknown '("=" tsql_literal))) ",") ")"))) true)
+	(parser '(tsql_keyword_table tsql_keyword_hint "(" tsql_identifier "," (+ tsql_table_hint ",") ")") true)
 )))
-(define tsql_query_hints (parser '((atom "OPTION" true) "(" (+ tsql_query_hint ",") ")") true))
+(define tsql_query_hints (parser '(tsql_keyword_option "(" (+ tsql_query_hint ",") ")") true))
 /* Index layout options are compile-time spelling, not persistent metadata.
 The two options which change uniqueness/admission remain explicit contracts. */
-(define tsql_on_off (parser (or (atom "ON" true) (atom "OFF" true))))
-(define tsql_index_wait (parser '("(" (atom "WAIT_AT_LOW_PRIORITY" true) "("
-	(atom "MAX_DURATION" true) "=" tsql_int (atom "MINUTES" true) ","
-	(atom "ABORT_AFTER_WAIT" true) "=" (regex "(?:NONE|SELF|BLOCKERS)\\b" true) ")" ")") true))
+(define tsql_on_off (parser (or tsql_keyword_on tsql_keyword_off)))
+(define tsql_index_wait (parser '("(" tsql_keyword_wait_at_low_priority "("
+	tsql_keyword_max_duration "=" tsql_int tsql_keyword_minutes ","
+	tsql_keyword_abort_after_wait "=" (regex "(?:NONE|SELF|BLOCKERS)\\b" true) ")" ")") true))
 (define tsql_index_option (parser (or
 	(parser '((define name (regex "(?:IGNORE_DUP_KEY|DROP_EXISTING)\\b" true)) "=" (define value tsql_on_off))
 		(list (toUpper name) (equal? (toUpper value) "ON")))
 	(parser '((regex "(?:PAD_INDEX|SORT_IN_TEMPDB|STATISTICS_NORECOMPUTE|STATISTICS_INCREMENTAL|ALLOW_ROW_LOCKS|ALLOW_PAGE_LOCKS|OPTIMIZE_FOR_SEQUENTIAL_KEY|RESUMABLE|LOB_COMPACTION)\\b" true) "=" tsql_on_off) '())
-	(parser '((atom "ONLINE" true) "=" tsql_on_off (? tsql_index_wait)) '())
-	(parser '((regex "(?:FILLFACTOR|MAXDOP|MAX_DURATION)\\b" true) "=" tsql_int (? (atom "MINUTES" true))) '())
-	(parser '((atom "DATA_COMPRESSION" true) "=" (regex "(?:NONE|ROW|PAGE|COLUMNSTORE_ARCHIVE|COLUMNSTORE)\\b" true)) '())
+	(parser '(tsql_keyword_online "=" tsql_on_off (? tsql_index_wait)) '())
+	(parser '((regex "(?:FILLFACTOR|MAXDOP|MAX_DURATION)\\b" true) "=" tsql_int (? tsql_keyword_minutes)) '())
+	(parser '(tsql_keyword_data_compression "=" (regex "(?:NONE|ROW|PAGE|COLUMNSTORE_ARCHIVE|COLUMNSTORE)\\b" true)) '())
 )))
-(define tsql_index_options (parser '((atom "WITH" true) "(" (define options (+ tsql_index_option ",")) ")") (merge options)))
-(define tsql_index_location (parser '((atom "ON" true) tsql_identifier (? "(" tsql_identifier ")")) true))
+(define tsql_index_options (parser '(tsql_keyword_with "(" (define options (+ tsql_index_option ",")) ")") (merge options)))
+(define tsql_index_location (parser '(tsql_keyword_on tsql_identifier (? "(" tsql_identifier ")")) true))
 (define tsql_check_index_options (lambda (options unique) (match options
 	(cons _ _) (begin
 		(if (and unique (options "IGNORE_DUP_KEY")) (error "IGNORE_DUP_KEY=ON requires native duplicate suppression") true)
@@ -1666,23 +1674,23 @@ The two options which change uniqueness/admission remain explicit contracts. */
 	(parser (define value tsql_literal) value))))
 (define tsql_clock_default (parser (or
 	(parser '("(" tsql_clock_default ")") true)
-	'((atom "GETDATE" true) "(" ")") '((atom "SYSDATETIME" true) "(" ")")
-	(atom "CURRENT_TIMESTAMP" true))))
+	'(tsql_keyword_getdate "(" ")") '(tsql_keyword_sysdatetime "(" ")")
+	tsql_keyword_current_timestamp)))
 (define tsql_column_attributes (lambda (default_parser) (parser (define attrs (* (or
-	(parser '((? (atom "CONSTRAINT" true) (define key tsql_identifier)) (atom "PRIMARY" true) (atom "KEY" true) tsql_key_placement tsql_key_layout)
+	(parser '((? tsql_keyword_constraint (define key tsql_identifier)) tsql_keyword_primary tsql_keyword_key tsql_key_placement tsql_key_layout)
 		(if key (list "primary" true "null" false "constraint_name" key) '("primary" true "null" false)))
-	(parser '((? (atom "CONSTRAINT" true) (define key tsql_identifier)) (atom "UNIQUE" true) tsql_key_placement tsql_key_layout)
+	(parser '((? tsql_keyword_constraint (define key tsql_identifier)) tsql_keyword_unique tsql_key_placement tsql_key_layout)
 		(if key (list "unique" true "nulls_not_distinct" true "constraint_name" key) '("unique" true "nulls_not_distinct" true)))
-	(parser '((atom "NOT" true) (atom "NULL" true)) '("null" false))
-	(parser (atom "NULL" true) '("null" true))
-	(parser '((atom "IDENTITY" true) (? "(" (define seed tsql_int) "," (define increment tsql_int) ")"))
+	(parser '(tsql_keyword_not tsql_keyword_null) '("null" false))
+	(parser tsql_keyword_null '("null" true))
+	(parser '(tsql_keyword_identity (? "(" (define seed tsql_int) "," (define increment tsql_int) ")"))
 		(if (and (or (nil? seed) (>= seed 1)) (or (nil? increment) (equal? increment 1)))
 			(list "auto_increment" true "identity_seed" (coalesceNil seed 1))
 			(error "IDENTITY currently requires a positive seed and increment 1")))
-	(parser '((? (atom "CONSTRAINT" true) (define key tsql_identifier))
-		(atom "DEFAULT" true) (define value default_parser))
+	(parser '((? tsql_keyword_constraint (define key tsql_identifier))
+		tsql_keyword_default (define value default_parser))
 		(merge value (if key (list "default_name" key) '())))
-	(parser '((atom "COLLATE" true) (define collation tsql_identifier)) (list "collate" collation))
+	(parser '(tsql_keyword_collate (define collation tsql_identifier)) (list "collate" collation))
 ))) (begin
 		(if (> (count (filter attrs (lambda (attr)
 			(or (has_assoc? attr "default") (has_assoc? attr "default_expression"))))) 1)
@@ -1916,10 +1924,10 @@ chosen from the frontend contract; only the count expression reaches the scan. *
 (define tsql_compile_row_count (lambda (infos) (begin
 	(define info (tsql_convert_value_info (car infos) "BIGINT" nil))
 	(sql_info (list (quote tsql_row_count) (sql_info_formula info)) "BIGINT" nil))))
-(define tsql_select_suffix (parser (? (atom "OFFSET" true) (define offset tsql_int)
-	(or (atom "ROW" true) (atom "ROWS" true))
-	(? (atom "FETCH" true) (or (atom "FIRST" true) (atom "NEXT" true))
-		(define limit tsql_int) (or (atom "ROW" true) (atom "ROWS" true)) (atom "ONLY" true)))
+(define tsql_select_suffix (parser (? tsql_keyword_offset (define offset tsql_int)
+	(or tsql_keyword_row tsql_keyword_rows)
+	(? tsql_keyword_fetch (or tsql_keyword_first tsql_keyword_next)
+		(define limit tsql_int) (or tsql_keyword_row tsql_keyword_rows) tsql_keyword_only))
 	(if (nil? offset) nil (if (or (< offset 0) (and limit (< limit 0)))
 		(error "OFFSET and FETCH require nonnegative counts") (list limit offset)))))
 /* Operator selection and implicit conversions use the SQL argument contracts.
@@ -3375,21 +3383,21 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		)
 	))
 	(define tsql_expression (parser (or
-		(parser '((define a tsql_expression1) (atom "OR" true) (define b (+ tsql_expression1 (atom "OR" true)))) (cons (quote or) (cons a b)))
+		(parser '((define a tsql_expression1) tsql_keyword_or (define b (+ tsql_expression1 tsql_keyword_or))) (cons (quote or) (cons a b)))
 		tsql_expression1
 	)))
 	(define tsql_expression1 (parser (or
-		(parser '((define a tsql_expression2) (atom "AND" true) (define b (+ tsql_expression2 (atom "AND" true)))) (cons (quote and) (cons a b)))
+		(parser '((define a tsql_expression2) tsql_keyword_and (define b (+ tsql_expression2 tsql_keyword_and))) (cons (quote and) (cons a b)))
 		tsql_expression2
 	)))
 	(define tsql_in_values (parser (or
 		(parser '("(" "?*" ")") (sql_in_array_parameter parse_counters))
 		(parser '("(" (define values (+ tsql_expression ",")) ")") (cons list values)))))
 	(define tsql_expression2 (parser (or
-		(parser '((atom "NOT" true) (atom "EXISTS" true) "(" (define sub tsql_select) ")") (list (quote not) (tsql_predicate_expr (list (quote inner_select_exists) sub))))
-		(parser '((atom "NOT" true) (define expr tsql_expression2)) '('sql_not expr))
-		(parser '((define a tsql_expression3) (atom "IN" true) "(" (define sub tsql_select) ")") (tsql_predicate_expr '('inner_select_in a sub)))
-		(parser '((define a tsql_expression3) (atom "NOT" true) (atom "IN" true) "(" (define sub tsql_select) ")") (tsql_predicate_expr (list (quote not) (list (quote inner_select_in) a sub))))
+		(parser '(tsql_keyword_not tsql_keyword_exists "(" (define sub tsql_select) ")") (list (quote not) (tsql_predicate_expr (list (quote inner_select_exists) sub))))
+		(parser '(tsql_keyword_not (define expr tsql_expression2)) '('sql_not expr))
+		(parser '((define a tsql_expression3) tsql_keyword_in "(" (define sub tsql_select) ")") (tsql_predicate_expr '('inner_select_in a sub)))
+		(parser '((define a tsql_expression3) tsql_keyword_not tsql_keyword_in "(" (define sub tsql_select) ")") (tsql_predicate_expr (list (quote not) (list (quote inner_select_in) a sub))))
 		(parser '((define a tsql_expression3) (define op (or
 			(parser "=" "eq")
 			(parser "<>" "ne")
@@ -3398,15 +3406,15 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(parser ">=" "ge")
 			(parser "<" "lt")
 			(parser ">" "gt")
-			(parser '((atom "IS" true) (atom "NOT" true) (atom "DISTINCT" true) (atom "FROM" true)) "not_distinct")
-			(parser '((atom "IS" true) (atom "DISTINCT" true) (atom "FROM" true)) "distinct")
+			(parser '(tsql_keyword_is tsql_keyword_not tsql_keyword_distinct tsql_keyword_from) "not_distinct")
+			(parser '(tsql_keyword_is tsql_keyword_distinct tsql_keyword_from) "distinct")
 		)) (define b tsql_expression2)) (tsql_comparison_expr op a b))
-		(parser '((define a tsql_expression3) (atom "LIKE" true) (define b tsql_expression2)) (list (quote sql_compile_expr) (quote tsql_compile_like) a b))
-		(parser '((define a tsql_expression3) (atom "NOT" true) (atom "LIKE" true) (define b tsql_expression2)) (list (quote sql_not) (list (quote sql_compile_expr) (quote tsql_compile_like) a b)))
-		(parser '((define a tsql_expression3) (atom "IN" true) (define b tsql_in_values)) (tsql_predicate_expr '('sql_in b a)))
-		(parser '((define a tsql_expression3) (atom "NOT" true) (atom "IN" true) (define b tsql_in_values)) (list (quote sql_not) (tsql_predicate_expr (list (quote sql_in) b a))))
-		(parser '((define a tsql_expression3) (atom "BETWEEN" true) (define low tsql_expression3) (atom "AND" true) (define high tsql_expression3)) (list (quote and) (list (quote >=) a low) (list (quote <=) a high)))
-		(parser '((define a tsql_expression3) (atom "NOT" true) (atom "BETWEEN" true) (define low tsql_expression3) (atom "AND" true) (define high tsql_expression3)) (list (quote sql_not) (list (quote and) (list (quote >=) a low) (list (quote <=) a high))))
+		(parser '((define a tsql_expression3) tsql_keyword_like (define b tsql_expression2)) (list (quote sql_compile_expr) (quote tsql_compile_like) a b))
+		(parser '((define a tsql_expression3) tsql_keyword_not tsql_keyword_like (define b tsql_expression2)) (list (quote sql_not) (list (quote sql_compile_expr) (quote tsql_compile_like) a b)))
+		(parser '((define a tsql_expression3) tsql_keyword_in (define b tsql_in_values)) (tsql_predicate_expr '('sql_in b a)))
+		(parser '((define a tsql_expression3) tsql_keyword_not tsql_keyword_in (define b tsql_in_values)) (list (quote sql_not) (tsql_predicate_expr (list (quote sql_in) b a))))
+		(parser '((define a tsql_expression3) tsql_keyword_between (define low tsql_expression3) tsql_keyword_and (define high tsql_expression3)) (list (quote and) (list (quote >=) a low) (list (quote <=) a high)))
+		(parser '((define a tsql_expression3) tsql_keyword_not tsql_keyword_between (define low tsql_expression3) tsql_keyword_and (define high tsql_expression3)) (list (quote sql_not) (list (quote and) (list (quote >=) a low) (list (quote <=) a high))))
 		tsql_expression3
 	)))
 	(define tsql_expression4 (parser '(
@@ -3427,12 +3435,12 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(parser '("+" (define expr tsql_unary_expression)) (tsql_positive_expr expr))
 		(parser '("-" (define expr tsql_unary_expression)) (tsql_negate_expr expr)))))
 	(define tsql_collated_expression (parser '((define value tsql_unary_expression)
-		(? (atom "COLLATE" true) (define collation tsql_identifier)))
+		(? tsql_keyword_collate (define collation tsql_identifier)))
 		(if (nil? collation) value
 			(list (quote sql_compile_expr) (list (quote tsql_collation_compiler) collation) value))))
 	(define tsql_expression5 (parser (or
-		(parser '((define expr tsql_collated_expression) (atom "IS" true) (atom "NULL" true)) '('nil? expr))
-		(parser '((define expr tsql_collated_expression) (atom "IS" true) (atom "NOT" true) (atom "NULL" true)) '('not '('nil? expr)))
+		(parser '((define expr tsql_collated_expression) tsql_keyword_is tsql_keyword_null) '('nil? expr))
+		(parser '((define expr tsql_collated_expression) tsql_keyword_is tsql_keyword_not tsql_keyword_null) '('not '('nil? expr)))
 		tsql_collated_expression)))
 	/* Both count spellings emit the same native COUNT descriptor. Only the
 	frontend result contract differs; ALL uses its ordinary non-NULL input. */
@@ -3441,14 +3449,14 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	(define tsql_window_orderby_item (parser '(
 		(define col tsql_expression)
 		(define dir (or
-			(parser (atom "DESC" true) >)
-			(parser (atom "ASC" true) <)
+			(parser tsql_keyword_desc >)
+			(parser tsql_keyword_asc <)
 			(parser empty <)
 		))
 	) (list col dir)))
 	(define tsql_window_spec (parser '(
-		(? (atom "PARTITION" true) (atom "BY" true) (define partition_by (+ tsql_expression ",")))
-		(? (atom "ORDER" true) (atom "BY" true) (define order_by (+ tsql_window_orderby_item ",")))
+		(? tsql_keyword_partition tsql_keyword_by (define partition_by (+ tsql_expression ",")))
+		(? tsql_keyword_order tsql_keyword_by (define order_by (+ tsql_window_orderby_item ",")))
 	) (list (coalesce partition_by '()) (coalesce order_by '()))))
 	(define column_length_expr (lambda (relation column)
 		(list (quote sql_type_expr)
@@ -3460,30 +3468,30 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 
 		(parser '("(" (define sub tsql_select) ")") '('inner_select sub))
 		(parser '("(" (define a tsql_expression) ")") a)
-		(parser '((define operation (or (parser (atom "LEFT_SHIFT" true) "left")
-			(parser (atom "RIGHT_SHIFT" true) "right"))) "(" (define value tsql_expression)
+		(parser '((define operation (or (parser tsql_keyword_left_shift "left")
+			(parser tsql_keyword_right_shift "right"))) "(" (define value tsql_expression)
 			"," (define amount tsql_expression) ")") (tsql_bit_expr operation (list value amount)))
-		(parser '((atom "QUOTENAME" true) "(" (define value tsql_expression)
+		(parser '(tsql_keyword_quotename "(" (define value tsql_expression)
 			(? "," (define delimiter tsql_expression)) ")")
 			(list (quote sql_compile_expr) (quote tsql_compile_quotename) value
 				(coalesceNil delimiter (list (quote sql_type_expr) "[" "NVARCHAR" nil))))
-		(parser '((atom "SPACE" true) "(" (define amount tsql_expression) ")")
+		(parser '(tsql_keyword_space "(" (define amount tsql_expression) ")")
 			(list (quote sql_compile_expr) (quote tsql_compile_space) amount))
-		(parser '((atom "TRY_CAST" true) "(" (define value tsql_expression) (atom "AS" true)
+		(parser '(tsql_keyword_try_cast "(" (define value tsql_expression) tsql_keyword_as
 			(define type tsql_declared_type) (define dimensions tsql_type_dimensions) ")")
 			(tsql_try_convert_expr value type dimensions nil true))
-		(parser '((atom "TRY_CONVERT" true) "(" (define type tsql_declared_type) (define dimensions tsql_type_dimensions)
+		(parser '(tsql_keyword_try_convert "(" (define type tsql_declared_type) (define dimensions tsql_type_dimensions)
 			"," (define value tsql_expression) (? "," (define style (or tsql_int
-				(parser (atom "NULL" true) (quote sql_null_style))))) ")")
+				(parser tsql_keyword_null (quote sql_null_style))))) ")")
 			(tsql_try_convert_expr value type dimensions style false))
-		(parser '((atom "CAST" true) "(" (define value tsql_expression) (atom "AS" true)
+		(parser '(tsql_keyword_cast "(" (define value tsql_expression) tsql_keyword_as
 			(define type tsql_declared_type) (define dimensions tsql_type_dimensions) ")")
 			(tsql_cast_expr value type dimensions))
-		(parser '((atom "CONVERT" true) "(" (define type tsql_declared_type) (define dimensions tsql_type_dimensions)
+		(parser '(tsql_keyword_convert "(" (define type tsql_declared_type) (define dimensions tsql_type_dimensions)
 			"," (define value tsql_expression) (? "," (define style (or tsql_int
-				(parser (atom "NULL" true) (quote sql_null_style))))) ")")
+				(parser tsql_keyword_null (quote sql_null_style))))) ")")
 			(tsql_convert_expr value type dimensions style))
-		(parser '((atom "COL_LENGTH" true) "(" (define relation tsql_expression) ","
+		(parser '(tsql_keyword_col_length "(" (define relation tsql_expression) ","
 			(define column tsql_expression) ")") (column_length_expr relation column))
 		/* Atom result values encode constant contracts directly, so keyword
 		alternatives do not need their own parser generators. */
@@ -3491,7 +3499,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(atom "GETUTCDATE" true true "DATETIME") (atom "SYSDATETIME" true true "DATETIME2")
 			(atom "SYSUTCDATETIME" true true "DATETIME2"))) "(" ")")
 			(list (quote sql_type_expr) (list (quote now)) type nil))
-		(parser '((atom "XACT_STATE" true) "(" ")")
+		(parser '(tsql_keyword_xact_state "(" ")")
 			/* Native lifecycle is bound once by the statement owner. SQL nesting
 			and the absence of an explicit transaction remain frontend semantics. */
 			(list 'sql_type_expr (list 'if (list 'session "transaction")
@@ -3503,14 +3511,14 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(list 'sql_type_expr (list 'if (list 'session "transaction")
 				(list 'coalesceNil (list 'session "__tsql_transaction_count") 1) 0) "INT" nil))
 		(parser (atom "@@DATEFIRST" true) (tsql_datefirst_expr))
-		(parser '((atom "DATEADD" true) "(" (define unit tsql_identifier) ","
+		(parser '(tsql_keyword_dateadd "(" (define unit tsql_identifier) ","
 			(define amount tsql_expression) "," (define value tsql_expression) ")")
 			(tsql_dateadd_expr unit amount value))
-		(parser '((define type (or (parser (atom "DATEDIFF" true) "INT") (parser (atom "DATEDIFF_BIG" true) "BIGINT")))
+		(parser '((define type (or (parser tsql_keyword_datediff "INT") (parser tsql_keyword_datediff_big "BIGINT")))
 			"(" (define unit tsql_identifier) ","
 			(define first tsql_expression) "," (define last tsql_expression) ")")
 			(tsql_datediff_expr unit first last type))
-		(parser '((atom "RAND" true) "(" (? (define seed tsql_expression)) ")")
+		(parser '(tsql_keyword_rand "(" (? (define seed tsql_expression)) ")")
 			(begin
 				(if function_body (error "RAND is not permitted in a scalar function") true)
 				(if seed (list 'sql_compile_expr 'tsql_compile_rand_seed seed)
@@ -3518,45 +3526,45 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 						(define occurrence (coalesceNil (parse_counters "rand") 0))
 						(parse_counters "rand" (+ occurrence 1))
 						(tsql_rand_expression schema occurrence expression_only function_body)))))
-		(parser '((atom "DATEPART" true) "(" (define unit tsql_identifier) "," (define value tsql_expression) ")")
+		(parser '(tsql_keyword_datepart "(" (define unit tsql_identifier) "," (define value tsql_expression) ")")
 			(tsql_datepart_expr unit value))
-		(parser '((atom "FORMAT" true) "(" (define arguments (* tsql_expression ",")) ")")
+		(parser '(tsql_keyword_format "(" (define arguments (* tsql_expression ",")) ")")
 			(cons 'sql_compile_expr (cons 'tsql_compile_format arguments)))
-		(parser '((atom "DATEFROMPARTS" true) "(" (define year tsql_expression) ","
+		(parser '(tsql_keyword_datefromparts "(" (define year tsql_expression) ","
 			(define month tsql_expression) "," (define day tsql_expression) ")") (tsql_datefromparts_expr year month day))
-		(parser '((atom "EOMONTH" true) "(" (define value tsql_expression)
+		(parser '(tsql_keyword_eomonth "(" (define value tsql_expression)
 			(? "," (define amount tsql_expression)) ")") (tsql_eomonth_expr value (coalesceNil amount (list (quote sql_type_expr) 0 "INT" nil))))
 		(parser '((define unit (or (atom "YEAR" true true "year")
 			(atom "MONTH" true true "month") (atom "DAY" true true "day")))
 			"(" (define value tsql_expression) ")") (tsql_calendar_scalar_expr unit value))
-		(parser '((atom "EXISTS" true) "(" (define sub tsql_select) ")") (tsql_predicate_expr '('inner_select_exists sub)))
-		(parser '((atom "CASE" true) (define conditions (+ (parser '((atom "WHEN" true) (define a tsql_expression) (atom "THEN" true) (define b tsql_expression)) '(a b)))) (? (atom "ELSE" true) (define elsebranch tsql_expression)) (atom "END" true)) (tsql_case_expr conditions elsebranch))
-		(parser '((atom "CASE" true) (define expr tsql_expression) (define conditions (+ (parser '((atom "WHEN" true) (define a tsql_expression) (atom "THEN" true) (define b tsql_expression)) '(a b)))) (? (atom "ELSE" true) (define elsebranch tsql_expression)) (atom "END" true)) (tsql_case_expr (map conditions (lambda (condition)
+		(parser '(tsql_keyword_exists "(" (define sub tsql_select) ")") (tsql_predicate_expr '('inner_select_exists sub)))
+		(parser '(tsql_keyword_case (define conditions (+ (parser '(tsql_keyword_when (define a tsql_expression) tsql_keyword_then (define b tsql_expression)) '(a b)))) (? tsql_keyword_else (define elsebranch tsql_expression)) tsql_keyword_end) (tsql_case_expr conditions elsebranch))
+		(parser '(tsql_keyword_case (define expr tsql_expression) (define conditions (+ (parser '(tsql_keyword_when (define a tsql_expression) tsql_keyword_then (define b tsql_expression)) '(a b)))) (? tsql_keyword_else (define elsebranch tsql_expression)) tsql_keyword_end) (tsql_case_expr (map conditions (lambda (condition)
 			(list (tsql_comparison_expr "eq" expr (car condition)) (cadr condition)))) elsebranch))
-		(parser '((atom "IIF" true) "(" (define condition tsql_expression) ","
+		(parser '(tsql_keyword_iif "(" (define condition tsql_expression) ","
 			(define yes tsql_expression) "," (define no tsql_expression) ")")
 			(tsql_case_expr (list (list condition yes)) no))
-		(parser '((atom "CHOOSE" true) "(" (define index tsql_expression) ","
+		(parser '(tsql_keyword_choose "(" (define index tsql_expression) ","
 			(define values (+ tsql_expression ",")) ")") (tsql_choose_expr index values))
 
 		/* Recognize DISTINCT (expr) before a speculative window argument
 		can treat DISTINCT as a function name. */
-		(parser '((define count_type tsql_count_type) "(" (atom "DISTINCT" true) (define e tsql_expression) ")")
+		(parser '((define count_type tsql_count_type) "(" tsql_keyword_distinct (define e tsql_expression) ")")
 			'('sql_type_expr '('count_distinct e) count_type nil))
-		(parser '((atom "SUM" true) "(" (atom "DISTINCT" true) (define s tsql_expression) ")")
+		(parser '(tsql_keyword_sum "(" tsql_keyword_distinct (define s tsql_expression) ")")
 			(tsql_aggregate_expr "SUM" (sql_distinct_aggregate_expr s (sql_aggregates "SUM")) s))
 
-		(parser '((define count_type tsql_count_type) "(" "*" ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list) _over) count_type nil))
-		(parser '((define count_type tsql_count_type) "(" (? (atom "ALL" true)) (define e tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list e) _over) count_type nil))
-		(parser '((atom "SUM" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "SUM" (list s) _over))
-		(parser '((atom "AVG" true) "(" (define s tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr "AVG" (list s) _over))
+		(parser '((define count_type tsql_count_type) "(" "*" ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list) _over) count_type nil))
+		(parser '((define count_type tsql_count_type) "(" (? tsql_keyword_all) (define e tsql_expression) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list e) _over) count_type nil))
+		(parser '(tsql_keyword_sum "(" (define s tsql_expression) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (tsql_window_expr "SUM" (list s) _over))
+		(parser '(tsql_keyword_avg "(" (define s tsql_expression) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (tsql_window_expr "AVG" (list s) _over))
 		/* DISTINCT is redundant for ordinary extrema, but illegal with OVER.
 		Retain its syntax until that distinction is known, then emit the
 		same typed aggregate/window operators as their unmodified forms. */
-		(parser '((define name (or (parser (atom "MIN" true) "MIN") (parser (atom "MAX" true) "MAX")))
-			"(" (define modifier (? (or (parser (atom "ALL" true) "ALL") (parser (atom "DISTINCT" true) "DISTINCT"))))
+		(parser '((define name (or (parser tsql_keyword_min "MIN") (parser tsql_keyword_max "MAX")))
+			"(" (define modifier (? (or (parser tsql_keyword_all "ALL") (parser tsql_keyword_distinct "DISTINCT"))))
 			(define s tsql_expression) ")"
-			(define over (? (parser '((atom "OVER" true) "(" (define spec tsql_window_spec) ")") spec))))
+			(define over (? (parser '(tsql_keyword_over "(" (define spec tsql_window_spec) ")") spec))))
 			(if (not (nil? over))
 				(if (equal? modifier "DISTINCT") (error "DISTINCT is not allowed with OVER")
 					(tsql_window_expr name (list s) over))
@@ -3565,40 +3573,40 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 
 		(parser '((define count_type tsql_count_type) "(" "*" ")")
 			'('sql_type_expr '((quote aggregate) 1 (quote +) 0) count_type nil))
-		(parser '((define count_type tsql_count_type) "(" (? (atom "ALL" true)) (define e tsql_expression) ")")
+		(parser '((define count_type tsql_count_type) "(" (? tsql_keyword_all) (define e tsql_expression) ")")
 			'('sql_type_expr '('aggregate '((quote if) '((quote nil?) e) 0 1) (quote +) 0) count_type nil))
-		(parser '((atom "SUM" true) "(" (? (atom "ALL" true)) (define s tsql_expression) ")") (begin (define d (sql_aggregates "SUM")) (tsql_aggregate_expr "SUM" '('aggregate s (car d) (cadr d)) s)))
-		(parser '((atom "AVG" true) "(" (define s tsql_expression) ")")
+		(parser '(tsql_keyword_sum "(" (? tsql_keyword_all) (define s tsql_expression) ")") (begin (define d (sql_aggregates "SUM")) (tsql_aggregate_expr "SUM" '('aggregate s (car d) (cadr d)) s)))
+		(parser '(tsql_keyword_avg "(" (define s tsql_expression) ")")
 			(tsql_aggregate_expr "AVG" (sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT")) s))
 
-		(parser '((define fn tsql_identifier_unquoted) "(" (define arg tsql_expression) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")")
+		(parser '((define fn tsql_identifier_unquoted) "(" (define arg tsql_expression) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")")
 			(tsql_window_expr (toUpper fn) (list arg) _over))
 		(parser '((define name (or (atom "LEFT" true true "LEFT")
 			(atom "RIGHT" true true "RIGHT") (atom "SUBSTRING" true true "SUBSTRING")))
 			"(" (define args (* tsql_expression ",")) ")") (tsql_builtin_expr name args))
-		(parser '((atom "CONCAT" true) "(" (define p (+ tsql_expression ",")) ")")
+		(parser '(tsql_keyword_concat "(" (define p (+ tsql_expression ",")) ")")
 			(cons (quote concat) (map p (lambda (value) (list (quote coalesceNil) value "")))))
 		(parser '((define name (or (atom "TRIM" true true "TRIM")
 			(atom "LTRIM" true true "LTRIM") (atom "RTRIM" true true "RTRIM")))
 			"(" (define args (* tsql_expression ",")) ")") (tsql_builtin_expr name args))
-		(parser '((atom "COALESCE" true) "(" (define args (* tsql_expression ",")) ")") (tsql_coalesce_expr args))
-		(parser '((atom "ISNULL" true) "(" (define args (* tsql_expression ",")) ")") (tsql_isnull_expr args))
-		(parser '((atom "NULLIF" true) "(" (define args (* tsql_expression ",")) ")") (tsql_nullif_expr args))
-		(parser '((atom "NCHAR" true) "(" (define value tsql_expression) ")") (tsql_nchar_expr value))
-		(parser (atom "NULL" true) (sql_null_literal))
-		(parser (atom "CURRENT_TIMESTAMP" true) (list (quote sql_type_expr) (list (quote now)) "DATETIME" nil))
+		(parser '(tsql_keyword_coalesce "(" (define args (* tsql_expression ",")) ")") (tsql_coalesce_expr args))
+		(parser '(tsql_keyword_isnull "(" (define args (* tsql_expression ",")) ")") (tsql_isnull_expr args))
+		(parser '(tsql_keyword_nullif "(" (define args (* tsql_expression ",")) ")") (tsql_nullif_expr args))
+		(parser '(tsql_keyword_nchar "(" (define value tsql_expression) ")") (tsql_nchar_expr value))
+		(parser tsql_keyword_null (sql_null_literal))
+		(parser tsql_keyword_current_timestamp (list (quote sql_type_expr) (list (quote now)) "DATETIME" nil))
 		/* Current database is invocation context, bound by the shared planner.
 		Its SQL declaration is independent of the session value carrier. */
-		(parser '((atom "DB_NAME" true) "(" ")")
+		(parser '(tsql_keyword_db_name "(" ")")
 			(list (quote sql_type_expr) (list (quote session) "schema") "NVARCHAR" '("utf8mb4_general_ci" 4)))
-		(parser '((atom "SUSER_SNAME" true) "(" ")")
+		(parser '(tsql_keyword_suser_sname "(" ")")
 			(list 'sql_type_expr (list tsql_security_context_name (list 'session "username"))
 				(list "NVARCHAR" '(128)) '("utf8mb4_general_ci" 4)))
-		(parser '((atom "HAS_DBACCESS" true) "(" (define name tsql_expression) ")")
+		(parser '(tsql_keyword_has_dbaccess "(" (define name tsql_expression) ")")
 			(list (quote sql_type_expr)
 				(list (quote tsql_has_dbaccess) (tsql_cast_expr name "NVARCHAR" '(128))
 					(list (quote session) "username")) "INT" nil))
-		(parser '((atom "SCOPE_IDENTITY" true) "(" ")") (tsql_identity_expr true))
+		(parser '(tsql_keyword_scope_identity "(" ")") (tsql_identity_expr true))
 		(parser '((define name (or (atom "ERROR_MESSAGE" true true "message")
 			(atom "ERROR_NUMBER" true true "number")
 			(atom "ERROR_STATE" true true "state")
@@ -3608,7 +3616,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(parser '((atom "@@IDENTITY" true)) (tsql_identity_expr false))
 		(parser (define token (capture tsql_variable_name))
 			(parameter_expression (nth token 1) (substr (car token) 1)))
-		(parser '((define fn tsql_identifier_unquoted) "(" (define args (* tsql_expression ",")) ")" (atom "OVER" true) "(" (define _over tsql_window_spec) ")") (tsql_window_expr (toUpper fn) args _over))
+		(parser '((define fn tsql_identifier_unquoted) "(" (define args (* tsql_expression ",")) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (tsql_window_expr (toUpper fn) args _over))
 		(parser '((define fn tsql_identifier_unquoted) "(" (define args (* tsql_expression ",")) ")")
 			(begin (define d (sql_aggregates (toUpper fn)))
 				(if (not (nil? d))
@@ -3710,20 +3718,20 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	that operand; they do not turn its aliases into a derived SELECT scope. */
 	(define tsql_join_input (parser (define input tabledefs) input))
 	(define tsql_join_suffix (parser (or
-		(parser '((atom "FULL" true) (? (atom "OUTER" true)) (atom "JOIN" true)
-			(define right tsql_join_input) (atom "ON" true) (define predicate tsql_expression))
+		(parser '(tsql_keyword_full (? tsql_keyword_outer) tsql_keyword_join
+			(define right tsql_join_input) tsql_keyword_on (define predicate tsql_expression))
 			(list 'tsql_pending_full_suffix right predicate))
-		(parser '((atom "RIGHT" true) (? (atom "OUTER" true)) (atom "JOIN" true)
-			(define preserved tsql_join_input) (atom "ON" true) (define predicate tsql_expression))
+		(parser '(tsql_keyword_right (? tsql_keyword_outer) tsql_keyword_join
+			(define preserved tsql_join_input) tsql_keyword_on (define predicate tsql_expression))
 			(list 'tsql_pending_right_suffix preserved predicate))
-		(parser '((atom "CROSS" true) (atom "APPLY" true) (define r tabledef)) (list (list (source_alias r) (source_schema r)
+		(parser '(tsql_keyword_cross tsql_keyword_apply (define r tabledef)) (list (list (source_alias r) (source_schema r)
 			(list (quote tsql_pending_apply) (source_relation r)) false nil (source_declarations r))))
-		(parser '((atom "OUTER" true) (atom "APPLY" true) (define r tabledef)) (list (list (source_alias r) (source_schema r)
+		(parser '(tsql_keyword_outer tsql_keyword_apply (define r tabledef)) (list (list (source_alias r) (source_schema r)
 			(list (quote tsql_pending_apply) (source_relation r)) true nil (source_declarations r))))
-		(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true) (define r tabledef) (atom "ON" true) (define e tsql_expression)) (match r '(id schema tbl _ nil declarations) '('(id schema tbl true e declarations))))
-		(parser '((atom "LEFT" true) (? (atom "OUTER" true)) (atom "JOIN" true)
+		(parser '(tsql_keyword_left (? tsql_keyword_outer) tsql_keyword_join (define r tabledef) tsql_keyword_on (define e tsql_expression)) (match r '(id schema tbl _ nil declarations) '('(id schema tbl true e declarations))))
+		(parser '(tsql_keyword_left (? tsql_keyword_outer) tsql_keyword_join
 			(define right tsql_join_input)
-			(atom "ON" true) (define predicate tsql_expression))
+			tsql_keyword_on (define predicate tsql_expression))
 			(match right
 				(cons head children) (begin
 					(if (and (not (source_outer? head)) (or (not (empty_list? children))
@@ -3737,7 +3745,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(list (list (source_alias head) (source_schema head)
 						(list recipe nil right) true predicate nil)))
 				_ (error "nested LEFT JOIN requires a preserved head and a joined right operand")))
-		(parser '((? (atom "INNER" true)) (atom "JOIN" true) (define r tsql_join_input) (atom "ON" true) (define e tsql_expression))
+		(parser '((? tsql_keyword_inner) tsql_keyword_join (define r tsql_join_input) tsql_keyword_on (define e tsql_expression))
 			(begin
 				/* Associative inner joins share one predicate cloud. A right
 				operand containing a nullable input instead keeps its complete
@@ -3753,7 +3761,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 						(if (equal? index (- (count r) 1))
 							(match src '(id database relation _ join declarations)
 								(list id database relation false (combine_where join e) declarations)) src))))))
-		(parser '((? (atom "CROSS" true)) (atom "JOIN" true) (define r tsql_join_input)) r)
+		(parser '((? tsql_keyword_cross) tsql_keyword_join (define r tsql_join_input)) r)
 	)))
 	/* Parentheses delimit joined-table operands at any recursive depth.
 	Their native source aliases remain visible through the existing operand
@@ -3803,21 +3811,21 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		/* VALUES is syntax data, lowered to the same logical SELECT/UNION
 		blocks as other inline relations. The common planner owns joins,
 		grouping, ordering, limits and physical execution. */
-		(parser '("(" (atom "VALUES" true)
+		(parser '("(" tsql_keyword_values
 			(define rows (+ (parser '("(" (define row (+ tsql_expression ",")) ")") row) ","))
-			")" (? (atom "AS" true)) (define id tsql_identifier)
+			")" (? tsql_keyword_as) (define id tsql_identifier)
 			"(" (define aliases (+ tsql_identifier ",")) ")")
 			(list id schema (list (quote tsql_pending_values) aliases rows) false nil nil))
-		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) (atom "AS" true) (define id tsql_identifier) "(" (define aliases (+ tsql_identifier ",")) ")")
+		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) tsql_keyword_as (define id tsql_identifier) "(" (define aliases (+ tsql_identifier ",")) ")")
 			(list id schema (list (quote tsql_pending_aliases) query aliases) false nil nil))
 		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) (define id tsql_identifier) "(" (define aliases (+ tsql_identifier ",")) ")")
 			(list id schema (list (quote tsql_pending_aliases) query aliases) false nil nil))
-		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) (atom "AS" true) (define id tsql_identifier)) '(id schema query false nil nil))
+		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) tsql_keyword_as (define id tsql_identifier)) '(id schema query false nil nil))
 		(parser '((atom "(" true) (define query tsql_select) (atom ")" true) (define id tsql_identifier)) '(id schema query false nil nil))
-		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (atom "AS" true) (define id tsql_identifier) (? tsql_table_hints)) (tsql_named_source (tsql_read_source id (tsql_qualifier_database owner database frontend_options) tbl) (if (equal?? owner "information_schema") "information_schema" "dbo") tbl false))
+		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) tsql_keyword_as (define id tsql_identifier) (? tsql_table_hints)) (tsql_named_source (tsql_read_source id (tsql_qualifier_database owner database frontend_options) tbl) (if (equal?? owner "information_schema") "information_schema" "dbo") tbl false))
 		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (define id tsql_identifier) (? tsql_table_hints)) (tsql_named_source (tsql_read_source id (tsql_qualifier_database owner database frontend_options) tbl) (if (equal?? owner "information_schema") "information_schema" "dbo") tbl false))
 		(parser '((define owner tsql_schema_identifier) (define tbl tsql_identifier) (? tsql_table_hints)) (tsql_named_source (tsql_read_source tbl (tsql_qualifier_database owner database frontend_options) tbl) (if (equal?? owner "information_schema") "information_schema" "dbo") tbl true))
-		(parser '((define tbl tsql_identifier) (atom "AS" true) (define id tsql_identifier) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl false) false nil nil))
+		(parser '((define tbl tsql_identifier) tsql_keyword_as (define id tsql_identifier) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl false) false nil nil))
 		(parser '((define tbl tsql_identifier) (define id tsql_identifier) (? tsql_table_hints)) (list id schema (list (quote tsql_source_name) tbl false) false nil nil))
 		(parser '((define tbl tsql_identifier) (? tsql_table_hints)) (list tbl schema (list (quote tsql_source_name) tbl true) false nil nil))
 	)))
@@ -4064,7 +4072,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 							(not (equal? (car fact) (quote tsql_parser_unnamed_output))))))))
 				(cons _head _tail) (map node (lambda (item) (tsql_finalize_sources item child_kind bindings blocked)))
 				_ node)))))
-	(define tsql_select_prefix (parser (? (atom "TOP" true)
+	(define tsql_select_prefix (parser (? tsql_keyword_top
 		(define top_count (or
 			(parser '("(" (define count tsql_int) ")") count)
 			(parser '("(" (define expression tsql_expression) ")") (begin
@@ -4074,9 +4082,9 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			tsql_int)))
 		(if (and (number? top_count) (< top_count 0)) (error "TOP requires a nonnegative count") top_count)))
 	(define tsql_select_core (parser '(
-		(atom "SELECT" true)
-		(define distinct (or (parser (atom "DISTINCT" true) true)
-			(parser (? (atom "ALL" true)) false)))
+		tsql_keyword_select
+		(define distinct (or (parser tsql_keyword_distinct true)
+			(parser (? tsql_keyword_all) false)))
 		(define prefix_limit tsql_select_prefix)
 		(define cols (+ (or
 			/* Assignment aliases must precede expression comparisons. */
@@ -4087,8 +4095,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(list "*" (list (quote sql_compile_column) (quote tsql_compile_column) '('get_column tbl true "*" false))))
 			(parser '((define tbl tsql_identifier_unquoted) "." "*")
 				(list "*" (list (quote sql_compile_column) (quote tsql_compile_column) '('get_column tbl true "*" false))))
-			(parser '((define e tsql_expression) (atom "AS" true) (define title tsql_result_identifier)) '(title e))
-			(parser '((define e tsql_expression) (atom "AS" true) (define title tsql_string)) '(title e))
+			(parser '((define e tsql_expression) tsql_keyword_as (define title tsql_result_identifier)) '(title e))
+			(parser '((define e tsql_expression) tsql_keyword_as (define title tsql_string)) '(title e))
 			(parser '((define e tsql_expression) (define title tsql_result_identifier)) '(title e))
 			(parser '((define e tsql_expression) (define title tsql_string)) '(title e))
 			(parser (define captured (capture tsql_expression)) (begin
@@ -4102,23 +4110,23 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(list (extract_title_or_sql captured) expr false))))
 		) ","))
 		(?
-			(atom "FROM" true)
+			tsql_keyword_from
 			(define from tsql_from_sources)
 		)
 		(define condition (or (parser '(
-			(atom "WHERE" true)
+			tsql_keyword_where
 			(define condition2 tsql_expression)
 		) condition2) (empty true)))
 		(?
-			(atom "GROUP" true)
-			(atom "BY" true)
+			tsql_keyword_group
+			tsql_keyword_by
 			(define group (+
 				tsql_expression
 				(atom "," true)
 			))
 		)
 		(?
-			(atom "HAVING" true)
+			tsql_keyword_having
 			(define having tsql_expression)
 		)
 	) (begin
@@ -4162,20 +4170,20 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	(define tsql_select (parser '(
 		(define left tsql_select_branch)
 		(define terms (* (parser '(
-			(atom "UNION" true)
-			(define mode (or (parser (atom "ALL" true) (quote all)) (parser empty (quote distinct))))
+			tsql_keyword_union
+			(define mode (or (parser tsql_keyword_all (quote all)) (parser empty (quote distinct))))
 			(define right tsql_select_branch)
 		) (list mode (car right))) empty true))
 		(?
-			(atom "ORDER" true)
-			(atom "BY" true)
+			tsql_keyword_order
+			tsql_keyword_by
 			(define order (+
 				(parser '(
 					(define col tsql_expression)
-					(? (atom "COLLATE" true) (define coll tsql_identifier))
+					(? tsql_keyword_collate (define coll tsql_identifier))
 					(define direction_desc (or
-						(parser (atom "DESC" true) >)
-						(parser (atom "ASC" true) <)
+						(parser tsql_keyword_desc >)
+						(parser tsql_keyword_asc <)
 						(parser empty <)
 					))
 				) (list (if coll
@@ -4197,11 +4205,11 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(make_union_block mode branches order limit offset
 					(cons (list (quote tsql_parser_query_hint) true) facts))) query))))
 	(define tsql_cte_definitions (parser '(
-		(atom "WITH" true)
+		tsql_keyword_with
 		(define definitions (+ (parser '(
 			(define name tsql_identifier)
 			(define aliases (? (parser '("(" (define names (+ tsql_identifier ",")) ")") names)))
-			(atom "AS" true) "(" (define body tsql_select) ")"
+			tsql_keyword_as "(" (define body tsql_select) ")"
 		) (list name aliases body)) ","))
 	) definitions))
 	(define tsql_root_select (parser (or
@@ -4243,7 +4251,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(qb_limit query) (qb_offset query) (qb_hidden query) (qb_stages query)
 			(if (nil? values) (qb_facts query) (qassoc_set (qb_facts query) 'dml_count_matched true)))))
 	(define tsql_write_limit (parser (or
-		(parser '((atom "TOP" true) "(" (define n tsql_int) ")")
+		(parser '(tsql_keyword_top "(" (define n tsql_int) ")")
 			(if (< n 0) (error "DML TOP must be nonnegative") n))
 		(parser empty nil))))
 	(define tsql_update_assignment (parser '(
@@ -4253,7 +4261,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(parser "*=" "multiply") (parser "/=" "divide") (parser "%=" "modulo")
 			(parser "&=" "and") (parser "|=" "or") (parser "^=" "xor")
 			(parser "=" "assign")))
-		(define expression (or (parser (atom "DEFAULT" true) (quote sql_default)) tsql_expression))
+		(define expression (or (parser tsql_keyword_default (quote sql_default)) tsql_expression))
 	) (list title qualifier op expression)))
 	(define tsql_update_values (lambda (target cols) (begin
 		(define names (map cols (lambda (col) (toLower (car col)))))
@@ -4279,13 +4287,13 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 						(tsql_fold_multiplicative old (list op value)))))
 				(list (declaration "Field") (tsql_assignment_expr assigned declaration))))))))))
 	(define tsql_update (parser '(
-		(atom "UPDATE" true)
+		tsql_keyword_update
 		(define limit tsql_write_limit)
 		(define target tsql_write_target)
-		(atom "SET" true)
+		tsql_keyword_set
 		(define cols (+ tsql_update_assignment ","))
-		(? (atom "FROM" true) (define from tsql_from_sources))
-		(? (atom "WHERE" true) (define condition tsql_expression))
+		(? tsql_keyword_from (define from tsql_from_sources))
+		(? tsql_keyword_where (define condition tsql_expression))
 		(? tsql_query_hints)
 	) (lambda cte_arguments (begin
 			(define cte_bindings (if (empty_list? cte_arguments) '() (car cte_arguments)))
@@ -4305,12 +4313,12 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(if describe (tsql_describe_dml query)
 				(tsql_build_dml_plan (source_relation target) (source_alias target) query planning_session tx))))))
 	(define tsql_delete (parser '(
-		(atom "DELETE" true)
+		tsql_keyword_delete
 		(define limit tsql_write_limit)
-		(? (atom "FROM" true))
+		(? tsql_keyword_from)
 		(define target tsql_write_target)
-		(? (atom "FROM" true) (define from tsql_from_sources))
-		(? (atom "WHERE" true) (define condition tsql_expression))
+		(? tsql_keyword_from (define from tsql_from_sources))
+		(? tsql_keyword_where (define condition tsql_expression))
 		(? tsql_query_hints)
 	) (lambda cte_arguments (begin
 			(define cte_bindings (if (empty_list? cte_arguments) '() (car cte_arguments)))
@@ -4330,7 +4338,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(tsql_build_dml_plan (source_relation target) (source_alias target)
 					(tsql_write_query source_query target nil) planning_session tx))))))
 	(define tsql_truncate (parser '(
-		(atom "TRUNCATE" true) (? (atom "TABLE" true))
+		tsql_keyword_truncate (? tsql_keyword_table)
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
 	) (lambda () (begin
 			(if policy (policy (tsql_qualifier_database schema2 schema frontend_options) tbl true) true)
@@ -4341,7 +4349,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(list (list tbl trunc_schema tbl false nil nil)) nil true nil nil nil nil nil nil nil nil) planning_session tx)))
 	))))
 	(define tsql_insert_literal_cell (parser (or
-		(parser (atom "DEFAULT" true) (quote sql_default))
+		(parser tsql_keyword_default (quote sql_default))
 		(parser "?" (quote sql_insert_placeholder))
 		tsql_literal)))
 	(define tsql_insert_values_row (parser (or
@@ -4356,16 +4364,16 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(parser '("(" (define dataset (* tsql_expression ",")) ")") dataset))))
 	(define tsql_create_view (parser '(
 		(define mode (or
-			(parser '((atom "CREATE" true) (atom "OR" true) (atom "ALTER" true)) "replace")
-			(parser (atom "CREATE" true) "error")
-			(parser (atom "ALTER" true) "alter")))
-		(atom "VIEW" true)
-		(define ifnotexists (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)))
+			(parser '(tsql_keyword_create tsql_keyword_or tsql_keyword_alter) "replace")
+			(parser tsql_keyword_create "error")
+			(parser tsql_keyword_alter "alter")))
+		tsql_keyword_view
+		(define ifnotexists (? tsql_keyword_if tsql_keyword_not tsql_keyword_exists))
 		(define target (or
 			(parser '((define schema2 tsql_schema_identifier) (define id tsql_identifier)) '(schema2 id))
 			(parser (define id tsql_identifier) '(nil id))))
 		(define aliases (? (parser '("(" (define columns (+ tsql_identifier ",")) ")") columns)))
-		(atom "AS" true)
+		tsql_keyword_as
 		(define captured (capture tsql_root_select))
 	) (lambda () (match target '(schema2 id) (begin
 			(define view_schema (tsql_qualifier_database schema2 schema frontend_options))
@@ -4483,10 +4491,10 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(if (nil? old_limit) limit (min old_limit limit)) offset facts)
 			_ (error "INSERT TOP requires a SELECT source")))))
 	(define tsql_insert_into (parser '(
-		(atom "INSERT" true) (define limit tsql_write_limit) (? (atom "INTO" true))
+		tsql_keyword_insert (define limit tsql_write_limit) (? tsql_keyword_into)
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
 		(? "(" (define columns (+ tsql_identifier ",")) ")")
-		(atom "VALUES" true) (define rows (+ tsql_insert_values_row ","))
+		tsql_keyword_values (define rows (+ tsql_insert_values_row ","))
 	) (lambda cte_arguments (begin
 			(define cte_bindings (if (empty_list? cte_arguments) '() (car cte_arguments)))
 			(if (and (nil? schema2) (find cte_bindings (lambda (entry) (equal?? (car entry) tbl)) nil))
@@ -4523,9 +4531,9 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	/* An all-default row is the native empty-column INSERT. Defaults and
 	generated values are filled by the same operator as ordinary insertion. */
 	(define tsql_insert_default (parser '(
-		(atom "INSERT" true) (define limit tsql_write_limit) (? (atom "INTO" true))
+		tsql_keyword_insert (define limit tsql_write_limit) (? tsql_keyword_into)
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
-		(atom "DEFAULT" true) (atom "VALUES" true)
+		tsql_keyword_default tsql_keyword_values
 	) (lambda cte_arguments (begin
 			(define cte_bindings (if (empty_list? cte_arguments) '() (car cte_arguments)))
 			(if (and (nil? schema2) (find cte_bindings (lambda (entry) (equal?? (car entry) tbl)) nil))
@@ -4542,7 +4550,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 						(if (equal?? limit 0) '('list) '('list '(list)))
 						(if (equal?? limit 0) 0 1) true (sql_write_column_declarations database tbl planning_session tx))))))))
 	(define tsql_insert_select (parser '(
-		(atom "INSERT" true) (define limit tsql_write_limit) (? (atom "INTO" true))
+		tsql_keyword_insert (define limit tsql_write_limit) (? tsql_keyword_into)
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
 		(? "(" (define columns (+ tsql_identifier ",")) ")")
 		(define query tsql_select)
@@ -4567,12 +4575,12 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	/* Only UNIQUE declarations publish native keys. Ordinary acceleration
 	declarations carry no catalog state: the common planner owns autoindexes. */
 	(define tsql_create_index (parser '(
-		(atom "CREATE" true) (define unique (? (atom "UNIQUE" true))) tsql_key_placement
-		(atom "INDEX" true) (define name tsql_identifier) (atom "ON" true)
+		tsql_keyword_create (define unique (? tsql_keyword_unique)) tsql_key_placement
+		tsql_keyword_index (define name tsql_identifier) tsql_keyword_on
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
 		"(" (define columns tsql_key_columns) ")"
-		(? (atom "INCLUDE" true) "(" (define included (+ tsql_identifier ",")) ")")
-		(? (atom "WHERE" true) (define predicate tsql_expression))
+		(? tsql_keyword_include "(" (define included (+ tsql_identifier ",")) ")")
+		(? tsql_keyword_where (define predicate tsql_expression))
 		(? (define options tsql_index_options))
 		(? tsql_index_location)
 	) (lambda () (begin
@@ -4597,10 +4605,10 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(cons (quote list) columns) (quote tx) (list (quote list) "nulls_not_distinct" true))
 				true (list (quote error) "index already exists: " name)))))))
 	(define tsql_alter_index (parser '(
-		(atom "ALTER" true) (atom "INDEX" true) (or (atom "ALL" true) tsql_identifier) (atom "ON" true)
+		tsql_keyword_alter tsql_keyword_index (or tsql_keyword_all tsql_identifier) tsql_keyword_on
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
 		(define action (regex "(?:REBUILD|REORGANIZE|DISABLE)\\b" true))
-		(? (atom "PARTITION" true) "=" (or tsql_int (atom "ALL" true)))
+		(? tsql_keyword_partition "=" (or tsql_int tsql_keyword_all))
 		(? (define options tsql_index_options))
 	) (lambda () (begin
 			(if policy (policy (tsql_qualifier_database schema2 schema frontend_options) tbl true) true)
@@ -4609,9 +4617,9 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(tsql_check_index_options options true)
 			true))))
 	(define tsql_drop_index (parser '(
-		(atom "DROP" true) (atom "INDEX" true)
-		(? (atom "IF" true) (atom "EXISTS" true))
-		(define name tsql_identifier) (atom "ON" true)
+		tsql_keyword_drop tsql_keyword_index
+		(? tsql_keyword_if tsql_keyword_exists)
+		(define name tsql_identifier) tsql_keyword_on
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
 		(? tsql_index_options)
 	) (lambda () (begin
@@ -4622,9 +4630,9 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			a real key or run a metadata check followed by an unsafe drop. */
 			(error "DROP INDEX requires native constraint-safe key removal")))))
 	(define tsql_foreign_key_mode (parser (or
-		(parser '((atom "NO" true) (atom "ACTION" true)) "restrict")
-		(parser (atom "CASCADE" true) "cascade")
-		(parser '((atom "SET" true) (atom "NULL" true)) "set null"))))
+		(parser '(tsql_keyword_no tsql_keyword_action) "restrict")
+		(parser tsql_keyword_cascade "cascade")
+		(parser '(tsql_keyword_set tsql_keyword_null) "set null"))))
 	/* Constant defaults compile through the same declared expression contracts
 	as DML. Folding must succeed: volatile expressions are never sampled at DDL
 	time. The existing native clock marker remains the explicit dynamic default. */
@@ -4643,12 +4651,12 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(define dimensions tsql_type_dimensions) (define attributes column_attributes)
 	) (list name type (cons (quote list) dimensions) attributes)))
 	(define foreign_key_definition (parser '(
-		(? (atom "CONSTRAINT" true) (define name tsql_identifier))
-		(atom "FOREIGN" true) (atom "KEY" true) "(" (define columns (+ tsql_identifier ",")) ")"
-		(atom "REFERENCES" true) (? (define target_schema tsql_schema_identifier)) (define target tsql_identifier)
+		(? tsql_keyword_constraint (define name tsql_identifier))
+		tsql_keyword_foreign tsql_keyword_key "(" (define columns (+ tsql_identifier ",")) ")"
+		tsql_keyword_references (? (define target_schema tsql_schema_identifier)) (define target tsql_identifier)
 		"(" (define target_columns (+ tsql_identifier ",")) ")"
-		(? (atom "ON" true) (atom "DELETE" true) (define deletemode tsql_foreign_key_mode))
-		(? (atom "ON" true) (atom "UPDATE" true) (define updatemode tsql_foreign_key_mode))
+		(? tsql_keyword_on tsql_keyword_delete (define deletemode tsql_foreign_key_mode))
+		(? tsql_keyword_on tsql_keyword_update (define updatemode tsql_foreign_key_mode))
 	) (list (quote list) "foreign" name (cons (quote list) columns) target
 			(cons (quote list) target_columns) updatemode deletemode target_schema)))
 	/* Check REFERENCES before resolving a parent relation or its columns. */
@@ -4658,16 +4666,16 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(if policy (policy parent_database target true) true)
 		parent_database)))
 	(define tsql_create_table (parser '(
-		(atom "CREATE" true) (atom "TABLE" true)
-		(define ifnotexists (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)))
+		tsql_keyword_create tsql_keyword_table
+		(define ifnotexists (? tsql_keyword_if tsql_keyword_not tsql_keyword_exists))
 		(? (define schema2 tsql_schema_identifier)) (define name tsql_identifier)
 		"(" (define columns (+ (or
 			/* Placement and direction are physical index preferences. Logical
 			uniqueness uses native keys; MemCP selects its own columnar access. */
-			(parser '((? (atom "CONSTRAINT" true) (define key tsql_identifier)) (atom "PRIMARY" true) (atom "KEY" true) tsql_key_placement "(" (define keys tsql_key_columns) ")" tsql_key_layout)
+			(parser '((? tsql_keyword_constraint (define key tsql_identifier)) tsql_keyword_primary tsql_keyword_key tsql_key_placement "(" (define keys tsql_key_columns) ")" tsql_key_layout)
 				(list (quote list) "unique" "PRIMARY" (cons (quote list) keys)
 					(cons (quote list) (if key (list "constraint_name" key) '()))))
-			(parser '((? (atom "CONSTRAINT" true) (define key tsql_identifier)) (atom "UNIQUE" true) tsql_key_placement
+			(parser '((? tsql_keyword_constraint (define key tsql_identifier)) tsql_keyword_unique tsql_key_placement
 				"(" (define keys tsql_key_columns) ")" tsql_key_layout)
 				(list (quote list) "unique" (coalesce key (reduce keys (lambda (a b) (concat a "_" b)) name)) (cons (quote list) keys)
 					(cons (quote list) (merge '("nulls_not_distinct" true)
@@ -4695,14 +4703,14 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(cons (quote list) (map columns tsql_identity_native_column))
 				(tsql_identity_table_options columns) (if ifnotexists true false) (quote tx))))))
 	(define tsql_alter_table (parser '(
-		(atom "ALTER" true) (atom "TABLE" true)
+		tsql_keyword_alter tsql_keyword_table
 		(? (define schema2 tsql_schema_identifier)) (define name tsql_identifier)
 		(define changes (+ (or
-			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define column tsql_identifier)
+			(parser '(tsql_keyword_alter tsql_keyword_column (define column tsql_identifier)
 				(define type tsql_declared_type) (define dimensions tsql_type_dimensions)
-				(? (atom "COLLATE" true) (define collation tsql_identifier))
-				(define nullable (or (parser '((atom "NOT" true) (atom "NULL" true)) false)
-					(parser (atom "NULL" true) true) (parser empty true)))
+				(? tsql_keyword_collate (define collation tsql_identifier))
+				(define nullable (or (parser '(tsql_keyword_not tsql_keyword_null) false)
+					(parser tsql_keyword_null true) (parser empty true)))
 			) (lambda (database name) (begin
 					(define handle (table database false name false tx))
 					(define previous (if (nil? handle) nil (show handle "column" column true)))
@@ -4718,8 +4726,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 						(previous "Field") "declaration"
 						(list (quote quote) (list (list type dimensions nullable collation)
 							(tsql_column_declaration_tuple previous)))) true))))
-			(parser '((atom "ADD" true) (? (atom "CONSTRAINT" true) (define key tsql_identifier))
-				(atom "PRIMARY" true) (atom "KEY" true) tsql_key_placement "(" (define columns tsql_key_columns) ")" tsql_key_layout)
+			(parser '(tsql_keyword_add (? tsql_keyword_constraint (define key tsql_identifier))
+				tsql_keyword_primary tsql_keyword_key tsql_key_placement "(" (define columns tsql_key_columns) ")" tsql_key_layout)
 				(lambda (database name) (begin
 					/* Nullable existing columns need native ALTER nullability support.
 					Reject this shape rather than adding a parallel validation scan. */
@@ -4729,15 +4737,15 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(list (quote createkey) (list (quote table) database false name false) "PRIMARY" true
 						(cons (quote list) columns) (quote tx)
 						(cons (quote list) (if key (list "constraint_name" key) '()))))))
-			(parser '((atom "ADD" true) (atom "CONSTRAINT" true) (define key tsql_identifier)
-				(atom "UNIQUE" true) tsql_key_placement "(" (define columns tsql_key_columns) ")" tsql_key_layout)
+			(parser '(tsql_keyword_add tsql_keyword_constraint (define key tsql_identifier)
+				tsql_keyword_unique tsql_key_placement "(" (define columns tsql_key_columns) ")" tsql_key_layout)
 				(lambda (database name)
 					(list (quote createkey) (list (quote table) database false name false) key true
 						(cons (quote list) columns) (quote tx)
 						(list (quote list) "nulls_not_distinct" true "constraint_name" key))))
-			(parser '((atom "ADD" true) (? (atom "CONSTRAINT" true) (define key tsql_identifier))
-				(atom "DEFAULT" true) (define default tsql_default_value)
-				(atom "FOR" true) (define column tsql_identifier))
+			(parser '(tsql_keyword_add (? tsql_keyword_constraint (define key tsql_identifier))
+				tsql_keyword_default (define default tsql_default_value)
+				tsql_keyword_for (define column tsql_identifier))
 				(lambda (database name) (begin
 					(define declaration (tsql_column_description database name column true nil tx))
 					(if (nil? declaration) (error "DEFAULT column does not exist: " column) true)
@@ -4749,9 +4757,9 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 							(declaration "Field") "add_default"
 							(list (quote quote) (list value (coalesceNil (default "default_expression") "")
 								(coalesceNil key (concat "DF_" name "_" (declaration "Field")))))) true))))
-			(parser '((define validation (? (parser '((atom "WITH" true)
-				(define mode (or (atom "CHECK" true) (atom "NOCHECK" true)))) mode)))
-				(atom "ADD" true) (define definition foreign_key_definition))
+			(parser '((define validation (? (parser '(tsql_keyword_with
+				(define mode (or tsql_keyword_check tsql_keyword_nocheck))) mode)))
+				tsql_keyword_add (define definition foreign_key_definition))
 				(lambda (database name) (match definition
 					((symbol list) "foreign" key key_columns target target_columns update_mode delete_mode target_schema)
 					(begin
@@ -4781,7 +4789,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 								"expected_parent" (map parent tsql_foreign_column_facts)
 								"validate_existing" (not (equal?? validation "NOCHECK")))))
 							true (list (quote error) "foreign key already exists: " key))))))
-			(parser '((atom "ADD" true) (define columns (+ column_definition ",")))
+			(parser '(tsql_keyword_add (define columns (+ column_definition ",")))
 				(lambda (database name)
 					(begin
 						/* Native ADD has no identity backfill for historical rows.
@@ -4793,16 +4801,16 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 								(match column '(col type dimensions attributes)
 									(tsql_prepare_column database (list (quote list) "column" col type dimensions
 										(cons (quote list) attributes)) planning_session))))) (quote tx)))))
-			(parser '((atom "DROP" true) (atom "COLUMN" true)
-				(define ifexists (? (atom "IF" true) (atom "EXISTS" true)))
+			(parser '(tsql_keyword_drop tsql_keyword_column
+				(define ifexists (? tsql_keyword_if tsql_keyword_exists))
 				(define columns (+ tsql_identifier ",")))
 				(lambda (database name)
 					(cons (quote !begin) (map columns (lambda (col)
 						(list (quote altertable) (list (quote table) database false name false)
 							(if ifexists "drop_if_exists" "drop")
 							col (quote tx) nil true))))))
-			(parser '((atom "DROP" true) (atom "CONSTRAINT" true)
-				(define ifexists (? (atom "IF" true) (atom "EXISTS" true)))
+			(parser '(tsql_keyword_drop tsql_keyword_constraint
+				(define ifexists (? tsql_keyword_if tsql_keyword_exists))
 				(define keys (+ tsql_identifier ",")))
 				(lambda (database name) (cons (quote !begin) (map keys (lambda (key)
 					(list (quote if) (list (quote or)
@@ -4817,11 +4825,11 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(if policy (policy database name true) true)
 			(cons (quote !begin) (map changes (lambda (change) (change database name))))))))
 	(define tsql_transaction_keyword (if script_syntax
-		(parser (or (atom "TRAN" true) (atom "TRANSACTION" true)))
-		(parser (? (or (atom "TRAN" true) (atom "TRANSACTION" true))))))
+		(parser (or tsql_keyword_tran tsql_keyword_transaction))
+		(parser (? (or tsql_keyword_tran tsql_keyword_transaction)))))
 	(define tsql_transaction_name (parser (or
 		(parser (define name tsql_variable_name) (list "variable" name))
-		(parser (define name (not tsql_identifier (atom "SAVE" true) (atom "EXEC" true) (atom "EXECUTE" true) (atom "RAISERROR" true))) (list "literal" name)))))
+		(parser (define name (not tsql_identifier (atom "SAVE" true) tsql_keyword_exec tsql_keyword_execute tsql_keyword_raiserror)) (list "literal" name)))))
 	(define tsql_transaction_name_formula (lambda (name bounded)
 		(if (nil? name) nil (list 'list (match name
 			'("variable" variable)
@@ -4832,64 +4840,64 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(error "transaction or savepoint identifier exceeds 32 characters") true)
 				(utf16_prefix value 32)))))))
 	(define tsql_transaction_suffix (parser (or
-		(parser '((or (atom "TRAN" true) (atom "TRANSACTION" true))
+		(parser '((or tsql_keyword_tran tsql_keyword_transaction)
 			(? (define name tsql_transaction_name))) name)
 		(parser empty nil))))
-	(define tsql_rollback (parser '((atom "ROLLBACK" true)
+	(define tsql_rollback (parser '(tsql_keyword_rollback
 		(define name tsql_transaction_suffix))
 		(lambda () (list 'tsql_rollback_transaction 'session (tsql_transaction_name_formula name false)))))
-	(define tsql_commit (parser '((atom "COMMIT" true) (define name tsql_transaction_suffix))
+	(define tsql_commit (parser '(tsql_keyword_commit (define name tsql_transaction_suffix))
 		(lambda () (list 'tsql_commit_transaction 'session (tsql_transaction_name_formula name true)))))
 	(define tsql_save (parser '((atom "SAVE" true)
-		(or (atom "TRAN" true) (atom "TRANSACTION" true)) (define name tsql_transaction_name))
+		(or tsql_keyword_tran tsql_keyword_transaction) (define name tsql_transaction_name))
 		(lambda () (list 'tsql_save_transaction 'session 'tx (tsql_transaction_name_formula name true)))))
 	(define p (parser (or
 		tsql_cte_mutation
 		(parser (define query tsql_root_select) (lambda () (tsql_build_select_plan query)))
-		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query tsql_root_select)) (lambda () (explain_queryplan_ir (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy planning_session tx) tx)))
-		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query tsql_root_select)) (lambda () (explain_queryplan_reorder (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy planning_session tx) planning_session tx)))
-		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query tsql_root_select)) (lambda () (explain_queryplan_compile (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy planning_session tx) parse_started_ns (strlen s) planning_session tx)))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query tsql_root_select)) (lambda () (explain_queryplan_physical (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy planning_session tx) planning_session tx)))
-		(parser '((atom "EXPLAIN" true) (define query tsql_root_select))
+		(parser '(tsql_keyword_explain tsql_keyword_ir (define query tsql_root_select)) (lambda () (explain_queryplan_ir (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy planning_session tx) tx)))
+		(parser '(tsql_keyword_explain tsql_keyword_reorder (define query tsql_root_select)) (lambda () (explain_queryplan_reorder (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy planning_session tx) planning_session tx)))
+		(parser '(tsql_keyword_explain tsql_keyword_compile (define query tsql_root_select)) (lambda () (explain_queryplan_compile (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy planning_session tx) parse_started_ns (strlen s) planning_session tx)))
+		(parser '(tsql_keyword_explain tsql_keyword_physical (define query tsql_root_select)) (lambda () (explain_queryplan_physical (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy planning_session tx) planning_session tx)))
+		(parser '(tsql_keyword_explain (define query tsql_root_select))
 			(lambda () (list (quote resultrow) (list (quote list) "code"
 				(pretty_print (optimize (tsql_build_select_plan query)) (settings "ExplainWidth"))))))
 		tsql_insert_into tsql_insert_default tsql_insert_select tsql_update tsql_delete tsql_truncate
 		tsql_create_view tsql_create_table tsql_alter_table tsql_create_index tsql_alter_index tsql_drop_index
-		(parser '((atom "CREATE" true) (atom "TYPE" true)
+		(parser '(tsql_keyword_create tsql_keyword_type
 			(? (define owner tsql_identifier) ".") (define name tsql_identifier)
-			(atom "FROM" true) (define base tsql_declared_type) (define dimensions tsql_type_dimensions)
-			(define nullable (or (parser '((atom "NOT" true) (atom "NULL" true)) false)
-				(parser (atom "NULL" true) true) (parser empty true))))
+			tsql_keyword_from (define base tsql_declared_type) (define dimensions tsql_type_dimensions)
+			(define nullable (or (parser '(tsql_keyword_not tsql_keyword_null) false)
+				(parser tsql_keyword_null true) (parser empty true))))
 			(lambda () (begin
 				(if (or (nil? owner) (equal?? owner "dbo")) true (error "unsupported type owner: " owner))
 				(if policy (policy schema true true) true)
 				(list (quote create_sql_type_alias) schema name base (list (quote quote) dimensions) nullable (quote tx)))))
-		(parser '((atom "DROP" true) (atom "TYPE" true)
-			(define ifexists (? (atom "IF" true) (atom "EXISTS" true)))
+		(parser '(tsql_keyword_drop tsql_keyword_type
+			(define ifexists (? tsql_keyword_if tsql_keyword_exists))
 			(? (define owner tsql_identifier) ".") (define name tsql_identifier))
 			(lambda () (begin
 				(if (or (nil? owner) (equal?? owner "dbo")) true (error "unsupported type owner: " owner))
 				(if policy (policy schema true true) true)
 				(list (quote drop_sql_type_alias) schema name (if ifexists true false) (quote tx)))))
-		(parser '((atom "CREATE" true) (atom "DATABASE" true)
-			(define ifnotexists (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)))
+		(parser '(tsql_keyword_create tsql_keyword_database
+			(define ifnotexists (? tsql_keyword_if tsql_keyword_not tsql_keyword_exists))
 			(define name tsql_identifier)) (lambda () (begin
 				(if policy (policy "system" true true) true)
 				(list (quote create_sql_database) (quote tx) name (if ifnotexists true false) nil nil))))
-		(parser '((atom "DROP" true) (atom "DATABASE" true)
-			(define ifexists (? (atom "IF" true) (atom "EXISTS" true))) (define name tsql_identifier))
+		(parser '(tsql_keyword_drop tsql_keyword_database
+			(define ifexists (? tsql_keyword_if tsql_keyword_exists)) (define name tsql_identifier))
 			(lambda () (begin (if policy (policy "system" true true) true)
 				(list (quote drop_sql_database) (list (quote session) "__memcp_tx") name (if ifexists true false)))))
-		(parser '((atom "DROP" true) (atom "TABLE" true)
-			(define ifexists (? (atom "IF" true) (atom "EXISTS" true)))
+		(parser '(tsql_keyword_drop tsql_keyword_table
+			(define ifexists (? tsql_keyword_if tsql_keyword_exists))
 			(? (define schema2 tsql_schema_identifier)) (define name tsql_identifier))
 			(lambda () (begin
 				(define database (tsql_qualifier_database schema2 schema frontend_options))
 				(define name (tsql_table_name database name planning_session tx))
 				(if policy (policy database name true) true)
 				(list (quote droptable) database name (if ifexists true false) (quote tx)))))
-		(parser '((atom "DROP" true) (atom "VIEW" true)
-			(define ifexists (? (atom "IF" true) (atom "EXISTS" true)))
+		(parser '(tsql_keyword_drop tsql_keyword_view
+			(define ifexists (? tsql_keyword_if tsql_keyword_exists))
 			(? (define schema2 tsql_schema_identifier)) (define name tsql_identifier))
 			(lambda () (begin
 				(define database (tsql_qualifier_database schema2 schema frontend_options))
@@ -4897,36 +4905,36 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(if policy (policy database name true) true)
 				(list (quote drop_sql_view) (list (quote session) "__memcp_tx")
 					database name (if ifexists true false)))))
-		(parser '((atom "SET" true) (atom "IDENTITY_INSERT" true)
+		(parser '(tsql_keyword_set tsql_keyword_identity_insert
 			(? (define schema2 tsql_schema_identifier)) (define name tsql_identifier)
-			(define enabled (or (parser (atom "ON" true) true) (parser (atom "OFF" true) false))))
+			(define enabled (or (parser tsql_keyword_on true) (parser tsql_keyword_off false))))
 			(lambda () (begin
 				(define database (tsql_qualifier_database schema2 schema frontend_options))
 				(if policy (policy database name true) true)
 				(list (quote tsql_set_identity_insert) (quote session) database name enabled))))
-		(parser '((atom "SET" true) (atom "XACT_ABORT" true)
-			(define enabled (or (parser (atom "ON" true) true) (parser (atom "OFF" true) false))))
+		(parser '(tsql_keyword_set (atom "XACT_ABORT" true)
+			(define enabled (or (parser tsql_keyword_on true) (parser tsql_keyword_off false))))
 			(lambda () (list (quote session) "__tsql_xact_abort" enabled)))
-		(parser '((atom "SET" true) (atom "NOCOUNT" true)
-			(define enabled (or (parser (atom "ON" true) true) (parser (atom "OFF" true) false))))
+		(parser '(tsql_keyword_set tsql_keyword_nocount
+			(define enabled (or (parser tsql_keyword_on true) (parser tsql_keyword_off false))))
 			(lambda () (list (quote session) "__tsql_nocount" enabled)))
-		(parser '((atom "SET" true) (atom "DATEFIRST" true)
+		(parser '(tsql_keyword_set tsql_keyword_datefirst
 			(define first (or tsql_int
 				(parser (define name tsql_variable_name) (parameter_expression name name)))))
 			(lambda () (list (quote session) "__tsql_datefirst" (list tsql_datefirst_value (sql_type_formula '() first)))))
 		/* These ON modes are the frontend's fixed comparison and lexical rules.
 		Accept the declarations without adding state or branches to row execution;
 		OFF and other settings remain explicit unsupported syntax. */
-		(parser '((atom "SET" true) (or (atom "ANSI_NULLS" true) (atom "QUOTED_IDENTIFIER" true))
-			(atom "ON" true)) (lambda () (list (quote quote) nil)))
-		(parser '((atom "USE" true) (define name tsql_identifier)) (lambda () (begin
+		(parser '(tsql_keyword_set (or tsql_keyword_ansi_nulls tsql_keyword_quoted_identifier)
+			tsql_keyword_on) (lambda () (list (quote quote) nil)))
+		(parser '(tsql_keyword_use (define name tsql_identifier)) (lambda () (begin
 			(if policy (policy (coalesceNil import_target name) true false) true)
 			(if import_target (list (quote tsql_import_database) (quote session) name)
 				(list (quote session) "schema" name)))))
-		(parser '((atom "BEGIN" true) (or (atom "TRAN" true) (atom "TRANSACTION" true))
+		(parser '(tsql_keyword_begin (or tsql_keyword_tran tsql_keyword_transaction)
 			(? (define name tsql_transaction_name)))
 			(lambda () (list 'tsql_begin_transaction 'session 'tx (tsql_transaction_name_formula name true))))
-		(parser '((atom "BEGIN" true) tsql_transaction_keyword)
+		(parser '(tsql_keyword_begin tsql_transaction_keyword)
 			(lambda () (list 'tsql_begin_transaction 'session 'tx nil)))
 		tsql_commit
 		tsql_rollback
@@ -4947,27 +4955,27 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(parser (or p (parser empty (lambda () ""))))))
 	(if (frontend_options "__tsql_logical_query")
 		((parser '((* ";") (define query tsql_root_select) (* ";"))
-			(tsql_finalize_sources query "query" '() '()) "^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+") s)
+			(tsql_finalize_sources query "query" '() '()) "^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\\x{0009}-\\x{000D}\\x{0085}\\p{Z}]+)+") s)
 		expression_only
 		((parser (define expression tsql_expression) (begin
 			(define finalized (tsql_finalize_sources expression "query" '() '()))
 			(if (frontend_options "__tsql_expression_syntax") finalized
-				(sql_expr_info '() finalized))) "^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+") s)
+				(sql_expr_info '() finalized))) "^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\\x{0009}-\\x{000D}\\x{0085}\\p{Z}]+)+") s)
 		script_syntax (begin
 			/* Control grammar captures the ordinary leaf grammar without compiling its
 			statement yet. Earlier DDL in a batch must publish before later DML binds.
 			Control nodes are syntax data, not another query or transaction engine. */
 			(define tsql_script_variable tsql_variable_name)
 			(define tsql_script_declaration (parser '(
-				(define name tsql_script_variable) (? (atom "AS" true))
+				(define name tsql_script_variable) (? tsql_keyword_as)
 				(define type tsql_declared_type) (define dimensions tsql_type_dimensions)
 				(? "=" (define initializer (capture tsql_expression)))
 			) (list name (tsql_parameter_declaration schema type dimensions)
 					(if initializer (car initializer) nil))))
 			(define tsql_script_exec_value (parser (or
-				(parser '((define variable tsql_script_variable) (or (atom "OUTPUT" true) (atom "OUT" true)))
+				(parser '((define variable tsql_script_variable) (or tsql_keyword_output tsql_keyword_out))
 					(list "output" variable))
-				(parser (atom "DEFAULT" true) (list "default"))
+				(parser tsql_keyword_default (list "default"))
 				(parser (define value (capture tsql_expression)) (car value)))))
 			(define tsql_script_exec_argument (parser (or
 				(parser '((define name tsql_script_variable) "=" (define value tsql_script_exec_value))
@@ -4991,70 +4999,70 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(car captured))))
 			(define tsql_script_command (parser (or
 				(parser (define statement (capture tsql_rollback)) (list "recovery" (strtrim (car statement))))
-				(parser '((atom "BEGIN" true) (atom "TRY" true) (define body (* tsql_script_item empty))
-					(atom "END" true) (atom "TRY" true) (atom "BEGIN" true) (atom "CATCH" true)
-					(define recovery (* tsql_script_item empty)) (atom "END" true) (atom "CATCH" true))
+				(parser '(tsql_keyword_begin tsql_keyword_try (define body (* tsql_script_item empty))
+					tsql_keyword_end tsql_keyword_try tsql_keyword_begin tsql_keyword_catch
+					(define recovery (* tsql_script_item empty)) tsql_keyword_end tsql_keyword_catch)
 					(list "try" body recovery))
-				(parser '((atom "WHILE" true) (define condition tsql_script_predicate)
+				(parser '(tsql_keyword_while (define condition tsql_script_predicate)
 					(define body tsql_script_command)) (list "while" condition body))
-				(parser (atom "BREAK" true) (list "break"))
-				(parser (atom "CONTINUE" true) (list "continue"))
-				(parser '((atom "RETURN" true) (? (define value (capture tsql_expression))))
+				(parser tsql_keyword_break (list "break"))
+				(parser tsql_keyword_continue (list "continue"))
+				(parser '(tsql_keyword_return (? (define value (capture tsql_expression))))
 					(list "return" (if value (car value) nil)))
-				(parser '((atom "PRINT" true) (define value (capture tsql_expression)))
+				(parser '(tsql_keyword_print (define value (capture tsql_expression)))
 					(list "print" (car value)))
-				(parser '((atom "RAISERROR" true) "(" (define arguments (+ (capture tsql_expression) ",")) ")")
+				(parser '(tsql_keyword_raiserror "(" (define arguments (+ (capture tsql_expression) ",")) ")")
 					(list "raiserror" (map arguments car)))
-				(parser '((atom "THROW" true) (? (define arguments
+				(parser '(tsql_keyword_throw (? (define arguments
 					'((capture tsql_expression) "," (capture tsql_expression) "," (capture tsql_expression)))))
 					(list "throw" (if arguments (list (car (nth arguments 0)) (car (nth arguments 2)) (car (nth arguments 4))) nil)))
-				(parser '((atom "IF" true) (define condition tsql_script_predicate)
+				(parser '(tsql_keyword_if (define condition tsql_script_predicate)
 					(define yes tsql_script_command)
-					(? (atom "ELSE" true) (define no tsql_script_command)))
+					(? tsql_keyword_else (define no tsql_script_command)))
 					(list "if" condition yes no))
-				(parser '((atom "BEGIN" true) (define commands (* tsql_script_item empty)) (atom "END" true))
+				(parser '(tsql_keyword_begin (define commands (* tsql_script_item empty)) tsql_keyword_end)
 					(list "block" commands))
-				(parser '((atom "DECLARE" true) (define declarations (+ tsql_script_declaration ",")))
+				(parser '(tsql_keyword_declare (define declarations (+ tsql_script_declaration ",")))
 					(list "declare" declarations))
-				(parser '((atom "SET" true) (define name tsql_script_variable)
+				(parser '(tsql_keyword_set (define name tsql_script_variable)
 					(define operation (or (parser "&=" "&") (parser "|=" "|") (parser "^=" "^") (parser "=" nil)))
 					(define value (capture tsql_expression)))
 					(list "assign" name operation (car value)))
-				(parser '((atom "DROP" true) (or (atom "PROCEDURE" true) (atom "PROC" true))
-					(define ignore (? (atom "IF" true) (atom "EXISTS" true)))
+				(parser '(tsql_keyword_drop (or tsql_keyword_procedure tsql_keyword_proc)
+					(define ignore (? tsql_keyword_if tsql_keyword_exists))
 					(? (define owner tsql_schema_identifier)) (define name tsql_identifier))
 					(list "drop-procedure" (tsql_qualifier_database owner schema frontend_options) name (if ignore true false)))
-				(parser '((or (atom "EXEC" true) (atom "EXECUTE" true))
+				(parser '((or tsql_keyword_exec tsql_keyword_execute)
 					"(" (define text (capture tsql_expression)) ")")
 					(list "execute-dynamic" (car text)))
-				(parser '((or (atom "EXEC" true) (atom "EXECUTE" true))
+				(parser '((or tsql_keyword_exec tsql_keyword_execute)
 					(define invocation tsql_script_invocation)) invocation)
 				(parser (define statement (capture p)) (list "statement" (strtrim (car statement))))
 			)))
 			(define tsql_script_item (parser '((* ";") (define command tsql_script_command) (* ";")) command))
 			(define tsql_script_procedure_parameter (parser '(
-				(define name tsql_script_variable) (? (atom "AS" true))
+				(define name tsql_script_variable) (? tsql_keyword_as)
 				(define type tsql_declared_type) (define dimensions tsql_type_dimensions)
 				/* Procedure defaults are literal declarations, unlike DECLARE
 				initializers; they cannot capture an invocation's caller locals. */
 				(? "=" (define initializer (capture (or tsql_literal (parser '("+" (define value tsql_number)) value)))))
-				(define output (? (or (atom "OUTPUT" true) (atom "OUT" true))))
+				(define output (? (or tsql_keyword_output tsql_keyword_out)))
 			) (list name (tsql_parameter_declaration schema type dimensions)
 					(if initializer (car initializer) nil) (if output true false))))
 			(define tsql_script_procedure (parser '(
-				(atom "CREATE" true) (define replace (? (atom "OR" true) (atom "ALTER" true)))
-				(or (atom "PROCEDURE" true) (atom "PROC" true))
+				tsql_keyword_create (define replace (? tsql_keyword_or tsql_keyword_alter))
+				(or tsql_keyword_procedure tsql_keyword_proc)
 				(? (define owner tsql_schema_identifier)) (define name tsql_identifier)
 				(define parameters (* tsql_script_procedure_parameter ","))
-				(atom "AS" true) (define body (capture (+ tsql_script_item empty)))
+				tsql_keyword_as (define body (capture (+ tsql_script_item empty)))
 			) (list "batch" (list (list "create-procedure" (tsql_qualifier_database owner schema frontend_options) name
 					(tsql_unique_parameters parameters) (strtrim (car body)) (if replace true false))))))
 			(define script_parser (parser (define batch (or tsql_script_procedure
 				(parser '((* ";") (? (define first (or tsql_script_command tsql_script_invocation)))
 					(define commands (* tsql_script_item empty)) (* ";"))
-					(list "batch" (if first (cons first commands) commands))))) batch "^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+"))
+					(list "batch" (if first (cons first commands) commands))))) batch "^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\\x{0009}-\\x{000D}\\x{0085}\\p{Z}]+)+"))
 			(script_parser s))
-		((parser '((* ";") (define command command_parser) (* ";")) (if (string? command) command (command)) "^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+") s))
+		((parser '((* ";") (define command command_parser) (* ";")) (if (string? command) command (command)) "^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\\x{0009}-\\x{000D}\\x{0085}\\p{Z}]+)+") s))
 )))
 
 (define tsql_validate_script_control (lambda (commands loop_depth)
