@@ -1471,17 +1471,27 @@ resolved dimensions and collation even when the value is NULL. */
 		(error "unary plus requires a supported SQL operand declaration")))))
 /* Bit-pattern widths come exclusively from the SQL declaration. The generic
 integer operators know no SQL types; portable compiler slots disappear before
-shared planning. Binary-string combinations need a verified alignment contract. */
+shared planning. One binary operand is converted to the other operand's byte
+width, keeping its rightmost bytes; short inputs are zero extended. BIT uses
+one byte followed by its nonzero conversion, and retains BIT as the result.
+SQL Server 2022: https://dbfiddle.uk/lAtOX0Ht, https://dbfiddle.uk/DuTJPj2R
+and https://dbfiddle.uk/kZI_FQER. The explicit CAST decoder is unchanged. */
+(define tsql_bit_integer_types '("BIGINT" "INT" "INTEGER" "SMALLINT" "TINYINT" "BIT"))
+(define tsql_bit_binary_type? (lambda (type) (has? '("BINARY" "VARBINARY" "ROWVERSION") type)))
 (define tsql_bit_contract (lambda (type) (match type
 	"TINYINT" '(8 255 0) "SMALLINT" '(16 65535 32768)
 	"INT" '(32 4294967295 2147483648) "INTEGER" '(32 4294967295 2147483648)
 	"BIGINT" '(64 -1 0) "BIT" '(1 1 0) "NULL" '(32 4294967295 2147483648)
 	_ (error "bit operation requires declared integer operands"))))
-(define tsql_bit_result_boolean (lambda (value)
-	(if (nil? value) nil (not (equal? value 0)))))
 (define tsql_bit_normalize (lambda (value mask sign)
 	(if (nil? value) nil (- (bit_xor (bit_and value mask) sign) sign))))
 (define tsql_bit_boolean (lambda (value) (if (nil? value) nil (if value 1 0))))
+(define tsql_bit_result_boolean (lambda (value) (if (nil? value) nil (not (equal? value 0)))))
+(define tsql_bit_binary_value (close_procedure ((lambda (decode)
+	(lambda (value width signed) (if (nil? value) nil (begin
+		(define size (strlen value))
+		(decode (if (> size width) (substr value (- size width) width) value) width signed)))))
+	tsql_binary_to_integer)))
 (define tsql_bit_shift (lambda (value amount width mask sign left)
 	(if (or (nil? value) (nil? amount)) nil
 		(or (>= amount width) (<= amount (- 0 width))) 0
@@ -1497,18 +1507,32 @@ shared planning. Binary-string combinations need a verified alignment contract. 
 		(list (quote tsql_bit_boolean) (sql_info_formula info)) (sql_info_formula info))))
 (define tsql_bit_compiler (lambda (operation) (lambda (infos) (begin
 	(define types (map infos (lambda (info) (tsql_addition_type (sql_info_type info)))))
-	(map types tsql_bit_contract)
+	(define binary (not (empty_list? (filter types tsql_bit_binary_type?))))
+	(if binary
+		(if (and (has? '("and" "or" "xor") operation)
+			(equal? (count (filter types tsql_bit_binary_type?)) 1)
+			(equal? (count (filter types (lambda (type) (has? tsql_bit_integer_types type)))) 1)) true
+			(error "bit operation requires one binary and one declared integer operand"))
+		(map types tsql_bit_contract))
 	(define shift (has? '("left" "right") operation))
 	(if (and shift (has? types "BIT")) (error "shift requires declared integer operands") true)
 	(define type (if (or shift (equal? operation "not")) (car types)
-		(coalesceNil (find '("BIGINT" "INT" "INTEGER" "SMALLINT" "TINYINT" "BIT")
+		(coalesceNil (find tsql_bit_integer_types
 			(lambda (candidate) (has? types candidate)) nil) "INT")))
 	(define result_type (if (equal? type "NULL") "INT"
-		(and (equal? type "BIT") (not (equal? operation "not")) (has? types "NULL")) "TINYINT" type))
+		(and (not binary) (equal? type "BIT") (not (equal? operation "not")) (has? types "NULL")) "TINYINT" type))
 	(define contract (tsql_bit_contract result_type))
 	(define mask (cadr contract))
 	(define sign (nth contract 2))
-	(define formulas (map infos tsql_bit_formula))
+	(define formulas (map infos (lambda (info)
+		(if (tsql_bit_binary_type? (sql_info_type info)) (begin
+			(define decoded (list tsql_bit_binary_value (sql_info_formula info)
+				(if (equal? type "BIT") 1 (tsql_integer_width type))
+				(not (has? '("TINYINT" "BIT") type))))
+			(if (equal? type "BIT") (list tsql_bit_boolean decoded) decoded))
+			(and binary (equal? (tsql_addition_type (sql_info_type info)) "BIT"))
+			(list tsql_bit_boolean (sql_info_formula info))
+			(tsql_bit_formula info)))))
 	(define formula (if shift
 		(list (quote tsql_bit_shift) (car formulas) (cadr formulas) (car contract) mask sign (equal? operation "left"))
 		(and (equal? operation "not") (equal? type "BIT")) (list (quote sql_not) (sql_info_formula (car infos)))
@@ -1516,7 +1540,8 @@ shared planning. Binary-string combinations need a verified alignment contract. 
 			(define raw (cons (match operation "and" (quote bit_and) "or" (quote bit_or)
 				"xor" (quote bit_xor) "not" (quote bit_not)) formulas))
 			(if (equal? result_type "BIT") (list tsql_bit_result_boolean raw)
-				(equal? result_type "BIGINT") raw (list (quote tsql_bit_normalize) raw mask sign)))))
+				(equal? result_type "BIGINT") raw
+				(list (if binary tsql_bit_normalize (quote tsql_bit_normalize)) raw mask sign)))))
 	(sql_info formula result_type nil)))))
 (define tsql_bit_expr (lambda (operation arguments)
 	(cons (quote sql_compile_expr) (cons (list (quote tsql_bit_compiler) operation) arguments))))
