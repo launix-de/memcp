@@ -58,6 +58,32 @@ test_cases:
   timing_samples: 201
   timing_aggregation: total
   threshold_ms: 5000
+- name: Compare signed remainders after scalar helper calls
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (> (mod x 7) 0)) '() scan_count 0 + false)
+  expect: {result: 25715}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Reject vector specialization for varying nullable denominators
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (> (mod x y) 0)) '() scan_count 0 + false)
+  expect: {result: 30001}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Compare signed remainders in PostgreSQL
+  syntax: psql
+  sql: SELECT COUNT(*) AS hits FROM vector_pairs WHERE lhs % 7 > rhs % 7
+  expect: {rows: 1, data: [{hits: 32857}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
 - name: Reject an unknown filter column
   sql: SELECT COUNT(*) FROM vector_pairs WHERE lhs > missing_rhs
   expect: {error: true}

@@ -19647,6 +19647,21 @@ func init_alu() {
 			Const:  true,
 
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 2, 3, 4:
+						v1 := ctx.emitIntValue(JITIntEqual, args[1], jitIntImmediate(0))
+						if v1.Loc != LocImm || v1.Imm.Bool() {
+							panic(jitVectorUnsupported{})
+						}
+						if args[1].Loc != LocImm || args[1].Imm.Int() == 0 {
+							panic(jitVectorUnsupported{})
+						}
+						v2 := ctx.emitIntLaneCall(jitGoABI_ec82638356abc956, []JITValueDesc{args[0], args[1]}, JITValueDesc{})
+						return v2
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations["mod"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -20567,7 +20582,9 @@ func init_alu() {
 				result.ReturnTypeMerged = returnTypeSeen
 				return result
 			},
-			JITInlineCost: 47,
+			JITInlineCost:  47,
+			jitUnboxed:     true,
+			jitNonzeroArgs: 2,
 		},
 	})
 	Declare(&Globalenv, &Declaration{

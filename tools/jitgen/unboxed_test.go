@@ -5,7 +5,6 @@ package main
 
 import (
 	"go/parser"
-
 	"strings"
 	"testing"
 )
@@ -25,17 +24,26 @@ func TestUnboxedRenderer(t *testing.T) {
  func inline(a ...Scmer) Scmer { if a[0].IsNil() { return stop() }; return NewBool(helper(a[0],a[1])) }
  func fold(a ...Scmer) Scmer { var n int64; for i:=0;i<len(a);i++{n+=a[i].Int()};return NewInt(n) }
  func divergent(a ...Scmer) Scmer { if a[0].Int()<0 {return NewInt(a[0].Int()+1)};return NewInt(a[0].Int()-1) }
- func unsupported(a ...Scmer) Scmer {return NewInt(a[0].Int()/a[1].Int())}
+ func quotient(a ...Scmer) Scmer {return NewInt(a[0].Int()/a[1].Int())}
+ func NewNil() Scmer
+ func remainder(a ...Scmer) Scmer {b:=a[1].Int();if b==0{return NewNil()};return NewInt(a[0].Int()%b)}
+ //jitgen:noinline
+ func mix(x,y int64) int64 {return x^y}
+ func helperCall(a ...Scmer) Scmer {return NewInt(mix(a[0].Int(),a[1].Int()))}
+ func unsupported(a ...Scmer) Scmer {return NewInt(a[0].Int()&^a[1].Int())}
  func external(a ...Scmer) Scmer {return NewInt(stop().Int()+a[0].Int())}
  func effect(a ...Scmer) Scmer {a[0]=a[1];return NewInt(a[0].Int()+a[1].Int())}
  func endless(a ...Scmer) Scmer {for { }}
  `
 	for _, tc := range []struct{ name, op string }{
-		{"inline", "JITIntGreater,args[0],args[1]"}, {"fold", "JITIntAdd"},
+		{"quotient", "GoFuncAddr(JITIntDiv)"}, {"remainder", "GoFuncAddr(JITIntRem)"}, {"helperCall", "GoFuncAddr(mix)"}, {"inline", "JITIntGreater,args[0],args[1]"}, {"fold", "JITIntAdd"},
 		{"divergent", ""}, {"unsupported", ""}, {"external", ""}, {"effect", ""}, {"endless", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code := (&codeGen{}).unboxedSpecialization(buildTestSSAFunction(t, input, tc.name))
+			code, policy := (&codeGen{}).unboxedSpecialization(buildTestSSAFunction(t, input, tc.name))
+			if policy.enabled != (tc.op != "") || ((tc.name == "remainder" || tc.name == "quotient") != (policy.nonzero == 2)) {
+				t.Fatalf("bad policy %+v", policy)
+			}
 			if _, err := parser.ParseExpr("func(){" + code + "}"); err != nil {
 				t.Fatalf("invalid emitter %s: %v", code, err)
 			}
