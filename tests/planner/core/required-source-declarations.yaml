@@ -76,6 +76,30 @@ test_cases:
   expect:
     error: true
     contains: table does not exist
+- name: Literal join folding retains relation identity and its nullable declaration contract
+  scm: "(begin\n  (define declarations (list \"columns\" (list (list \"Field\" \"id\" \"Type\" \"int\" \"Null\" true))\n \
+    \   \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list)) \"references\" (list)))\n  (define src (list \"i\"\
+    \ \"memcp-tests\" \"source_contract\" false true declarations))\n  (expression_equal? (fold_single_literal_source_join\
+    \ (list) src) src))"
+  expect:
+    result: true
+- name: Correlation analysis retains full local source identity after predicate extraction
+  scm: "(begin\n  (define declarations (list \"columns\" (list (list \"Field\" \"id\" \"Type\" \"int\" \"Null\" true))\n \
+    \   \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list)) \"references\" (list)))\n  (define src (list \"i\"\
+    \ \"memcp-tests\" \"source_contract\" false true declarations))\n  (define query (make_query_block \"memcp-tests\" (list\
+    \ src) (list \"value\" 1)\n    true nil nil nil nil nil nil nil nil))\n  (define analyzed (analyze_query_correlations\
+    \ query (list) exists_correlation_pair (list) true))\n  (expression_equal? (qassoc_get analyzed (quote local_sources)\
+    \ nil) (list src)))"
+  expect:
+    result: true
+- name: Group domain rewriting retains the declared source while mapping its join expression
+  scm: "(begin\n  (define declarations (list \"columns\" (list (list \"Field\" \"id\" \"Type\" \"int\" \"Null\" true))\n \
+    \   \"constraints\" (list \"Unique\" (list) \"ForeignKeys\" (list)) \"references\" (list)))\n  (define src (list \"i\"\
+    \ \"memcp-tests\" \"source_contract\" false true declarations))\n  (define stage (make_group_stage \"source-contract-group\"\
+    \ src (list) (list) (list)\n    nil \"source-contract-output\" nil nil nil nil))\n  (expression_equal? (rewrite_source_for_group_domain\
+    \ src \"i\" \"source-contract-output\"\n    (list) (list) stage src) src))"
+  expect:
+    result: true
 - name: A captured missing relation still refuses required use in the same compile directory
   critical: true
   max_time: 5

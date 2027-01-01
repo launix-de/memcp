@@ -3237,6 +3237,52 @@ test_cases:
       FROM typed_in_members WHERE bucket=2)) THEN 0 ELSE -1 END AS match_value FROM typed_in_target ORDER BY id
     syntax: tsql
 
+  - name: SQL bare grouped positive IN retains complete row results
+    syntax: sql
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    sql: SELECT id,amount FROM typed_in_target WHERE id IN(SELECT member_id FROM typed_in_members GROUP BY member_id) ORDER
+      BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 10
+      - id: 2
+        amount: 20
+      - id: 4
+        amount: 40
+    cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+  - name: PSQL bare grouped positive IN retains complete row results
+    syntax: psql
+    setup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
+    - sql: CREATE TABLE typed_in_target(id INT PRIMARY KEY,amount INT)
+    - sql: CREATE TABLE typed_in_members(member_id INT,bucket INT)
+    - sql: INSERT INTO typed_in_target VALUES(1,10),(2,20),(3,30),(4,40)
+    - sql: INSERT INTO typed_in_members VALUES(1,1),(1,1),(2,1),(NULL,2),(4,2)
+    sql: SELECT id,amount FROM typed_in_target WHERE id IN(SELECT member_id FROM typed_in_members GROUP BY member_id) ORDER
+      BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 10
+      - id: 2
+        amount: 20
+      - id: 4
+        amount: 40
+    cleanup:
+    - sql: DROP TABLE IF EXISTS typed_in_members
+    - sql: DROP TABLE IF EXISTS typed_in_target
   - name: "SQL ordered membership with overlapping aliases"
     syntax: mysql
     sql: |
@@ -3357,6 +3403,26 @@ test_cases:
         SELECT b.result FROM in_nullable_rhs b WHERE b.ID >= 2
       ) ORDER BY d.ID DESC
     expect: {rows: 1, data: [{ID: 1}]}
+
+  - name: Ordered membership crosses a text group boundary with ascending IDs
+    sql: |
+      SELECT entity_kind, ID FROM membership_event
+      WHERE (entity_kind = 'root' AND entity_key = 'root:1')
+        OR (entity_kind = 'narrow_a' AND entity_key IN (
+          SELECT CONCAT('narrow_a:', ID) FROM membership_narrow_key_a WHERE enabled = 1
+        ))
+        OR (entity_kind = 'narrow_b' AND entity_key IN (
+          SELECT CONCAT('narrow_b:', ID) FROM membership_narrow_key_b WHERE enabled = 1
+        ))
+      ORDER BY entity_kind DESC, ID ASC
+      LIMIT 4 OFFSET 7
+    expect:
+      rows: 4
+      data:
+        - {entity_kind: root, ID: 9999}
+        - {entity_kind: root, ID: 10000}
+        - {entity_kind: narrow_b, ID: 9974}
+        - {entity_kind: narrow_b, ID: 9975}
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS in_prefilter_doc"

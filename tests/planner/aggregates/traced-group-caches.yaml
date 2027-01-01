@@ -393,7 +393,6 @@ test_cases:
       data: [true]
 
   - name: "Set the aggregate partition probe from session state"
-    noncritical: true
     session_id: "trace_group_probe"
     sql: "SET @trace_tenant = 1"
     expect:
@@ -417,7 +416,6 @@ test_cases:
         - total: 400
 
   - name: "Change the aggregate partition probe in the same session"
-    noncritical: true
     session_id: "trace_group_probe"
     sql: "SET @trace_tenant = 3"
     expect:
@@ -591,7 +589,24 @@ test_cases:
         - "dependent-subquery"
         - ".grp:"
         - "(scan"
-
+  - name: Referenced key declarations are finite pure compile facts
+    scm: "(begin\n  (define declarations (sql_relation_declarations \"memcp-tests\" \"trace_partition_document\"\
+      \ nil))\n  (define driver (list \"document\" \"memcp-tests\" \"trace_partition_document\" false nil declarations))\n\
+      \  (define referenced (source_referenced_declarations driver \"trace_partition_access\"))\n  (define target\
+      \ (list \"target\" \"memcp-tests\" \"trace_partition_access\" false nil referenced))\n  (and referenced (not\
+      \ (has_assoc? referenced \"references\"))\n    (expression_equal? referenced (sql_declaration_data referenced))\n\
+      \    (equal? (source_primary_key_columns target) '(\"id\"))))\n"
+    expect:
+      result: true
+  - name: Declaration guards include consumed referenced target metadata
+    scm: "(!begin\n  (define expected (schema_version \"memcp-tests\"))\n  (define before (sql_schema_definition_matches?\
+      \ nil \"memcp-tests\" expected))\n  (define target (table \"memcp-tests\" false \"trace_partition_access\"\
+      \ false nil))\n  (createcolumn target \"declaration_guard_probe\" \"INT\" '() '())\n  (define invalidated\
+      \ (not (sql_schema_definition_matches? nil \"memcp-tests\" expected)))\n  (dropcolumn target \"declaration_guard_probe\"\
+      )\n  (and before invalidated\n    (not (sql_schema_definition_matches? nil \"memcp-tests\" expected))\n  \
+      \  (sql_schema_definition_matches? nil \"memcp-tests\" (schema_version \"memcp-tests\"))))\n"
+    expect:
+      result: true
 cleanup:
   - sql: "DROP TABLE IF EXISTS trace_multi_document"
   - sql: "DROP TABLE IF EXISTS trace_multi_owner"

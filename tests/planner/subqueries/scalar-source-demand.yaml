@@ -125,6 +125,23 @@ test_cases:
       payload: null
     - id: 5
       payload: 7
+- name: mysql derived scalar filter keeps its rebound producer under LEFT JOIN
+  syntax: mysql
+  sql: SELECT h.id, ref.payload FROM demand_host h LEFT JOIN (SELECT i.keyid,i.payload FROM demand_inner i WHERE
+    (SELECT COUNT(*) FROM demand_gate g WHERE g.keyid=i.keyid)>0) ref ON ref.keyid=h.keyid ORDER BY h.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
 - name: postgresql derived scalar filter keeps its rebound producer under INNER JOIN
   syntax: postgresql
   sql: SELECT h.id, ref.payload FROM demand_host h JOIN (SELECT i.keyid,i.payload FROM demand_inner i WHERE
@@ -138,6 +155,23 @@ test_cases:
       payload: null
     - id: 5
       payload: 7
+- name: postgresql derived scalar filter keeps its rebound producer under LEFT JOIN
+  syntax: postgresql
+  sql: SELECT h.id, ref.payload FROM demand_host h LEFT JOIN (SELECT i.keyid,i.payload FROM demand_inner i WHERE
+    (SELECT COUNT(*) FROM demand_gate g WHERE g.keyid=i.keyid)>0) ref ON ref.keyid=h.keyid ORDER BY h.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
 - name: tsql derived scalar filter keeps its rebound producer under INNER JOIN
   syntax: tsql
   sql: SELECT h.id, ref.payload FROM demand_host h JOIN (SELECT i.keyid,i.payload FROM demand_inner i WHERE
@@ -148,6 +182,23 @@ test_cases:
     - id: 1
       payload: 7
     - id: 2
+      payload: null
+    - id: 5
+      payload: 7
+- name: tsql derived scalar filter keeps its rebound producer under LEFT JOIN
+  syntax: tsql
+  sql: SELECT h.id, ref.payload FROM demand_host h LEFT JOIN (SELECT i.keyid,i.payload FROM demand_inner i WHERE
+    (SELECT COUNT(*) FROM demand_gate g WHERE g.keyid=i.keyid)>0) ref ON ref.keyid=h.keyid ORDER BY h.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
       payload: null
     - id: 5
       payload: 7
@@ -195,6 +246,23 @@ test_cases:
     rows: 1
     data:
     - n: 15
+- name: mysql LEFT JOIN predicate reads the complete derived scalar export
+  syntax: mysql
+  sql: SELECT h.id, ref.payload FROM demand_host h LEFT JOIN (SELECT i.keyid,i.payload,(SELECT COUNT(*) FROM demand_gate
+    g WHERE g.keyid=i.keyid) AS n FROM demand_inner i) ref ON ref.keyid=h.keyid AND ref.n>0 ORDER BY h.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
 - name: postgresql unused joined relation retains duplicate-row multiplicity
   syntax: postgresql
   sql: SELECT COUNT(*) AS n FROM demand_host h JOIN (SELECT keyid FROM demand_gate) ref ON 1=1
@@ -202,6 +270,23 @@ test_cases:
     rows: 1
     data:
     - n: 15
+- name: postgresql LEFT JOIN predicate reads the complete derived scalar export
+  syntax: postgresql
+  sql: SELECT h.id, ref.payload FROM demand_host h LEFT JOIN (SELECT i.keyid,i.payload,(SELECT COUNT(*) FROM demand_gate
+    g WHERE g.keyid=i.keyid) AS n FROM demand_inner i) ref ON ref.keyid=h.keyid AND ref.n>0 ORDER BY h.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
 - name: tsql unused joined relation retains duplicate-row multiplicity
   syntax: tsql
   sql: SELECT COUNT(*) AS n FROM demand_host h JOIN (SELECT keyid FROM demand_gate) ref ON 1=1
@@ -209,6 +294,23 @@ test_cases:
     rows: 1
     data:
     - n: 15
+- name: tsql LEFT JOIN predicate reads the complete derived scalar export
+  syntax: tsql
+  sql: SELECT h.id, ref.payload FROM demand_host h LEFT JOIN (SELECT i.keyid,i.payload,(SELECT COUNT(*) FROM demand_gate
+    g WHERE g.keyid=i.keyid) AS n FROM demand_inner i) ref ON ref.keyid=h.keyid AND ref.n>0 ORDER BY h.id
+  expect:
+    rows: 5
+    data:
+    - id: 1
+      payload: 7
+    - id: 2
+      payload: null
+    - id: 3
+      payload: null
+    - id: 4
+      payload: null
+    - id: 5
+      payload: 7
 cleanup:
 - sql: DROP TABLE IF EXISTS demand_gate
 - sql: DROP TABLE IF EXISTS demand_inner

@@ -378,6 +378,138 @@ test_cases:
     ORDER BY (SELECT f.uploaded_at FROM cache_page_asset f WHERE f.id=p.asset_id LIMIT 1) DESC, p.id DESC LIMIT 3
   expect:
     data: [{id: 4097}, {id: 4094}, {id: 4093}]
+- name: Caller-bound nested aggregate preserves NULL and duplicate coordinates (mysql)
+  sql: "SELECT b.slot,\n (SELECT SUM((SELECT h.amount FROM metric_history h\n   WHERE\
+    \ h.parent_id=e.id AND h.valid_at<=b.bound\n   ORDER BY h.valid_at DESC LIMIT\
+    \ 1))\n  FROM metric_entity e\n  WHERE (SELECT c.kind FROM metric_catalog c\n\
+    \    WHERE c.id=(SELECT h.category_id FROM metric_history h\n      WHERE h.parent_id=e.id\
+    \ AND h.valid_at<=b.bound\n      ORDER BY h.valid_at DESC LIMIT 1) LIMIT 1)=b.kind)\
+    \ AS total\nFROM (SELECT 1 AS slot,10 AS bound,1 AS kind\n UNION ALL SELECT 2,25,2\n\
+    \ UNION ALL SELECT 3,NULL,1\n UNION ALL SELECT 4,25,2\n UNION ALL SELECT 5,5,1)\
+    \ b ORDER BY b.slot"
+  syntax: mysql
+  expect:
+    data:
+    - slot: 1
+      total: 2
+    - slot: 2
+      total: 11
+    - slot: 3
+      total: null
+    - slot: 4
+      total: 11
+    - slot: 5
+      total: null
+- name: Caller-bound nested aggregate preserves NULL and duplicate coordinates (postgresql)
+  sql: "SELECT b.slot,\n (SELECT SUM((SELECT h.amount FROM metric_history h\n   WHERE\
+    \ h.parent_id=e.id AND h.valid_at<=b.bound\n   ORDER BY h.valid_at DESC LIMIT\
+    \ 1))\n  FROM metric_entity e\n  WHERE (SELECT c.kind FROM metric_catalog c\n\
+    \    WHERE c.id=(SELECT h.category_id FROM metric_history h\n      WHERE h.parent_id=e.id\
+    \ AND h.valid_at<=b.bound\n      ORDER BY h.valid_at DESC LIMIT 1) LIMIT 1)=b.kind)\
+    \ AS total\nFROM (SELECT 1 AS slot,10 AS bound,1 AS kind\n UNION ALL SELECT 2,25,2\n\
+    \ UNION ALL SELECT 3,NULL,1\n UNION ALL SELECT 4,25,2\n UNION ALL SELECT 5,5,1)\
+    \ b ORDER BY b.slot"
+  syntax: postgresql
+  expect:
+    data:
+    - slot: 1
+      total: 2
+    - slot: 2
+      total: 11
+    - slot: 3
+      total: null
+    - slot: 4
+      total: 11
+    - slot: 5
+      total: null
+- name: Caller-bound nested aggregate preserves NULL and duplicate coordinates (tsql)
+  sql: "SELECT b.slot,\n (SELECT SUM((SELECT TOP 1 h.amount FROM metric_history h\n\
+    \   WHERE h.parent_id=e.id AND h.valid_at<=b.bound\n   ORDER BY h.valid_at DESC))\n\
+    \  FROM metric_entity e\n  WHERE (SELECT TOP 1 c.kind FROM metric_catalog c\n\
+    \    WHERE c.id=(SELECT TOP 1 h.category_id FROM metric_history h\n      WHERE\
+    \ h.parent_id=e.id AND h.valid_at<=b.bound\n      ORDER BY h.valid_at DESC))=b.kind)\
+    \ AS total\nFROM (SELECT 1 AS slot,10 AS bound,1 AS kind\n UNION ALL SELECT 2,25,2\n\
+    \ UNION ALL SELECT 3,NULL,1\n UNION ALL SELECT 4,25,2\n UNION ALL SELECT 5,5,1)\
+    \ b ORDER BY b.slot"
+  syntax: tsql
+  expect:
+    data:
+    - slot: 1
+      total: 2
+    - slot: 2
+      total: 11
+    - slot: 3
+      total: null
+    - slot: 4
+      total: 11
+    - slot: 5
+      total: null
+- name: Empty caller domain keeps nested scalar aggregate NULL (mysql)
+  sql: "SELECT b.slot,\n (SELECT SUM((SELECT h.amount FROM metric_history h\n   WHERE\
+    \ h.parent_id=e.id AND h.valid_at<=b.bound\n   ORDER BY h.valid_at DESC LIMIT\
+    \ 1))\n  FROM metric_entity e\n  WHERE e.id<0 AND (SELECT c.kind FROM metric_catalog\
+    \ c\n    WHERE c.id=(SELECT h.category_id FROM metric_history h\n      WHERE h.parent_id=e.id\
+    \ AND h.valid_at<=b.bound\n      ORDER BY h.valid_at DESC LIMIT 1) LIMIT 1)=b.kind)\
+    \ AS total\nFROM (SELECT 1 AS slot,10 AS bound,1 AS kind\n UNION ALL SELECT 2,25,2\n\
+    \ UNION ALL SELECT 3,NULL,1\n UNION ALL SELECT 4,25,2\n UNION ALL SELECT 5,5,1)\
+    \ b ORDER BY b.slot"
+  syntax: mysql
+  expect:
+    data:
+    - slot: 1
+      total: null
+    - slot: 2
+      total: null
+    - slot: 3
+      total: null
+    - slot: 4
+      total: null
+    - slot: 5
+      total: null
+- name: Empty caller domain keeps nested scalar aggregate NULL (postgresql)
+  sql: "SELECT b.slot,\n (SELECT SUM((SELECT h.amount FROM metric_history h\n   WHERE\
+    \ h.parent_id=e.id AND h.valid_at<=b.bound\n   ORDER BY h.valid_at DESC LIMIT\
+    \ 1))\n  FROM metric_entity e\n  WHERE e.id<0 AND (SELECT c.kind FROM metric_catalog\
+    \ c\n    WHERE c.id=(SELECT h.category_id FROM metric_history h\n      WHERE h.parent_id=e.id\
+    \ AND h.valid_at<=b.bound\n      ORDER BY h.valid_at DESC LIMIT 1) LIMIT 1)=b.kind)\
+    \ AS total\nFROM (SELECT 1 AS slot,10 AS bound,1 AS kind\n UNION ALL SELECT 2,25,2\n\
+    \ UNION ALL SELECT 3,NULL,1\n UNION ALL SELECT 4,25,2\n UNION ALL SELECT 5,5,1)\
+    \ b ORDER BY b.slot"
+  syntax: postgresql
+  expect:
+    data:
+    - slot: 1
+      total: null
+    - slot: 2
+      total: null
+    - slot: 3
+      total: null
+    - slot: 4
+      total: null
+    - slot: 5
+      total: null
+- name: Empty caller domain keeps nested scalar aggregate NULL (tsql)
+  sql: "SELECT b.slot,\n (SELECT SUM((SELECT TOP 1 h.amount FROM metric_history h\n\
+    \   WHERE h.parent_id=e.id AND h.valid_at<=b.bound\n   ORDER BY h.valid_at DESC))\n\
+    \  FROM metric_entity e\n  WHERE e.id<0 AND (SELECT TOP 1 c.kind FROM metric_catalog\
+    \ c\n    WHERE c.id=(SELECT TOP 1 h.category_id FROM metric_history h\n      WHERE\
+    \ h.parent_id=e.id AND h.valid_at<=b.bound\n      ORDER BY h.valid_at DESC))=b.kind)\
+    \ AS total\nFROM (SELECT 1 AS slot,10 AS bound,1 AS kind\n UNION ALL SELECT 2,25,2\n\
+    \ UNION ALL SELECT 3,NULL,1\n UNION ALL SELECT 4,25,2\n UNION ALL SELECT 5,5,1)\
+    \ b ORDER BY b.slot"
+  syntax: tsql
+  expect:
+    data:
+    - slot: 1
+      total: null
+    - slot: 2
+      total: null
+    - slot: 3
+      total: null
+    - slot: 4
+      total: null
+    - slot: 5
+      total: null
 - name: Repeated and decreasing coordinates preserve the selected row for each driver
   sql: |
     SELECT d.seq, d.x, COALESCE((SELECT SUM((SELECT h.quantity FROM ds_history h
@@ -420,6 +552,124 @@ test_cases:
     - {seq: 4, x: 10, total: 0}
     - {seq: 5, x: 50, total: 155}
     - {seq: 6, x: 19, total: 0}
+- name: Increasing period keys retain all projected values
+  critical: true
+  sql: |
+    SELECT p.period_id,p.end_time,
+      (SELECT SUM((SELECT h.amount FROM metric_history h
+        WHERE h.parent_id=e.id AND h.valid_at<=p.end_time
+        ORDER BY h.valid_at DESC LIMIT 1))
+       FROM metric_entity e) AS total
+    FROM (SELECT 1 AS period_id,10 AS end_time
+      UNION SELECT 2,20
+      UNION SELECT 3,20
+      UNION SELECT 4,10) p
+    ORDER BY p.period_id,p.end_time
+  expect:
+    rows: 4
+    data:
+    - {period_id: 1, end_time: 10, total: 7}
+    - {period_id: 2, end_time: 20, total: 10}
+    - {period_id: 3, end_time: 20, total: 10}
+    - {period_id: 4, end_time: 10, total: 7}
+- name: Duplicate complete period tuples collapse on the next binding
+  critical: true
+  sql: |
+    SELECT p.period_id,p.end_time,
+      (SELECT SUM((SELECT h.amount FROM metric_history h
+        WHERE h.parent_id=e.id AND h.valid_at<=p.end_time
+        ORDER BY h.valid_at DESC LIMIT 1))
+       FROM metric_entity e) AS total
+    FROM (SELECT 1 AS period_id,10 AS end_time
+      UNION SELECT 1,10
+      UNION SELECT 3,20
+      UNION SELECT 4,10) p
+    ORDER BY p.period_id,p.end_time
+  expect:
+    rows: 3
+    data:
+    - {period_id: 1, end_time: 10, total: 7}
+    - {period_id: 3, end_time: 20, total: 10}
+    - {period_id: 4, end_time: 10, total: 7}
+- name: Equal period keys with different bounds remain separate
+  critical: true
+  sql: |
+    SELECT p.period_id,p.end_time,
+      (SELECT SUM((SELECT h.amount FROM metric_history h
+        WHERE h.parent_id=e.id AND h.valid_at<=p.end_time
+        ORDER BY h.valid_at DESC LIMIT 1))
+       FROM metric_entity e) AS total
+    FROM (SELECT 1 AS period_id,10 AS end_time
+      UNION SELECT 1,20
+      UNION SELECT 3,20
+      UNION SELECT 4,10) p
+    ORDER BY p.period_id,p.end_time
+  expect:
+    rows: 4
+    data:
+    - {period_id: 1, end_time: 10, total: 7}
+    - {period_id: 1, end_time: 20, total: 10}
+    - {period_id: 3, end_time: 20, total: 10}
+    - {period_id: 4, end_time: 10, total: 7}
+- name: Reversed parameter order still obeys the outer order
+  critical: true
+  sql: |
+    SELECT p.period_id,p.end_time,
+      (SELECT SUM((SELECT h.amount FROM metric_history h
+        WHERE h.parent_id=e.id AND h.valid_at<=p.end_time
+        ORDER BY h.valid_at DESC LIMIT 1))
+       FROM metric_entity e) AS total
+    FROM (SELECT 4 AS period_id,10 AS end_time
+      UNION SELECT 3,10
+      UNION SELECT 2,20
+      UNION SELECT 1,20) p
+    ORDER BY p.period_id,p.end_time
+  expect:
+    rows: 4
+    data:
+    - {period_id: 1, end_time: 20, total: 10}
+    - {period_id: 2, end_time: 20, total: 10}
+    - {period_id: 3, end_time: 10, total: 7}
+    - {period_id: 4, end_time: 10, total: 7}
+- name: A fresh ordered period binding reads its new bounds
+  critical: true
+  sql: |
+    SELECT p.period_id,p.end_time,
+      (SELECT SUM((SELECT h.amount FROM metric_history h
+        WHERE h.parent_id=e.id AND h.valid_at<=p.end_time
+        ORDER BY h.valid_at DESC LIMIT 1))
+       FROM metric_entity e) AS total
+    FROM (SELECT 2 AS period_id,20 AS end_time
+      UNION SELECT 3,10
+      UNION SELECT 4,10
+      UNION SELECT 5,20) p
+    ORDER BY p.period_id,p.end_time
+  expect:
+    rows: 4
+    data:
+    - {period_id: 2, end_time: 20, total: 10}
+    - {period_id: 3, end_time: 10, total: 7}
+    - {period_id: 4, end_time: 10, total: 7}
+    - {period_id: 5, end_time: 20, total: 10}
+- name: Null period keys stay separate from zero while duplicate null tuples collapse
+  critical: true
+  sql: |
+    SELECT p.period_id,p.end_time,
+      (SELECT SUM((SELECT h.amount FROM metric_history h
+        WHERE h.parent_id=e.id AND h.valid_at<=p.end_time
+        ORDER BY h.valid_at DESC LIMIT 1))
+       FROM metric_entity e) AS total
+    FROM (SELECT NULL AS period_id,10 AS end_time
+      UNION SELECT 0,10
+      UNION SELECT NULL,10
+      UNION SELECT 1,20) p
+    ORDER BY p.period_id,p.end_time
+  expect:
+    rows: 3
+    data:
+    - {period_id: null, end_time: 10, total: 7}
+    - {period_id: 0, end_time: 10, total: 7}
+    - {period_id: 1, end_time: 20, total: 10}
 cleanup:
 - sql: DROP TABLE IF EXISTS cache_page_item
 - sql: DROP TABLE IF EXISTS cache_page_asset

@@ -1004,6 +1004,14 @@ test_cases:
       \ false (physical_query_tx_symbol)))))\n"
     expect:
       result: true
+  - name: Consumed key guard metadata uses the native and virtual column owners
+    scm: "(begin\n  (define native (get_column_schema \"memcp-tests\" \"trace_asset\" \"ID\" nil))\n  (define virtual (get_column_schema\
+      \ \"information_schema\" \"columns\" \"column_name\" nil))\n  (and (equal?? (native \"Field\") \"id\")\n    (equal?? (virtual\
+      \ \"Field\") \"column_name\")\n    (nil? (get_column_schema \"memcp-tests\" \"trace_asset\" \"missing_column\" nil))\n\
+      \    (nil? (get_column_schema \"memcp-tests\" \"missing_relation\" \"id\" nil))\n    (nil? (get_column_schema \"information_schema\"\
+      \ \"columns\" \"missing_column\" nil))))\n"
+    expect:
+      result: true
   - name: Shared projected truth retains the private native target transaction
     scm: "(begin\n  (define session (newsession))\n  (session \"username\" \"root\") (session \"schema\" \"memcp-tests\"\
       ) (session \"actor\" 1)\n  (tx_begin session)\n  (define valid (with_autocommit session nil nil \"private\
