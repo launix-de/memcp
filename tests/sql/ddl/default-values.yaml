@@ -184,6 +184,21 @@ test_cases:
     sql: "SELECT id,cast_value FROM added_psql_defaults ORDER BY id"
     expect: {rows: 2, data: [{id: 1, cast_value: 7}, {id: 2, cast_value: 7}]}
 
+  - name: "A nested constant cast keeps its declared text result"
+    syntax: psql
+    sql: "ALTER TABLE added_psql_defaults ADD cast_text VARCHAR(8) DEFAULT CAST(CAST('08' AS INTEGER) AS VARCHAR)"
+    expect: {}
+
+  - name: "A cast does not turn a volatile argument into a constant"
+    syntax: psql
+    sql: "ALTER TABLE added_psql_defaults ADD cast_volatile INT DEFAULT CAST(RANDOM() AS INTEGER)"
+    expect: {error: true}
+
+  - name: "A rejected volatile cast leaves no column"
+    syntax: psql
+    sql: "SELECT cast_volatile FROM added_psql_defaults"
+    expect: {error: true}
+
   - name: "ADD rejects volatile defaults before publishing a column"
     sql: "ALTER TABLE added_defaults ADD volatile_value DOUBLE DEFAULT RAND()"
     expect: {error: true}
@@ -256,6 +271,16 @@ test_cases:
     syntax: psql
     sql: "INSERT INTO added_psql_defaults(id) VALUES(3)"
     expect: {affected_rows: 1}
+
+  - name: "Old and new rows retain the numeric and text results of nested casts"
+    syntax: psql
+    sql: "SELECT id,cast_value,cast_text FROM added_psql_defaults ORDER BY id"
+    expect:
+      rows: 3
+      data:
+        - {id: 1, cast_value: 7, cast_text: "8"}
+        - {id: 2, cast_value: 7, cast_text: "8"}
+        - {id: 3, cast_value: 7, cast_text: "8"}
 
   - name: "psql old values retain their ADD-time default"
     syntax: psql
