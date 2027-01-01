@@ -5,7 +5,10 @@
 
 package scm
 
-import "testing"
+import (
+	"testing"
+	"unsafe"
+)
 
 func TestJITVectorFilter(t *testing.T) {
 	if jitVectorLanes() == 0 {
@@ -15,7 +18,14 @@ func TestJITVectorFilter(t *testing.T) {
 		{Words: []uint64{3, 0, 9, 10, 1, 1 << 63, 1<<63 - 1, 2, 11, 101}, Offset: -1},
 		{Words: []uint64{1, 0, 8, 7, 0, 1<<63 - 1, 1 << 63, 1, 1, 0}},
 	}
-	for _, expr := range []string{"(> x y)", "(> (* x y) y)", "(> (* y 7) x)", "(> (+ x y) 5)", "(> (sql_sum_reduce x y) 1)", "(> (bit_not x) y)", "(< y x)", "(> (+ y 3) x)", "(> (- x y) 5)", "(< (bit_and x y) 2)", "(> (bit_xor x y) 0)", "(< (bit_or x y) 3)"} {
+	for _, expr := range []string{
+		"(> x y)", "(> 5 x)", "(> (- 9 x) y)",
+		"(< (- x 9) y)", "(> (* 7 y) x)", "(> (- (+ 3 7) x) y)",
+		"(> (* x y) y)", "(> (* y 7) x)", "(> (+ x y) 5)",
+		"(> (sql_sum_reduce x y) 1)", "(> (bit_not x) y)", "(< y x)",
+		"(> (+ y 3) x)", "(> (- x y) 5)", "(< (bit_and x y) 2)",
+		"(> (bit_xor x y) 0)", "(< (bit_or x y) 3)",
+	} {
 		t.Run(expr, func(t *testing.T) {
 			fn := Eval(Optimize(Read(t.Name(), "(lambda (x y) "+expr+")", true), &Globalenv, nil), &Globalenv)
 			k := CompileJITVectorFilter(fn.Proc(), columns)
@@ -41,15 +51,26 @@ func TestJITVectorFilter(t *testing.T) {
 }
 
 func TestJITVectorUnsupported(t *testing.T) {
-	for _, name := range []string{"mod", ">"} {
-		t.Run(name, func(t *testing.T) {
-			desc := declarations[name].Type
+	wrongWidth := JITValueDesc{Loc: LocVector, Lanes: 4, Type: tagInt, Reg: RegX1, RegClass: JITRegisterClassFP}
+	narrow := wrongWidth
+	narrow.Lanes = 2
+	for _, tc := range []struct {
+		reason, op string
+		args       []JITValueDesc
+	}{
+		{"no specialization", "mod", []JITValueDesc{jitIntImmediate(2), jitIntImmediate(1)}},
+		{"uniform float", ">", []JITValueDesc{jitIntImmediate(2), {Type: tagFloat, Loc: LocImm}}},
+		{"inconsistent lanes", "-", []JITValueDesc{wrongWidth, narrow}},
+		{"unsupported arity", ">", []JITValueDesc{jitIntImmediate(2)}},
+		{"no register available", "+", []JITValueDesc{wrongWidth, wrongWidth}},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
 			defer func() {
 				if r := recover(); r != (jitVectorUnsupported{}) {
 					t.Fatalf("expected vector rejection, got %v", r)
 				}
 			}()
-			desc.JITEmitVector(&jitVectorContext{}, []jitVectorValue{{tag: tagInt}, {tag: tagFloat}})
+			declarations[tc.op].Type.emitUnboxed(&JITContext{}, nil, tc.args)
 		})
 	}
 	if jitVectorLanes() == 0 {
@@ -96,4 +117,56 @@ func TestJITVectorUnexpectedPanic(t *testing.T) {
 		}
 	}()
 	compileJITStorageBatch([]jitStorageCompileRequest{{abi: jitVectorFilterABI, emit: func(*JITContext) { panic(bug) }}})
+}
+
+// Exercise the same generated subtraction with two scalars, either mixed
+// order and two vectors. Both scalars enter through the leaf ABI at runtime.
+func TestJITVectorOperandWidths(t *testing.T) {
+	width := uint8(jitVectorLanes())
+	if width == 0 {
+		t.Skip("no supported SIMD extension")
+	}
+	sub := declarations["-"].Type
+	folded := sub.emitUnboxed(&JITContext{}, nil, []JITValueDesc{jitIntImmediate(3), jitIntImmediate(7)})
+	if folded.Loc != LocImm || folded.Lanes != 0 || folded.Imm.Int() != -4 {
+		t.Fatalf("bad scalar fold %+v", folded)
+	}
+	emit := func(ctx *JITContext) {
+		ctx.beginVectorLeaf()
+		arch := jitNativeVector{}
+		x := JITValueDesc{Type: tagInt, Loc: LocReg, Reg: RegRAX}
+		y := JITValueDesc{Type: tagInt, Loc: LocReg, Reg: RegRBX}
+		scalar := sub.emitUnboxed(ctx, nil, []JITValueDesc{x, y})
+		if scalar.Loc != LocReg || scalar.Lanes != 0 {
+			t.Fatal("scalar widened early")
+		}
+		ctx.EmitMovRegMem(GoABIIntRegs[4], RegRCX, 0)
+		v := ctx.vectorValue(tagInt, width)
+		arch.load(ctx, uint8(v.Reg-RegX0))
+		diff := func(a, b JITValueDesc) JITValueDesc {
+			out := sub.JITEmit(ctx, nil, []JITValueDesc{a, b}, JITValueDesc{Loc: LocAny})
+			if out.Loc != LocVector || out.Lanes != width || out.Type != tagInt {
+				t.Fatal("invalid mixed result")
+			}
+			return out
+		}
+		out := diff(diff(scalar, v), diff(v, scalar))
+		arch.store(ctx, uint8(out.Reg-RegX0))
+		arch.end(ctx)
+	}
+	entries, holders := compileJITStorageBatch([]jitStorageCompileRequest{{abi: jitVectorFilterABI, emit: emit}})
+	if entries[0] == nil || holders[0] == nil {
+		t.Fatal("no mixed kernel")
+	}
+	fn := jitRuntimeFunction[jitVectorKernel](unsafe.Pointer(holders[0]))
+	col := JITVectorColumn{Words: []uint64{3, 1<<63 + 7, 49, 1<<63 - 1}}
+	var got [4]uint64
+	for _, n := range []uintptr{2, 11, 101} {
+		fn(n, 7, &col, &got[0])
+		for i, v := range got[:width] {
+			if want := 2 * (uint64(n) - 7 - col.Words[i]); v != want {
+				t.Fatalf("n=%d lane %d: got %d want %d", n, i, v, want)
+			}
+		}
+	}
 }

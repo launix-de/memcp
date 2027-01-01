@@ -126,8 +126,8 @@ type TypeDescriptor struct {
 	Element        *TypeDescriptor            // for Kind="list": element type
 	// Optional JIT emitter for native code generation.
 	JITEmit JITEmitter
-	// jitEmitVector emits lane operations for an exact, uniform argument type.
-	jitEmitVector jitVectorEmitter
+	// jitUnboxed advertises a straight-line, unboxed JITEmit specialization.
+	jitUnboxed bool
 	// Optional branch emitter for lazy boolean syntax such as if/and/or.
 	JITEmitCond JITCondEmitter
 	// JITVirtualArgs lets an emitter consume the caller's argument array as SSA

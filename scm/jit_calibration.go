@@ -559,7 +559,7 @@ func jitExpressionCost(expression Scmer, vector *bool) int {
 	}
 	cost := 1
 	declaration := DeclarationForValue(list[0])
-	if vector != nil && (declaration == nil || declaration.Type == nil || declaration.Type.jitEmitVector == nil) {
+	if vector != nil && (declaration == nil || declaration.Type == nil || !declaration.Type.jitUnboxed) {
 		*vector = false
 	}
 	if declaration != nil && declaration.Type != nil {
