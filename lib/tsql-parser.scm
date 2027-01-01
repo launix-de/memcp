@@ -60,9 +60,11 @@ Reference: https://learn.microsoft.com/sql/relational-databases/databases/databa
 	(if (regexp_test name "[\\x{10000}-\\x{10FFFF}]")
 		(error "supplementary characters are not supported in regular identifiers") name)))
 /* A statement keyword cannot become an implicit alias when a batch omits a semicolon. */
+/* OFFSET and ROW remain ordinary names outside a paging clause.
+The SELECT suffix consumes them after its ordering expressions. */
 (define tsql_identifier_unquoted (parser (define token (capture (not
 	(regex "[\\p{L}\\p{Nl}_][\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]*" false false)
-	(regex "(?:NOT|IN|BETWEEN|AS|ON|WHERE|GROUP|BY|VALUES|FROM|FULL|LEFT|RIGHT|INNER|OUTER|CROSS|JOIN|SELECT|UNION|ALL|INSERT|SET|ORDER|LIMIT|TRIM|LTRIM|RTRIM|TOP|OFFSET|FETCH|ROWS|ROW|ONLY|CASE|WHEN|THEN|ELSE|END|HAVING|WITH|OPTION|IF|BEGIN|DECLARE|EXEC|EXECUTE|CREATE|ALTER|DROP|UPDATE|DELETE|COMMIT|ROLLBACK|WHILE|BREAK|CONTINUE|RETURN|THROW)(?:[^\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]|$)" true false))))
+	(regex "(?:NOT|IN|BETWEEN|AS|ON|WHERE|GROUP|BY|VALUES|FROM|FULL|LEFT|RIGHT|INNER|OUTER|CROSS|JOIN|SELECT|UNION|ALL|INSERT|SET|ORDER|LIMIT|TRIM|LTRIM|RTRIM|TOP|FETCH|ROWS|ONLY|CASE|WHEN|THEN|ELSE|END|HAVING|WITH|OPTION|IF|BEGIN|DECLARE|EXEC|EXECUTE|CREATE|ALTER|DROP|UPDATE|DELETE|COMMIT|ROLLBACK|WHILE|BREAK|CONTINUE|RETURN|THROW)(?:[^\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]|$)" true false))))
 	(tsql_identifier_bmp (cadr token))))
 (define tsql_identifier_quoted (parser (or
 	(parser '("[" (define id (regex "(?:[^\\]]|\\]\\])+" false false)) "]") (replace id "]]" "]"))
@@ -3531,14 +3533,23 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	(define tsql_expression2 (parser (or
 		(parser '(tsql_keyword_not tsql_keyword_exists "(" (define sub tsql_select) ")") (list (quote not) (tsql_predicate_expr (list (quote inner_select_exists) sub))))
 		(parser '(tsql_keyword_not (define expr tsql_expression2)) '('sql_not expr))
+		/* NULL tests are predicates over the complete arithmetic operand.
+		Attaching this suffix to an atom would parse a/b IS NULL as a/(b IS NULL). */
+		(parser '((define expr tsql_expression3) tsql_keyword_is tsql_keyword_null) '('nil? expr))
+		(parser '((define expr tsql_expression3) tsql_keyword_is tsql_keyword_not tsql_keyword_null) '('not '('nil? expr)))
+
 		(parser '((define a tsql_expression3) tsql_keyword_in "(" (define sub tsql_select) ")") (tsql_predicate_expr '('inner_select_in a sub)))
 		(parser '((define a tsql_expression3) tsql_keyword_not tsql_keyword_in "(" (define sub tsql_select) ")") (tsql_predicate_expr (list (quote not) (list (quote inner_select_in) a sub))))
 		(parser '((define a tsql_expression3) (define op (or
 			(parser "=" "eq")
-			(parser "<>" "ne")
-			(parser "!=" "ne")
-			(parser "<=" "le")
-			(parser ">=" "ge")
+			/* SQL Server permits trivia between compound comparison tokens.
+			All spellings lower through the existing typed comparison owner. */
+			(parser '("<" ">") "ne")
+			(parser '("!" "=") "ne")
+			(parser '("<" "=") "le")
+			(parser '(">" "=") "ge")
+			(parser '("!" ">") "le")
+			(parser '("!" "<") "ge")
 			(parser "<" "lt")
 			(parser ">" "gt")
 			(parser '(tsql_keyword_is tsql_keyword_not tsql_keyword_distinct tsql_keyword_from) "not_distinct")
@@ -3573,10 +3584,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(? tsql_keyword_collate (define collation tsql_identifier)))
 		(if (nil? collation) value
 			(list (quote sql_compile_expr) (list (quote tsql_collation_compiler) collation) value))))
-	(define tsql_expression5 (parser (or
-		(parser '((define expr tsql_collated_expression) tsql_keyword_is tsql_keyword_null) '('nil? expr))
-		(parser '((define expr tsql_collated_expression) tsql_keyword_is tsql_keyword_not tsql_keyword_null) '('not '('nil? expr)))
-		tsql_collated_expression)))
+	(define tsql_expression5 tsql_collated_expression)
+
 	/* Both count spellings emit the same native COUNT descriptor. Only the
 	frontend result contract differs; ALL uses its ordinary non-NULL input. */
 	(define tsql_count_type (parser (or (atom "COUNT" true true "INT")
@@ -4314,15 +4323,22 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			tsql_keyword_by
 			(define order (+
 				(parser '(
-					(define col tsql_expression)
+					(define captured (capture tsql_expression))
 					(? tsql_keyword_collate (define coll tsql_identifier))
 					(define direction_desc (or
 						(parser tsql_keyword_desc >)
 						(parser tsql_keyword_asc <)
 						(parser empty <)
 					))
-				) (list (if coll
-						(list (quote sql_compile_expr) (list (quote tsql_collation_compiler) coll) col) col) direction_desc))
+				) (begin
+						/* A bare integer names a SELECT-list position. Keep other
+						expressions typed, including casts and folded constants. */
+						(define col (cadr captured))
+						(define token (sql_trim (car captured)))
+						(list (if coll
+							(list (quote sql_compile_expr) (list (quote tsql_collation_compiler) coll) col)
+							(regexp_test token "^[0-9]+$") (tsql_parse_integer token)
+							col) direction_desc)))
 				(atom "," true)
 			))
 		)
