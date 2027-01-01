@@ -244,6 +244,45 @@ test_cases:
     - [0, [source], false, [source]]
     - [0, [source, cost], false, [source, cost]]
     - [17, [source, cost], true, [source, cost]]
+- name: Ordered range results reuse the compiled statement after the first lookup publication
+  setup:
+    - sql: DROP TABLE IF EXISTS grc_reuse_driver
+    - sql: DROP TABLE IF EXISTS grc_reuse_events
+    - sql: CREATE TABLE grc_reuse_events (id INT PRIMARY KEY, tenant_id INT, happened_at INT, amount INT) ENGINE=memory
+    - scm: |
+        (begin
+          (define events (table "memcp-tests" false "grc_reuse_events" false nil))
+          (insert events '("id" "tenant_id" "happened_at" "amount")
+            (map (produceN 6000) (lambda (i) (list (+ i 1) (+ 1 (mod i 2)) i 2))))
+          (rebuild events))
+    - sql: CREATE TABLE grc_reuse_driver (id INT PRIMARY KEY, tenant_id INT, lo INT, hi INT) ENGINE=memory
+    - sql: INSERT INTO grc_reuse_driver VALUES(1,1,0,10),(2,2,1,7),(3,2,10,10)
+  scm: |
+    (begin
+      (define state (newsession))
+      (state "compiles" 0)
+      (define parse (lambda (database text policy planning tx)
+        (begin
+          (state "compiles" (+ (state "compiles") 1))
+          (parse_sql database text policy planning tx))))
+      (define request (newsession))
+      (define query "SELECT w.id,(SELECT COUNT(*) FROM grc_reuse_events e WHERE e.tenant_id=w.tenant_id AND e.happened_at>=w.lo AND e.happened_at<w.hi) AS n FROM grc_reuse_driver w ORDER BY w.id")
+      (define formula (cached_parse (newcachemap) "sql" (list parse) "memcp-tests" query nil "root" request true nil))
+      (define run (lambda () (begin
+        (state "rows" (list))
+        (with_autocommit request nil 0 query (lambda (tx)
+          (sql_execute_formula request tx formula
+            (lambda (row) (state "rows" (append (state "rows") (list (row "id") (row "n")))))
+            (lambda args true))))
+        (list (state "rows") (state "compiles")))))
+      (list (run) (run)))
+  expect:
+    result:
+      - [[[1,5],[2,3],[3,0]],1]
+      - [[[1,5],[2,3],[3,0]],1]
+  cleanup:
+    - sql: DROP TABLE grc_reuse_driver
+    - sql: DROP TABLE grc_reuse_events
 cleanup:
 - sql: DROP VIEW IF EXISTS eligibility_view
 - sql: DROP TABLE IF EXISTS eligibility_source

@@ -952,6 +952,52 @@ test_cases:
     sql: *range_aggregates
     expect: *range_results
 
+  - name: Nested scalar keys preserve missing parent defaults and strict matches in sql
+    syntax: sql
+    sql: |
+      SELECT i.id,
+        (SELECT r.label FROM csa_ref r WHERE r.id = (
+          SELECT p.ref_id FROM csa_parent p WHERE p.id=i.parent_id LIMIT 1
+        )) AS strict_label,
+        (SELECT r.label FROM csa_ref r WHERE r.id = COALESCE((
+          SELECT p.ref_id FROM csa_parent p WHERE p.id=i.parent_id AND p.id<>3 LIMIT 1
+        ), 1001)) AS fallback_label
+      FROM csa_item i ORDER BY i.id
+    expect: &nested_labels
+      rows: 5
+      data:
+        - {id: 11, strict_label: alpha, fallback_label: alpha}
+        - {id: 12, strict_label: alpha, fallback_label: alpha}
+        - {id: 21, strict_label: gamma, fallback_label: gamma}
+        - {id: 31, strict_label: delta, fallback_label: beta}
+        - {id: 41, strict_label: null, fallback_label: beta}
+
+  - name: Nested scalar keys preserve missing parent defaults and strict matches in psql
+    syntax: psql
+    sql: |
+      SELECT i.id,
+        (SELECT r.label FROM csa_ref r WHERE r.id = (
+          SELECT p.ref_id FROM csa_parent p WHERE p.id=i.parent_id LIMIT 1
+        )) AS strict_label,
+        (SELECT r.label FROM csa_ref r WHERE r.id = COALESCE((
+          SELECT p.ref_id FROM csa_parent p WHERE p.id=i.parent_id AND p.id<>3 LIMIT 1
+        ), 1001)) AS fallback_label
+      FROM csa_item i ORDER BY i.id
+    expect: *nested_labels
+
+  - name: Nested scalar keys preserve missing parent defaults and strict matches in tsql
+    syntax: tsql
+    sql: |
+      SELECT i.id,
+        (SELECT r.label FROM csa_ref r WHERE r.id = (
+          SELECT TOP 1 p.ref_id FROM csa_parent p WHERE p.id=i.parent_id
+        )) AS strict_label,
+        (SELECT r.label FROM csa_ref r WHERE r.id = COALESCE((
+          SELECT TOP 1 p.ref_id FROM csa_parent p WHERE p.id=i.parent_id AND p.id<>3
+        ), 1001)) AS fallback_label
+      FROM csa_item i ORDER BY i.id
+    expect: *nested_labels
+
   - name: A scalar aggregate applies bounds to its one output row
     sql: |
       SELECT p.id,

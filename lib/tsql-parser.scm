@@ -42,71 +42,29 @@ The negative accumulator also represents the minimum int64 without overflow. */
 	(if (nil? name) nil
 		(and (string? name) (<= (utf16_length name) 128)) name
 		(error "login name is outside the supported NVARCHAR(128) domain"))))
-(define tsql_identifier_unquoted (parser (not
-	(regex "[a-zA-Z_][a-zA-Z0-9_]*")
-	(atom "NOT" true)
-	(atom "IN" true)
-	(atom "BETWEEN" true)
-	(atom "AS" true)
-	(atom "ON" true)
-	(atom "WHERE" true)
-	(atom "GROUP" true)
-	(atom "BY" true)
-	(atom "VALUES" true)
-	(atom "FROM" true)
-	(atom "LEFT" true)
-	(atom "RIGHT" true)
-	(atom "INNER" true)
-	(atom "OUTER" true)
-	(atom "CROSS" true)
-	(atom "JOIN" true)
-	(atom "SELECT" true)
-	(atom "UNION" true)
-	(atom "ALL" true)
-	(atom "INSERT" true)
-	(atom "SET" true)
-	(atom "ORDER" true)
-	(atom "LIMIT" true)
-	(atom "TRIM" true)
-	(atom "LTRIM" true)
-	(atom "RTRIM" true)
-	(atom "TOP" true)
-	(atom "OFFSET" true)
-	(atom "FETCH" true)
-	(atom "ROWS" true)
-	(atom "ROW" true)
-	(atom "ONLY" true)
-	(atom "CASE" true)
-	(atom "WHEN" true)
-	(atom "THEN" true)
-	(atom "ELSE" true)
-	(atom "END" true)
-	(atom "HAVING" true)
-	(atom "WITH" true)
-	(atom "OPTION" true)
-	(atom "IF" true)
-	(atom "BEGIN" true)
-	(atom "DECLARE" true)
-	(atom "EXEC" true)
-	(atom "EXECUTE" true)
-	(atom "CREATE" true)
-	(atom "ALTER" true)
-	(atom "DROP" true)
-	(atom "UPDATE" true)
-	(atom "DELETE" true)
-	(atom "COMMIT" true)
-	(atom "ROLLBACK" true)
-	(atom "WHILE" true)
-	(atom "BREAK" true)
-	(atom "CONTINUE" true)
-	(atom "RETURN" true)
-	(atom "THROW" true)
-
-)))
+/* Regular identifiers use the Unicode identifier categories observed by
+SQL Server: letters/Nl initially, then decimal digits, Mn/Mc/Pc/Cf as well.
+The runtime's Unicode version supplies categories; this does not freeze its
+character age to SQL Server's documented Unicode 3.2. Delimited names retain
+their existing grammar. Supplementary regular characters are not admitted.
+Reference: https://learn.microsoft.com/sql/relational-databases/databases/database-identifiers */
+(define tsql_identifier_bmp (lambda (name)
+	(if (regexp_test name "[\\x{10000}-\\x{10FFFF}]")
+		(error "supplementary characters are not supported in regular identifiers") name)))
+/* A statement keyword cannot become an implicit alias when a batch omits a semicolon. */
+(define tsql_identifier_unquoted (parser (define token (capture (not
+	(regex "[\\p{L}\\p{Nl}_][\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]*" false false)
+	(regex "(?:NOT|IN|BETWEEN|AS|ON|WHERE|GROUP|BY|VALUES|FROM|LEFT|RIGHT|INNER|OUTER|CROSS|JOIN|SELECT|UNION|ALL|INSERT|SET|ORDER|LIMIT|TRIM|LTRIM|RTRIM|TOP|OFFSET|FETCH|ROWS|ROW|ONLY|CASE|WHEN|THEN|ELSE|END|HAVING|WITH|OPTION|IF|BEGIN|DECLARE|EXEC|EXECUTE|CREATE|ALTER|DROP|UPDATE|DELETE|COMMIT|ROLLBACK|WHILE|BREAK|CONTINUE|RETURN|THROW)(?:[^\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]|$)" true false))))
+	(tsql_identifier_bmp (cadr token))))
 (define tsql_identifier_quoted (parser (or
 	(parser '("[" (define id (regex "(?:[^\\]]|\\]\\])+" false false)) "]") (replace id "]]" "]"))
 	(parser '("\"" (define id (regex "(?:[^\"]|\"\")+" false false)) "\"") (replace id "\"\"" "\"")))))
 (define tsql_identifier (parser (or tsql_identifier_quoted tsql_identifier_unquoted)))
+/* A hash is legal in a result name. Accepting it as a table name
+requires temporary relation ownership. */
+(define tsql_result_identifier (parser (or tsql_identifier
+	(parser (define name (regex "#[\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]*"))
+		(tsql_identifier_bmp name)))))
 /* Resolve spelling at the frontend boundary. Native metadata owns table and
 column names; views remain definitions in the existing system.views table.
 Only consumed name bindings enter the shared plan guards, never catalog epochs. */
@@ -246,8 +204,8 @@ explicit database strings remain distinct even when they equal the request. */
 
 /* The @ prefix makes this a variable token; SQL keywords need no identifier
 escaping here. Consume it as one token so whitespace cannot split the name. */
-(define tsql_variable_name (parser (define name (regex "@[a-zA-Z_][a-zA-Z0-9_]*"))
-	(toLower (substr name 1))))
+(define tsql_variable_name (parser (define name (regex "@[\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]+"))
+	(toLower (substr (tsql_identifier_bmp name) 1))))
 (define tsql_string_token (parser '((define national (or
 	(parser (atom "N'" true) true) (parser (atom "'" false) false)))
 	(define value (regex "(?:''|[^'])*" false false)) (atom "'" false false))
@@ -2085,7 +2043,7 @@ conversion runs when the existing expression compiler resolves the operand. */
 	the root view expansion. A source's unacquired directory is not an empty
 	projection; a wildcard needs its actual native or derived declarations. */
 	(define recipes (map templates (lambda (branch)
-		(sql_bind_catalog_declarations (sql_expand_views branch policy tx) tx planning_session))))
+		(sql_bind_catalog_declarations (sql_expand_views branch policy planning_session tx) tx planning_session))))
 	(define fields (map recipes (lambda (recipe) (logical_relation_fields recipe '()))))
 	(define original_fields (mapIndex templates (lambda (index branch)
 		(expand_query_block_fields (qb_sources (nth recipes index)) (qb_fields branch) '()))))
@@ -2211,13 +2169,14 @@ caller's policy remains explicit through every nested view expansion. */
 	_ node)))
 (define tsql_describe_query (lambda (query policy planning_session tx)
 	(bind_query_names (tsql_describe_sources (tsql_bind_column_compilers
-		(sql_bind_catalog_declarations (sql_expand_views query policy tx) tx planning_session) (tsql_column_compiler planning_session)) tx) '() planning_session)))
+		(sql_bind_catalog_declarations (sql_expand_views query policy planning_session tx) tx planning_session) (tsql_column_compiler planning_session)) tx) '() planning_session)))
 /* Explicit wire descriptors come from the existing SQL expression metadata,
 never from the first row. Unknown expression types stay text in this first slice. */
 /* Width/scale originate in declaration syntax, never in the first output row.
 The shared expression compiler still owns the SQL type; these additional wire
 dimensions are metadata only and are absent from the executable plan. */
 (define tsql_result_dimensions (lambda (sources expression parameters) (match expression
+	(cons (symbol sql_compile_expr) (cons (symbol tsql_compile_format) _arguments)) '(4000)
 	((symbol sql_compile_column) _compiler column) (tsql_result_dimensions sources column parameters)
 	((symbol sql_compile_expr) ((symbol tsql_text_compiler) length _national _fixed) _value) (list length)
 	((symbol sql_type_expr) formula _type _collation) (tsql_result_dimensions sources formula parameters)
@@ -3317,6 +3276,45 @@ that context explicitly; stored views refuse this scalar before publication. */
 	(cons _head _tail) (not (nil? (find node tsql_view_has_metadata_scalar? nil)))
 	_ false)))
 
+/* T-SQL reports the database under TABLE_CATALOG and the owner under
+TABLE_SCHEMA. Use the same coordinates on both sides of catalog joins.
+The common catalog owns visibility and exposes the database in table_schema.
+https://learn.microsoft.com/sql/relational-databases/system-information-schema-views/tables-transact-sql */
+(define tsql_table_catalog_source (lambda (alias database kind) (begin
+	(define source "__tsql_information_schema")
+	(define column (lambda (name) (list 'get_column source false name false)))
+	(define fields (merge (map (information_schema_column_catalog "information_schema" kind)
+		(lambda (declaration) (begin
+			(define name (declaration "Field"))
+			(list name (if (equal? name "table_catalog")
+				(list 'sql_type_expr database (list "NVARCHAR" '(128)) nil)
+				(equal? name "table_schema") (list 'sql_type_expr "dbo" (list "NVARCHAR" '(128)) nil)
+				(equal? name "table_type") (list 'sql_type_expr (column name) (list "VARCHAR" '(10)) nil)
+				(list 'sql_compile_column 'tsql_compile_column (column name)))))))))
+	(list alias database (make_query_block database
+		(list (list source "information_schema" kind false nil nil)) fields
+		(list 'equal? (column "table_schema") database)
+		nil nil nil nil nil '() '() '()) false nil nil))))
+
+(define tsql_language_formula (lambda ()
+	(list (quote coalesceNil) (list (quote session) "__tsql_language") "us_english")))
+(define tsql_calendar_full_month_names '("January" "February" "March" "April" "May" "June" "July" "August" "September" "October" "November" "December"))
+(define tsql_calendar_weekday_names '("Monday" "Tuesday" "Wednesday" "Thursday" "Friday" "Saturday" "Sunday"))
+(define tsql_german_month_names '("Januar" "Februar" "März" "April" "Mai" "Juni" "Juli" "August" "September" "Oktober" "November" "Dezember"))
+(define tsql_german_short_month_names '("Jan" "Feb" "Mär" "Apr" "Mai" "Jun" "Jul" "Aug" "Sep" "Okt" "Nov" "Dez"))
+(define tsql_german_weekday_names '("Montag" "Dienstag" "Mittwoch" "Donnerstag" "Freitag" "Samstag" "Sonntag"))
+(define tsql_language_months (close_procedure ((lambda (tsql_german_short_month_names tsql_german_month_names tsql_calendar_month_names tsql_calendar_full_month_names)
+	(lambda (language short)
+		(if (equal? language "Deutsch")
+			(if short tsql_german_short_month_names tsql_german_month_names)
+			(if short tsql_calendar_month_names tsql_calendar_full_month_names)))) tsql_german_short_month_names tsql_german_month_names tsql_calendar_month_names tsql_calendar_full_month_names)))
+(define tsql_datename_month (lambda (value language) (if (nil? value) nil
+	(nth (tsql_language_months language false) (- (extract_date value "MONTH") 1)))))
+(define tsql_datename_weekday (lambda (value language) (if (nil? value) nil
+	(nth (if (equal? language "Deutsch") tsql_german_weekday_names tsql_calendar_weekday_names)
+		(extract_date value "WEEKDAY")))))
+(import "tsql-format.scm")
+
 (define parse_tsql (lambda (database s policy planning_session tx) (begin
 	(define schema database)
 	(define parse_started_ns (nanotime))
@@ -3511,6 +3509,8 @@ that context explicitly; stored views refuse this scalar before publication. */
 						(tsql_rand_expression schema occurrence expression_only function_body)))))
 		(parser '((atom "DATEPART" true) "(" (define unit tsql_identifier) "," (define value tsql_expression) ")")
 			(tsql_datepart_expr unit value))
+		(parser '((atom "FORMAT" true) "(" (define arguments (* tsql_expression ",")) ")")
+			(cons 'sql_compile_expr (cons 'tsql_compile_format arguments)))
 		(parser '((atom "DATEFROMPARTS" true) "(" (define year tsql_expression) ","
 			(define month tsql_expression) "," (define day tsql_expression) ")") (tsql_datefromparts_expr year month day))
 		(parser '((atom "EOMONTH" true) "(" (define value tsql_expression)
@@ -3673,13 +3673,15 @@ that context explicitly; stored views refuse this scalar before publication. */
 					(qassoc_set facts (quote lateral) true))
 				_ (error "APPLY currently requires a SELECT query"))
 			outer nil nil))))
-	(define tsql_read_source (lambda (alias database name) (begin
-		(define canonical (tsql_relation_name database name tx))
+	(define tsql_read_source (lambda (alias owner name) (begin
+		(define canonical (tsql_relation_name owner name tx))
 		(planner_record_guard_condition
-			(list (quote equal?) (list (quote tsql_relation_name) database name 'tx) canonical)
+			(list (quote equal?) (list (quote tsql_relation_name) owner name 'tx) canonical)
 			planning_session "semantic")
-		(if policy (policy database canonical false) true)
-		(list alias database canonical false nil nil))))
+		(if policy (policy owner canonical false) true)
+		(if (and (equal?? owner "information_schema") (has? '("tables" "columns") (toLower canonical)))
+			(tsql_table_catalog_source alias database (toLower canonical))
+			(list alias owner canonical false nil nil)))))
 	(define tabledef (parser (or
 		/* VALUES is syntax data, lowered to the same logical SELECT/UNION
 		blocks as other inline relations. The common planner owns joins,
@@ -3888,15 +3890,15 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(define prefix_limit tsql_select_prefix)
 		(define cols (+ (or
 			/* Assignment aliases must precede expression comparisons. */
-			(parser '((define title (or tsql_identifier tsql_string)) "=" (define e tsql_expression)) '(title e))
+			(parser '((define title (or tsql_result_identifier tsql_string)) "=" (define e tsql_expression)) '(title e))
 			(parser "*" (list "*" (list (quote sql_compile_column) (quote tsql_compile_column) (list (quote get_column) nil false "*" false))))
 			(parser '((define tbl tsql_identifier_quoted) "." "*")
 				(list "*" (list (quote sql_compile_column) (quote tsql_compile_column) '('get_column tbl true "*" false))))
 			(parser '((define tbl tsql_identifier_unquoted) "." "*")
 				(list "*" (list (quote sql_compile_column) (quote tsql_compile_column) '('get_column tbl true "*" false))))
-			(parser '((define e tsql_expression) (atom "AS" true) (define title tsql_identifier)) '(title e))
+			(parser '((define e tsql_expression) (atom "AS" true) (define title tsql_result_identifier)) '(title e))
 			(parser '((define e tsql_expression) (atom "AS" true) (define title tsql_string)) '(title e))
-			(parser '((define e tsql_expression) (define title tsql_identifier)) '(title e))
+			(parser '((define e tsql_expression) (define title tsql_result_identifier)) '(title e))
 			(parser '((define e tsql_expression) (define title tsql_string)) '(title e))
 			(parser (define captured (capture tsql_expression)) (begin
 				(define expr (nth captured 1))
@@ -4183,7 +4185,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 				(tsql_finalize_sources (nth captured 1) "query" '() '()) aliases))
 			(if (tsql_view_has_metadata_scalar? query)
 				(error "COL_LENGTH in stored views requires a consuming compile policy") true)
-			(bind_query_names (tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views query policy tx) tx planning_session)
+			(bind_query_names (tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views query policy planning_session tx) tx planning_session)
 				(tsql_column_compiler planning_session)) '() planning_session)
 			(list (quote tsql_create_view_definition)
 				(list (quote session) "__memcp_tx")
@@ -4215,7 +4217,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 		(if (list? fields) (list (quote quote) '()) (error "invalid prepared mutation contract")))))
 	(define tsql_prepare_projection (lambda (query) (begin
 		(define bound_query (tsql_finalize_sources query "query" '() '()))
-		(tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views bound_query policy tx) tx planning_session) (tsql_column_compiler planning_session)))))
+		(tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views bound_query policy planning_session tx) tx planning_session) (tsql_column_compiler planning_session)))))
 	(define tsql_build_select_plan (lambda (query) (begin
 		(define expanded (tsql_prepare_projection query))
 		/* Binding validates names and contracts but lowers conversion callbacks.
@@ -4234,7 +4236,7 @@ that context explicitly; stored views refuse this scalar before publication. */
 	(define tsql_insert_select_plan (lambda (database tbl columns explicit_columns query) (begin
 		(define declarations (tsql_insert_declarations database tbl columns planning_session tx))
 		(define columns (map declarations (lambda (column) (column "Field"))))
-		(define expanded (tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views query policy tx) tx planning_session) (tsql_column_compiler planning_session)))
+		(define expanded (tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views query policy planning_session tx) tx planning_session) (tsql_column_compiler planning_session)))
 		(define identity (tsql_insert_identity database tbl planning_session tx))
 		(define row_expr (cons list (map (produceN (count columns))
 			(lambda (i) (begin
@@ -4653,10 +4655,10 @@ that context explicitly; stored views refuse this scalar before publication. */
 	(define p (parser (or
 		tsql_cte_mutation
 		(parser (define query tsql_root_select) (lambda () (tsql_build_select_plan query)))
-		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query tsql_root_select)) (lambda () (explain_queryplan_ir (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) tx)))
-		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query tsql_root_select)) (lambda () (explain_queryplan_reorder (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) planning_session tx)))
-		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query tsql_root_select)) (lambda () (explain_queryplan_compile (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) parse_started_ns (strlen s) planning_session tx)))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query tsql_root_select)) (lambda () (explain_queryplan_physical (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy tx) planning_session tx)))
+		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query tsql_root_select)) (lambda () (explain_queryplan_ir (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy planning_session tx) tx)))
+		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query tsql_root_select)) (lambda () (explain_queryplan_reorder (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy planning_session tx) planning_session tx)))
+		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query tsql_root_select)) (lambda () (explain_queryplan_compile (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy planning_session tx) parse_started_ns (strlen s) planning_session tx)))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query tsql_root_select)) (lambda () (explain_queryplan_physical (sql_expand_views (tsql_finalize_sources query "query" '() '()) policy planning_session tx) planning_session tx)))
 		(parser '((atom "EXPLAIN" true) (define query tsql_root_select))
 			(lambda () (list (quote resultrow) (list (quote list) "code"
 				(pretty_print (optimize (tsql_build_select_plan query)) (settings "ExplainWidth"))))))

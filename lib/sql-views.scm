@@ -69,7 +69,7 @@ original. It compares declaration data, never executes or decodes a view. */
 				(if (nil? actual) false (expression_equal? actual expected)))
 			false))))
 
-(define sql_expand_views (lambda (query policy tx) (begin
+(define sql_expand_views (lambda (query policy planning tx) (begin
 	(define expand_node (lambda (node stack)
 		(match node
 			((symbol query-block) query_schema sources fields condition group having order limit offset hidden stages facts)
@@ -79,7 +79,7 @@ original. It compares declaration data, never executes or decodes a view. */
 					(match source
 						'(alias source_schema relation outer join_condition declarations)
 						(begin
-							(define catalog_view (if (string? relation) (sql_catalog_view source_schema relation) nil))
+							(define catalog_view (if (string? relation) (sql_catalog_view source_schema relation query_schema planning tx) nil))
 							(define expanded
 								(if (not (nil? catalog_view)) (list catalog_view declarations) (string? relation)
 									(begin

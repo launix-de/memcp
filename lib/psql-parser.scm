@@ -934,7 +934,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(build_dml_plan tbl target_alias
 				(sql_expand_views
 					(make_query_block database all_defs assignments (coalesceNil condition true)
-						nil nil nil nil nil nil nil (list (list 'dml_count_matched true))) policy tx) planning_session tx)
+						nil nil nil nil nil nil nil (list (list 'dml_count_matched true))) policy planning_session tx) planning_session tx)
 	)))
 
 	(define psql_delete (parser '(
@@ -1085,7 +1085,7 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 			(physical_mutation_producer (list (list (quote table) (coalesce schema2 schema) false tbl false (quote tx))) (list "insert"
 				(list))
 				(physical_insert_select_count
-					(build_mutation_source_plan (sql_expand_views inner policy tx) planning_session tx)
+					(build_mutation_source_plan (sql_expand_views inner policy planning_session tx) planning_session tx)
 					(list (quote insert) (list (quote table) (coalesce schema2 schema) false tbl false (quote tx)) (cons list coldesc) (cons list
 						(list (cons list (map (produceN (count coldesc)) (lambda (i) (list (quote nth) (quote item) (+ (* i 2) 1))))))) (cons list updatecols)
 						(if ignoreexists (list (quote lambda) (list) true) (if (nil? updaterows) nil (list (quote lambda) (map updatecols (lambda
@@ -1297,15 +1297,15 @@ folded formulas; raw Scmer values never establish a mutation key proof. */
 		(alter auto_increment), not be wrapped as a SELECT projection. */
 		(parser '((atom "SELECT" true) (atom "pg_catalog" true) "." (atom "setval" true) "(" (define seq_name psql_string) "," (define val psql_expression) "," (define is_called psql_expression) ")")
 			(psql_setval_command seq_name val is_called))
-		(parser (define query psql_select) (build_queryplan_term (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query psql_select)) (explain_queryplan_ir (sql_expand_views query policy tx) tx))
-		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query psql_select)) (explain_queryplan_reorder (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query psql_select)) (explain_queryplan_compile (sql_expand_views query policy tx) parse_started_ns (strlen s) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "DISCOVER" true) (define query psql_select)) (explain_queryplan_physical_calibrate_discover (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "VARIANT" true) (define decision_id psql_string) (define variant psql_string) (define query psql_select)) (explain_queryplan_physical_calibrate_variant (sql_expand_views query policy tx) decision_id variant planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (define query psql_select)) (explain_queryplan_physical_calibrate (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query psql_select)) (explain_queryplan_physical (sql_expand_views query policy tx) planning_session tx))
-		(parser '((atom "EXPLAIN" true) (define query psql_select)) '('resultrow '('list "code" (pretty_print (optimize (build_queryplan_term (sql_expand_views query policy tx) planning_session tx)) (settings "ExplainWidth")))))
+		(parser (define query psql_select) (build_queryplan_term (sql_expand_views query policy planning_session tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query psql_select)) (explain_queryplan_ir (sql_expand_views query policy planning_session tx) tx))
+		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query psql_select)) (explain_queryplan_reorder (sql_expand_views query policy planning_session tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query psql_select)) (explain_queryplan_compile (sql_expand_views query policy planning_session tx) parse_started_ns (strlen s) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "DISCOVER" true) (define query psql_select)) (explain_queryplan_physical_calibrate_discover (sql_expand_views query policy planning_session tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (atom "VARIANT" true) (define decision_id psql_string) (define variant psql_string) (define query psql_select)) (explain_queryplan_physical_calibrate_variant (sql_expand_views query policy planning_session tx) decision_id variant planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (atom "CALIBRATE" true) (define query psql_select)) (explain_queryplan_physical_calibrate (sql_expand_views query policy planning_session tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (atom "PHYSICAL" true) (define query psql_select)) (explain_queryplan_physical (sql_expand_views query policy planning_session tx) planning_session tx))
+		(parser '((atom "EXPLAIN" true) (define query psql_select)) '('resultrow '('list "code" (pretty_print (optimize (build_queryplan_term (sql_expand_views query policy planning_session tx) planning_session tx)) (settings "ExplainWidth")))))
 		psql_insert_into
 		psql_insert_select
 		psql_create_view
