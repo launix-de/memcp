@@ -27,7 +27,7 @@ func TestVectorScanVisibleIDs(t *testing.T) {
 	defer ReleaseColumnReader(readers[1])
 	proc := optimizedScanProc(t, "(lambda (a b) (> a b))")
 	program := scm.PrepareSerialProc(proc)
-	vector := scm.CompileJITVectorFilter(proc.Proc(), vectorColumns(cols, readers))
+	vector := scm.CompileJITVectorFilter(0, proc.Proc(), vectorColumns(cols, readers))
 	if vector == nil {
 		t.Skip("no supported SIMD backend")
 	}
@@ -38,12 +38,12 @@ func TestVectorScanVisibleIDs(t *testing.T) {
 	if !slices.Equal(ids[:count], []uint32{2, 4, 6, 8, 10, 14, 16, 12, 22}) {
 		t.Fatalf("selected %v", ids[:count])
 	}
-	if scm.CompileJITVectorFilter(proc.Proc(), vectorColumns(cols, []ColumnReader{readers[1], readers[0]})) != nil {
+	if scm.CompileJITVectorFilter(0, proc.Proc(), vectorColumns(cols, []ColumnReader{readers[1], readers[0]})) != nil {
 		t.Fatal("bypassed bound readers")
 	}
 	for _, input := range [][]scm.Scmer{{scm.NewInt(0)}, {a[0], a[1], scm.NewNil(), a[0], a[1]}} {
 		other := buildStorageInt(input)
-		if k := scm.CompileJITVectorFilter(proc.Proc(), vectorColumns([]ColumnStorage{other, right}, []ColumnReader{other, readers[1]})); k != nil {
+		if k := scm.CompileJITVectorFilter(0, proc.Proc(), vectorColumns([]ColumnStorage{other, right}, []ColumnReader{other, readers[1]})); k != nil {
 			t.Fatal("unrepresentable input admitted")
 		}
 	}
@@ -87,11 +87,11 @@ func TestVectorScanShardMapReducer(t *testing.T) {
 	cols, readers := []ColumnStorage{col}, []ColumnReader{reader}
 	inputs := vectorColumns(cols, readers)
 	pred := optimizedScanProc(t, "(lambda (x) (> x 0))").Proc()
-	if scm.CompileJITVectorFilter(pred, inputs) == nil {
+	if scm.CompileJITVectorFilter(0, pred, inputs) == nil {
 		t.Skip("no supported SIMD backend")
 	}
 	count := ShardMapReducer{directRead: true, mainCount: rows, mapReduceScmer: scm.Globalenv.Vars["scan_count"]}
-	if !count.prepareVectorReducer(pred, inputs, scm.NewInt(0), rows) {
+	if !count.prepareVectorReducer(0, pred, inputs, scm.NewInt(0), rows) {
 		t.Fatal("missing count fusion")
 	}
 	for _, suffix := range []uint32{4, 6, 9, rows} {
@@ -114,7 +114,7 @@ func TestVectorScanShardMapReducer(t *testing.T) {
 	if _, n := m.reduceDensePrefix(scm.NewFloat(2), ids); n != 0 {
 		t.Fatal("accepted changed accumulator type")
 	}
-	if !m.prepareVectorReducer(pred, inputs, scm.NewInt(0), rows) {
+	if !m.prepareVectorReducer(0, pred, inputs, scm.NewInt(0), rows) {
 		t.Fatal("missing masked map")
 	}
 	got, n, hits := m.reduceVisiblePrefix(scm.NewInt(0), ids)
@@ -136,7 +136,7 @@ func TestVectorScanText(t *testing.T) {
 	defer ReleaseColumnReader(reader)
 	for _, src := range []string{`(lambda (x) (> (strlen x) 6))`, `(lambda (x) (strlike x "%needle%" "utf8mb4_general_ci" "\\"))`, `(lambda (x) (strlike_cs x "needle%"))`} {
 		p := optimizedScanProc(t, src)
-		k := scm.CompileJITVectorFilter(p.Proc(), vectorColumns([]ColumnStorage{col}, []ColumnReader{reader}))
+		k := scm.CompileJITVectorFilter(0, p.Proc(), vectorColumns([]ColumnStorage{col}, []ColumnReader{reader}))
 		if k == nil {
 			t.Fatalf("missing kernel for %s tag %d", src, col.JITValueType())
 		}
@@ -168,7 +168,7 @@ func TestVectorScanPackedAndSequence(t *testing.T) {
 	p := optimizedScanProc(t, "(lambda (x y) (> x y))")
 	check := func(a, b ColumnStorage) {
 		t.Helper()
-		k := scm.CompileJITVectorFilter(p.Proc(), []scm.JITVectorColumn{a, b})
+		k := scm.CompileJITVectorFilter(1024, p.Proc(), []scm.JITVectorColumn{a, b})
 		if k == nil {
 			t.Fatalf("missing kernel for %T and %T", a, b)
 		}
@@ -203,7 +203,11 @@ func TestVectorScanPackedAndSequence(t *testing.T) {
 	for i := range vals {
 		vals[i] = scm.NewInt(int64(i*15 - 1700))
 	}
-	check(a, buildStorageInt(vals))
+	packed := buildStorageInt(vals)
+	if k := scm.CompileJITVectorFilter(0, p.Proc(), []scm.JITVectorColumn{a, packed}); k != nil {
+		t.Fatal("masked getter ignored zero budget")
+	}
+	check(a, packed)
 	check(buildStorageSeq(vals), a)
 }
 
@@ -226,7 +230,7 @@ func TestVectorScanConditionalAndWide(t *testing.T) {
 	}
 	p := optimizedScanProc(t, "(lambda (a b c d e f g h i j k l m n o p) (and (< a b) (< c d) (< e f) (< g h) (< i j) (< k l) (< m n) (< o p)))")
 	m := optimizedScanProc(t, "(lambda (acc a b c) (sql_sum_reduce acc (+ a (* b c))))")
-	k := scm.CompileJITVectorReducer(p.Proc(), cols, m, m.Proc(), cols[:3], scm.NewNil())
+	k := scm.CompileJITVectorReducer(0, p.Proc(), cols, m, m.Proc(), cols[:3], scm.NewNil())
 	if k == nil {
 		t.Fatalf("missing wide kernel: %s", scm.String(p.Proc().Body))
 	}
@@ -246,7 +250,7 @@ func TestVectorScanConditionalAndWide(t *testing.T) {
 		seq[i] = scm.NewInt(int64(i))
 	}
 	m = optimizedScanProc(t, "(lambda (acc a b c) (sql_sum_reduce acc (if (< a 37) b c)))")
-	k = scm.CompileJITVectorReducer(nil, nil, m, m.Proc(), []scm.JITVectorColumn{buildStorageSeq(seq), &StorageConst{value: scm.NewInt(2)}, &StorageConst{value: scm.NewInt(3)}}, scm.NewNil())
+	k = scm.CompileJITVectorReducer(0, nil, nil, m, m.Proc(), []scm.JITVectorColumn{buildStorageSeq(seq), &StorageConst{value: scm.NewInt(2)}, &StorageConst{value: scm.NewInt(3)}}, scm.NewNil())
 	if k == nil {
 		t.Fatalf("missing CASE kernel: %s", scm.String(m.Proc().Body))
 	}

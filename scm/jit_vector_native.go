@@ -6,6 +6,7 @@
 package scm
 
 import (
+	"math/bits"
 	"reflect"
 	"unsafe"
 )
@@ -28,28 +29,45 @@ func (ctx *JITContext) vectorValue(typ, lanes uint8) JITValueDesc {
 	return JITValueDesc{Type: typ, Loc: LocVector, Lanes: lanes, Reg: ctx.AllocFPReg(), RegClass: JITRegisterClassFP, NoHeapPointer: true}
 }
 
+// The address embedded in a kernel must stay valid for its entire life.
+// All supported widths read a prefix of this immutable lane index vector.
+var jitLaneIndices = [...]uint64{0, 1, 2, 3}
+
+// Materialize (row + lane) * step + base directly in vector registers.
+// The loop cursor is a byte offset. Only its conversion is uniform.
+func (ctx *JITContext) emitSeries(x JITValueDesc) Reg {
+	arch := jitNativeVector{}
+	free := ctx.FreeFPRegs
+	dst := ctx.vectorValue(tagInt, x.Lanes)
+	r := uint8(dst.Reg - RegX0)
+	tmp := GoABIIntRegs[4]
+	ctx.EmitMovRegReg(tmp, x.Reg)
+	ctx.EmitShrRegImm8(tmp, 3)
+	arch.broadcast(ctx, r)
+	ctx.EmitMovRegImm64(tmp, uint64(uintptr(unsafe.Pointer(&jitLaneIndices[0]))))
+	arch.load(ctx, 0)
+	arch.binary(ctx, JITIntAdd, r, r, 0)
+	if step := uint64(x.Imm.Int()); step != 1 {
+		op := JITIntMul
+		if bits.OnesCount64(step) == 1 {
+			op = JITUintShl
+			step = uint64(bits.TrailingZeros64(step))
+		}
+		dst = ctx.emitVectorBinary(op, tagInt, dst, JITIntImmediate(int64(step)))
+		r = uint8(dst.Reg - RegX0)
+	}
+	if x.MemPtr != 0 {
+		ctx.EmitMovRegImm64(tmp, uint64(x.MemPtr))
+		arch.broadcast(ctx, 0)
+		arch.binary(ctx, JITIntAdd, r, r, 0)
+	}
+	ctx.FreeFPRegs = free &^ (1 << dst.Reg)
+	return dst.Reg
+}
+
 func (ctx *JITContext) broadcastInt(x JITValueDesc, lanes uint8) Reg {
 	if x.Loc == LocSeries && x.Lanes == lanes {
-		tmp := GoABIIntRegs[4]
-		off := ctx.AllocStack(int32(lanes) * 8)
-		ctx.EmitMovRegReg(tmp, x.Reg)
-		ctx.EmitShrRegImm8(tmp, 3)
-		if x.Imm.Int() != 1 {
-			step := JITIntImmediate(x.Imm.Int())
-			ctx.EmitIntBinary(JITIntMul, 64, tmp, &step)
-		}
-		if x.MemPtr != 0 {
-			ctx.EmitAddRegImm32(tmp, int32(x.MemPtr))
-		}
-		for i := uint8(0); i < lanes; i++ {
-			if i != 0 {
-				ctx.EmitAddRegImm32(tmp, int32(x.Imm.Int()))
-			}
-			ctx.EmitStoreRegMem(tmp, RegRSP, off+int32(i)*8)
-		}
-		x.Loc = LocVectorStack
-		x.StackOff = off
-		ctx.FreeStack(int32(lanes) * 8)
+		return ctx.emitSeries(x)
 	}
 	if x.Loc == LocVectorStack && x.Lanes == lanes {
 		ctx.EmitLeaRegMem(GoABIIntRegs[4], RegRSP, x.StackOff)
@@ -194,7 +212,7 @@ type jitVectorMap struct {
 	fold JITVectorFold
 }
 
-func CompileJITVectorReducer(filter *Proc, predicates []JITVectorColumn, fn Scmer, proc *Proc, values []JITVectorColumn, acc Scmer) *JITVectorReducer {
+func CompileJITVectorReducer(budget int, filter *Proc, predicates []JITVectorColumn, fn Scmer, proc *Proc, values []JITVectorColumn, acc Scmer) *JITVectorReducer {
 	var m jitVectorMap
 	if fn.GetTag() == tagFunc && len(values) == 0 {
 		if decl := DeclarationForValue(fn); decl != nil && decl.VectorFold == JITFoldCount {
@@ -233,25 +251,25 @@ func CompileJITVectorReducer(filter *Proc, predicates []JITVectorColumn, fn Scme
 	if !acc.IsInt() && !(acc.IsNil() && m.fold == JITFoldSum) {
 		return nil
 	}
-	loop := compileVectorLoop(filter, predicates, values, m)
+	loop := compileVectorLoop(budget, filter, predicates, values, m)
 	if loop == nil {
 		return nil
 	}
 	return &JITVectorReducer{loop: loop, fold: m.fold, filtered: filter != nil}
 }
 
-func CompileJITVectorFilter(proc *Proc, columns []JITVectorColumn) *JITVectorFilter {
+func CompileJITVectorFilter(budget int, proc *Proc, columns []JITVectorColumn) *JITVectorFilter {
 	if proc == nil {
 		return nil
 	}
-	return (*JITVectorFilter)(compileVectorLoop(proc, columns, nil, jitVectorMap{}))
+	return (*JITVectorFilter)(compileVectorLoop(budget, proc, columns, nil, jitVectorMap{}))
 }
 
 // All three modes use the same four ABI words. Loads of the same bound
 // column in the predicate and map share a register, including its decode.
 const maxVectorInputs = 16
 
-func compileVectorLoop(filter *Proc, predicates, values []JITVectorColumn, m jitVectorMap) *jitVectorLoop {
+func compileVectorLoop(budget int, filter *Proc, predicates, values []JITVectorColumn, m jitVectorMap) *jitVectorLoop {
 	lanes := jitVectorLanes()
 	if lanes == 0 || len(predicates) > maxVectorInputs || len(values) > 7 || (filter == nil) != (len(predicates) == 0) {
 		return nil
@@ -296,6 +314,7 @@ func compileVectorLoop(filter *Proc, predicates, values []JITVectorColumn, m jit
 		}
 		loop := ctx.ReserveLabel()
 		ctx.MarkLabel(loop)
+		ctx.vectorLoopBudget = budget
 		ctx.vectorLimit = rows
 		loaded := ctx.loadVectorColumns(columns, width)
 		rows = ctx.vectorLimit

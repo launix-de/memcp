@@ -57,7 +57,7 @@ func CompileJITFilterStorage(*Proc, []uint8, []JITStorageGetValueEmitter) JITFil
 	return nil
 }
 
-func CompileJITVectorFilter(*Proc, []JITVectorColumn) *JITVectorFilter { return nil }
+func CompileJITVectorFilter(int, *Proc, []JITVectorColumn) *JITVectorFilter { return nil }
 
 func (*JITContext) emitVectorBinary(JITIntOp, uint8, JITValueDesc, JITValueDesc) JITValueDesc {
 	panic(jitVectorUnsupported{})
@@ -67,7 +67,7 @@ func (*JITContext) emitIntLaneCall(uint64, []JITValueDesc, JITValueDesc) JITValu
 	panic(jitVectorUnsupported{})
 }
 
-func CompileJITVectorReducer(*Proc, []JITVectorColumn, Scmer, *Proc, []JITVectorColumn, Scmer) *JITVectorReducer {
+func CompileJITVectorReducer(int, *Proc, []JITVectorColumn, Scmer, *Proc, []JITVectorColumn, Scmer) *JITVectorReducer {
 	return nil
 }
 func (*JITContext) activeLaneMask() JITValueDesc { panic(jitVectorUnsupported{}) }
@@ -86,3 +86,6 @@ func (jitNativeVector) storeTemp(*JITContext, uint8)      { panic(jitVectorUnsup
 func (jitNativeVector) gather(*JITContext, uint8, uint8)  { panic(jitVectorUnsupported{}) }
 func (*JITContext) broadcastInt(JITValueDesc, uint8) Reg  { panic(jitVectorUnsupported{}) }
 func (*JITContext) vectorValue(uint8, uint8) JITValueDesc { return JITVectorUnsupported() }
+
+func (jitNativeVector) callLocal(*JITContext, int) { panic(jitVectorUnsupported{}) }
+func (jitNativeVector) returnLocal(*JITContext)    { panic(jitVectorUnsupported{}) }

@@ -101,10 +101,28 @@ func TestUnboxedRendererBatchLoop(t *testing.T) {
  return s.Fixed
  }`
 	code := storageVectorEmitter(buildTestSSAFunction(t, input, "get"), "Reader")
-	for _, op := range []string{"if s.Count>1", "batch.LoadHint(", "batch.StoreHint(", "batch.Merge(", "batch.Any(", "scm.JITIntGreater", "scm.JITIntEqual", "4294967295"} {
+	for _, op := range []string{"if s.Count>1", "ctx.ReserveVectorLoop(", "batch.LoadHint(", "batch.StoreHint(", "batch.Merge(", "batch.Any(", "scm.JITIntGreater", "scm.JITIntEqual", "4294967295"} {
 		if !strings.Contains(code, op) {
 			t.Fatalf("missing %s in %s", op, code)
 		}
+	}
+	if _, err := parser.ParseExpr("func(){" + code + "}"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnboxedRendererSharesBatchLeaf(t *testing.T) {
+	const input = "package sample\ntype Scmer struct{}\n" +
+		"type Reader struct { Count uint32 `jit:\"immutable-after-finish\" jitrows:\"true\"`; Fixed Scmer `jit:\"immutable-after-finish\"` }\n" +
+		`func mix(x,y uint32) uint32 {return (x*y+x)^(y*x-y)}
+func get(s *Reader,i uint32) Scmer {
+ n:=uint32(0)
+ for {if mix(n,i)==mix(i,n) {break}; n++}
+ return s.Fixed
+}`
+	code := storageVectorEmitter(buildTestSSAFunction(t, input, "get"), "Reader")
+	if strings.Count(code, "batch.BeginFunc(") != 1 || strings.Count(code, "batch.Call(") != 2 || strings.Count(code, "batch.EndFunc(") != 1 {
+		t.Fatalf("expected one vector leaf with two calls in %s", code)
 	}
 	if _, err := parser.ParseExpr("func(){" + code + "}"); err != nil {
 		t.Fatal(err)

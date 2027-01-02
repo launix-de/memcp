@@ -273,3 +273,14 @@ func TestVectorReducerBreakEven(t *testing.T) {
 		t.Fatal("missing vector calibration admitted")
 	}
 }
+
+func TestVectorLoopBudget(t *testing.T) {
+	c := JITCostCalibration{Enabled: true, VectorRowNS: 0.25, BufferFusedNS: 4, BufferMaxUnits: 2, FilterBufferFusedNS: 15, FilterBufferMaxUnits: 5}
+	if c.VectorLoopBudget(2, false) != 8 || c.VectorLoopBudget(10, true) != 60 {
+		t.Fatal("masked getter budget must use calibrated work for the selected expression")
+	}
+	c.VectorRowNS = 0
+	if c.VectorLoopBudget(10, true) != 0 {
+		t.Fatal("admitted a masked loop without calibration")
+	}
+}

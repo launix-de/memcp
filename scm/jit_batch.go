@@ -8,6 +8,15 @@ import (
 	"unsafe"
 )
 
+// Reserve the generated work for a masked getter before allocating slots
+// or emitting the loop. All columns in one kernel share the same budget.
+func (ctx *JITContext) ReserveVectorLoop(units int) {
+	if units > ctx.vectorLoopBudget {
+		panic(jitVectorUnsupported{})
+	}
+	ctx.vectorLoopBudget -= units
+}
+
 // Shared across straight-line getters in one loop body. A cached result
 // occupies its own frame slot below all per-getter temporaries.
 type jitIndexValue struct {
@@ -189,11 +198,23 @@ func (b *JITBatch) Load(data []uint64, index JITValueDesc) JITValueDesc {
 		}
 		return JITIntImmediate(int64(data[i]))
 	}
+	return b.gather(index, uintptr(unsafe.Pointer(&data[0])), 0)
+}
+
+// LoadArg applies the same speculative lane protection to a borrowed slice.
+func (b *JITBatch) LoadArg(slot int32, index JITValueDesc) JITValueDesc {
+	return b.gather(b.Op(JITIntAnd, index, b.active), 0, slot)
+}
+func (b *JITBatch) gather(index JITValueDesc, base uintptr, slot int32) JITValueDesc {
 	c := b.ctx
 	free := c.FreeFPRegs
 	src := c.broadcastInt(index, b.width)
 	dst := c.vectorValue(tagInt, b.width)
-	c.EmitMovRegImm64(GoABIIntRegs[4], uint64(uintptr(unsafe.Pointer(&data[0]))))
+	if base != 0 {
+		c.EmitMovRegImm64(GoABIIntRegs[4], uint64(base))
+	} else {
+		c.EmitMovRegMem(GoABIIntRegs[4], RegRSP, slot)
+	}
 	jitNativeVector{}.gather(c, uint8(dst.Reg-RegX0), uint8(src-RegX0))
 	v := b.save(dst)
 	c.FreeFPRegs = free
@@ -302,4 +323,62 @@ func batchTyped(v JITValueDesc, t uint8) JITValueDesc {
 	}
 	v.Type = t
 	return v
+}
+
+// JITBatchFunc is a leaf inside one kernel. The caller and callee share
+// the kernel frame. Its arguments, mask and result have stable vector homes.
+// Slice addresses are borrowed from the bound columns for this kernel.
+type JITBatchFunc struct {
+	entry        int
+	skip         JITLabel
+	base, stride int32
+	args, slices int
+	previous     JITValueDesc
+}
+
+func (f *JITBatchFunc) Arg(i int) JITValueDesc {
+	return JITValueDesc{Loc: LocVectorStack, StackOff: f.base + int32(i)*f.stride, Type: tagInt, Lanes: uint8(f.stride / 8), NoHeapPointer: true}
+}
+func (f *JITBatchFunc) Slice(i int) int32 {
+	return f.base + int32(f.args+2)*f.stride + int32(i)*8
+}
+
+func (b *JITBatch) BeginFunc(args, slices int) JITBatchFunc {
+	c := b.ctx
+	stride := int32(b.width) * 8
+	f := JITBatchFunc{args: args, slices: slices, stride: stride, base: c.AllocStack(int32(args+2)*stride + int32(slices)*8), skip: c.ReserveLabel(), previous: b.active}
+	c.EmitJmp(f.skip)
+	f.entry = c.Offset()
+	b.active = f.Arg(args)
+	return f
+}
+func (b *JITBatch) EndFunc(f *JITBatchFunc, result JITValueDesc) {
+	b.assign(f.Arg(f.args+1), result)
+	b.ctx.FlushRegisterMoves()
+	jitNativeVector{}.returnLocal(b.ctx)
+	b.ctx.MarkLabel(f.skip)
+	b.active = f.previous
+	// The leaf cannot call another leaf or hold pointers in scratch slots.
+	// Its temporaries must not overlap any live argument of a later call.
+}
+
+func (b *JITBatch) Call(f *JITBatchFunc, args []JITValueDesc, data [][]uint64) JITValueDesc {
+	if len(args) != f.args || len(data) != f.slices {
+		panic(jitVectorUnsupported{})
+	}
+	c := b.ctx
+	for i, v := range args {
+		b.assign(f.Arg(i), v)
+	}
+	b.assign(f.Arg(f.args), b.active)
+	for i, d := range data {
+		if len(d) == 0 {
+			panic(jitVectorUnsupported{})
+		}
+		c.EmitMovRegImm64(GoABIIntRegs[4], uint64(uintptr(unsafe.Pointer(&d[0]))))
+		c.EmitStoreRegMem(GoABIIntRegs[4], RegRSP, f.Slice(i))
+	}
+	c.FlushRegisterMoves()
+	jitNativeVector{}.callLocal(c, f.entry)
+	return b.Slot(f.Arg(f.args + 1))
 }

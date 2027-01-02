@@ -61,3 +61,11 @@ func (jitNativeVector) gather(c *JITContext, d, index uint8) {
 	c.emitBytes(0xc4, 0xe2, 0x7d, 0x29, 0xc0)                  // VPCMPEQQ Y0,Y0,Y0
 	c.emitBytes(0xc4, 0xe2, 0xfd, 0x91, 4|d<<3, 0xc6|index<<3) // VPGATHERQQ [SI+index*8]
 }
+
+// Keep SP unchanged throughout the Go runtime's single registered frame.
+// A local leaf uses R11 as its link register instead of pushing a return PC.
+func (jitNativeVector) callLocal(c *JITContext, entry int) {
+	c.emitBytes(0x4c, 0x8d, 0x1d, 5, 0, 0, 0) // LEA R11,[RIP+5]
+	c.EmitJmpToPos(int32(entry))
+}
+func (jitNativeVector) returnLocal(c *JITContext) { c.emitBytes(0x41, 0xff, 0xe3) } // JMP R11

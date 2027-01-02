@@ -57,3 +57,12 @@ func (jitNativeVector) gather(c *JITContext, d, index uint8) {
 	emitRISCV64(c, 0x9601b057|uint32(index)<<20) // vsll.vi v0,index,3
 	emitRISCV64(c, 0x06077007|uint32(d)<<7)      // vluxei64.v vd,(a4),v0
 }
+
+// Use the alternate link register t0, leaving the kernel's ra untouched.
+func (jitNativeVector) callLocal(c *JITContext, entry int) {
+	disp := int64(entry - c.Offset())
+	high := (disp + 0x800) >> 12
+	emitRISCV64(c, uint32(high)<<12|0x297)                        // AUIPC t0,high
+	emitRISCV64(c, riscvI(0x67, 0, 5, 5, int32(disp-(high<<12)))) // JALR t0,t0,low
+}
+func (jitNativeVector) returnLocal(c *JITContext) { emitRISCV64(c, 0x00028067) } // JR t0

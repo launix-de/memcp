@@ -6,14 +6,14 @@ metadata:
   performance_rows: 60003
 setup:
 - sql: DROP TABLE IF EXISTS vector_pairs
-- sql: CREATE TABLE vector_pairs (lhs BIGINT, rhs BIGINT, packed INT, ordinal_id INT) ENGINE=memory
+- sql: CREATE TABLE vector_pairs (lhs BIGINT, rhs BIGINT, packed INT, ordinal_id INT, segment_id INT) ENGINE=memory
 - scm: |
     (begin
-      (insert (table "memcp-tests" false "vector_pairs" false nil) '("lhs" "rhs" "packed" "ordinal_id")
+      (insert (table "memcp-tests" false "vector_pairs" false nil) '("lhs" "rhs" "packed" "ordinal_id" "segment_id")
         (map (produceN 60003) (lambda (i)
           (list (if (equal? (mod i 2) 0) (+ -6000000000000000000 i) (+ 6000000000000000000 i))
                 (if (equal? (mod i 3) 0) (+ 6100000000000000000 i) (+ -6100000000000000000 i))
-                (mod (* i i 7919) 60000) i))))
+                (mod (* i i 7919) 60000) i (mod i 997)))))
       (rebuild (table "memcp-tests" false "vector_pairs" false nil) true false))
 - sql: DROP TABLE IF EXISTS vector_text
 - sql: CREATE TABLE vector_text (body TEXT, pattern TEXT) ENGINE=memory
@@ -139,6 +139,13 @@ test_cases:
 - name: Compare packed integers with sequence IDs and sum the matching IDs
   sql: SELECT SUM(ordinal_id) AS total FROM vector_pairs WHERE packed > ordinal_id
   expect: {rows: 1, data: [{total: 619560701}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Compare packed integers with sequence IDs restarting within a batch
+  sql: SELECT SUM(segment_id) AS total FROM vector_pairs WHERE packed > segment_id
+  expect: {rows: 1, data: [{total: 29527170}]}
   warmup: 0
   timing_samples: 101
   timing_aggregation: total

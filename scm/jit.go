@@ -989,6 +989,7 @@ type JITContext struct {
 	// values resident throughout the generated loop.
 	StorageInputsInRegisters bool
 	vectorLazy               int // depth of unboxed conditional expressions
+	vectorLoopBudget         int
 	vectorIndex              [2]jitIndexValue
 	vectorLimit              int // common bound of all generated vector loads
 	vectorMask               Reg // active lanes for scalar helpers inside a filtered map, zero outside

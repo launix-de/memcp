@@ -32,7 +32,20 @@ type unboxedValue struct {
 
 type unboxedUnsupported struct{}
 
+// Generated only for repeated straight-line methods inside masked paths.
+// All bookkeeping here belongs to jitgen, never the running query compiler.
+type batchLeaf struct {
+	name            string
+	scalars, slices []string
+	inputs          int
+	cost            int
+}
 type unboxedRenderer struct {
+	leaves   map[*ssa.Function]*batchLeaf
+	local    *batchLeaf
+	leafDefs strings.Builder
+	leafWork int
+
 	stringInputs, usedLength bool
 	choices                  []bool
 	branch                   int
@@ -253,7 +266,16 @@ func (f *unboxedFrame) EmitIndexAddr(v *ssa.IndexAddr) {
 			unboxedReject()
 		}
 		index := f.read(v.Index)
-		f.values[v] = unboxedValue{expr: f.tempExpr("batch.Load(" + base.field + "," + storageOperand(index) + ")"), address: true}
+		load := "batch.Load(" + base.field
+		if l := f.local; l != nil {
+			i := slices.Index(l.slices, base.field)
+			if i < 0 {
+				i = len(l.slices)
+				l.slices = append(l.slices, base.field)
+			}
+			load = fmt.Sprintf("batch.LoadArg(%s.Slice(%d)", l.name, i)
+		}
+		f.values[v] = unboxedValue{expr: f.tempExpr(load + "," + storageOperand(index) + ")"), address: true}
 		return
 	}
 	index := f.read(v.Index).uniform
@@ -270,7 +292,14 @@ func (f *unboxedFrame) EmitIndexAddr(v *ssa.IndexAddr) {
 func (f *unboxedFrame) EmitUnOp(v *ssa.UnOp) {
 	a := f.read(v.X)
 	if f.storageMode && v.Op == token.MUL && a.field != "" {
-		if isScmerType(v.Type()) {
+		if l := f.local; l != nil && integerType(v.Type()) {
+			i := slices.Index(l.scalars, a.field)
+			if i < 0 {
+				i = len(l.scalars)
+				l.scalars = append(l.scalars, a.field)
+			}
+			a = unboxedValue{expr: fmt.Sprintf("%s.Arg(%d)", l.name, i+l.inputs)}
+		} else if isScmerType(v.Type()) {
 			a.boxed = true
 			a.expr = "scm.JITValueDesc{Loc:scm.LocImm,Type:" + a.field + ".GetTag(),Imm:" + a.field + "}"
 		}
@@ -382,7 +411,103 @@ func (g *unboxedRenderer) emitCall(v *ssa.Call, args []unboxedValue) unboxedValu
 		}
 		return g.intCall(fn.Name(), args)
 	}
+	if leaf := g.leaves[fn]; leaf != nil && (fn.Signature.Recv() == nil || args[0].field != "") {
+		return g.batchCall(fn, leaf, args)
+	}
 	return g.call(fn, args)
+}
+
+// Share the native body, including across different receiver instances.
+// Immutable field values and slice addresses become explicit arguments.
+func (g *unboxedRenderer) batchCall(fn *ssa.Function, l *batchLeaf, args []unboxedValue) unboxedValue {
+	first := 0
+	if fn.Signature.Recv() != nil {
+		first = 1
+	}
+	if l.name == "" {
+		l.name = fmt.Sprintf("leaf%d", g.temp+1)
+		sub := unboxedRenderer{codeGen: g.codeGen, pkg: g.pkg, budget: g.budget, local: l}
+		params := make([]unboxedValue, len(args))
+		if first == 1 {
+			params[0].field = "receiver"
+		}
+		l.inputs = len(args) - first
+		for i := range l.inputs {
+			params[i+first].expr = fmt.Sprintf("%s.Arg(%d)", l.name, i)
+		}
+		out := sub.call(fn, params)
+		if out.boxed || out.expr == "" || sub.branch != 0 {
+			unboxedReject()
+		}
+		g.budget = sub.budget
+		l.cost = sub.temp
+		fmt.Fprintf(&g.leafDefs, "%s:=batch.BeginFunc(%d,%d)\n{\n%sbatch.EndFunc(&%s,%s)\n}\n", l.name, l.inputs+len(l.scalars), len(l.slices), sub.body.String(), l.name, out.expr)
+	}
+	g.leafWork += l.cost
+	var values []string
+	for _, a := range args[first:] {
+		values = append(values, storageOperand(a))
+	}
+	var data []string
+	for _, field := range l.scalars {
+		values = append(values, storageOperand(unboxedValue{field: args[0].field + strings.TrimPrefix(field, "receiver")}))
+	}
+	for _, field := range l.slices {
+		data = append(data, args[0].field+strings.TrimPrefix(field, "receiver"))
+	}
+	return unboxedValue{expr: g.tempExpr(fmt.Sprintf("batch.Call(&%s,[]scm.JITValueDesc{%s},[][]uint64{%s})", l.name, strings.Join(values, ","), strings.Join(data, ",")))}
+}
+
+func repeatedBatchLeaves(fn *ssa.Function) map[*ssa.Function]*batchLeaf {
+	leaves := map[*ssa.Function]*batchLeaf{}
+	for _, b := range fn.Blocks {
+		for _, ins := range b.Instrs {
+			call, ok := ins.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			callee := call.Call.StaticCallee()
+			if callee == nil || callee.Pkg != fn.Pkg || !integerType(call.Type()) || len(callee.Blocks) != 1 || len(callee.FreeVars) != 0 {
+				continue
+			}
+			if _, seen := leaves[callee]; !seen {
+				leaves[callee] = nil
+				continue
+			}
+			if batchLeafEligible(callee) {
+				leaves[callee] = &batchLeaf{}
+			}
+		}
+	}
+	return leaves
+}
+
+// No nested calls, control flow, mutable memory or safepoints. Count
+// arithmetic and indexed loads against argument, mask and result transfers.
+func batchLeafEligible(fn *ssa.Function) bool {
+	params := fn.Params
+	if fn.Signature.Recv() != nil {
+		params = params[1:]
+	}
+	if len(params) == 0 {
+		return false
+	}
+	for _, p := range params {
+		if !integerType(p.Type()) {
+			return false
+		}
+	}
+	ops := 0
+	for _, op := range fn.Blocks[0].Instrs {
+		switch op.(type) {
+		case *ssa.BinOp, *ssa.IndexAddr:
+			ops++
+		case *ssa.FieldAddr, *ssa.UnOp, *ssa.Convert, *ssa.Return:
+		default:
+			return false
+		}
+	}
+	return ops > len(fn.Params)+2
 }
 
 func unboxedOperand(x unboxedValue) string {
@@ -640,6 +765,7 @@ func (g *unboxedRenderer) maskedCall(fn *ssa.Function) unboxedValue {
 	if len(fn.Blocks) > 32 || len(fn.FreeVars) != 0 || functionHasJITGenAnnotation(fn, "jitgen:noinline") {
 		unboxedReject()
 	}
+	g.leaves = repeatedBatchLeaves(fn)
 	f := unboxedFrame{unboxedRenderer: g, masked: true, values: map[ssa.Value]unboxedValue{fn.Params[0]: {field: "s"}, fn.Params[1]: {expr: "idx"}}}
 	var order []*ssa.BasicBlock
 	seen := map[*ssa.BasicBlock]bool{}
@@ -778,6 +904,10 @@ func (g *unboxedRenderer) maskedCall(fn *ssa.Function) unboxedValue {
 	}
 	code := g.body.String()
 	g.body.Reset()
+	// Each generated temporary represents a value operation or a join
+	// slot. Charge one traversal, including the surrounding setup and exit.
+	fmt.Fprintf(&g.body, "ctx.ReserveVectorLoop(%d)\n", g.temp+g.leafWork)
+	g.body.WriteString(g.leafDefs.String())
 	g.body.WriteString(init.String())
 	g.body.WriteString(code)
 	return result

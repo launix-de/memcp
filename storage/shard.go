@@ -3047,6 +3047,7 @@ type ShardMapReducer struct {
 	dataInputReleases []func()             // operator-owned target data views, never row-owned leases
 	mutationFrame     *nativeMutationFrame // borrowed row/UNIQUE/batch callback payload
 	vectorProc        *scm.Proc
+	vectorLoopBudget  int
 	vectorMinRows     int
 	filteredVector    *scm.JITVectorReducer
 	vectorReducer     *scm.JITVectorReducer
@@ -3190,6 +3191,7 @@ func (m *ShardMapReducer) prepareJITBufferReducer() {
 	costs := scm.CurrentJITCosts()
 	expressionCost, eligible := scm.JITVectorExpressionCost(proc.Body)
 	if vector && eligible {
+		m.vectorLoopBudget = costs.VectorLoopBudget(expressionCost, false)
 		m.vectorMinRows = costs.VectorReducerBreakEven(kind, expressionCost)
 		// A native one-column callback already has a direct reader. Only
 		// compete for a batch when the direct path can amortize compilation.
@@ -3852,7 +3854,7 @@ func consecutiveMainRows(ids []uint32, mainCount uint32) int {
 
 // Bind the exact readers used by this cursor. A filtered kernel is invoked
 // before compaction, an unfiltered one after any selection or ordering.
-func (m *ShardMapReducer) prepareVectorReducer(filter *scm.Proc, predicates []scm.JITVectorColumn, acc scm.Scmer, rows int) bool {
+func (m *ShardMapReducer) prepareVectorReducer(filterBudget int, filter *scm.Proc, predicates []scm.JITVectorColumn, acc scm.Scmer, rows int) bool {
 	if !m.directRead || len(m.mainCols) > 7 {
 		return false
 	}
@@ -3873,7 +3875,7 @@ func (m *ShardMapReducer) prepareVectorReducer(filter *scm.Proc, predicates []sc
 	if filter == nil && (proc == nil || rows < m.vectorMinRows) {
 		return false
 	}
-	kernel := scm.CompileJITVectorReducer(filter, predicates, m.mapReduceScmer, proc, values, acc)
+	kernel := scm.CompileJITVectorReducer(filterBudget+m.vectorLoopBudget, filter, predicates, m.mapReduceScmer, proc, values, acc)
 	if filter != nil {
 		m.filteredVector = kernel
 	} else {
@@ -3898,7 +3900,7 @@ func (m *ShardMapReducer) reduceDensePrefix(acc scm.Scmer, ids []uint32) (scm.Sc
 		if m.bufferReduceFn != nil || m.bufferRejected || rows < m.vectorMinRows || len(ids) < defaultScanBufferSize {
 			return acc, 0
 		}
-		if consecutiveMainRows(ids, m.mainCount) != len(ids) || !m.prepareVectorReducer(nil, nil, acc, rows) {
+		if consecutiveMainRows(ids, m.mainCount) != len(ids) || !m.prepareVectorReducer(0, nil, nil, acc, rows) {
 			m.vectorProc = nil
 			return acc, 0
 		}

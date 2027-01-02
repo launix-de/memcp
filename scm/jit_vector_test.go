@@ -36,7 +36,7 @@ func TestJITVectorFilter(t *testing.T) {
 	} {
 		t.Run(expr, func(t *testing.T) {
 			fn := Eval(Optimize(Read(t.Name(), "(lambda (x y) "+expr+")", true), &Globalenv, nil), &Globalenv)
-			k := CompileJITVectorFilter(fn.Proc(), columns)
+			k := CompileJITVectorFilter(0, fn.Proc(), columns)
 			if k == nil {
 				t.Fatalf("did not emit %s (%s)", expr, String(fn.Proc().Body))
 			}
@@ -91,7 +91,7 @@ func TestJITVectorUnsupported(t *testing.T) {
 		t.Fatal("scalar opcode passed admission")
 	}
 	col := &testVectorSource{Words: make([]uint64, 8)}
-	if k := CompileJITVectorFilter(fn.Proc(), []JITVectorColumn{col, col}); k != nil {
+	if k := CompileJITVectorFilter(0, fn.Proc(), []JITVectorColumn{col, col}); k != nil {
 		t.Fatal("incomplete kernel was published")
 	}
 }
@@ -103,7 +103,7 @@ func TestJITVectorBounds(t *testing.T) {
 	fn := Eval(Optimize(Read(t.Name(), "(lambda (a b) (> a b))", true), &Globalenv, nil), &Globalenv)
 	short := &testVectorSource{Words: make([]uint64, 8)}
 	long := &testVectorSource{Words: make([]uint64, 12)}
-	k := CompileJITVectorFilter(fn.Proc(), []JITVectorColumn{long, short})
+	k := CompileJITVectorFilter(0, fn.Proc(), []JITVectorColumn{long, short})
 	if k == nil {
 		t.Fatal("no vector kernel")
 	}
@@ -203,7 +203,7 @@ func TestJITVectorMapReduce(t *testing.T) {
 			if body == "(sql_sum_reduce acc x)" {
 				start = NewNil()
 			}
-			r := CompileJITVectorReducer(p, cols, fn, fn.Proc(), input, start)
+			r := CompileJITVectorReducer(0, p, cols, fn, fn.Proc(), input, start)
 			if r == nil {
 				t.Fatalf("no kernel for %s / %s", predicate, body)
 			}
@@ -226,7 +226,7 @@ func TestJITVectorMapReduce(t *testing.T) {
 	}
 	for _, body := range []string{"(- acc x)", "(+ acc (+ acc x))", "(+ x y)", "(+ acc (mod x y))", "(+ acc (if (> x y) (mod x y) y))"} {
 		fn := lambda("(lambda (acc x y) " + body + ")")
-		if CompileJITVectorReducer(nil, nil, fn, fn.Proc(), input, NewInt(0)) != nil {
+		if CompileJITVectorReducer(0, nil, nil, fn, fn.Proc(), input, NewInt(0)) != nil {
 			t.Fatal(body)
 		}
 	}

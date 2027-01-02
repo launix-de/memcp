@@ -2217,16 +2217,18 @@ func (t *storageShard) prepareTypedScanFilter(condition scm.Scmer, ccols []Colum
 		return nil
 	}
 	units, vectorizable := scm.JITVectorExpressionCost(proc.Body)
-	minimumRows := scm.CurrentJITCosts().FilterBufferBreakEven(units, len(ccols), interpreted)
+	costs := scm.CurrentJITCosts()
+	minimumRows := costs.FilterBufferBreakEven(units, len(ccols), interpreted)
 	if minimumRows > estimatedRows {
 		return nil
 	}
 	if mapper != nil && vectorizable {
+		budget := costs.VectorLoopBudget(units, true)
 		inputs := vectorColumns(ccols, cReaders)
-		if inputs != nil && mapper.prepareVectorReducer(proc, inputs, acc, estimatedRows) {
+		if inputs != nil && mapper.prepareVectorReducer(budget, proc, inputs, acc, estimatedRows) {
 			return nil
 		}
-		if kernel := scm.CompileJITVectorFilter(proc, inputs); kernel != nil {
+		if kernel := scm.CompileJITVectorFilter(budget, proc, inputs); kernel != nil {
 			return &typedScanFilter{columnInput: input, shard: t, mainCount: t.main_count, vector: kernel, mask: make([]uint64, defaultScanBufferSize)}
 		}
 	}

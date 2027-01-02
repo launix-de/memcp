@@ -435,7 +435,7 @@ func measureVectorReducer(proc *Proc, rows int) (float64, float64) {
 	var compile, run [jitCalibrationSamples]float64
 	for i := range compile {
 		started := time.Now()
-		k := CompileJITVectorReducer(nil, nil, NewNil(), proc, columns, NewInt(0))
+		k := CompileJITVectorReducer(0, nil, nil, NewNil(), proc, columns, NewInt(0))
 		compile[i] = float64(time.Since(started).Nanoseconds())
 		if k == nil {
 			return 0, 0
@@ -449,6 +449,22 @@ func measureVectorReducer(proc *Proc, rows int) (float64, float64) {
 		jitCalibrationSink = acc
 	}
 	return medianFloat64(compile[:]), medianFloat64(run[:])
+}
+
+// VectorLoopBudget limits extra masked control flow in getters. A larger
+// shard can amortize compilation but cannot recover a per-row loss.
+// Price a generated temporary as one calibrated vector load/add and
+// reserve half the equivalent typed expression time for the rest of the
+// kernel. The normal row thresholds still govern straight-line getters.
+func (c JITCostCalibration) VectorLoopBudget(units int, filter bool) int {
+	cost, probe := c.BufferFusedNS, c.BufferMaxUnits
+	if filter {
+		cost, probe = c.FilterBufferFusedNS, c.FilterBufferMaxUnits
+	}
+	if !c.Enabled || c.VectorRowNS <= 0 || cost <= 0 || probe <= 0 {
+		return 0
+	}
+	return int(cost * float64(max(1, units)) / (2 * c.VectorRowNS * float64(probe)))
 }
 
 // VectorReducerBreakEven applies to an independent dense map-reduction.

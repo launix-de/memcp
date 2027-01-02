@@ -63,3 +63,10 @@ func (jitNativeVector) gather(c *JITContext, d, index uint8) {
 	emitARM64(c, 0x4e081e00|uint32(d))
 	emitARM64(c, 0x4e181e20|uint32(d))
 }
+
+// Preserve the kernel's LR. X15 is private to the local leaf.
+func (jitNativeVector) callLocal(c *JITContext, entry int) {
+	emitARM64(c, 0x1000004f) // ADR X15, .+8
+	c.EmitJmpToPos(int32(entry))
+}
+func (jitNativeVector) returnLocal(c *JITContext) { emitARM64(c, 0xd65f01e0) } // RET X15
