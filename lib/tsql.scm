@@ -217,7 +217,7 @@ owner slot; arbitrary six-element expressions are never inferred as sources. */
 		(if (contract "id") (tsql_guard_type_alias (contract "type") (contract "id") planning_session) true)
 		(define base (coalesceNil (contract "base_type") (contract "type")))
 		(define native_dimensions (contract "dimensions"))
-		(define options (cdr attributes))
+		(define options (tsql_column_collation_defaults base (cdr attributes)))
 		(if (options "rowguidcol")
 			(if (and (equal? base "UNIQUEIDENTIFIER") (nil? (contract "id"))) true
 				(error "ROWGUIDCOL requires the native UNIQUEIDENTIFIER declaration")) true)

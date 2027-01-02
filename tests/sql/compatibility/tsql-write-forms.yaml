@@ -80,7 +80,7 @@ setup:
 - sql: DROP TABLE IF EXISTS write_guard_text_target
 - sql: DROP TABLE IF EXISTS write_guard_float_source
 - sql: DROP TABLE IF EXISTS write_guard_float_target
-- sql: CREATE TABLE write_guard_text_source(code VARCHAR(20) PRIMARY KEY,value INT)
+- sql: CREATE TABLE write_guard_text_source(code VARCHAR(20) COLLATE Latin1_General_BIN2 PRIMARY KEY,value INT)
 - sql: CREATE TABLE write_guard_text_target(id INT PRIMARY KEY,code VARCHAR(20),value
     INT)
 - sql: INSERT INTO write_guard_text_source VALUES('row',1),('ROW',2)
@@ -761,32 +761,34 @@ test_cases:
     data:
     - value: 12
   noncritical: true
+- name: Two binary source keys match the same target under the database collation
+  sql: SELECT s.value AS source_value FROM write_guard_text_target t JOIN write_guard_text_source s
+    ON t.code=s.code COLLATE DATABASE_DEFAULT ORDER BY s.value
+  expect:
+    rows: 2
+    data:
+    - source_value: 1
+    - source_value: 2
 - name: text comparison cannot authorize mutation from a different native key relation
-  sql: UPDATE t SET value=t.value+1 FROM write_guard_text_target t JOIN write_guard_text_source
-    s ON t.code=s.code
+  sql: UPDATE t SET value=t.value+1 FROM write_guard_text_target t JOIN write_guard_text_source s ON t.code=s.code COLLATE DATABASE_DEFAULT
   expect:
     affected_rows: 1
-  noncritical: true
 - name: text unsafe key proof leaves the target unchanged
   sql: SELECT value FROM write_guard_text_target
   expect:
     rows: 1
     data:
     - value: 11
-  noncritical: true
 - name: text comparison needs a native frozen target domain for one mutation
-  sql: UPDATE t SET value=t.value+1 FROM write_guard_text_target t JOIN write_guard_text_source
-    s ON t.code=s.code
+  sql: UPDATE t SET value=t.value+1 FROM write_guard_text_target t JOIN write_guard_text_source s ON t.code=s.code COLLATE DATABASE_DEFAULT
   expect:
     affected_rows: 1
-  noncritical: true
 - name: text future target domain applies its increment once
   sql: SELECT value FROM write_guard_text_target
   expect:
     rows: 1
     data:
     - value: 12
-  noncritical: true
 - name: float comparison cannot authorize mutation from a different native key relation
   sql: UPDATE t SET value=t.value+1 FROM write_guard_float_target t JOIN write_guard_float_source
     s ON t.probe=s.id
