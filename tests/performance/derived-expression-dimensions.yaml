@@ -1,0 +1,31 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  performance_shard_weight: 20
+  syntax: tsql
+  isolated: true
+  description: Resolve the declared type of an arithmetic expression through nested projections
+setup:
+- sql: CREATE TABLE depth_probe(id INT PRIMARY KEY)
+- sql: INSERT INTO depth_probe VALUES (1),(4)
+test_cases:
+- name: Seven derived projections preserve the computed integer on every execution
+  session_id: derived_dimension_owner
+  setup:
+  - sql: BEGIN TRANSACTION
+  sql: SELECT g.n FROM (SELECT f.n FROM (SELECT e.n FROM (SELECT d.n FROM (SELECT
+    c.n FROM (SELECT b.n FROM (SELECT a.n FROM (SELECT id+1 AS n FROM depth_probe)
+    a) b) c) d) e) f) g ORDER BY n
+  timing_samples: 11
+  timing_aggregation: total
+  warmup: 0
+  threshold_ms: 5000
+  expect:
+    rows: 2
+    data:
+    - n: 2
+    - n: 5
+  cleanup:
+  - sql: ROLLBACK TRANSACTION
+cleanup:
+- sql: DROP TABLE IF EXISTS depth_probe

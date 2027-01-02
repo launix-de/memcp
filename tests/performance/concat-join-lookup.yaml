@@ -1,7 +1,9 @@
-# Copyright (C) 2026 Carl-Philip Hänsch
+# Copyright (C) 2026-2027 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 metadata:
+  # Fourteen fresh roles took 272 seconds. Schedule separately from aggregate pushdown.
+  performance_shard_weight: 240
   version: '1.0'
   description: Prefixed identifier equality exposes native lookup keys before auto indexing
   isolated: true

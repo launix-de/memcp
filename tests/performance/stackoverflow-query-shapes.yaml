@@ -214,8 +214,8 @@ test_cases:
     scm: |
       (begin
         (define tx (session "__memcp_tx"))
-        (define images (table "memcp-tests" false "so_perf_images" false nil))
-        (define products (table "memcp-tests" false "so_perf_products" false nil))
+        (define images (table "memcp-tests" false "so_perf_images" false tx))
+        (define products (table "memcp-tests" false "so_perf_products" false tx))
         (define selected_products
           (scan_recset tx products (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("project_1") (scheme "(lambda (project_1) (equal? project_1 1))") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("project_1") (scheme "(lambda (project_1) (equal? project_1 1))") '()) 3 5)))) '("project_1")
             (lambda (project_1) (equal? project_1 1))))
@@ -232,8 +232,8 @@ test_cases:
     scm: |
       (begin
         (define tx (session "__memcp_tx"))
-        (define images (table "memcp-tests" false "so_perf_images" false nil))
-        (define products (table "memcp-tests" false "so_perf_products" false nil))
+        (define images (table "memcp-tests" false "so_perf_images" false tx))
+        (define products (table "memcp-tests" false "so_perf_products" false tx))
         (define selected_products
           (scan_recset tx products (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("project_1") (scheme "(lambda (project_1) (equal? project_1 1))") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("project_1") (scheme "(lambda (project_1) (equal? project_1 1))") '()) 3 5)))) '("project_1")
             (lambda (project_1) (equal? project_1 1))))
@@ -244,7 +244,6 @@ test_cases:
           (scan_order tx selected_images (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '() (scheme "(lambda () true)") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '() (scheme "(lambda () true)") '()) 3 5)))) '() (lambda () true)
           '("id") '(<) 0 0 1000 '() (lambda (acc) (+ acc 1)) 0 false 0))
         (if (equal? found 1000) "ok" (error "wrong projected carrier row count")))
-
   - name: "SO 73024688 handwritten scan_join_order"
     scm: |
       (begin
@@ -272,8 +271,8 @@ test_cases:
     scm: |
       (begin
         (define tx (session "__memcp_tx"))
-        (define accounts (table "memcp-tests" false "so_perf_accounts" false nil))
-        (define transactions (table "memcp-tests" false "so_perf_transactions" false nil))
+        (define accounts (table "memcp-tests" false "so_perf_accounts" false tx))
+        (define transactions (table "memcp-tests" false "so_perf_transactions" false tx))
         (define selected_accounts
           (scan_recset tx accounts (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("project_id") (scheme "(lambda (project_id) (equal? project_id 7))") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("project_id") (scheme "(lambda (project_id) (equal? project_id 7))") '()) 3 5)))) '("project_id")
             (lambda (project_id) (equal? project_id 7))))
@@ -284,7 +283,6 @@ test_cases:
             (lambda (created_at) (>= created_at 100000))
             '("amount") (lambda (acc amount) (+ acc amount)) 0 +))
         (if (equal? total 250) "ok" (error "wrong projected SUM result")))
-
   - name: "SO 79571812 LIKE contains scan"
     threshold_ms: 180000
     sql: "SELECT COUNT(*) AS n FROM so_perf_search WHERE body LIKE '%key_middle%'"
@@ -332,10 +330,10 @@ test_cases:
     scm: |
       (begin
         (define tx (session "__memcp_tx"))
-        (define a (table "memcp-tests" false "so_perf_a" false nil))
-        (define b (table "memcp-tests" false "so_perf_b" false nil))
-        (define c (table "memcp-tests" false "so_perf_c" false nil))
-        (define d (table "memcp-tests" false "so_perf_d" false nil))
+        (define a (table "memcp-tests" false "so_perf_a" false tx))
+        (define b (table "memcp-tests" false "so_perf_b" false tx))
+        (define c (table "memcp-tests" false "so_perf_c" false tx))
+        (define d (table "memcp-tests" false "so_perf_d" false tx))
         (define minimum
           (scan_order_batch_accept tx a
             '(369435906932736) '() (lambda (a_batch)
@@ -358,7 +356,6 @@ test_cases:
       '("apk") '(<) 0 0 1 '("apk")
       (lambda (_acc apk) apk) nil false))
         (if (equal? minimum 1) "ok" (error "wrong ordered batch MIN result")))
-
   - name: "SO 79550978 missing latest sensor value"
     threshold_ms: 180000
     sql: "SELECT m.ts, s.type, m.val FROM so_perf_measures m JOIN so_perf_nodes n ON m.node_id = n.id JOIN so_perf_sensors s ON m.sensor_id = s.id WHERE n.serial = 'TEST0000003' AND s.type IN ('ca1') AND m.ts BETWEEN 0 AND 120000 ORDER BY m.ts DESC LIMIT 4"
@@ -392,9 +389,9 @@ test_cases:
     scm: |
       (begin
         (define tx (session "__memcp_tx"))
-        (define nodes (table "memcp-tests" false "so_perf_nodes" false nil))
-        (define sensors (table "memcp-tests" false "so_perf_sensors" false nil))
-        (define measures (table "memcp-tests" false "so_perf_measures" false nil))
+        (define nodes (table "memcp-tests" false "so_perf_nodes" false tx))
+        (define sensors (table "memcp-tests" false "so_perf_sensors" false tx))
+        (define measures (table "memcp-tests" false "so_perf_measures" false tx))
         (define selected_nodes
           (scan_recset tx nodes (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("serial") (scheme "(lambda (serial) (equal? serial \"TEST0000003\"))") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("serial") (scheme "(lambda (serial) (equal? serial \"TEST0000003\"))") '()) 3 5)))) '("serial")
             (lambda (serial) (equal? serial "TEST0000003"))))
@@ -416,7 +413,6 @@ test_cases:
             (lambda (acc ts sensor_id val) (cons (list ts sensor_id val) acc))
             '() false))
         (if (empty_list? rows) "ok" (error "missing sensor returned rows")))
-
   - name: "SO 77990392 original NOT IN UNION"
     threshold_ms: 180000
     sql: "SELECT col1 FROM so_perf_t1 WHERE pid NOT IN (SELECT pid FROM so_perf_t2 WHERE pid IS NOT NULL UNION SELECT pid FROM so_perf_t3 WHERE pid IS NOT NULL UNION SELECT otherpid AS pid FROM so_perf_t1 WHERE otherpid IS NOT NULL)"
@@ -431,9 +427,9 @@ test_cases:
     scm: |
       (begin
         (define tx (session "__memcp_tx"))
-        (define t1 (table "memcp-tests" false "so_perf_t1" false nil))
-        (define t2 (table "memcp-tests" false "so_perf_t2" false nil))
-        (define t3 (table "memcp-tests" false "so_perf_t3" false nil))
+        (define t1 (table "memcp-tests" false "so_perf_t1" false tx))
+        (define t2 (table "memcp-tests" false "so_perf_t2" false tx))
+        (define t3 (table "memcp-tests" false "so_perf_t3" false tx))
         (define all_t1 (scan_recset tx t1 (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '() (scheme "(lambda () true)") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '() (scheme "(lambda () true)") '()) 3 5)))) '() (lambda () true)))
         (define nonnull_t2
           (scan_recset tx t2 (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("pid") (scheme "(lambda (pid) (not (nil? pid)))") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("pid") (scheme "(lambda (pid) (not (nil? pid)))") '()) 3 5)))) '("pid") (lambda (pid) (not (nil? pid)))))
@@ -454,7 +450,6 @@ test_cases:
         (define row_count
           (scan tx allowed (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '() (scheme "(lambda () true)") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '() (scheme "(lambda () true)") '()) 3 5)))) '() (lambda () true) '() (lambda (acc) (+ acc 1)) 0 +))
         (if (equal? row_count 60000) "ok" (error "wrong anti-membership result")))
-
   - name: "SO 79828237 DISTINCT cursor join"
     threshold_ms: 180000
     sql: "SELECT DISTINCT p.business_name, pf.fps_score, pf.hashed_player_id, p.first_name, p.last_name FROM so_perf_performance pf JOIN so_perf_players p ON pf.player_id = p.player_id JOIN so_perf_org_players op ON pf.player_id = op.player_id WHERE pf.year = 2019 AND op.org_id IN (1) ORDER BY pf.hashed_player_id LIMIT 5000"
@@ -464,9 +459,9 @@ test_cases:
     scm: |
       (begin
         (define tx (session "__memcp_tx"))
-        (define org_players (table "memcp-tests" false "so_perf_org_players" false nil))
-        (define performance (table "memcp-tests" false "so_perf_performance" false nil))
-        (define players (table "memcp-tests" false "so_perf_players" false nil))
+        (define org_players (table "memcp-tests" false "so_perf_org_players" false tx))
+        (define performance (table "memcp-tests" false "so_perf_performance" false tx))
+        (define players (table "memcp-tests" false "so_perf_players" false tx))
         (define selected_org
           (scan_recset tx org_players (car (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("org_id") (scheme "(lambda (org_id) (equal? org_id 1))") '()) 3 5)))) (cadr (eval (cons (quote list) (slice (compile_scan_plan (quote scan) nil nil '("org_id") (scheme "(lambda (org_id) (equal? org_id 1))") '()) 3 5)))) '("org_id")
             (lambda (org_id) (equal? org_id 1))))
@@ -492,7 +487,6 @@ test_cases:
                 (if (nil? row) acc (+ acc 1))))
             0 false))
         (if (equal? row_count 5000) "ok" (error "wrong DISTINCT semijoin result")))
-
 cleanup:
   - sql: "DROP VIEW IF EXISTS so_perf_join_view"
   - sql: "DROP TABLE IF EXISTS so_perf_plot_links"
