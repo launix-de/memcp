@@ -76,6 +76,7 @@ from run_sql_tests import (  # noqa: E402
     performance_regression_pct,
     performance_sample_ns,
     performance_measurement_ns,
+    performance_uses_row_template,
     prepare_memcp_data_dir,
     print_memcp_log,
     resolve_timing_aggregation,
@@ -386,18 +387,19 @@ class UpgradeWorkflowContractTest(unittest.TestCase):
         import subprocess
         gate = self.jobs["upgrade-compatibility"]
         self.assertEqual(gate["if"], "always()")
-        self.assertCountEqual(gate["needs"], ["changes", "versions", "check-upgrade"])
+        self.assertCountEqual(gate["needs"], ["changes", "versions", "check-upgrade", "check-source-definitions"])
         code = gate["steps"][0]["run"]
         statuses = ("success", "failure", "cancelled", "skipped")
-        for relevant, event, changes, versions, upgrade in itertools.product(
-                ("true", "false"), ("pull_request", "workflow_dispatch"), statuses, statuses, statuses):
-            with self.subTest(relevant=relevant, event=event, changes=changes, versions=versions, upgrade=upgrade):
+        for relevant, event, changes, versions, upgrade, source_definitions in itertools.product(
+                ("true", "false"), ("pull_request", "workflow_dispatch"), statuses, statuses, statuses, statuses):
+            with self.subTest(relevant=relevant, event=event, changes=changes, versions=versions, upgrade=upgrade, source_definitions=source_definitions):
                 env = dict(os.environ, CHANGE_RESULT=changes, RELEVANT=relevant,
-                           VERSION_RESULT=versions, UPGRADE_RESULT=upgrade, EVENT_NAME=event)
+                           VERSION_RESULT=versions, UPGRADE_RESULT=upgrade,
+                           SOURCE_DEFINITION_RESULT=source_definitions, EVENT_NAME=event)
                 result = subprocess.run(["bash", "-c", code], env=env, capture_output=True)
                 needed = relevant == "true" or event == "workflow_dispatch"
                 expected = changes == "success" and (
-                    versions == upgrade == ("success" if needed else "skipped"))
+                    versions == upgrade == source_definitions == ("success" if needed else "skipped"))
                 self.assertEqual(result.returncode == 0, expected)
 
     def select_refs(self, requested, base=""):
@@ -1227,6 +1229,49 @@ class CompileBudgetSamplingTests(unittest.TestCase):
 
 
 class FailureAttributionContractTest(unittest.TestCase):
+    def run_fixture_failure_diagnostics(self, *, enabled, warmup, succeeds=False):
+        runner = SQLTestRunner("http://localhost:1", performance_calibration={"scale": 1.0})
+        case = {"name": "owned fixture diagnostic", "sql": "SELECT 1 AS n",
+                "threshold_ms": 1000, "warmup": warmup, "repetitions": 1,
+                "expect": {"rows": 1, "data": [{"n": 1}]},
+                "on_fail": [{"scm": '(list "original compiler context")'}]}
+        response = SimpleNamespace(status_code=200, text=json.dumps({"n": 1 if succeeds else 2}), headers={})
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, {"PERF_FIXTURE_TRIAL": "1", "PERF_FIXTURE_ROLE": "B",
+                                         "PERF_FAILURE_DIAGNOSTICS": "1" if enabled else "0"}, clear=True), \
+                mock.patch("run_sql_tests.PERF_TEST_ENABLED", True), \
+                mock.patch("run_sql_tests.PERF_AB_MODE", ""), \
+                mock.patch("run_sql_tests.find_memcp_pid", return_value=None), \
+                mock.patch("run_sql_tests.wait_for_performance_setup_quiescence", return_value=True), \
+                mock.patch.object(runner, "execute_sql", return_value=response) as execute, \
+                mock.patch.object(runner, "_run_on_fail", return_value="original diagnostic") as diagnostic, \
+                redirect_stdout(output):
+            passed = runner.run_test_case(case, "memcp-tests")
+        return passed, output.getvalue(), execute.call_count, diagnostic.call_count, runner
+
+    def test_fixture_hooks_are_opt_in_and_cannot_change_failed_verdicts(self):
+        for warmup in (0, 1):
+            for enabled in (False, True):
+                with self.subTest(warmup=warmup, enabled=enabled):
+                    passed, output, requests, hooks, runner = self.run_fixture_failure_diagnostics(
+                        enabled=enabled, warmup=warmup)
+                    self.assertFalse(passed)
+                    self.assertEqual(requests, 1)
+                    self.assertEqual(hooks, int(enabled))
+                    self.assertEqual(runner.failed_critical, 1)
+                    self.assertEqual(runner.perf_results, {})
+                    self.assertEqual("original diagnostic" in output, enabled)
+
+    def test_successful_fixture_never_runs_failure_hooks(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                passed, _, requests, hooks, runner = self.run_fixture_failure_diagnostics(
+                    enabled=enabled, warmup=1, succeeds=True)
+                self.assertTrue(passed)
+                self.assertEqual(requests, 2)
+                self.assertEqual(hooks, 0)
+                self.assertEqual(runner.failed_critical, 0)
+
     def run_multiple_responses(self, values, *, performance=False, warmup=0):
         runner = SQLTestRunner("http://localhost:1", performance_calibration={"scale": 1.0})
         responses = [SimpleNamespace(status_code=200, text=json.dumps({"n": value}), headers={})
@@ -1633,7 +1678,7 @@ class ResponseExpectationContractTest(unittest.TestCase):
             self.assertFalse(runner.validate_expectation(
                 {"expect": expect}, response, [{"affected_rows": 0}]))
         self.assertFalse(runner.validate_expectation(
-            {"expect": {"affected_rows": 1, "rows": 1}},
+            {"expect": {"affected_rows": 1}},
             SimpleNamespace(status_code=200, text="", headers={}), []))
 
     def test_expected_null_requires_the_named_field(self) -> None:
@@ -2157,6 +2202,82 @@ class FailFastParallelContractTest(unittest.TestCase):
                     mock.patch("run_sql_tests.yaml.safe_load") as load:
                 self.assertEqual(scm_abi_fixture_sources("missing.yaml", {}), {})
                 load.assert_not_called()
+
+    def test_nil_catalog_context_preserves_baseline_workload_and_authority(self) -> None:
+        for old in ('(table "db" "fixture")',
+                    '(table "db" false "fixture" false)',
+                    '(table "DB" true "FIXTURE" true)',
+                    "(list 'table (schema db) false (concat name suffix) false)",
+                    '(list (quote table) "db" false "fixture" false)'):
+            if old == '(table "db" "fixture")':
+                new = '(table "db" false "fixture" false nil)'
+            else:
+                new = old[:-1] + ' nil)'
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'tests/performance/context.yaml'
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({'setup': [{'scm': old}]}))
+                case = {'name': 'context probe', 'scm': new, 'threshold_ms': 1,
+                        'expect': {'result': True}}
+                original = json.dumps(case, sort_keys=True)
+                with mock.patch('run_sql_tests.PERF_AB_MODE', 'record'), \
+                        mock.patch.dict(os.environ, {'MEMCP_TEST_WORKTREE': tmp, 'PERF_FIXTURE_ROLE': 'A'}):
+                    self.assertEqual(scm_abi_fixture_sources(str(path), {'test_cases': [case]}), {new: old})
+                    for altered in (new[:-4] + 'tx)', new[:-4] + '(begin (mutate) nil))',
+                                    new.replace('fixture', 'other_fixture'), json.dumps(new)):
+                        if altered != new:
+                            self.assertEqual(scm_abi_fixture_sources(str(path), {'scm': altered}), {})
+                    # Quoted SQL data is not an executable lookup migration.
+                    path.write_text(json.dumps({'scm': "'" + old}))
+                    self.assertEqual(scm_abi_fixture_sources(str(path), {'scm': "'" + new}), {})
+                self.assertEqual(json.dumps(case, sort_keys=True), original)
+
+    def test_cache_domain_abi_preserves_exact_workload_and_parser_family(self) -> None:
+        for domain, parser in (("sql", "parse_sql"), ("psql", "parse_psql"),
+                               ("tsql", "parse_tsql"), ("sparql", "parse_sparql")):
+            old = f'(cached_parse cache (list {parser}) "db" query nil "root" sess true nil)'
+            new = old.replace('cache (list', f'cache "{domain}" (list', 1)
+            with self.subTest(domain=domain), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "tests/performance/cache.yaml"
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({"test_cases": [{"scm": old}]}))
+                case = {"name": "cache probe", "scm": new, "threshold_ms": 2,
+                        "timing_aggregation": "total", "timing_samples": 100,
+                        "warmup": 0, "expect": {"result": True}}
+                fingerprint = performance_case_fingerprint(case)
+                with mock.patch("run_sql_tests.PERF_AB_MODE", "record"), \
+                        mock.patch.dict(os.environ, {"MEMCP_TEST_WORKTREE": tmp, "PERF_FIXTURE_ROLE": "A"}):
+                    self.assertEqual(scm_abi_fixture_sources(str(path), {"test_cases": [case]}), {new: old})
+                    for changed in (new.replace(f'"{domain}"', '"unknown"', 1),
+                                    new.replace(f'"{domain}"', 'domain', 1),
+                                    new.replace(f'"{domain}"', '(begin (mutate) "sql")', 1),
+                                    new.replace(parser, 'custom_parser'),
+                                    new.replace('query', 'other_query'),
+                                    new.replace('true nil)', 'false nil)'),
+                                    new.replace('sess', 'other_session'), json.dumps(new)):
+                        self.assertEqual(scm_abi_fixture_sources(str(path), {"scm": changed}), {})
+                    for prefix in ("'", "(quote "):
+                        suffix = ")" if prefix.startswith("(") else ""
+                        path.write_text(json.dumps({"scm": prefix + old + suffix}))
+                        self.assertEqual(scm_abi_fixture_sources(str(path), {"scm": prefix + new + suffix}), {})
+                    # The old optional transaction argument may be omitted,
+                    # but an actual capability can never be erased.
+                    old_without_tx = old[:-5] + ')'
+                    path.write_text(json.dumps({"scm": old_without_tx}))
+                    self.assertEqual(scm_abi_fixture_sources(str(path), {"scm": new}), {new: old_without_tx})
+                    self.assertEqual(scm_abi_fixture_sources(str(path), {"scm": new[:-5] + ')'}),
+                                     {new[:-5] + ')': old_without_tx})
+                    for changed in (new[:-5] + ' tx)', new[:-5] + ' (begin (mutate) nil))'):
+                        self.assertEqual(scm_abi_fixture_sources(str(path), {"scm": changed}), {})
+                    # Domain migration composes with only the permitted nil table ABI.
+                    old_combined = '(begin (table "db" "t") ' + old + ')'
+                    new_combined = '(begin (table "db" false "t" false nil) ' + new + ')'
+                    path.write_text(json.dumps({"scm": old_combined}))
+                    self.assertEqual(scm_abi_fixture_sources(str(path), {"scm": new_combined}),
+                                     {new_combined: old_combined})
+                    self.assertEqual(scm_abi_fixture_sources(str(path),
+                        {"scm": new_combined.replace('false nil)', 'false tx)', 1)}), {})
+                self.assertEqual(performance_case_fingerprint(case), fingerprint)
 
     def test_normal_run_keeps_current_revision_physical_scm(self) -> None:
         case = {
@@ -2775,6 +2896,8 @@ class ScanDebuggingClusterContractTest(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / "tests/planner/aggregates/group-stage-corners.yaml"
         self.assertTrue(suite_scan_debugging(str(path)))
         self.assertEqual(suite_execution_mode(str(path)), "exclusive")
+
+
 
 
 class SQLGroupContractTest(unittest.TestCase):
@@ -4098,6 +4221,9 @@ class ClusterSuiteSelectionContractTest(unittest.TestCase):
             suite_requires_cluster({"cluster": "yes"})
 
 
+
+
+
 class StepResponseContractTest(unittest.TestCase):
     def run_steps(self, steps, response, **case_options):
         runner = SQLTestRunner("http://localhost:19991")
@@ -4224,49 +4350,6 @@ class StepResponseContractTest(unittest.TestCase):
                 "sql": "SELECT 1", "background": True,
             }]}, "memcp-tests"))
         worker.join.assert_called_once_with(timeout=60)
-
-
-
-class FailureDiagnosticDialectContractTest(unittest.TestCase):
-    def test_sql_diagnostics_inherit_case_and_step_frontends(self):
-        for suite, case, step, route in (
-            ("tsql", {}, {}, "tsql"),
-            ("psql", {}, {}, "psql"),
-            (None, {"syntax": "tsql"}, {}, "tsql"),
-            ("tsql", {"syntax": "mysql"}, {}, "sql"),
-            ("tsql", {"syntax": "psql"}, {"syntax": "mysql"}, "sql"),
-            ("tsql", {"syntax": "mysql"}, {"syntax": "tsql"}, "tsql"),
-            ("tsql", {"syntax": None}, {"syntax": None}, "tsql"),
-            ("tsql", {}, {"syntax": "psql"}, "psql"),
-        ):
-            with self.subTest(suite=suite, case=case, step=step):
-                runner = SQLTestRunner("http://localhost:19991")
-                runner.suite_syntax = suite
-                response = SimpleNamespace(status_code=200, text='{"value":1}', headers={})
-                with mock.patch.object(runner, "ensure_database"), \
-                        mock.patch("run_sql_tests.requests.post", return_value=response) as post:
-                    diagnostic = runner._run_on_fail({
-                        **case, "on_fail": [{"sql": "SELECT 1 AS value", **step}],
-                    }, "memcp-tests")
-                self.assertIn('{"value":1}', diagnostic)
-                post.assert_called_once()
-                self.assertEqual(post.call_args.args[0], f"http://localhost:19991/{route}/memcp-tests")
-                self.assertEqual(post.call_args.kwargs["timeout"], 5)
-
-    def test_explicit_scm_and_psql_hooks_keep_their_frontends(self):
-        runner = SQLTestRunner("http://localhost:19991")
-        runner.suite_syntax = "tsql"
-        response = SimpleNamespace(status_code=200, text='{"value":1}', headers={})
-        with mock.patch.object(runner, "ensure_database"), \
-                mock.patch("run_sql_tests.requests.post", return_value=response) as post:
-            diagnostic = runner._run_on_fail({"syntax": "mysql", "on_fail": [
-                {"scm": "true", "syntax": "psql"},
-                {"psql": "SELECT 1 AS value", "syntax": "mysql"},
-            ]}, "memcp-tests")
-        self.assertEqual([call.args[0] for call in post.call_args_list],
-                         ["http://localhost:19991/scm", "http://localhost:19991/psql/memcp-tests"])
-        self.assertIn("[SCM]", diagnostic)
-        self.assertIn("[PSQL]", diagnostic)
 
 
 class HookSuiteArtifactContractTest(unittest.TestCase):
@@ -4399,6 +4482,187 @@ class HookSuiteArtifactContractTest(unittest.TestCase):
             self.assertEqual(len(other_statuses), 1, observed)
             self.assertEqual(other_statuses[0].read_text().strip(), "SKIP", observed)
             self.assertFalse(other_statuses[0].with_suffix(".out").exists(), observed)
+
+
+class FailureDiagnosticDialectContractTest(unittest.TestCase):
+    def test_sql_diagnostics_inherit_case_and_step_frontends(self):
+        for suite, case, step, route in (
+            ("tsql", {}, {}, "tsql"),
+            ("psql", {}, {}, "psql"),
+            (None, {"syntax": "tsql"}, {}, "tsql"),
+            ("tsql", {"syntax": "mysql"}, {}, "sql"),
+            ("tsql", {"syntax": "psql"}, {"syntax": "mysql"}, "sql"),
+            ("tsql", {"syntax": "mysql"}, {"syntax": "tsql"}, "tsql"),
+            ("tsql", {"syntax": None}, {"syntax": None}, "tsql"),
+            ("tsql", {}, {"syntax": "psql"}, "psql"),
+        ):
+            with self.subTest(suite=suite, case=case, step=step):
+                runner = SQLTestRunner("http://localhost:19991")
+                runner.suite_syntax = suite
+                response = SimpleNamespace(status_code=200, text='{"value":1}', headers={})
+                with mock.patch.object(runner, "ensure_database"), \
+                        mock.patch("run_sql_tests.requests.post", return_value=response) as post:
+                    diagnostic = runner._run_on_fail({
+                        **case, "on_fail": [{"sql": "SELECT 1 AS value", **step}],
+                    }, "memcp-tests")
+                self.assertIn('{"value":1}', diagnostic)
+                post.assert_called_once()
+                self.assertEqual(post.call_args.args[0], f"http://localhost:19991/{route}/memcp-tests")
+                self.assertEqual(post.call_args.kwargs["timeout"], 5)
+
+    def test_explicit_scm_and_psql_hooks_keep_their_frontends(self):
+        runner = SQLTestRunner("http://localhost:19991")
+        runner.suite_syntax = "tsql"
+        response = SimpleNamespace(status_code=200, text='{"value":1}', headers={})
+        with mock.patch.object(runner, "ensure_database"), \
+                mock.patch("run_sql_tests.requests.post", return_value=response) as post:
+            diagnostic = runner._run_on_fail({"syntax": "mysql", "on_fail": [
+                {"scm": "true", "syntax": "psql"},
+                {"psql": "SELECT 1 AS value", "syntax": "mysql"},
+            ]}, "memcp-tests")
+        self.assertEqual([call.args[0] for call in post.call_args_list],
+                         ["http://localhost:19991/scm", "http://localhost:19991/psql/memcp-tests"])
+        self.assertIn("[SCM]", diagnostic)
+        self.assertIn("[PSQL]", diagnostic)
+
+
+class PerformanceRowCalibrationContractTests(unittest.TestCase):
+    def test_only_executable_row_templates_allow_calibration(self):
+        for case in ({"sql": "SELECT {rows}"}, {"scm": "{rows}"},
+                     {"sparql": "LIMIT {rows}"},
+                     {"sql": "SELECT 1", "setup": [{"scm": "(fixture {rows})"}]}):
+            self.assertTrue(performance_uses_row_template(case))
+        self.assertFalse(performance_uses_row_template({
+            "sql": "SELECT 64", "name": "{rows}",
+            "expect": {"result": "{rows}"}, "cleanup": [{"sql": "DELETE {rows}"}],
+        }))
+
+    def run_round(self, config, case, mode="", no_recalibrate=False):
+        runner = SQLTestRunner("http://localhost:1")
+        runner.perf_baselines = config.copy()
+        runner._config_loaded = True
+        response = SimpleNamespace(status_code=200, text="true", headers={})
+        clock = iter([0, 100_000_000, 100_000_000, 101_000_000,
+                      101_000_000, 102_000_000])
+
+        def save(mutate):
+            mutate(config)
+            return config.copy()
+
+        with mock.patch("run_sql_tests.PERF_TEST_ENABLED", True), \
+                mock.patch("run_sql_tests.PERF_AB_MODE", mode), \
+                mock.patch("run_sql_tests.PERF_NORECALIBRATE", no_recalibrate), \
+                mock.patch("run_sql_tests.max_rows_for_ram", return_value=100000), \
+                mock.patch("run_sql_tests.find_memcp_pid", return_value=None), \
+                mock.patch("run_sql_tests.time.monotonic_ns", side_effect=lambda: next(clock)), \
+                mock.patch("run_sql_tests.requests.post", return_value=response) as post, \
+                mock.patch("run_sql_tests._update_runner_config", side_effect=save), \
+                redirect_stdout(io.StringIO()):
+            self.assertTrue(runner.run_test_case(case, "memcp-tests"))
+            runner.save_perf_baselines()
+        result = next(iter(runner.perf_results.values()))
+        self.assertEqual(result["time_ms"], 102)
+        self.assertEqual(result["repetitions"], 3)
+        return result, post
+
+    @staticmethod
+    def case(scm="true"):
+        return {"name": "fixed FK fixture", "scm": scm, "performance_rows": 64,
+                "threshold_ms": 1000, "timing_aggregation": "total",
+                "timing_samples": 3, "warmup": 0, "expect": {"rows": 1}}
+
+    def test_fixed_fixture_repairs_legacy_rows_and_stays_fixed_after_reload(self):
+        for frozen in (False, True):
+            with self.subTest(no_recalibrate=frozen):
+                config = {"fixed FK fixture": {"rows": 576, "time_ms": 100}}
+                for _ in range(3):
+                    result, _ = self.run_round(config, self.case(), no_recalibrate=frozen)
+                    self.assertEqual(result["rows"], 64)
+                    self.assertEqual(config["fixed FK fixture"]["rows"], 64)
+
+    def test_parameterized_fixture_keeps_calibrating_actual_requests(self):
+        config = {}
+        for actual, calibrated in ((64, 192), (192, 576)):
+            result, post = self.run_round(config, self.case("(begin {rows} true)"))
+            self.assertEqual(result["rows"], actual)
+            self.assertEqual(config["fixed FK fixture"]["rows"], calibrated)
+            self.assertEqual(post.call_args.kwargs["data"], f"(begin {actual} true)".encode())
+
+    def test_ab_record_keeps_trusted_seed_for_fixed_fixture(self):
+        key = performance_case_key("?", "fixed FK fixture")
+        config = {key: {"rows": 96, "time_ms": 100}}
+        result, _ = self.run_round(config, self.case(), mode="record")
+        self.assertEqual(result["rows"], 96)
+        self.assertEqual(config[key]["rows"], 96)
+
+
+class JITFixtureDiagnosticContractTest(unittest.TestCase):
+    def fixture_step(self):
+        import yaml
+        repository = Path(__file__).resolve().parents[1]
+        workflow = yaml.safe_load((repository / '.github/workflows/jit-performance.yml').read_text())
+        steps = [step for job in workflow['jobs'].values() for step in job.get('steps', [])]
+        measurement = next(step for step in steps if step.get('id') == 'measure')
+        self.assertNotIn('MEMCP_PERF_MAP', measurement['run'])
+        self.assertNotIn('PERF_FAILURE_DIAGNOSTICS', measurement['run'])
+        step = next(step for step in steps if step.get('name') == 'Diagnose failed JIT fixture inputs')
+        self.assertEqual(step['if'], "${{ failure() && steps.measure.outcome == 'failure' }}")
+        return step['run']
+
+    def run_diagnostic(self, manifest, exit_status=0):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'candidate').mkdir()
+            (root / 'bin').mkdir()
+            (root / 'maps').mkdir()
+            source_map = root / 'maps/perf-123.map'
+            source_map.write_text('1000 40 actual_import_name\n')
+            trials = root / 'jit-perf-baseline.trials'
+            trials.mkdir()
+            (trials / 'manifest.json').write_text(json.dumps(manifest))
+            marker = root / 'diagnostic.json'
+            stub = root / 'bin/python3'
+            stub.write_text(f'#!{sys.executable}\nimport json,os,sys\nfrom pathlib import Path\n'
+                f'if sys.argv[1]=="-": os.execv({sys.executable!r},[{sys.executable!r}]+sys.argv[1:])\n'
+                'Path(os.environ["PERF_BASELINE_FILE"]).with_suffix(".trials").mkdir(parents=True, exist_ok=False)\n'
+                f'Path({str(marker)!r}).write_text(json.dumps({{"args":sys.argv[1:],"maps":os.environ.get("MEMCP_PERF_MAP"),"hooks":os.environ.get("PERF_FAILURE_DIAGNOSTICS")}}))\n'
+                f'sys.exit({exit_status})\n')
+            stub.chmod(0o700)
+            script = self.fixture_step().replace('/tmp/perf-*.map', str(root / 'maps/perf-*.map'))
+            result = subprocess.run(['bash', '-e', '-c', script], cwd=root,
+                env=dict(os.environ, GITHUB_WORKSPACE=str(root), PATH=str(root / 'bin') + ':' + os.environ['PATH']),
+                capture_output=True, text=True, timeout=5)
+            invoked = json.loads(marker.read_text()) if marker.exists() else None
+            artifact = root / 'jit-fixture-diagnostic.trials/maps/perf-123.map'
+            retained = artifact.read_text() if artifact.exists() else None
+            self.assertEqual(source_map.read_text(), '1000 40 actual_import_name\n')
+            return result, invoked, retained
+
+    def test_completed_candidate_failure_gets_independent_symbol_diagnostics(self):
+        manifest = {'completed': False, 'fixture_events': [
+            {'stage': 'process', 'role': 'A', 'suite': 'tests/performance/first.yaml'},
+            {'stage': 'process', 'role': 'B', 'suite': 'tests/performance/failing.yaml'}]}
+        for status in (0, 7):
+            with self.subTest(status=status):
+                result, invoked, retained = self.run_diagnostic(manifest, status)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(invoked['args'][-1], 'tests/performance/failing.yaml')
+                self.assertEqual(invoked['maps'], '1')
+                self.assertEqual(invoked['hooks'], '1')
+                self.assertEqual(retained, '1000 40 actual_import_name\n')
+
+    def test_incomplete_or_base_only_work_does_not_start_candidate_diagnostics(self):
+        for manifest in (
+                {'completed': False, 'fixture_events': []},
+                {'completed': False, 'fixture_events': [{'stage': 'clone', 'role': 'B', 'suite': 'x.yaml'}]},
+                {'completed': False, 'fixture_events': [{'stage': 'process', 'role': 'A', 'suite': 'x.yaml'}]},
+                {'completed': True, 'fixture_events': [{'stage': 'process', 'role': 'B', 'suite': 'x.yaml'}]},
+                {'fixture_events': [{'stage': 'process', 'role': 'B', 'suite': 'x.yaml'}]}):
+            with self.subTest(manifest=manifest):
+                result, invoked, retained = self.run_diagnostic(manifest)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIsNone(invoked)
+                self.assertIsNone(retained)
 
 
 if __name__ == "__main__":
