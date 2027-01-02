@@ -485,6 +485,20 @@ native IN; dynamic arrays and subqueries never pass through this compiler. */
 	_ (tsql_predicate_expr (list 'sql_in values probe)))))
 
 (define tsql_column_type (parser (define name tsql_identifier) (toUpper name)))
+/* DATABASE_DEFAULT names the existing fixed database comparison profile.
+Resolve syntax before constructing a declaration/compiler; it is not a native
+collation name and does not authorize historical-row conversion. */
+(define tsql_resolve_collation (lambda (name)
+	(if (equal?? name "DATABASE_DEFAULT")
+		((tsql_server_profile_property "collation") "value") name)))
+/* An omitted character COLLATE belongs to the SQL database profile, not
+its native storage constructor's bare-charset default. This only prepares new
+TSQL declarations; explicit collations and existing native columns are retained.
+https://learn.microsoft.com/sql/relational-databases/collations/collation-and-unicode-support */
+(define tsql_column_collation_defaults (lambda (type attributes)
+	(if (and (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "TEXT" "NTEXT") (toUpper type))
+		(not (has_assoc? attributes "collate")))
+		(append attributes "collate" (tsql_resolve_collation "DATABASE_DEFAULT")) attributes)))
 (define tsql_storage_type (lambda (name)
 	/* Text declarations remain native metadata. Storage chooses its value
 	encoding independently; the frontend owns national-character width. */
@@ -2361,7 +2375,7 @@ The two options which change uniqueness/admission remain explicit contracts. */
 	(parser '((? tsql_keyword_constraint (define key tsql_identifier))
 		tsql_keyword_default (define value default_parser))
 		(merge value (if key (list "default_name" key) '())))
-	(parser '(tsql_keyword_collate (define collation tsql_identifier)) (list "collate" collation))
+	(parser '(tsql_keyword_collate (define collation tsql_identifier)) (list "collate" (tsql_resolve_collation collation)))
 ))) (begin
 		(if (> (count (filter attrs (lambda (attr)
 			(or (has_assoc? attr "default") (has_assoc? attr "default_expression"))))) 1)
@@ -3417,7 +3431,7 @@ compiling; the emitted row callback contains no SQL type tags or dispatch. */
 
 (define tsql_collation_compiler (lambda (name) (lambda (infos) (begin
 	(define info (car infos))
-	(sql_info (sql_info_formula info) (sql_info_datatype info) (list name 0))))))
+	(sql_info (sql_info_formula info) (sql_info_datatype info) (list (tsql_resolve_collation name) 0))))))
 
 /* ROUND owns SQL length, truncation and return-width rules at this frontend
 compile boundary. Integer inputs never pass through floating-point scaling.
@@ -5577,8 +5591,9 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(error "ambiguous write target: " target_name) true)
 			(define target_database (tsql_qualifier_database target_schema schema frontend_options))
 			(define source (coalesceNil alias_match table_match
-				(list target_name target_database
-					(tsql_table_name target_database target_name planning_session tx) false nil nil)))
+				(tsql_named_source (list target_name target_database
+					(tsql_table_name target_database target_name planning_session tx) false nil nil)
+					"dbo" target_name true)))
 			(if (source_is_base_table? source) source (error "write target must be a base table"))))))
 	(define tsql_write_sources (lambda (target sources)
 		(if (has? sources target) sources (cons target sources))))
@@ -5600,21 +5615,27 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(error "DML TOP requires an invocation scalar")))
 		(parser empty nil))))
 	(define tsql_update_assignment (parser '(
-		(? (define qualifier tsql_identifier) ".")
-		(define title tsql_identifier)
+		(define column tsql_column)
 		(define op (or (parser "+=" "add") (parser "-=" "subtract")
 			(parser "*=" "multiply") (parser "/=" "divide") (parser "%=" "modulo")
 			(parser "&=" "and") (parser "|=" "or") (parser "^=" "xor")
 			(parser "=" "assign")))
 		(define expression (or (parser tsql_keyword_default (quote sql_default)) tsql_expression))
-	) (list title qualifier op expression)))
+	) (match column
+			((symbol sql_compile_column) _compiler ((symbol get_column) qualifier _relation_ic title _column_ic))
+			(list title qualifier op expression))))
 	(define tsql_update_values (lambda (target cols) (begin
 		(define names (map cols (lambda (col) (toLower (car col)))))
 		(if (equal? (count names) (count (merge_unique (list names)))) true
 			(error "duplicate UPDATE assignment"))
 		(define assigned (merge (map cols (lambda (col) (match col
 			'(title qualifier op expression) (begin
-				(if (or (nil? qualifier) (equal?? qualifier (source_alias target))) true
+				/* Match the declared target using the shared SQL name binder.
+				A multipart name is never shortened into a column or UDT member. */
+				(if (or (nil? qualifier)
+					(if (qualified_relation_ref? qualifier)
+						(source_binding_name_matches? target qualifier true)
+						(equal?? qualifier (source_alias target)))) true
 					(error "assignment qualifier must name the write target"))
 				(define declaration (tsql_target_column_declaration (source_schema target) (source_relation target) title planning_session tx))
 				(if (nil? declaration) (error "unknown UPDATE column: " title)
@@ -6207,7 +6228,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(define dimensions (if builtin (builtin "dimensions") dimensions))
 					(define type (tsql_storage_type type))
 					(define dimensions (tsql_native_column_dimensions previous type dimensions))
-					(define collation (coalesceNil collation (coalesceNil (previous "Collation") "")))
+					(define collation (coalesceNil (tsql_resolve_collation collation) (coalesceNil (previous "Collation") "")))
 					(tsql_require_column_type_change previous type)
 					(define operation (if (tsql_comparison_column_declaration? previous type dimensions nullable collation)
 						"comparison_declaration"

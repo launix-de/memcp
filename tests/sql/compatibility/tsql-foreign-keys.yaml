@@ -43,22 +43,19 @@ test_cases:
 - sql: CREATE TABLE dbo.tsql_fk_alter (id INT PRIMARY KEY,a INT,b INT)
   name: 'Fixture setup 017: CREATE TABLE dbo.tsql_fk_alter (id INT PRIMARY KEY,a INT,b INT)'
 - name: Character candidate keys declare the binary FK reference profile
-  sql: CREATE TABLE dbo.tsql_fk_text_parent (code VARCHAR(12) PRIMARY KEY)
+  sql: CREATE TABLE dbo.tsql_fk_text_parent (code VARCHAR(12) COLLATE Latin1_General_BIN2 PRIMARY KEY)
 - name: Character child preserves matching declared dimensions
-  sql: CREATE TABLE dbo.tsql_fk_text_child (code VARCHAR(12), CONSTRAINT FK_binary_text FOREIGN KEY (code) REFERENCES
+  sql: CREATE TABLE dbo.tsql_fk_text_child (code VARCHAR(12) COLLATE Latin1_General_BIN2, CONSTRAINT FK_binary_text FOREIGN KEY (code) REFERENCES
     dbo.tsql_fk_text_parent (code))
 - name: Binary profile parent fixture
   sql: INSERT dbo.tsql_fk_text_parent VALUES ('Case')
-  noncritical: true
 - name: Exact character reference matches its parent
   sql: INSERT dbo.tsql_fk_text_child VALUES ('Case')
-  noncritical: true
 - name: Binary FK profile rejects differently cased reference visibly
   sql: INSERT dbo.tsql_fk_text_child VALUES ('case')
   expect:
     error: true
     contains: foreign key constraint
-  noncritical: true
 - name: Nullable UNIQUE parent is a real candidate key
   sql: CREATE TABLE dbo.tsql_fk_nullable_parent (id INT UNIQUE)
 - name: Create nullable reference with actual cascading policies

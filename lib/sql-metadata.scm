@@ -249,6 +249,17 @@ table, timing, and event around that language-neutral persisted source. */
 				(quote_mysql_string (col "Default"))
 				(concat (col "Default")))))))
 
+/* Character widths come from immutable declarations, never stored values.
+An absent bound stays SQL NULL; dialects project their own legacy LOB limits.
+Binary widths have no character collation even though the native declaration
+carries a generic default Collation field. */
+(define info_schema_column_character_length (lambda (col)
+	(if (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "BINARY" "VARBINARY") (toUpper (col "RawType")))
+		(if (or (nil? (col "Dimensions")) (equal? (col "Dimensions") '())) nil (car (col "Dimensions"))) nil)))
+(define info_schema_column_collation (lambda (col)
+	(if (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "TINYTEXT" "TEXT" "MEDIUMTEXT" "LONGTEXT" "NTEXT" "ENUM" "SET") (toUpper (col "RawType")))
+		(if (equal? (col "Collation") "") nil (col "Collation")) nil)))
+
 (define info_schema_columns_for_table (lambda (schema table_name) (begin
 	(define columns (show schema table_name))
 	(map (produceN (count columns)) (lambda (ordinal) (begin
@@ -262,6 +273,8 @@ table, timing, and event around that language-neutral persisted source. */
 			"column_default" (info_schema_column_default col)
 			"is_nullable" (if (col "Null") "YES" "NO")
 			"data_type" (col "RawType")
+			"character_maximum_length" (info_schema_column_character_length col)
+			"collation_name" (info_schema_column_collation col)
 			"column_type" (col "Type")
 			"column_key" (col "Key")
 			"extra" (col "Extra")
@@ -422,7 +435,9 @@ relations are deliberately resolved by the single public get_schema dispatcher. 
 		'("Field" "column_default")
 		'("Field" "is_nullable")
 		'("Field" "data_type")
-		/* TODO: CHARACTER_MAXIMUM_LENGTH CHARACTER_OCTET_LENGTH NUMERIC_PRECISION NUMERIC_SCALE DATETIME_PRECISION CHARACTER_SET_NAME COLLATION_NAME  */
+		'("Field" "character_maximum_length" "Type" "bigint" "RawType" "BIGINT")
+		'("Field" "collation_name" "Type" "varchar(128)" "RawType" "VARCHAR" "Dimensions" '(128))
+		/* TODO: CHARACTER_OCTET_LENGTH NUMERIC_PRECISION NUMERIC_SCALE DATETIME_PRECISION CHARACTER_SET_NAME */
 		'("Field" "column_type")
 		'("Field" "column_key")
 		'("Field" "extra")
@@ -659,6 +674,9 @@ Only bounded scalar formatting remains in frontend helpers. */
 			(list 'equal? (list 'get_column "catalog_display_column" false "storage_name" false) column))
 		nil nil nil nil nil '() '() '()))))
 
+(define sql_catalog_column_description (lambda (typ dimensions nullable collation)
+	(list "RawType" typ "Dimensions" dimensions "Null" nullable "Collation" collation)))
+
 (define sql_catalog_standalone_key (lambda (alias) (begin
 	(define col (lambda (owner name) (list 'get_column owner false name false)))
 	(list 'inner_select_exists (make_query_block "system_schema"
@@ -756,6 +774,12 @@ native tables. This also keeps unused statistics out of the union rows. */
 						(catalog_col "c" "default_expression") (catalog_col "c" "allow_null") (catalog_col "c" "scmer_value_version"))
 					"is_nullable" (list (quote if) (catalog_col "c" "allow_null") "YES" "NO")
 					"data_type" (catalog_col "c" "typ")
+					"character_maximum_length" (list 'info_schema_column_character_length
+						(list 'sql_catalog_column_description (catalog_col "c" "typ") (catalog_col "c" "typdimensions")
+							(catalog_col "c" "allow_null") (catalog_col "c" "collation")))
+					"collation_name" (list 'info_schema_column_collation
+						(list 'sql_catalog_column_description (catalog_col "c" "typ") (catalog_col "c" "typdimensions")
+							(catalog_col "c" "allow_null") (catalog_col "c" "collation")))
 					"column_type" (list (quote sql_catalog_column_type) (catalog_col "c" "typ") (catalog_col "c" "typdimensions") (catalog_col "c" "enum_values"))
 					"column_key" (list (quote sql_catalog_column_key) key_rank)
 					"extra" (list (quote if) (catalog_col "c" "auto_increment") "auto_increment" "")
