@@ -1,0 +1,99 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Referential action order and NOT FOR REPLICATION preserve ordinary foreign key enforcement
+setup:
+- sql: CREATE TABLE alter_nfr_parent(id INT PRIMARY KEY)
+- sql: CREATE TABLE alter_nfr_child(id INT PRIMARY KEY,p INT)
+- sql: CREATE TABLE alter_nfr_orphan(id INT PRIMARY KEY,p INT)
+- sql: CREATE TABLE alter_nfr_rolled(id INT PRIMARY KEY,p INT)
+- sql: INSERT alter_nfr_parent VALUES(1),(2)
+- sql: INSERT alter_nfr_orphan VALUES(1,999)
+cleanup:
+- sql: DROP TABLE IF EXISTS action_update_first
+- sql: DROP TABLE IF EXISTS action_delete_first
+- sql: DROP TABLE IF EXISTS action_parent
+- sql: DROP TABLE IF EXISTS alter_nfr_inline
+- sql: DROP TABLE IF EXISTS alter_nfr_child
+- sql: DROP TABLE IF EXISTS alter_nfr_orphan
+- sql: DROP TABLE IF EXISTS alter_nfr_rolled
+- sql: DROP TABLE IF EXISTS alter_nfr_parent
+test_cases:
+- name: Replication modifier preserves the ordinary native ALTER foreign declaration
+  sql: ALTER TABLE dbo.alter_nfr_child ADD CONSTRAINT FK_alter_nfr FOREIGN KEY(p) REFERENCES dbo.alter_nfr_parent(id) NOT FOR REPLICATION
+- name: Ordinary client rows still satisfy the declared reference or NULL
+  sql: INSERT alter_nfr_child VALUES(1,1),(2,NULL)
+- name: Replication modifier does not bypass a client orphan insert
+  sql: INSERT alter_nfr_child VALUES(3,999)
+  expect: {error: true, contains: foreign key constraint}
+- name: Replication modifier does not bypass a client orphan update
+  sql: UPDATE alter_nfr_child SET p=999 WHERE id=1
+  expect: {error: true, contains: foreign key constraint}
+- name: Replication modifier retains ordinary parent protection
+  sql: DELETE FROM alter_nfr_parent WHERE id=1
+  expect: {error: true, contains: foreign key constraint}
+- name: Failed client mutations preserve the referenced rows
+  sql: SELECT id,p FROM alter_nfr_child ORDER BY id
+  expect: {rows: 2, data: [{id: 1, p: 1}, {id: 2, p: null}]}
+- name: Replication modifier cannot skip validation of historical client rows
+  sql: ALTER TABLE alter_nfr_orphan ADD CONSTRAINT FK_alter_nfr_bad FOREIGN KEY(p) REFERENCES alter_nfr_parent(id) NOT FOR REPLICATION
+  expect: {error: true, contains: foreign key constraint}
+- name: Failed historical validation publishes no foreign declaration
+  sql: SELECT constraint_name FROM information_schema.referential_constraints WHERE constraint_name=N'FK_alter_nfr_bad'
+  expect: {rows: 0}
+- name: Inline foreign declaration accepts the modifier after both referential actions
+  sql: CREATE TABLE alter_nfr_inline(id INT PRIMARY KEY,p INT,CONSTRAINT FK_alter_nfr_inline FOREIGN KEY(p) REFERENCES alter_nfr_parent(id) ON UPDATE CASCADE ON DELETE CASCADE NOT FOR REPLICATION)
+- name: Inline replication modifier still admits a valid ordinary child
+  sql: INSERT alter_nfr_inline VALUES(1,2)
+- name: Inline replication modifier preserves native update cascades
+  sql: UPDATE alter_nfr_parent SET id=20 WHERE id=2
+- name: Ordinary update cascade reaches the child
+  sql: SELECT p FROM alter_nfr_inline WHERE id=1
+  expect: {rows: 1, data: [{p: 20}]}
+- name: Inline replication modifier preserves native delete cascades
+  sql: DELETE FROM alter_nfr_parent WHERE id=20
+- name: Ordinary delete cascade removes the child
+  sql: SELECT COUNT(*) AS n FROM alter_nfr_inline
+  expect: {rows: 1, data: [{n: 0}]}
+- name: Replication modifier remains owned by the real catalog transaction
+  tds:
+    statements:
+    - sql: BEGIN TRANSACTION
+    - sql: ALTER TABLE alter_nfr_rolled ADD CONSTRAINT FK_alter_nfr_rolled FOREIGN KEY(p) REFERENCES alter_nfr_parent(id) NOT FOR REPLICATION
+    - sql: ROLLBACK TRANSACTION
+    - sql: INSERT alter_nfr_rolled VALUES(1,999)
+    - sql: SELECT constraint_name FROM information_schema.referential_constraints WHERE constraint_name=N'FK_alter_nfr_rolled'
+      expect: {rows: 0}
+- name: Keep separate parent values for the two action orders
+  sql: CREATE TABLE action_parent(id INT PRIMARY KEY)
+- name: UPDATE first cascades updates and clears deleted references
+  sql: CREATE TABLE action_update_first(id INT PRIMARY KEY,p INT,CONSTRAINT fk_action_u FOREIGN KEY(p) REFERENCES action_parent(id) ON UPDATE CASCADE ON DELETE SET NULL)
+- name: DELETE first cascades deletes and clears updated references
+  sql: CREATE TABLE action_delete_first(id INT PRIMARY KEY,p INT)
+- name: Reject a repeated update action
+  sql: ALTER TABLE action_delete_first ADD CONSTRAINT fk_action_d FOREIGN KEY(p) REFERENCES action_parent(id) ON UPDATE CASCADE ON UPDATE SET NULL
+  expect: {error: true}
+- name: Reject a repeated delete action
+  sql: ALTER TABLE action_delete_first ADD CONSTRAINT fk_action_d FOREIGN KEY(p) REFERENCES action_parent(id) ON DELETE CASCADE ON DELETE SET NULL
+  expect: {error: true}
+- name: Rejected syntax leaves the declaration name available
+  sql: ALTER TABLE action_delete_first ADD CONSTRAINT fk_action_d FOREIGN KEY(p) REFERENCES action_parent(id) ON DELETE CASCADE ON UPDATE SET NULL
+- name: Insert both parent rows
+  sql: INSERT action_parent VALUES(1),(2)
+- name: Reference both rows with UPDATE first
+  sql: INSERT action_update_first VALUES(10,1),(20,2)
+- name: Reference both rows with DELETE first
+  sql: INSERT action_delete_first VALUES(10,1),(20,2)
+- name: Change only the first parent
+  sql: UPDATE action_parent SET id=3 WHERE id=1
+- name: Delete only the second parent
+  sql: DELETE FROM action_parent WHERE id=2
+- name: The first child follows the new key and retains a NULL orphan
+  sql: SELECT id,p FROM action_update_first ORDER BY id
+  expect: {rows: 2, data: [{id: 10, p: 3}, {id: 20, p: null}]}
+- name: The second child clears the updated reference and removes the deleted reference
+  sql: SELECT id,p FROM action_delete_first ORDER BY id
+  expect: {rows: 1, data: [{id: 10, p: null}]}

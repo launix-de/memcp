@@ -484,13 +484,10 @@ test_cases:
 - name: CREATE installs cascade enforcement
   sql: CREATE TABLE dbo.tsql_fk_cascade (id INT PRIMARY KEY,a INT,b INT, CONSTRAINT FK_cascade FOREIGN KEY (a,b)
     REFERENCES dbo.tsql_fk_parent ([First],[Second]) ON UPDATE CASCADE ON DELETE CASCADE)
-  noncritical: true
 - name: Cascade fixture references its parent
   sql: INSERT dbo.tsql_fk_cascade VALUES (1,2,20)
-  noncritical: true
 - name: Updating parent cascades the complete composite key
   sql: UPDATE dbo.tsql_fk_parent SET [Second]=21 WHERE [First]=2
-  noncritical: true
 - name: Cascade update modified actual child data
   sql: SELECT a,b FROM dbo.tsql_fk_cascade
   expect:
@@ -498,15 +495,12 @@ test_cases:
     data:
     - a: 2
       b: 21
-  noncritical: true
 - name: Deleting parent cascades to child
   sql: DELETE FROM dbo.tsql_fk_parent WHERE [First]=2
-  noncritical: true
 - name: Cascade delete removed actual child data
   sql: SELECT id FROM dbo.tsql_fk_cascade
   expect:
     rows: 0
-  noncritical: true
 - name: CREATE installs SET NULL enforcement
   sql: CREATE TABLE dbo.tsql_fk_null (id INT PRIMARY KEY,a INT,b INT, CONSTRAINT FK_null FOREIGN KEY (a,b) REFERENCES
     dbo.tsql_fk_parent ([First],[Second]) ON DELETE SET NULL ON UPDATE SET NULL)

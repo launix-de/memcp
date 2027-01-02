@@ -156,6 +156,7 @@ Their values preserve the grammar's declared spelling. */
 (define tsql_keyword_references (tsql_keyword_parser "REFERENCES"))
 (define tsql_keyword_reorder (tsql_keyword_parser "REORDER"))
 (define tsql_keyword_repeatable (tsql_keyword_parser "REPEATABLE"))
+(define tsql_keyword_replication (tsql_keyword_parser "REPLICATION"))
 (define tsql_keyword_return (tsql_keyword_parser "RETURN"))
 (define tsql_keyword_right (tsql_keyword_parser "RIGHT"))
 (define tsql_keyword_right_shift (tsql_keyword_parser "RIGHT_SHIFT"))

@@ -2182,6 +2182,8 @@ The two options which change uniqueness/admission remain explicit contracts. */
 		(merge attrs)))))
 /* PRIMARY KEY nullability is a frontend decision expressed through native
 column options; the engine does not infer SQL semantics from the key ID. */
+(define tsql_primary_conflict (lambda (name)
+	(tsql_raise_error 1779 (concat "Table '" name "' already has a primary key defined on it.") 1)))
 (define tsql_table_primary_columns (lambda (definitions) (begin
 	(define names (merge (map definitions (lambda (definition) (match definition
 		'((symbol list) "column" name _type _dimensions _attributes) (list name)
@@ -5741,10 +5743,19 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		tsql_keyword_foreign tsql_keyword_key "(" (define columns (+ tsql_identifier ",")) ")"
 		tsql_keyword_references (? (define target_schema tsql_schema_identifier)) (define target tsql_identifier)
 		"(" (define target_columns (+ tsql_identifier ",")) ")"
-		(? tsql_keyword_on tsql_keyword_delete (define deletemode tsql_foreign_key_mode))
-		(? tsql_keyword_on tsql_keyword_update (define updatemode tsql_foreign_key_mode))
+		(define actions (? (or
+			(parser '(tsql_keyword_on tsql_keyword_delete (define d tsql_foreign_key_mode)
+				(? tsql_keyword_on tsql_keyword_update (define u tsql_foreign_key_mode))) (list u d))
+			(parser '(tsql_keyword_on tsql_keyword_update (define u tsql_foreign_key_mode)
+				(? tsql_keyword_on tsql_keyword_delete (define d tsql_foreign_key_mode))) (list u d)))))
+		/* This modifier affects SQL Server replication-agent writes only. The
+		frontend offers ordinary client execution, where native FK enforcement
+		and historical-row validation remain unchanged. It never changes MOSI
+		or native replication admission into a SQL constraint bypass. */
+		(? tsql_keyword_not tsql_keyword_for tsql_keyword_replication)
 	) (list (quote list) "foreign" name (cons (quote list) columns) target
-			(cons (quote list) target_columns) updatemode deletemode target_schema)))
+			(cons (quote list) target_columns) (if actions (car actions) nil)
+			(if actions (cadr actions) nil) target_schema)))
 	/* Check REFERENCES before resolving a parent relation or its columns. */
 	(define foreign_parent_database (lambda (database target_schema target) (begin
 		(define parent_database (tsql_qualifier_database target_schema database frontend_options))
@@ -5844,13 +5855,13 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(define bound (map columns (lambda (column) (sql_bound_column declarations column true))))
 					(if (find bound (lambda (column) (column "Null")) nil)
 						(error "ADD PRIMARY KEY currently requires NOT NULL columns") true)
-					(list (quote createkey) (list (quote table) database false name false (quote tx)) "PRIMARY" true
+					(list (quote tsql_add_unique_key) (list (quote table) database false name false (quote tx)) "PRIMARY"
 						(cons (quote list) (map bound sql_column_storage_name)) (quote tx)
 						(cons (quote list) (if key (list "constraint_name" key) '()))))))
 			(parser '(tsql_keyword_add tsql_keyword_constraint (define key tsql_identifier)
 				tsql_keyword_unique tsql_key_placement "(" (define columns tsql_key_columns) ")" tsql_key_layout)
 				(lambda (database name)
-					(list (quote createkey) (list (quote table) database false name false (quote tx)) key true
+					(list (quote tsql_add_unique_key) (list (quote table) database false name false (quote tx)) key
 						(cons (quote list) (sql_storage_column_names (sql_write_column_declarations database name planning_session tx) columns true)) (quote tx)
 						(list (quote list) "nulls_not_distinct" true "constraint_name" key))))
 			(parser '(tsql_keyword_add (? tsql_keyword_constraint (define key tsql_identifier))

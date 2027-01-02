@@ -1,0 +1,58 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  isolated: true
+  requires_tds: true
+  syntax: tsql
+  description: T-SQL constraint removal follows the caller through rollback and commit
+setup:
+- sql: CREATE TABLE drop_scope_parent(id INT PRIMARY KEY)
+- sql: CREATE TABLE drop_scope_child(id INT PRIMARY KEY,p INT,CONSTRAINT fk_scope_ref FOREIGN KEY(p) REFERENCES drop_scope_parent(id))
+- sql: INSERT drop_scope_parent VALUES(1)
+- sql: INSERT drop_scope_child VALUES(10,1)
+cleanup:
+- sql: DROP TABLE IF EXISTS drop_scope_child
+- sql: DROP TABLE IF EXISTS drop_scope_parent
+test_cases:
+- name: A removed reference admits an orphan only within the changing transaction
+  tds:
+    statements:
+    - sql: BEGIN TRANSACTION
+    - sql: ALTER TABLE drop_scope_child DROP CONSTRAINT fk_scope_ref
+    - sql: INSERT drop_scope_child VALUES(20,99)
+    - sql: SELECT id,p FROM drop_scope_child ORDER BY id
+      expect: {rows: 2, data: [{id: 10, p: 1}, {id: 20, p: 99}]}
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT id,p FROM drop_scope_child ORDER BY id
+      expect: {rows: 1, data: [{id: 10, p: 1}]}
+- name: Rollback restores child enforcement
+  sql: INSERT drop_scope_child VALUES(21,99)
+  expect: {error: true, contains: foreign key constraint}
+- name: Rollback restores parent enforcement
+  sql: DELETE FROM drop_scope_parent WHERE id=1
+  expect: {error: true, contains: foreign key constraint}
+- name: Removing a pending reference resolves the transaction's own declaration
+  tds:
+    statements:
+    - sql: BEGIN TRANSACTION
+    - sql: ALTER TABLE drop_scope_child ADD CONSTRAINT fk_scope_new FOREIGN KEY(p) REFERENCES drop_scope_parent(id)
+    - sql: ALTER TABLE drop_scope_child DROP CONSTRAINT fk_scope_new
+    - sql: SELECT constraint_name AS cname FROM information_schema.referential_constraints WHERE constraint_name IN ('fk_scope_new','fk_scope_ref')
+      expect: {rows: 1, data: [{cname: fk_scope_ref}]}
+    - sql: COMMIT TRANSACTION
+- name: Commit releases both endpoints without affecting prior rows
+  tds:
+    statements:
+    - {connection: writer, sql: BEGIN TRANSACTION}
+    - {connection: writer, sql: ALTER TABLE drop_scope_child DROP CONSTRAINT fk_scope_ref}
+    - {connection: writer, sql: COMMIT TRANSACTION}
+    - connection: reader
+      sql: DELETE FROM drop_scope_parent WHERE id=1
+    - connection: reader
+      sql: INSERT drop_scope_child VALUES(30,99)
+    - connection: reader
+      sql: SELECT id,p FROM drop_scope_child ORDER BY id
+      expect: {rows: 2, data: [{id: 10, p: 1}, {id: 30, p: 99}]}
+    - connection: reader
+      sql: SELECT id FROM drop_scope_parent
+      expect: {rows: 0}
