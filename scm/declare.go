@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2024-2026  Carl-Philip Hänsch
+Copyright (C) 2024-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -56,6 +56,7 @@ type Declaration struct {
 	// optimizer rewrite, but is not part of the Scheme source language. It stays
 	// registered so optimized code can resolve, interpret, and JIT the call.
 	OptimizerOnly   bool
+	VectorFold      JITVectorFold // associative semantics for non-null integer inputs
 	Type            *TypeDescriptor
 	RetainsCallArgs bool // native result or state may retain the variadic argument array
 	SyntaxKind      SyntaxKind
@@ -126,6 +127,10 @@ type TypeDescriptor struct {
 	Element        *TypeDescriptor            // for Kind="list": element type
 	// Optional JIT emitter for native code generation.
 	JITEmit JITEmitter
+	// jitUnboxed advertises a straight-line, unboxed JITEmit specialization.
+	jitUnboxed     bool
+	jitLaneRegions uint8 // low nibble: arities with calls, high nibble: loop even for leaf inputs
+	jitNonzeroArgs uint8 // positional mask of required nonzero integer immediates
 	// Optional branch emitter for lazy boolean syntax such as if/and/or.
 	JITEmitCond JITCondEmitter
 	// JITVirtualArgs lets an emitter consume the caller's argument array as SSA

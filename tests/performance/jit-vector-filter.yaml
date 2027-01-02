@@ -1,0 +1,174 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: JIT scans with integer and text predicates, maps and reductions
+  isolated: true
+  performance_rows: 60003
+setup:
+- sql: DROP TABLE IF EXISTS vector_pairs
+- sql: CREATE TABLE vector_pairs (lhs BIGINT, rhs BIGINT, packed INT, ordinal_id INT, segment_id INT) ENGINE=memory
+- scm: |
+    (begin
+      (insert (table "memcp-tests" false "vector_pairs" false nil) '("lhs" "rhs" "packed" "ordinal_id" "segment_id")
+        (map (produceN 60003) (lambda (i)
+          (list (if (equal? (mod i 2) 0) (+ -6000000000000000000 i) (+ 6000000000000000000 i))
+                (if (equal? (mod i 3) 0) (+ 6100000000000000000 i) (+ -6100000000000000000 i))
+                (mod (* i i 7919) 60000) i (mod i 997)))))
+      (rebuild (table "memcp-tests" false "vector_pairs" false nil) true false))
+- sql: DROP TABLE IF EXISTS vector_text
+- sql: CREATE TABLE vector_text (body TEXT, pattern TEXT) ENGINE=memory
+- scm: |
+    (begin
+      (insert (table "memcp-tests" false "vector_text" false nil) '("body" "pattern")
+        (map (produceN 60003) (lambda (i)
+          (list (concat i " alpha manual reference ordinary text "
+            (if (equal? (mod i 64) 0) "needle" "other")) "%z%"))))
+      (rebuild (table "memcp-tests" false "vector_text" false nil) true false))
+test_cases:
+- name: Compare signed columns with a partial final batch
+  sql: SELECT COUNT(*) AS hits FROM vector_pairs WHERE lhs > rhs
+  expect: {rows: 1, data: [{hits: 40002}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Compare both columns without reusing the SQL group cache
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (> x y)) '() scan_count 0 + false)
+  expect: {result: 40002}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Multiply by a uniform identity before comparing
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (> (* x 1) y)) '() scan_count 0 + false)
+  expect: {result: 40002}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Compare signed integer products
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (> (* x y) 0)) '() scan_count 0 + false)
+  expect: {result: 29988}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Lane-dependent control flow keeps the scalar scan
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (if (> x y) (< y 0) false)) '() scan_count 0 + false)
+  expect: {result: 40002}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Compare signed remainders after scalar helper calls
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (> (mod x 7) 0)) '() scan_count 0 + false)
+  expect: {result: 25715}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Reject vector specialization for varying nullable denominators
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (> (mod x y) 0)) '() scan_count 0 + false)
+  expect: {result: 30001}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+# A column pattern requires a scan. Avoid group-cache reuse by
+# requesting matching rows directly, with an empty result to bound HTTP cost.
+- name: Search distinct strings for an absent infix
+  sql: SELECT body FROM vector_text WHERE body LIKE pattern
+  expect: {rows: 0}
+  warmup: 0
+  timing_samples: 51
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Count strings with a case insensitive infix
+  sql: SELECT COUNT(*) AS hits FROM vector_text WHERE body LIKE '%NEEDLE%'
+  expect: {rows: 1, data: [{hits: 938}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Compare signed remainders in PostgreSQL
+  syntax: psql
+  sql: SELECT COUNT(*) AS hits FROM vector_pairs WHERE lhs % 7 > rhs % 7
+  expect: {rows: 1, data: [{hits: 32857}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Reduce an integer map over consecutive main rows
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '() (lambda () true) '("lhs") (lambda (acc x) (+ acc (bit_and x 255))) 0 + false)
+  expect: {result: 7642611}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Fuse a signed predicate with multiplication and wrapping addition
+  scm: |
+    (scan nil (table "memcp-tests" false "vector_pairs" false nil) '() '()
+      '("lhs" "rhs") (lambda (x y) (> x y))
+      '("lhs" "rhs") (lambda (acc x y) (+ acc (* x y))) 0 + false)
+  expect: {result: -4547318492052752347}
+  warmup: 0
+  timing_samples: 201
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Sum a filtered integer column from a null identity
+  sql: SELECT SUM(lhs) AS total FROM vector_pairs WHERE lhs > rhs
+  expect: {rows: 1, data: [{total: 1200120003}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Compare packed integers with sequence IDs and sum the matching IDs
+  sql: SELECT SUM(ordinal_id) AS total FROM vector_pairs WHERE packed > ordinal_id
+  expect: {rows: 1, data: [{total: 619560701}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Compare packed integers with sequence IDs restarting within a batch
+  sql: SELECT SUM(segment_id) AS total FROM vector_pairs WHERE packed > segment_id
+  expect: {rows: 1, data: [{total: 29527170}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Keep nested remainder calls and addition in a masked scalar loop
+  syntax: psql
+  sql: SELECT SUM(((packed % 11) + 3) % 7 + ordinal_id) AS total FROM vector_pairs WHERE packed > ordinal_id
+  expect: {rows: 1, data: [{total: 619670367}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Reduce a counted scalar loop without a predicate
+  syntax: psql
+  sql: SELECT SUM(((packed % 11) + 3) % 7) AS total FROM vector_pairs
+  expect: {rows: 1, data: [{total: 213412}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Reject an unknown filter column
+  sql: SELECT COUNT(*) FROM vector_pairs WHERE lhs > missing_rhs
+  expect: {error: true}
+cleanup:
+- sql: DROP TABLE vector_text
+- sql: DROP TABLE vector_pairs

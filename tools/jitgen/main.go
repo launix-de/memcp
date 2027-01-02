@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -331,6 +331,33 @@ func main() {
 				}
 				continue
 			}
+			// Eligibility is metadata only. Both forms use the same JITEmit.
+			unboxed := generation.unboxed.enabled && !usesFallback && !usesNativeCall
+			if field := op.jitUnboxedExpr; field != nil {
+				patches[op.path] = append(patches[op.path], patchEntry{startOff: fset.Position(field.Pos()).Offset, endOff: fset.Position(field.End()).Offset, newText: strconv.FormatBool(unboxed), opName: op.name + ".jitUnboxed"})
+			} else if unboxed && op.typeInsertPos.IsValid() {
+				insert := fset.Position(op.typeInsertPos).Offset
+				patches[op.path] = append(patches[op.path], patchEntry{startOff: insert, endOff: insert, newText: "\tjitUnboxed: true,\n\t\t", opName: op.name + ".jitUnboxed"})
+			}
+			for _, meta := range []struct {
+				name  string
+				field ast.Expr
+				mask  uint8
+			}{
+				{"jitNonzeroArgs", op.jitNonzeroExpr, generation.unboxed.nonzero},
+				{"jitLaneRegions", op.jitLaneExpr, generation.unboxed.laneRegions},
+			} {
+				mask := meta.mask
+				if !unboxed {
+					mask = 0
+				}
+				if field := meta.field; field != nil {
+					patches[op.path] = append(patches[op.path], patchEntry{startOff: fset.Position(field.Pos()).Offset, endOff: fset.Position(field.End()).Offset, newText: strconv.Itoa(int(mask)), opName: op.name + "." + meta.name})
+				} else if mask != 0 && op.typeInsertPos.IsValid() {
+					insert := fset.Position(op.typeInsertPos).Offset
+					patches[op.path] = append(patches[op.path], patchEntry{startOff: insert, endOff: insert, newText: fmt.Sprintf("\t%s: %d,\n\t\t", meta.name, mask), opName: op.name + "." + meta.name})
+				}
+			}
 			var pos, end token.Position
 			if op.jitExpr != nil {
 				pos = fset.Position(op.jitExpr.Pos())
@@ -428,6 +455,9 @@ func main() {
 			newText = storageFallbackEmitter(si, genErr)
 		}
 
+		if si.sourceName == "GetValue" {
+			newText = storageVectorEmitter(ssaFn, si.typeName) + newText
+		}
 		if doPatch {
 			// Patch body of JITEmit method (between { and })
 			bodyStart := fset.Position(si.emitterBody.Lbrace).Offset + 1
@@ -477,6 +507,7 @@ func moduleAnalysisPackages(initial []*packages.Package) []*packages.Package {
 }
 
 type operatorGeneration struct {
+	unboxed         unboxedPolicy
 	ssaFn           *ssa.Function
 	newText         string
 	genErr          string
@@ -512,7 +543,7 @@ func generateOperators(ops []operatorInfo, ssaFuncs map[token.Pos]*ssa.Function,
 				}
 				result := operatorGeneration{ssaFn: fn}
 				if fn != nil {
-					result.newText, result.genErr, result.inlineCost, result.inlineCallbacks = generateClosureCost(op.name, fn, nil, op.jitNativeFP, op.path)
+					result.newText, result.genErr, result.inlineCost, result.inlineCallbacks, result.unboxed = generateClosureCost(op.name, fn, nil, op.jitNativeFP, op.path)
 					if result.genErr == "" {
 						if _, err := parser.ParseExpr(result.newText); err != nil {
 							result.genErr = "generated invalid Go expression: " + err.Error()
@@ -859,6 +890,9 @@ type operatorInfo struct {
 	funcLit                *ast.FuncLit
 	funcName               string
 	jitExpr                ast.Expr
+	jitUnboxedExpr         ast.Expr
+	jitNonzeroExpr         ast.Expr
+	jitLaneExpr            ast.Expr
 	jitVirtualExpr         ast.Expr
 	jitInlineCallbacksExpr ast.Expr
 	jitInlineCostExpr      ast.Expr
@@ -947,7 +981,7 @@ func collectOperators(fset *token.FileSet, f *ast.File, path string) []operatorI
 			return true
 		}
 
-		var nameExpr, fnExpr, jitExpr, jitVirtualExpr, jitInlineCallbacksExpr, jitInlineCostExpr ast.Expr
+		var nameExpr, fnExpr, jitExpr, jitUnboxedExpr, jitNonzeroExpr, jitLaneExpr, jitVirtualExpr, jitInlineCallbacksExpr, jitInlineCostExpr ast.Expr
 		var jitNativeFP bool
 		var jitInsertPos token.Pos
 		var typeInsertPos token.Pos
@@ -963,6 +997,9 @@ func collectOperators(fset *token.FileSet, f *ast.File, path string) []operatorI
 							return true
 						}
 						jitExpr = keyedValue(typeComp, "JITEmit")
+						jitUnboxedExpr = keyedValue(typeComp, "jitUnboxed")
+						jitNonzeroExpr = keyedValue(typeComp, "jitNonzeroArgs")
+						jitLaneExpr = keyedValue(typeComp, "jitLaneRegions")
 						jitVirtualExpr = keyedValue(typeComp, "JITVirtualArgs")
 						jitInlineCallbacksExpr = keyedValue(typeComp, "JITInlineCallbacks")
 						jitInlineCostExpr = keyedValue(typeComp, "JITInlineCost")
@@ -1004,6 +1041,9 @@ func collectOperators(fset *token.FileSet, f *ast.File, path string) []operatorI
 			funcLit:                funcLit,
 			funcName:               funcName,
 			jitExpr:                jitExpr,
+			jitUnboxedExpr:         jitUnboxedExpr,
+			jitNonzeroExpr:         jitNonzeroExpr,
+			jitLaneExpr:            jitLaneExpr,
 			jitVirtualExpr:         jitVirtualExpr,
 			jitInlineCallbacksExpr: jitInlineCallbacksExpr,
 			jitInlineCostExpr:      jitInlineCostExpr,
@@ -5147,7 +5187,7 @@ func (g *codeGen) emitBody(cfg emitBodyConfig) {
 }
 
 func generateClosure(opName string, fn *ssa.Function, rewrite ssaValueRewriter, sourcePath ...string) (string, string) {
-	code, errMsg, _, _ := generateClosureCost(opName, fn, rewrite, false, sourcePath...)
+	code, errMsg, _, _, _ := generateClosureCost(opName, fn, rewrite, false, sourcePath...)
 	return code, errMsg
 }
 
@@ -5172,7 +5212,7 @@ func inlineRegisterPlanSafe(fn *ssa.Function, reachability *ssaReachability) boo
 	return true
 }
 
-func generateClosureCost(opName string, fn *ssa.Function, rewrite ssaValueRewriter, nativeFP bool, sourcePath ...string) (code string, errMsg string, inlineCost uint16, inlineCallbacks bool) {
+func generateClosureCost(opName string, fn *ssa.Function, rewrite ssaValueRewriter, nativeFP bool, sourcePath ...string) (code string, errMsg string, inlineCost uint16, inlineCallbacks bool, unboxed unboxedPolicy) {
 	defer func() {
 		if r := recover(); r != nil {
 			if os.Getenv("JITGEN_DEBUG_PANIC") == "1" && (dumpOp == "" || dumpOp == opName) {
@@ -5233,14 +5273,15 @@ func generateClosureCost(opName string, fn *ssa.Function, rewrite ssaValueRewrit
 	// fallback or the (potentially very large) native emitter body completely.
 	// This prevents adding JIT coverage from perturbing non-JIT instruction
 	// layout and performance while retaining one generated source of truth.
-	guard := generateEmitterGuard(opName)
+	specialization, policy := g.unboxedSpecialization(fn)
+	guard := specialization + generateEmitterGuard(opName)
 	result := fmt.Sprintf("func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {\n%s%s%s\t\t}",
 		guard, g.wDecl.String(), injectBindRegCalls(g.w.String()))
 	cost := inlineInstructionCount(fn, g.reachability) + g.inlineInstructions
 	if cost >= math.MaxUint16 {
 		cost = math.MaxUint16 - 1
 	}
-	return result, "", uint16(cost), g.inlineCallbacks
+	return result, "", uint16(cost), g.inlineCallbacks, policy
 }
 
 // generateJITHelperBody compiles a fixed-signature Go helper into a reusable
@@ -11199,6 +11240,16 @@ func (g *codeGen) intAluEnum(op token.Token) string {
 		return prefix + "JITIntSub"
 	case token.MUL:
 		return prefix + "JITIntMul"
+	case token.AND:
+		return prefix + "JITIntAnd"
+	case token.OR:
+		return prefix + "JITIntOr"
+	case token.XOR:
+		return prefix + "JITIntXor"
+	case token.GTR:
+		return prefix + "JITIntGreater"
+	case token.EQL:
+		return prefix + "JITIntEqual"
 	default:
 		panic("unsupported integer ALU operation")
 	}

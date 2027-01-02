@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -2083,34 +2083,38 @@ func (t *storageShard) scanExists(access scanAccess, conditionCols []string, con
 }
 
 func (t *storageShard) filterVisibleScanBatch(batch []uint32, visibleUpper uint32, hasMutationCallback bool, currentTx *TxContext, mutationSeen map[uint32]struct{}) int {
+	// The visibility policy is uniform across a batch. Keep transaction and
+	// mutation dispatch outside the loop that feeds both filter emitters.
 	outN := 0
-	for _, idx := range batch {
-		effectiveIdx := idx
-		if effectiveIdx >= visibleUpper {
-			continue
+	switch {
+	case currentTx != nil && currentTx.Mode == TxACID:
+		for _, idx := range batch {
+			if idx < visibleUpper && currentTx.IsVisible(t, idx) {
+				batch[outN] = idx
+				outN++
+			}
 		}
-		if hasMutationCallback && (currentTx == nil || currentTx.Mode != TxACID) {
-			// Candidate collection holds the shard mutation lock. A visible
-			// replacement has its own candidate ID; historical tombstones must
-			// not trigger a second search of the shard. The callback mapper still
-			// follows versions changed after collection (for example by a trigger).
-			if t.deletions.Get(uint(effectiveIdx)) {
+	case hasMutationCallback:
+		// Collection holds the mutation lock. A visible replacement has its
+		// own ID. The mapper follows versions changed after collection.
+		for _, idx := range batch {
+			if idx >= visibleUpper || t.deletions.Get(uint(idx)) {
 				continue
 			}
-			if _, ok := mutationSeen[effectiveIdx]; ok {
+			if _, ok := mutationSeen[idx]; ok {
 				continue
 			}
-			mutationSeen[effectiveIdx] = struct{}{}
+			mutationSeen[idx] = struct{}{}
+			batch[outN] = idx
+			outN++
 		}
-		if currentTx != nil && currentTx.Mode == TxACID {
-			if !currentTx.IsVisible(t, effectiveIdx) {
-				continue
+	default:
+		for _, idx := range batch {
+			if idx < visibleUpper && !t.deletions.Get(uint(idx)) {
+				batch[outN] = idx
+				outN++
 			}
-		} else if t.deletions.Get(uint(effectiveIdx)) {
-			continue
 		}
-		batch[outN] = effectiveIdx
-		outN++
 	}
 	return outN
 }
@@ -2198,11 +2202,13 @@ type typedScanFilter struct {
 	width       int
 	multiFuncs  []scm.JITStorageGetValueMultiFunc
 	kernel      scm.JITFilterBufferFunc
+	vector      *scm.JITVectorFilter
+	mask        []uint64
 	values      []scm.Scmer
 	pooled      *mapReducerBulkBuffer
 }
 
-func (t *storageShard) prepareTypedScanFilter(condition scm.Scmer, ccols []ColumnStorage, cReaders []ColumnReader, estimatedRows int, input *nativeColumnInitialInput, interpreted bool) *typedScanFilter {
+func (t *storageShard) prepareTypedScanFilter(condition scm.Scmer, ccols []ColumnStorage, cReaders []ColumnReader, estimatedRows int, input *nativeColumnInitialInput, interpreted bool, mapper *ShardMapReducer, acc scm.Scmer) *typedScanFilter {
 	if len(ccols) == 0 || estimatedRows <= 0 {
 		return nil
 	}
@@ -2210,9 +2216,21 @@ func (t *storageShard) prepareTypedScanFilter(condition scm.Scmer, ccols []Colum
 	if proc == nil {
 		return nil
 	}
-	minimumRows := scm.CurrentJITCosts().FilterBufferBreakEven(scm.JITExpressionCost(proc.Body), len(ccols), interpreted)
+	units, vectorizable := scm.JITVectorExpressionCost(proc.Body)
+	costs := scm.CurrentJITCosts()
+	minimumRows := costs.FilterBufferBreakEven(units, len(ccols), interpreted)
 	if minimumRows > estimatedRows {
 		return nil
+	}
+	if mapper != nil && vectorizable {
+		budget := costs.VectorLoopBudget(units, true)
+		inputs := vectorColumns(ccols, cReaders)
+		if inputs != nil && mapper.prepareVectorReducer(budget, proc, inputs, acc, estimatedRows) {
+			return nil
+		}
+		if kernel := scm.CompileJITVectorFilter(budget, proc, inputs); kernel != nil {
+			return &typedScanFilter{columnInput: input, shard: t, mainCount: t.main_count, vector: kernel, mask: make([]uint64, defaultScanBufferSize)}
+		}
 	}
 	valueTypes := make([]uint8, len(ccols))
 	multiFuncs := make([]scm.JITStorageGetValueMultiFunc, len(ccols))
@@ -2241,6 +2259,28 @@ func (t *storageShard) prepareTypedScanFilter(condition scm.Scmer, ccols []Colum
 		shard:       t, mainCount: t.main_count, width: len(ccols),
 		multiFuncs: multiFuncs, kernel: kernel,
 	}
+}
+
+// A vector load must describe the actual prepared reader. Proxies, overlays
+// and nullable encodings must never be bypassed by reading a backing column.
+func boundVectorColumn(col ColumnStorage, reader ColumnReader) (scm.JITVectorColumn, bool) {
+	owner, ok := col.(interface{ ownsJITReader(ColumnReader) bool })
+	if !ok || (reader != col && !owner.ownsJITReader(reader)) || !scm.JITVectorInputType(col.JITValueType()) {
+		return nil, false
+	}
+	return col, true
+}
+
+func vectorColumns(cols []ColumnStorage, readers []ColumnReader) []scm.JITVectorColumn {
+	var inputs []scm.JITVectorColumn
+	for i, col := range cols {
+		input, ok := boundVectorColumn(col, readers[i])
+		if !ok {
+			return nil
+		}
+		inputs = append(inputs, input)
+	}
+	return inputs
 }
 
 func (filter *typedScanFilter) close() {
@@ -2284,7 +2324,31 @@ func (filter *typedScanFilter) filterMain(batch []uint32, readers []ColumnReader
 	return filter.kernel(batch, filter.values)
 }
 
-func (filter *typedScanFilter) filterBatch(batch []uint32, conditionCols []string, ccols []ColumnStorage, cReaders []ColumnReader, conditionGetters []mapArgGetter, cdataset []scm.Scmer, condition *scm.SerialProc) int {
+func (filter *typedScanFilter) filterBatch(batch []uint32, visibleUpper uint32, conditionCols []string, ccols []ColumnStorage, cReaders []ColumnReader, conditionGetters []mapArgGetter, cdataset []scm.Scmer, condition *scm.SerialProc) int {
+	if filter.vector != nil {
+		// Visibility filtering may leave gaps. Never assume that the endpoints
+		// alone prove consecutive IDs or that a tail still belongs to main.
+		n := consecutiveMainRows(batch[:min(len(batch), len(filter.mask))], filter.mainCount)
+		out := 0
+		if n > 0 {
+			n = filter.vector.Filter(batch[0], filter.mask[:n])
+			for i, accepted := range filter.mask[:n] {
+				batch[out] = batch[i]
+				out += int(accepted & 1)
+			}
+		}
+		if n < len(batch) {
+			tail := batch[n:]
+			count := filter.shard.filterScanBatchDynamic(tail, conditionCols, ccols, cReaders, conditionGetters, cdataset, condition, filter.columnInput)
+			out += copy(batch[out:], tail[:count])
+		}
+		return out
+	}
+	// Visibility already checked every ID against this exclusive bound.
+	// A main-only snapshot needs no second pass to find delta transitions.
+	if visibleUpper <= filter.mainCount {
+		return filter.filterMain(batch, cReaders)
+	}
 	out := 0
 	for start := 0; start < len(batch); {
 		main := batch[start] < filter.mainCount
@@ -2675,19 +2739,6 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 		}
 		cdataset = make([]scm.Scmer, len(conditionCols))
 	}
-	estimatedFilterRows := int(t.main_count)
-	var typedFilter *typedScanFilter
-	// Shard population is not an estimate of an index range's candidates.
-	// Only full scans can use it to amortize a scan-local compilation.
-	if !conditionAlwaysTrue && access.len() == 0 && estimatedFilterRows > defaultScanBufferSize {
-		calibration := scm.CurrentJITCosts()
-		interpreted := conditionProgram.Kind == scm.SerialProcGeneral
-		if calibration.Enabled && (interpreted || estimatedFilterRows >= calibration.FilterBufferMinimumRows) {
-			typedFilter = t.prepareTypedScanFilter(condition, ccols, cReaders, estimatedFilterRows, initializedColumns, interpreted)
-		}
-	}
-	defer func() { typedFilter.close() }()
-
 	// MapReducer for the fused callback phase (builds column readers internally)
 	var mapperStorage ShardMapReducer
 	mapper := &mapperStorage
@@ -2705,6 +2756,23 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 	}
 	mapper.exactUpdate = mapper.exactUpdate || access.producerInput.exactEventFor(t.t, currentTx, nativeMutationUpdate)
 	defer mapper.Close()
+	estimatedFilterRows := int(t.main_count)
+	var typedFilter *typedScanFilter
+	// Shard population is not an estimate of an index range's candidates.
+	// Only full scans can use it to amortize a scan-local compilation.
+	if !conditionAlwaysTrue && access.len() == 0 && estimatedFilterRows > defaultScanBufferSize {
+		calibration := scm.CurrentJITCosts()
+		interpreted := conditionProgram.Kind == scm.SerialProcGeneral
+		if calibration.Enabled && (interpreted || estimatedFilterRows >= calibration.FilterBufferMinimumRows) {
+			var fusion *ShardMapReducer
+			if !hasMutationCallback {
+				fusion = mapper
+			}
+			typedFilter = t.prepareTypedScanFilter(condition, ccols, cReaders, estimatedFilterRows, initializedColumns, interpreted, fusion, akkumulator)
+		}
+	}
+	defer func() { typedFilter.close() }()
+
 	// Use a guarded lock that will always be released on panic to avoid leaked locks.
 	locked := false
 	if !skipShardReadLock {
@@ -2785,7 +2853,7 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 					mainCandidates = max(int64(0), horizon.span-int64(maxInsertIndex))
 				}
 				if !conditionAlwaysTrue && mainCandidates > defaultScanBufferSize {
-					typedFilter = t.prepareTypedScanFilter(condition, ccols, cReaders, int(mainCandidates), initializedColumns, conditionProgram.Kind == scm.SerialProcGeneral)
+					typedFilter = t.prepareTypedScanFilter(condition, ccols, cReaders, int(mainCandidates), initializedColumns, conditionProgram.Kind == scm.SerialProcGeneral, nil, akkumulator)
 				}
 				if !estimateReducer {
 					mainCandidates = 0
@@ -2794,9 +2862,19 @@ func (t *storageShard) scan(access scanAccess, conditionCols []string, condition
 			candidateCount += int64(len(batch))
 			outN := t.filterVisibleScanBatch(batch, visibleUpper, hasMutationCallback, currentTx, mutationSeen)
 			feedbackCandidates += int64(outN)
+			// A fused predicate consumes only visible, contiguous main rows.
+			// The scalar suffix retains original row order and delta semantics.
+			if mapper.filteredVector != nil && outN > 0 {
+				var consumed, hits int
+				akkumulator, consumed, hits = mapper.reduceVisiblePrefix(akkumulator, batch[:outN])
+				outCount += int64(hits)
+				hadValue = hadValue || hits != 0
+				batch = batch[consumed:]
+				outN -= consumed
+			}
 			if !conditionAlwaysTrue && outN > 0 {
 				if typedFilter != nil {
-					outN = typedFilter.filterBatch(batch[:outN], conditionCols, ccols, cReaders, conditionGetters, cdataset, &conditionProgram)
+					outN = typedFilter.filterBatch(batch[:outN], visibleUpper, conditionCols, ccols, cReaders, conditionGetters, cdataset, &conditionProgram)
 				} else {
 					outN = t.filterScanBatchDynamic(batch[:outN], conditionCols, ccols, cReaders, conditionGetters, cdataset, &conditionProgram, initializedColumns)
 				}

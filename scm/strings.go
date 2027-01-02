@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -6648,6 +6648,15 @@ func init_strings() {
 			Const:  true,
 
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 1, 2, 3, 4:
+						jitRequireRawStrings(args)
+						v1 := ctx.emitStringLength(args[0])
+						return v1
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations["strlen"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -7284,6 +7293,7 @@ func init_strings() {
 			},
 			JITInlineCost:  44,
 			JITVirtualArgs: true,
+			jitUnboxed:     true,
 		},
 	})
 	Declare(&Globalenv, &Declaration{

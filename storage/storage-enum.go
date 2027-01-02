@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -595,6 +595,9 @@ func (s *StorageEnum) findChunk(idx int) int {
 //	(storage.go); keep magic 40 as a legacy reader forever.
 
 func (s *StorageEnum) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result scm.JITValueDesc) scm.JITValueDesc {
+	if idx.Lanes != 0 {
+		return ctx.EmitGetterLanes(jitGoABI_89920cb4f593300f, unsafe.Pointer(s), idx, s.JITValueType())
+	}
 	var d9 scm.JITValueDesc
 	_ = d9
 	var d10 scm.JITValueDesc
@@ -2716,11 +2719,13 @@ func (s *StorageEnum) DistinctCount() uint { return uint(s.k) }
 var jitGoABI_31d345a15efc280f uint64
 var jitGoABI_44e3395ca3c4e2fc uint64
 var jitGoABI_5160def99e2771e9 uint64
+var jitGoABI_89920cb4f593300f uint64
 var jitGoABI_b9f608515e3e6e84 uint64
 
 func init() {
 	jitGoABI_31d345a15efc280f = scm.GoFuncAddr((*StorageEnum).findChunk)
 	jitGoABI_44e3395ca3c4e2fc = scm.GoFuncAddr((*StorageEnum).jumpCum)
 	jitGoABI_5160def99e2771e9 = scm.GoFuncAddr((*StorageEnum).symbolLo)
+	jitGoABI_89920cb4f593300f = scm.GoFuncAddr((*StorageEnum).GetValue)
 	jitGoABI_b9f608515e3e6e84 = scm.GoFuncAddr((*StorageEnum).decodeSymbol)
 }

@@ -1,7 +1,7 @@
 //go:build !goexperiment.jit || (!amd64 && !arm64 && !riscv64)
 
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -18,6 +18,8 @@ Copyright (C) 2026  Carl-Philip Hänsch
 */
 
 package scm
+
+import "unsafe"
 
 // JITEnabled reports whether this binary contains the native JIT backend.
 //
@@ -54,3 +56,36 @@ func CompileJITFilterBuffer(*Proc, []uint8) JITFilterBufferFunc {
 func CompileJITFilterStorage(*Proc, []uint8, []JITStorageGetValueEmitter) JITFilterBufferFunc {
 	return nil
 }
+
+func CompileJITVectorFilter(int, *Proc, []JITVectorColumn) *JITVectorFilter { return nil }
+
+func (*JITContext) emitVectorBinary(JITIntOp, uint8, JITValueDesc, JITValueDesc) JITValueDesc {
+	panic(jitVectorUnsupported{})
+}
+
+func (*JITContext) emitIntLaneCall(uint64, []JITValueDesc, JITValueDesc) JITValueDesc {
+	panic(jitVectorUnsupported{})
+}
+
+func CompileJITVectorReducer(int, *Proc, []JITVectorColumn, Scmer, *Proc, []JITVectorColumn, Scmer) *JITVectorReducer {
+	return nil
+}
+func (*JITContext) activeLaneMask() JITValueDesc { panic(jitVectorUnsupported{}) }
+
+func (*JITContext) EmitGetterLanes(uint64, unsafe.Pointer, JITValueDesc, uint8) JITValueDesc {
+	return JITVectorUnsupported()
+}
+func (*JITContext) emitStringLength(JITValueDesc) JITValueDesc { return JITVectorUnsupported() }
+func (*JITContext) emitPredicateLanes(*Declaration, []JITValueDesc) JITValueDesc {
+	return JITVectorUnsupported()
+}
+
+type jitNativeVector struct{}
+
+func (jitNativeVector) storeTemp(*JITContext, uint8)      { panic(jitVectorUnsupported{}) }
+func (jitNativeVector) gather(*JITContext, uint8, uint8)  { panic(jitVectorUnsupported{}) }
+func (*JITContext) broadcastInt(JITValueDesc, uint8) Reg  { panic(jitVectorUnsupported{}) }
+func (*JITContext) vectorValue(uint8, uint8) JITValueDesc { return JITVectorUnsupported() }
+
+func (jitNativeVector) callLocal(*JITContext, int) { panic(jitVectorUnsupported{}) }
+func (jitNativeVector) returnLocal(*JITContext)    { panic(jitVectorUnsupported{}) }

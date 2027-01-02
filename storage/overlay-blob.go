@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2024-2026  Carl-Philip Hänsch
+Copyright (C) 2024-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -88,6 +88,9 @@ const overlayBlobVersion = 1
 //	             of a 7-byte ASCII dummy "1234567" (byte value '1'=49).
 //	             Legacy: version byte '1'=49 → treat as v0 (inline blobs still possible).
 func (s *OverlayBlob) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result scm.JITValueDesc) scm.JITValueDesc {
+	if idx.Lanes != 0 {
+		return ctx.EmitGetterLanes(jitGoABI_3dc609e9bf58c0e7, unsafe.Pointer(s), idx, s.JITValueType())
+	}
 	/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
 	ctx.TrackPointer(unsafe.Pointer(s))
 	thisptr := scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uintptr(unsafe.Pointer(s)))), NoHeapPointer: true}
@@ -715,10 +718,12 @@ func (s *OverlayBlob) ReleaseBlobs(count uint) {
 func (s *OverlayBlob) DistinctCount() uint { return s.Base.DistinctCount() }
 
 // BEGIN jitgen prepared Go ABI entries
+var jitGoABI_3dc609e9bf58c0e7 uint64
 var jitGoABI_4fc08be5b47f7f1b uint64
 var jitGoABI_eba6891b3e8216ca uint64
 
 func init() {
+	jitGoABI_3dc609e9bf58c0e7 = scm.GoFuncAddr((*OverlayBlob).GetValue)
 	jitGoABI_4fc08be5b47f7f1b = scm.GoFuncAddr(func(receiver ColumnStorage, arg0 uint32) scm.Scmer { return receiver.GetValue(arg0) })
 	jitGoABI_eba6891b3e8216ca = scm.GoFuncAddr((*OverlayBlob).resolveBlob)
 }

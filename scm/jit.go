@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2024-2026  Carl-Philip Hänsch
+Copyright (C) 2024-2027  Carl-Philip Hänsch
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -486,6 +486,9 @@ type JITValueDesc struct {
 	// Rooted means a pointer-bearing runtime value has an independently live Go
 	// owner or an invocation-local slot covered by every later safepoint map.
 	Rooted bool
+	// Lanes is zero for a scalar (including an immediate). A nonzero value
+	// counts payloads in a SIMD register with a single shared Type.
+	Lanes uint8
 	// Virtual holds compiler-only aggregate elements. LocVirtualSlice never
 	// reaches generated machine code; consumers either operate on its elements
 	// directly or materialize it through a Go allocation trampoline.
@@ -644,6 +647,12 @@ const (
 	LocClosurePair // One Scmer in the current Go funcval's typed closure environment
 	LocFlags       // Ephemeral comparison result consumed immediately by a branch
 	LocFPReg       // Native FP value, or a pointer-free scalar payload in an FP overflow home
+	LocUnboxed     // Result request: leave scalar or SIMD payloads unboxed
+	LocLanePairs   // Boxed consecutive Scmers in SP-relative stack slots
+	LocVectorStack // SP-relative unboxed vector, all lanes of the same type
+	LocSeries      // Consecutive row indices transformed by Imm (stride) and MemPtr (base index)
+	LocVectorMem   // Contiguous load at MemPtr plus the byte offset in Reg
+	LocVector      // One register of Lanes payloads, with a uniform Type
 )
 
 // JITRegisterClass separates values which share liveness but cannot share a
@@ -979,6 +988,12 @@ type JITContext struct {
 	// retries with rooted stack homes; a call-free getter keeps its incoming ABI
 	// values resident throughout the generated loop.
 	StorageInputsInRegisters bool
+	scalarRegion             bool
+	vectorLazy               int // depth of unboxed conditional expressions
+	vectorLoopBudget         int
+	vectorIndex              [2]jitIndexValue
+	vectorLimit              int // common bound of all generated vector loads
+	vectorMask               Reg // active lanes for scalar helpers inside a filtered map, zero outside
 	StackPhiTargets          bool
 	SelfSymbols              map[Symbol]struct{}
 	DefiningSymbol           Symbol

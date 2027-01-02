@@ -1,4 +1,4 @@
-<!-- Copyright (C) 2026 Carl-Philip Hänsch -->
+<!-- Copyright (C) 2026-2027 Carl-Philip Hänsch -->
 
 # SQL Test Taxonomy
 
@@ -275,6 +275,15 @@ and 20% group gates remain unchanged; no collection or first query is removed.
 - `sql/dml/insert-values-template.yaml`: Bulk INSERT literals, session bindings and computed cells.
 - `performance/bulk-insert-compile.yaml`: Cold compilation of parameterized bulk INSERT rows.
 - `performance/jit-scan-kernel-compile.yaml`: Full scans, sorted ranges and ordered windows including per-invocation filter and reducer compilation.
+- `performance/jit-vector-filter.yaml` compares full-width integer columns in a
+  SQL count and in a direct scan. Two SQL sums compare packed integers with
+  a linear sequence and a sequence restarting every 997 rows, so segment
+  boundaries can fall inside a SIMD batch. The fixture also checks a standalone integer map, a
+  masked product sum with overflow, SQL SUM with a NULL identity and a conditional fallback.
+  Signed remainders compare a nonzero constant divisor with a column whose
+  zero values cannot be ruled out. Two PostgreSQL sums exercise nested
+  remainders with and without a filter mask. Totals include the cold request plus 50
+  or 100 SQL repetitions or 200 direct repetitions.
 - `performance/joined-aggregate-driver.yaml`: Selective keyed reductions and dense
   unique/nonunique joins over 360,000 rows at the default shard size. Each new
   sparse reduction totals 101 requests; each slower dense control totals 11.

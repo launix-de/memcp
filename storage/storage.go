@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -470,6 +470,9 @@ func (j *storageJITFunctions) GetValueRange(recid uint32, count uint32, target [
 func (j *storageJITFunctions) GetValueMulti(recids []uint32, target []scm.Scmer, stride int) {
 	j.getValueMulti(recids, target, stride)
 }
+
+// Only the cached reader of this exact storage may share its emitter.
+func (j *storageJITFunctions) ownsJITReader(r ColumnReader) bool { return r == j }
 
 func (j *storageJITFunctions) reader(fallback ColumnReader) ColumnReader {
 	if j.getValue != nil && j.getValueRange != nil && j.getValueMulti != nil {
@@ -2315,7 +2318,8 @@ func Init(en scm.Env) {
 	})
 
 	scm.Declare(&en, &scm.Declaration{
-		Name: "scan_count",
+		Name:       "scan_count",
+		VectorFold: scm.JITFoldCount,
 		Fn: func(a ...scm.Scmer) scm.Scmer {
 			return scm.NewInt(a[0].Int() + 1)
 		},

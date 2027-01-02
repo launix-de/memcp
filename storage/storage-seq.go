@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -29,11 +29,11 @@ type StorageSeq struct {
 	recordId,
 	start,
 	stride StorageInt `jit:"immutable-after-finish"`
-	count    uint   `jit:"immutable-after-finish"` // number of values
-	seqCount uint32 `jit:"immutable-after-finish"` // number of sequences
+	count    uint   `jit:"immutable-after-finish" jitrows:"true"` // number of values
+	seqCount uint32 `jit:"immutable-after-finish"`                // number of sequences
 
 	// analysis (lastValue also used as atomic pivot cache for concurrent GetValue)
-	lastValue      atomic.Int64
+	lastValue      atomic.Int64 `jit:"atomic-hint"`
 	lastStride     int64
 	lastValueNil   bool
 	lastValueFirst bool
@@ -69,348 +69,573 @@ const storageSeqVersion = 0
 //	             Legacy detection: if version byte == '1' (49), treat as v0 legacy.
 
 func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result scm.JITValueDesc) scm.JITValueDesc {
-	var d14 scm.JITValueDesc
-	_ = d14
+	if idx.Lanes != 0 {
+		if s.seqCount > 1 {
+			if s.start.hasNull {
+				return ctx.EmitGetterLanes(jitGoABI_dba147db6180ad70, unsafe.Pointer(s), idx, s.JITValueType())
+			}
+			batch := ctx.BeginBatch(idx, uint64(s.count))
+			ctx.ReserveVectorLoop(139)
+			leaf11 := batch.BeginFunc(2, 1)
+			{
+				v1 := batch.Op(scm.JITIntMul, leaf11.Arg(0), leaf11.Arg(1))
+				v2 := batch.Op(scm.JITUintQuo, v1, scm.JITIntImmediate(64))
+				v3 := batch.Op(scm.JITUintRem, v1, scm.JITIntImmediate(64))
+				v4 := batch.LoadArg(leaf11.Slice(0), v2)
+				v5 := batch.Op(scm.JITUintShl, v4, v3)
+				v6 := batch.Op(scm.JITIntAdd, v2, scm.JITIntImmediate(1))
+				v7 := batch.LoadArg(leaf11.Slice(0), v6)
+				v8 := batch.Op(scm.JITIntSub, scm.JITIntImmediate(64), v3)
+				v9 := batch.Op(scm.JITUintShr, v7, v8)
+				v10 := batch.Op(scm.JITIntOr, v5, v9)
+				v11 := batch.Op(scm.JITIntSub, scm.JITIntImmediate(64), leaf11.Arg(1))
+				v12 := batch.Op(scm.JITUintShr, v10, v11)
+				batch.EndFunc(&leaf11, v12)
+			}
+			v1 := batch.Slot(scm.JITIntImmediate(0))
+			v6 := batch.Slot(scm.JITIntImmediate(0))
+			v7 := batch.Slot(scm.JITIntImmediate(0))
+			v8 := batch.Slot(scm.JITIntImmediate(0))
+			v9 := batch.Slot(scm.JITIntImmediate(0))
+			v16 := batch.Slot(scm.JITIntImmediate(0))
+			v19 := batch.Slot(scm.JITIntImmediate(0))
+			v23 := batch.Slot(scm.JITIntImmediate(0))
+			v24 := batch.Slot(scm.JITIntImmediate(0))
+			v25 := batch.Slot(scm.JITIntImmediate(0))
+			v26 := batch.Slot(scm.JITIntImmediate(0))
+			v35 := batch.Slot(scm.JITIntImmediate(0))
+			v36 := batch.Slot(scm.JITIntImmediate(0))
+			v39 := batch.Slot(scm.JITIntImmediate(0))
+			v46 := batch.Slot(scm.JITIntImmediate(0))
+			v49 := batch.Slot(scm.JITIntImmediate(0))
+			v51 := batch.Slot(scm.JITIntImmediate(0))
+			v52 := batch.Slot(scm.JITIntImmediate(0))
+			v53 := batch.Slot(scm.JITIntImmediate(0))
+			v62 := batch.Slot(scm.JITIntImmediate(0))
+			v68 := batch.Slot(scm.JITIntImmediate(0))
+			v69 := batch.Slot(scm.JITIntImmediate(0))
+			v71 := batch.Slot(scm.JITIntImmediate(0))
+			loop := ctx.ReserveLabel()
+			batch.Active(scm.JITIntImmediate(-1))
+			batch.Join(v1, scm.JITIntImmediate(-1))
+			batch.Active(v1)
+			v2 := batch.LoadHint(unsafe.Pointer(&s.lastValue))
+			v3 := batch.Op(scm.JITIntAnd, v2, scm.JITIntImmediate(4294967295))
+			v4 := batch.Op(scm.JITIntSub, scm.JITIntImmediate(int64(s.seqCount)), scm.JITIntImmediate(1))
+			v5 := batch.Op(scm.JITIntAnd, v4, scm.JITIntImmediate(4294967295))
+			batch.Join(v6, v1)
+			batch.Merge(v7, scm.JITIntImmediate(0), v1)
+			batch.Merge(v8, v3, v1)
+			batch.Merge(v9, v5, v1)
+			ctx.MarkLabel(loop)
+			v10 := batch.Slot(v6)
+			batch.Clear(v6)
+			batch.Active(v10)
+			v11 := batch.Call(&leaf11, []scm.JITValueDesc{v8, scm.JITIntImmediate(int64(s.recordId.bitsize))}, [][]uint64{s.recordId.chunk})
+			v12 := batch.Op(scm.JITIntAdd, v11, scm.JITIntImmediate(int64(s.recordId.offset)))
+			v13 := batch.Op(scm.JITIntAnd, v12, scm.JITIntImmediate(4294967295))
+			v14 := batch.Op(scm.JITIntGreater, v13, idx)
+			v15 := batch.Op(scm.JITIntAnd, v10, v14)
+			batch.Join(v16, v15)
+			v17 := batch.Op(scm.JITIntXor, v14, scm.JITIntImmediate(-1))
+			v18 := batch.Op(scm.JITIntAnd, v10, v17)
+			batch.Join(v19, v18)
+			v20 := batch.Slot(v19)
+			batch.Clear(v19)
+			batch.Active(v20)
+			v21 := batch.Op(scm.JITIntAdd, v8, scm.JITIntImmediate(1))
+			v22 := batch.Op(scm.JITIntAnd, v21, scm.JITIntImmediate(4294967295))
+			batch.Join(v23, v20)
+			batch.Merge(v24, v8, v20)
+			batch.Merge(v25, v22, v20)
+			batch.Merge(v26, v9, v20)
+			v27 := batch.Slot(v16)
+			batch.Clear(v16)
+			batch.Active(v27)
+			v28 := batch.Op(scm.JITIntSub, v8, scm.JITIntImmediate(1))
+			v29 := batch.Op(scm.JITIntAnd, v28, scm.JITIntImmediate(4294967295))
+			v30 := batch.Op(scm.JITIntSub, v8, scm.JITIntImmediate(1))
+			v31 := batch.Op(scm.JITIntAnd, v30, scm.JITIntImmediate(4294967295))
+			batch.Join(v23, v27)
+			batch.Merge(v24, v7, v27)
+			batch.Merge(v25, v31, v27)
+			batch.Merge(v26, v29, v27)
+			v32 := batch.Slot(v23)
+			batch.Clear(v23)
+			batch.Active(v32)
+			v33 := batch.Op(scm.JITIntEqual, v24, v26)
+			v34 := batch.Op(scm.JITIntAnd, v32, v33)
+			batch.Join(v35, v34)
+			batch.Merge(v36, v24, v34)
+			v37 := batch.Op(scm.JITIntXor, v33, scm.JITIntImmediate(-1))
+			v38 := batch.Op(scm.JITIntAnd, v32, v37)
+			batch.Join(v39, v38)
+			v40 := batch.Slot(v39)
+			batch.Clear(v39)
+			batch.Active(v40)
+			v41 := batch.Call(&leaf11, []scm.JITValueDesc{v25, scm.JITIntImmediate(int64(s.recordId.bitsize))}, [][]uint64{s.recordId.chunk})
+			v42 := batch.Op(scm.JITIntAdd, v41, scm.JITIntImmediate(int64(s.recordId.offset)))
+			v43 := batch.Op(scm.JITIntAnd, v42, scm.JITIntImmediate(4294967295))
+			v44 := batch.Op(scm.JITIntGreater, v43, idx)
+			v45 := batch.Op(scm.JITIntAnd, v40, v44)
+			batch.Join(v46, v45)
+			v47 := batch.Op(scm.JITIntXor, v44, scm.JITIntImmediate(-1))
+			v48 := batch.Op(scm.JITIntAnd, v40, v47)
+			batch.Join(v49, v48)
+			v50 := batch.Slot(v49)
+			batch.Clear(v49)
+			batch.Active(v50)
+			batch.Join(v51, v50)
+			batch.Merge(v52, v25, v50)
+			batch.Merge(v53, v26, v50)
+			v54 := batch.Slot(v46)
+			batch.Clear(v46)
+			batch.Active(v54)
+			v55 := batch.Op(scm.JITIntSub, v25, scm.JITIntImmediate(1))
+			v56 := batch.Op(scm.JITIntAnd, v55, scm.JITIntImmediate(4294967295))
+			batch.Join(v51, v54)
+			batch.Merge(v52, v24, v54)
+			batch.Merge(v53, v56, v54)
+			v57 := batch.Slot(v51)
+			batch.Clear(v51)
+			batch.Active(v57)
+			v58 := batch.Op(scm.JITIntEqual, v52, v53)
+			v59 := batch.Op(scm.JITIntAnd, v57, v58)
+			batch.Join(v35, v59)
+			batch.Merge(v36, v52, v59)
+			v60 := batch.Op(scm.JITIntXor, v58, scm.JITIntImmediate(-1))
+			v61 := batch.Op(scm.JITIntAnd, v57, v60)
+			batch.Join(v62, v61)
+			v63 := batch.Slot(v62)
+			batch.Clear(v62)
+			batch.Active(v63)
+			v64 := batch.Op(scm.JITIntAdd, v52, v53)
+			v65 := batch.Op(scm.JITIntAnd, v64, scm.JITIntImmediate(4294967295))
+			v66 := batch.Op(scm.JITUintQuo, v65, scm.JITIntImmediate(2))
+			v67 := batch.Op(scm.JITIntAnd, v66, scm.JITIntImmediate(4294967295))
+			batch.Join(v6, v63)
+			batch.Merge(v7, v52, v63)
+			batch.Merge(v8, v67, v63)
+			batch.Merge(v9, v53, v63)
+			batch.Any(v6, loop)
+			batch.Active(v35)
+			batch.StoreHint(unsafe.Pointer(&s.lastValue), v36)
+			batch.Join(v68, v35)
+			batch.Merge(v69, v36, v35)
+			batch.Active(v68)
+			v70 := batch.Call(&leaf11, []scm.JITValueDesc{v69, scm.JITIntImmediate(int64(s.start.bitsize))}, [][]uint64{s.start.chunk})
+			batch.Join(v71, v68)
+			batch.Active(v71)
+			v72 := batch.Op(scm.JITIntAdd, v70, scm.JITIntImmediate(int64(s.start.offset)))
+			v73 := batch.Call(&leaf11, []scm.JITValueDesc{v69, scm.JITIntImmediate(int64(s.stride.bitsize))}, [][]uint64{s.stride.chunk})
+			v74 := batch.Op(scm.JITIntAdd, v73, scm.JITIntImmediate(int64(s.stride.offset)))
+			v75 := batch.Call(&leaf11, []scm.JITValueDesc{v69, scm.JITIntImmediate(int64(s.recordId.bitsize))}, [][]uint64{s.recordId.chunk})
+			v76 := batch.Op(scm.JITIntAdd, v75, scm.JITIntImmediate(int64(s.recordId.offset)))
+			v77 := batch.Op(scm.JITIntSub, idx, v76)
+			v78 := batch.Op(scm.JITIntMul, v77, v74)
+			v79 := batch.Op(scm.JITIntAdd, v72, v78)
+			return batch.Result(v79)
+		}
+		if s.start.hasNull {
+			return ctx.EmitGetterLanes(jitGoABI_dba147db6180ad70, unsafe.Pointer(s), idx, s.JITValueType())
+		}
+		batch := ctx.BeginBatch(idx, uint64(s.count))
+		v1 := batch.Op(scm.JITIntMul, scm.JITIntImmediate(0), scm.JITIntImmediate(int64(s.start.bitsize)))
+		v2 := batch.Op(scm.JITUintQuo, v1, scm.JITIntImmediate(64))
+		v3 := batch.Op(scm.JITUintRem, v1, scm.JITIntImmediate(64))
+		v4 := batch.Load(s.start.chunk, v2)
+		v5 := batch.Op(scm.JITUintShl, v4, v3)
+		v6 := batch.Op(scm.JITIntAdd, v2, scm.JITIntImmediate(1))
+		v7 := batch.Load(s.start.chunk, v6)
+		v8 := batch.Op(scm.JITIntSub, scm.JITIntImmediate(64), v3)
+		v9 := batch.Op(scm.JITUintShr, v7, v8)
+		v10 := batch.Op(scm.JITIntOr, v5, v9)
+		v11 := batch.Op(scm.JITIntSub, scm.JITIntImmediate(64), scm.JITIntImmediate(int64(s.start.bitsize)))
+		v12 := batch.Op(scm.JITUintShr, v10, v11)
+		v13 := batch.Op(scm.JITIntAdd, v12, scm.JITIntImmediate(int64(s.start.offset)))
+		v14 := batch.Op(scm.JITIntMul, scm.JITIntImmediate(0), scm.JITIntImmediate(int64(s.stride.bitsize)))
+		v15 := batch.Op(scm.JITUintQuo, v14, scm.JITIntImmediate(64))
+		v16 := batch.Op(scm.JITUintRem, v14, scm.JITIntImmediate(64))
+		v17 := batch.Load(s.stride.chunk, v15)
+		v18 := batch.Op(scm.JITUintShl, v17, v16)
+		v19 := batch.Op(scm.JITIntAdd, v15, scm.JITIntImmediate(1))
+		v20 := batch.Load(s.stride.chunk, v19)
+		v21 := batch.Op(scm.JITIntSub, scm.JITIntImmediate(64), v16)
+		v22 := batch.Op(scm.JITUintShr, v20, v21)
+		v23 := batch.Op(scm.JITIntOr, v18, v22)
+		v24 := batch.Op(scm.JITIntSub, scm.JITIntImmediate(64), scm.JITIntImmediate(int64(s.stride.bitsize)))
+		v25 := batch.Op(scm.JITUintShr, v23, v24)
+		v26 := batch.Op(scm.JITIntAdd, v25, scm.JITIntImmediate(int64(s.stride.offset)))
+		v27 := batch.Op(scm.JITIntMul, scm.JITIntImmediate(0), scm.JITIntImmediate(int64(s.recordId.bitsize)))
+		v28 := batch.Op(scm.JITUintQuo, v27, scm.JITIntImmediate(64))
+		v29 := batch.Op(scm.JITUintRem, v27, scm.JITIntImmediate(64))
+		v30 := batch.Load(s.recordId.chunk, v28)
+		v31 := batch.Op(scm.JITUintShl, v30, v29)
+		v32 := batch.Op(scm.JITIntAdd, v28, scm.JITIntImmediate(1))
+		v33 := batch.Load(s.recordId.chunk, v32)
+		v34 := batch.Op(scm.JITIntSub, scm.JITIntImmediate(64), v29)
+		v35 := batch.Op(scm.JITUintShr, v33, v34)
+		v36 := batch.Op(scm.JITIntOr, v31, v35)
+		v37 := batch.Op(scm.JITIntSub, scm.JITIntImmediate(64), scm.JITIntImmediate(int64(s.recordId.bitsize)))
+		v38 := batch.Op(scm.JITUintShr, v36, v37)
+		v39 := batch.Op(scm.JITIntAdd, v38, scm.JITIntImmediate(int64(s.recordId.offset)))
+		v40 := batch.Op(scm.JITIntSub, idx, v39)
+		v41 := batch.Op(scm.JITIntMul, v40, v26)
+		v42 := batch.Op(scm.JITIntAdd, v13, v41)
+		return batch.Result(v42)
+	}
 	var d15 scm.JITValueDesc
 	_ = d15
 	var d16 scm.JITValueDesc
 	_ = d16
 	var d17 scm.JITValueDesc
 	_ = d17
-	var d18 scm.JITValueDesc
-	_ = d18
-	var d19 scm.JITValueDesc
-	_ = d19
-	var d20 scm.JITValueDesc
-	_ = d20
-	var d21 scm.JITValueDesc
-	_ = d21
-	var d22 scm.JITValueDesc
-	_ = d22
-	var d23 scm.JITValueDesc
-	_ = d23
-	var d24 scm.JITValueDesc
-	_ = d24
-	var d25 scm.JITValueDesc
-	_ = d25
-	var d26 scm.JITValueDesc
-	_ = d26
-	var d27 scm.JITValueDesc
-	_ = d27
-	var d28 scm.JITValueDesc
-	_ = d28
-	var d29 scm.JITValueDesc
-	_ = d29
-	var d30 scm.JITValueDesc
-	_ = d30
-	var d31 scm.JITValueDesc
-	_ = d31
-	var d32 scm.JITValueDesc
-	_ = d32
-	var d33 scm.JITValueDesc
-	_ = d33
-	var d34 scm.JITValueDesc
-	_ = d34
-	var d35 scm.JITValueDesc
-	_ = d35
-	var d36 scm.JITValueDesc
-	_ = d36
-	var d37 scm.JITValueDesc
-	_ = d37
-	var d38 scm.JITValueDesc
-	_ = d38
-	var d39 scm.JITValueDesc
-	_ = d39
-	var d40 scm.JITValueDesc
-	_ = d40
-	var d41 scm.JITValueDesc
-	_ = d41
-	var d42 scm.JITValueDesc
-	_ = d42
-	var d43 scm.JITValueDesc
-	_ = d43
-	var d44 scm.JITValueDesc
-	_ = d44
-	var d86 scm.JITValueDesc
-	_ = d86
-	var d87 scm.JITValueDesc
-	_ = d87
-	var d88 scm.JITValueDesc
-	_ = d88
-	var d89 scm.JITValueDesc
-	_ = d89
-	var d90 scm.JITValueDesc
-	_ = d90
-	var d91 scm.JITValueDesc
-	_ = d91
-	var d92 scm.JITValueDesc
-	_ = d92
-	var d93 scm.JITValueDesc
-	_ = d93
-	var d94 scm.JITValueDesc
-	_ = d94
-	var d95 scm.JITValueDesc
-	_ = d95
-	var d96 scm.JITValueDesc
-	_ = d96
-	var d97 scm.JITValueDesc
-	_ = d97
-	var d98 scm.JITValueDesc
-	_ = d98
-	var d99 scm.JITValueDesc
-	_ = d99
-	var d100 scm.JITValueDesc
-	_ = d100
-	var d101 scm.JITValueDesc
-	_ = d101
-	var d102 scm.JITValueDesc
-	_ = d102
-	var d103 scm.JITValueDesc
-	_ = d103
-	var d104 scm.JITValueDesc
-	_ = d104
-	var d105 scm.JITValueDesc
-	_ = d105
-	var d106 scm.JITValueDesc
-	_ = d106
-	var d107 scm.JITValueDesc
-	_ = d107
-	var d171 scm.JITValueDesc
-	_ = d171
-	var d172 scm.JITValueDesc
-	_ = d172
-	var d173 scm.JITValueDesc
-	_ = d173
-	var d174 scm.JITValueDesc
-	_ = d174
-	var d175 scm.JITValueDesc
-	_ = d175
-	var d176 scm.JITValueDesc
-	_ = d176
-	var d177 scm.JITValueDesc
-	_ = d177
-	var d178 scm.JITValueDesc
-	_ = d178
-	var d250 scm.JITValueDesc
-	_ = d250
-	var d251 scm.JITValueDesc
-	_ = d251
-	var d325 scm.JITValueDesc
-	_ = d325
-	var d326 scm.JITValueDesc
-	_ = d326
-	var d327 scm.JITValueDesc
-	_ = d327
-	var d328 scm.JITValueDesc
-	_ = d328
-	var d329 scm.JITValueDesc
-	_ = d329
-	var d330 scm.JITValueDesc
-	_ = d330
-	var d331 scm.JITValueDesc
-	_ = d331
-	var d332 scm.JITValueDesc
-	_ = d332
-	var d333 scm.JITValueDesc
-	_ = d333
-	var d334 scm.JITValueDesc
-	_ = d334
-	var d335 scm.JITValueDesc
-	_ = d335
-	var d336 scm.JITValueDesc
-	_ = d336
-	var d337 scm.JITValueDesc
-	_ = d337
-	var d338 scm.JITValueDesc
-	_ = d338
-	var d339 scm.JITValueDesc
-	_ = d339
-	var d340 scm.JITValueDesc
-	_ = d340
-	var d341 scm.JITValueDesc
-	_ = d341
-	var d342 scm.JITValueDesc
-	_ = d342
-	var d343 scm.JITValueDesc
-	_ = d343
-	var d344 scm.JITValueDesc
-	_ = d344
-	var d345 scm.JITValueDesc
-	_ = d345
-	var d346 scm.JITValueDesc
-	_ = d346
-	var d347 scm.JITValueDesc
-	_ = d347
-	var d348 scm.JITValueDesc
-	_ = d348
-	var d349 scm.JITValueDesc
-	_ = d349
-	var d350 scm.JITValueDesc
-	_ = d350
-	var d351 scm.JITValueDesc
-	_ = d351
-	var d352 scm.JITValueDesc
-	_ = d352
-	var d353 scm.JITValueDesc
-	_ = d353
-	var d354 scm.JITValueDesc
-	_ = d354
-	var d458 scm.JITValueDesc
-	_ = d458
-	var d459 scm.JITValueDesc
-	_ = d459
-	var d460 scm.JITValueDesc
-	_ = d460
-	var d461 scm.JITValueDesc
-	_ = d461
-	var d462 scm.JITValueDesc
-	_ = d462
-	var d463 scm.JITValueDesc
-	_ = d463
-	var d464 scm.JITValueDesc
-	_ = d464
-	var d575 scm.JITValueDesc
-	_ = d575
-	var d576 scm.JITValueDesc
-	_ = d576
-	var d689 scm.JITValueDesc
-	_ = d689
-	var d690 scm.JITValueDesc
-	_ = d690
-	var d691 scm.JITValueDesc
-	_ = d691
-	var d692 scm.JITValueDesc
-	_ = d692
-	var d693 scm.JITValueDesc
-	_ = d693
-	var d694 scm.JITValueDesc
-	_ = d694
-	var d695 scm.JITValueDesc
-	_ = d695
-	var d696 scm.JITValueDesc
-	_ = d696
-	var d697 scm.JITValueDesc
-	_ = d697
-	var d698 scm.JITValueDesc
-	_ = d698
-	var d699 scm.JITValueDesc
-	_ = d699
-	var d700 scm.JITValueDesc
-	_ = d700
-	var d701 scm.JITValueDesc
-	_ = d701
-	var d702 scm.JITValueDesc
-	_ = d702
-	var d703 scm.JITValueDesc
-	_ = d703
-	var d704 scm.JITValueDesc
-	_ = d704
-	var d705 scm.JITValueDesc
-	_ = d705
-	var d706 scm.JITValueDesc
-	_ = d706
-	var d707 scm.JITValueDesc
-	_ = d707
-	var d708 scm.JITValueDesc
-	_ = d708
-	var d709 scm.JITValueDesc
-	_ = d709
-	var d710 scm.JITValueDesc
-	_ = d710
-	var d711 scm.JITValueDesc
-	_ = d711
-	var d712 scm.JITValueDesc
-	_ = d712
-	var d713 scm.JITValueDesc
-	_ = d713
-	var d714 scm.JITValueDesc
-	_ = d714
-	var d715 scm.JITValueDesc
-	_ = d715
-	var d716 scm.JITValueDesc
-	_ = d716
-	var d717 scm.JITValueDesc
-	_ = d717
-	var d718 scm.JITValueDesc
-	_ = d718
-	var d719 scm.JITValueDesc
-	_ = d719
-	var d720 scm.JITValueDesc
-	_ = d720
-	var d721 scm.JITValueDesc
-	_ = d721
-	var d722 scm.JITValueDesc
-	_ = d722
-	var d723 scm.JITValueDesc
-	_ = d723
-	var d724 scm.JITValueDesc
-	_ = d724
-	var d725 scm.JITValueDesc
-	_ = d725
-	var d726 scm.JITValueDesc
-	_ = d726
-	var d727 scm.JITValueDesc
-	_ = d727
-	var d728 scm.JITValueDesc
-	_ = d728
-	var d729 scm.JITValueDesc
-	_ = d729
-	var d730 scm.JITValueDesc
-	_ = d730
-	var d731 scm.JITValueDesc
-	_ = d731
-	var d732 scm.JITValueDesc
-	_ = d732
-	var d733 scm.JITValueDesc
-	_ = d733
-	var d734 scm.JITValueDesc
-	_ = d734
-	var d735 scm.JITValueDesc
-	_ = d735
-	var d736 scm.JITValueDesc
-	_ = d736
-	var d737 scm.JITValueDesc
-	_ = d737
-	var d738 scm.JITValueDesc
-	_ = d738
-	var d739 scm.JITValueDesc
-	_ = d739
-	var d740 scm.JITValueDesc
-	_ = d740
-	var d741 scm.JITValueDesc
-	_ = d741
-	var d742 scm.JITValueDesc
-	_ = d742
-	var d743 scm.JITValueDesc
-	_ = d743
-	var d744 scm.JITValueDesc
-	_ = d744
-	var d745 scm.JITValueDesc
-	_ = d745
-	var d746 scm.JITValueDesc
-	_ = d746
-	var d747 scm.JITValueDesc
-	_ = d747
-	var d748 scm.JITValueDesc
-	_ = d748
-	var d749 scm.JITValueDesc
-	_ = d749
-	var d750 scm.JITValueDesc
-	_ = d750
-	var d751 scm.JITValueDesc
-	_ = d751
-	var d752 scm.JITValueDesc
-	_ = d752
-	var d754 scm.JITValueDesc
-	_ = d754
-	var d755 scm.JITValueDesc
-	_ = d755
+	var d46 scm.JITValueDesc
+	_ = d46
+	var d47 scm.JITValueDesc
+	_ = d47
+	var d48 scm.JITValueDesc
+	_ = d48
+	var d49 scm.JITValueDesc
+	_ = d49
+	var d50 scm.JITValueDesc
+	_ = d50
+	var d51 scm.JITValueDesc
+	_ = d51
+	var d52 scm.JITValueDesc
+	_ = d52
+	var d53 scm.JITValueDesc
+	_ = d53
+	var d54 scm.JITValueDesc
+	_ = d54
+	var d55 scm.JITValueDesc
+	_ = d55
+	var d56 scm.JITValueDesc
+	_ = d56
+	var d57 scm.JITValueDesc
+	_ = d57
+	var d58 scm.JITValueDesc
+	_ = d58
+	var d59 scm.JITValueDesc
+	_ = d59
+	var d60 scm.JITValueDesc
+	_ = d60
+	var d61 scm.JITValueDesc
+	_ = d61
+	var d62 scm.JITValueDesc
+	_ = d62
+	var d63 scm.JITValueDesc
+	_ = d63
+	var d64 scm.JITValueDesc
+	_ = d64
+	var d65 scm.JITValueDesc
+	_ = d65
+	var d66 scm.JITValueDesc
+	_ = d66
+	var d67 scm.JITValueDesc
+	_ = d67
+	var d68 scm.JITValueDesc
+	_ = d68
+	var d69 scm.JITValueDesc
+	_ = d69
+	var d70 scm.JITValueDesc
+	_ = d70
+	var d71 scm.JITValueDesc
+	_ = d71
+	var d72 scm.JITValueDesc
+	_ = d72
+	var d114 scm.JITValueDesc
+	_ = d114
+	var d115 scm.JITValueDesc
+	_ = d115
+	var d116 scm.JITValueDesc
+	_ = d116
+	var d117 scm.JITValueDesc
+	_ = d117
+	var d118 scm.JITValueDesc
+	_ = d118
+	var d119 scm.JITValueDesc
+	_ = d119
+	var d120 scm.JITValueDesc
+	_ = d120
+	var d121 scm.JITValueDesc
+	_ = d121
+	var d122 scm.JITValueDesc
+	_ = d122
+	var d123 scm.JITValueDesc
+	_ = d123
+	var d124 scm.JITValueDesc
+	_ = d124
+	var d125 scm.JITValueDesc
+	_ = d125
+	var d126 scm.JITValueDesc
+	_ = d126
+	var d127 scm.JITValueDesc
+	_ = d127
+	var d128 scm.JITValueDesc
+	_ = d128
+	var d129 scm.JITValueDesc
+	_ = d129
+	var d130 scm.JITValueDesc
+	_ = d130
+	var d131 scm.JITValueDesc
+	_ = d131
+	var d132 scm.JITValueDesc
+	_ = d132
+	var d133 scm.JITValueDesc
+	_ = d133
+	var d134 scm.JITValueDesc
+	_ = d134
+	var d135 scm.JITValueDesc
+	_ = d135
+	var d136 scm.JITValueDesc
+	_ = d136
+	var d137 scm.JITValueDesc
+	_ = d137
+	var d138 scm.JITValueDesc
+	_ = d138
+	var d205 scm.JITValueDesc
+	_ = d205
+	var d206 scm.JITValueDesc
+	_ = d206
+	var d207 scm.JITValueDesc
+	_ = d207
+	var d208 scm.JITValueDesc
+	_ = d208
+	var d209 scm.JITValueDesc
+	_ = d209
+	var d210 scm.JITValueDesc
+	_ = d210
+	var d211 scm.JITValueDesc
+	_ = d211
+	var d212 scm.JITValueDesc
+	_ = d212
+	var d213 scm.JITValueDesc
+	_ = d213
+	var d214 scm.JITValueDesc
+	_ = d214
+	var d215 scm.JITValueDesc
+	_ = d215
+	var d293 scm.JITValueDesc
+	_ = d293
+	var d294 scm.JITValueDesc
+	_ = d294
+	var d374 scm.JITValueDesc
+	_ = d374
+	var d375 scm.JITValueDesc
+	_ = d375
+	var d376 scm.JITValueDesc
+	_ = d376
+	var d377 scm.JITValueDesc
+	_ = d377
+	var d378 scm.JITValueDesc
+	_ = d378
+	var d379 scm.JITValueDesc
+	_ = d379
+	var d380 scm.JITValueDesc
+	_ = d380
+	var d381 scm.JITValueDesc
+	_ = d381
+	var d382 scm.JITValueDesc
+	_ = d382
+	var d383 scm.JITValueDesc
+	_ = d383
+	var d384 scm.JITValueDesc
+	_ = d384
+	var d385 scm.JITValueDesc
+	_ = d385
+	var d386 scm.JITValueDesc
+	_ = d386
+	var d387 scm.JITValueDesc
+	_ = d387
+	var d388 scm.JITValueDesc
+	_ = d388
+	var d389 scm.JITValueDesc
+	_ = d389
+	var d390 scm.JITValueDesc
+	_ = d390
+	var d391 scm.JITValueDesc
+	_ = d391
+	var d392 scm.JITValueDesc
+	_ = d392
+	var d393 scm.JITValueDesc
+	_ = d393
+	var d394 scm.JITValueDesc
+	_ = d394
+	var d395 scm.JITValueDesc
+	_ = d395
+	var d396 scm.JITValueDesc
+	_ = d396
+	var d397 scm.JITValueDesc
+	_ = d397
+	var d398 scm.JITValueDesc
+	_ = d398
+	var d399 scm.JITValueDesc
+	_ = d399
+	var d400 scm.JITValueDesc
+	_ = d400
+	var d401 scm.JITValueDesc
+	_ = d401
+	var d402 scm.JITValueDesc
+	_ = d402
+	var d403 scm.JITValueDesc
+	_ = d403
+	var d513 scm.JITValueDesc
+	_ = d513
+	var d514 scm.JITValueDesc
+	_ = d514
+	var d515 scm.JITValueDesc
+	_ = d515
+	var d516 scm.JITValueDesc
+	_ = d516
+	var d517 scm.JITValueDesc
+	_ = d517
+	var d518 scm.JITValueDesc
+	_ = d518
+	var d519 scm.JITValueDesc
+	_ = d519
+	var d636 scm.JITValueDesc
+	_ = d636
+	var d637 scm.JITValueDesc
+	_ = d637
 	var d756 scm.JITValueDesc
 	_ = d756
 	var d757 scm.JITValueDesc
 	_ = d757
 	var d758 scm.JITValueDesc
 	_ = d758
+	var d759 scm.JITValueDesc
+	_ = d759
+	var d760 scm.JITValueDesc
+	_ = d760
+	var d761 scm.JITValueDesc
+	_ = d761
+	var d762 scm.JITValueDesc
+	_ = d762
+	var d763 scm.JITValueDesc
+	_ = d763
+	var d764 scm.JITValueDesc
+	_ = d764
+	var d765 scm.JITValueDesc
+	_ = d765
+	var d766 scm.JITValueDesc
+	_ = d766
+	var d767 scm.JITValueDesc
+	_ = d767
+	var d768 scm.JITValueDesc
+	_ = d768
+	var d769 scm.JITValueDesc
+	_ = d769
+	var d770 scm.JITValueDesc
+	_ = d770
+	var d771 scm.JITValueDesc
+	_ = d771
+	var d772 scm.JITValueDesc
+	_ = d772
+	var d773 scm.JITValueDesc
+	_ = d773
+	var d774 scm.JITValueDesc
+	_ = d774
+	var d775 scm.JITValueDesc
+	_ = d775
+	var d776 scm.JITValueDesc
+	_ = d776
+	var d777 scm.JITValueDesc
+	_ = d777
+	var d778 scm.JITValueDesc
+	_ = d778
+	var d779 scm.JITValueDesc
+	_ = d779
+	var d780 scm.JITValueDesc
+	_ = d780
+	var d781 scm.JITValueDesc
+	_ = d781
+	var d782 scm.JITValueDesc
+	_ = d782
+	var d783 scm.JITValueDesc
+	_ = d783
+	var d784 scm.JITValueDesc
+	_ = d784
+	var d785 scm.JITValueDesc
+	_ = d785
+	var d786 scm.JITValueDesc
+	_ = d786
+	var d787 scm.JITValueDesc
+	_ = d787
+	var d788 scm.JITValueDesc
+	_ = d788
+	var d789 scm.JITValueDesc
+	_ = d789
+	var d790 scm.JITValueDesc
+	_ = d790
+	var d791 scm.JITValueDesc
+	_ = d791
+	var d792 scm.JITValueDesc
+	_ = d792
+	var d793 scm.JITValueDesc
+	_ = d793
+	var d794 scm.JITValueDesc
+	_ = d794
+	var d795 scm.JITValueDesc
+	_ = d795
+	var d796 scm.JITValueDesc
+	_ = d796
+	var d797 scm.JITValueDesc
+	_ = d797
+	var d798 scm.JITValueDesc
+	_ = d798
+	var d799 scm.JITValueDesc
+	_ = d799
+	var d800 scm.JITValueDesc
+	_ = d800
+	var d801 scm.JITValueDesc
+	_ = d801
+	var d802 scm.JITValueDesc
+	_ = d802
+	var d803 scm.JITValueDesc
+	_ = d803
+	var d804 scm.JITValueDesc
+	_ = d804
+	var d805 scm.JITValueDesc
+	_ = d805
+	var d806 scm.JITValueDesc
+	_ = d806
+	var d807 scm.JITValueDesc
+	_ = d807
+	var d808 scm.JITValueDesc
+	_ = d808
+	var d809 scm.JITValueDesc
+	_ = d809
+	var d810 scm.JITValueDesc
+	_ = d810
+	var d811 scm.JITValueDesc
+	_ = d811
+	var d812 scm.JITValueDesc
+	_ = d812
+	var d813 scm.JITValueDesc
+	_ = d813
+	var d814 scm.JITValueDesc
+	_ = d814
+	var d815 scm.JITValueDesc
+	_ = d815
+	var d816 scm.JITValueDesc
+	_ = d816
+	var d817 scm.JITValueDesc
+	_ = d817
+	var d818 scm.JITValueDesc
+	_ = d818
+	var d819 scm.JITValueDesc
+	_ = d819
+	var d821 scm.JITValueDesc
+	_ = d821
+	var d822 scm.JITValueDesc
+	_ = d822
+	var d823 scm.JITValueDesc
+	_ = d823
+	var d824 scm.JITValueDesc
+	_ = d824
+	var d825 scm.JITValueDesc
+	_ = d825
 	/* DO NEVER MANUALLY EDIT THIS SECTION. RUN make jitgen TO UPDATE */
 	ctx.TrackPointer(unsafe.Pointer(s))
 	thisptr := scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uintptr(unsafe.Pointer(s)))), NoHeapPointer: true}
@@ -425,12 +650,13 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 	} else {
 		idxInt = idx
 	}
-	phiBase0 := ctx.AllocStack(int32(144))
-	var bbs [14]scm.BBDescriptor
-	bbs[1].PhiBase = int32(phiBase0) + int32(0)
-	bbs[2].PhiBase = int32(phiBase0) + int32(48)
+	phiBase0 := ctx.AllocStack(int32(160))
+	var bbs [16]scm.BBDescriptor
+	bbs[2].PhiBase = int32(phiBase0) + int32(0)
+	bbs[3].PhiBase = int32(phiBase0) + int32(16)
 	bbs[4].PhiBase = int32(phiBase0) + int32(64)
-	bbs[8].PhiBase = int32(phiBase0) + int32(112)
+	bbs[6].PhiBase = int32(phiBase0) + int32(80)
+	bbs[10].PhiBase = int32(phiBase0) + int32(128)
 	var storageIdxIntHome scm.JITValueDesc
 	storageInputsProtected := ctx.StorageInputsInRegisters
 	storageIdxIntHome = idxInt
@@ -442,42 +668,42 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 	registerHomes1 := ctx.AllocRegisterHomes(scm.JITRegisterPlan{Slots: [16]scm.JITRegisterSlot{{Color: 0, Width: 1, Cost: 32}, {Color: 1, Width: 1, Cost: 12}, {Color: 2, Width: 1, Cost: 12}}, Count: 3})
 	defer ctx.ReleaseRegisterHomes(registerHomes1)
 	var r0 scm.Reg
-	phiHomeOK2 := registerHomes1.Available&(uint16(1)<<0) == uint16(1)<<0
+	phiHomeOK2 := registerHomes1.Available&(uint16(1)<<1) == uint16(1)<<1
 	if phiHomeOK2 {
-		r0 = registerHomes1.Registers[0]
+		r0 = registerHomes1.Registers[1]
 	}
 	var r1 scm.Reg
-	phiHomeOK3 := registerHomes1.Available&(uint16(1)<<1) == uint16(1)<<1
+	phiHomeOK3 := registerHomes1.Available&(uint16(1)<<0) == uint16(1)<<0
 	if phiHomeOK3 {
-		r1 = registerHomes1.Registers[1]
+		r1 = registerHomes1.Registers[0]
 	}
 	var r2 scm.Reg
 	phiHomeOK4 := registerHomes1.Available&(uint16(1)<<2) == uint16(1)<<2
 	if phiHomeOK4 {
 		r2 = registerHomes1.Registers[2]
 	}
-	var d5 scm.JITValueDesc
-	if phiHomeOK2 {
-		d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-	} else {
-		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-	}
+	d5 := scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 	_ = d5
 	var d6 scm.JITValueDesc
-	if phiHomeOK3 {
-		d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+	if phiHomeOK2 {
+		d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 	} else {
 		d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 	}
 	_ = d6
 	var d7 scm.JITValueDesc
-	if phiHomeOK4 {
-		d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+	if phiHomeOK3 {
+		d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 	} else {
 		d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 	}
 	_ = d7
-	d8 := scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+	var d8 scm.JITValueDesc
+	if phiHomeOK4 {
+		d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+	} else {
+		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+	}
 	_ = d8
 	d9 := scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 	_ = d9
@@ -489,6 +715,8 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 	_ = d12
 	d13 := scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
 	_ = d13
+	d14 := scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
+	_ = d14
 	if result.Loc == scm.LocAny {
 		result = scm.JITValueDesc{Loc: scm.LocRegPair, Type: scm.JITTypeUnknown, Reg: ctx.AllocReg(), Reg2: ctx.AllocReg()}
 		ctx.BindReg(result.Reg, &result)
@@ -556,6 +784,14 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 	_ = bbpos_0_13
 	lbl14 := ctx.ReserveLabel()
 	_ = lbl14
+	bbpos_0_14 := int32(-1)
+	_ = bbpos_0_14
+	lbl15 := ctx.ReserveLabel()
+	_ = lbl15
+	bbpos_0_15 := int32(-1)
+	_ = bbpos_0_15
+	lbl16 := ctx.ReserveLabel()
+	_ = lbl16
 	bbs[0].Render = func() scm.JITValueDesc {
 		if bbs[0].Rendered {
 			ctx.EmitJmp(lbl1)
@@ -566,138 +802,133 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl1)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
 		ctx.ReclaimUntrackedRegs()
-		r3 := ctx.AllocReg()
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).lastValue)
-			ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(fieldAddr))
-			ctx.EmitAtomicLoad64(r3, ctx.ScratchReg, 0)
-		} else {
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).lastValue))
-			ctx.EmitAtomicLoad64(r3, thisptr.Reg, off)
-		}
-		d14 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r3}
-		ctx.BindReg(r3, &d14)
-		ctx.EnsureDesc(&d14)
-		ctx.EnsureDesc(&d14)
-		if d14.Loc == scm.LocImm {
-			d15 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint32(int64(d14.Imm.Int()))))}
-		} else {
-			r4 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r4, d14.Reg)
-			ctx.EmitShlRegImm8(r4, 32)
-			ctx.EmitShrRegImm8(r4, 32)
-			d15 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r4}
-			ctx.BindReg(r4, &d15)
-		}
-		ctx.StabilizeDescForControlFlow(&d15)
-		ctx.FreeDesc(&d14)
 		if thisptr.Loc == scm.LocImm {
 			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).seqCount)
 			val := *(*uint32)(unsafe.Pointer(fieldAddr))
-			d16 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
+			d15 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
 		} else {
 			off := int32(unsafe.Offsetof((*StorageSeq)(nil).seqCount))
-			r5 := ctx.AllocReg()
-			ctx.EmitMovRegMemL(r5, thisptr.Reg, off)
-			d16 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r5}
-			ctx.BindReg(r5, &d16)
+			r3 := ctx.AllocReg()
+			ctx.EmitMovRegMemL(r3, thisptr.Reg, off)
+			d15 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r3}
+			ctx.BindReg(r3, &d15)
 		}
-		ctx.EnsureDesc(&d16)
-		ctx.EnsureDesc(&d16)
-		if d16.Loc == scm.LocImm {
-			d17 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d16.Imm.Int() - 1)}
+		ctx.EnsureDesc(&d15)
+		if d15.Loc == scm.LocImm {
+			d16 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(uint64(d15.Imm.Int()) > uint64(0x1))}
 		} else {
-			var scratch scm.Reg
-			if phiHomeOK4 && r2 != d16.Reg {
-				scratch = r2
-			} else {
-				scratch = ctx.AllocRegExcept(d16.Reg)
-			}
-			ctx.EmitMovRegReg(scratch, d16.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 32, scratch, 1)
-			d17 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d17)
+			r4 := ctx.AllocRegExcept(d15.Reg)
+			ctx.EmitCmpRegImm32(d15.Reg, 1)
+			d16 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r4, Condition: scm.CondUnsignedAbove}
+			ctx.BindReg(r4, &d16)
 		}
-		if d17.Loc == scm.LocReg && d16.Loc == scm.LocReg && d17.Reg == d16.Reg {
-			ctx.TransferReg(d16.Reg)
-			d16.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d16)
-		ctx.SyncDesc(&d15)
-		if d15.Loc == scm.LocReg || d15.Loc == scm.LocFPReg {
-			ctx.ProtectReg(d15.Reg)
-		} else if d15.Loc == scm.LocRegPair {
-			ctx.ProtectReg(d15.Reg)
-			ctx.ProtectReg(d15.Reg2)
-		}
+		ctx.FreeDesc(&d15)
+		d17 = d16
 		ctx.SyncDesc(&d17)
-		if d17.Loc == scm.LocReg || d17.Loc == scm.LocFPReg {
-			ctx.ProtectReg(d17.Reg)
-		} else if d17.Loc == scm.LocRegPair {
-			ctx.ProtectReg(d17.Reg)
-			ctx.ProtectReg(d17.Reg2)
+		if d17.Loc != scm.LocImm && d17.Loc != scm.LocFlags {
+			panic("jit: fused If condition is neither scm.LocImm nor scm.LocFlags")
 		}
-		d18 = d15
-		if d18.Loc == scm.LocNone {
-			panic("jit: phi source has no location")
+		if d17.Loc == scm.LocImm {
+			if d17.Imm.Bool() {
+				return bbs[1].Render()
+			}
+			ctx.EmitStoreToStack(scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(0)}, int32(bbs[2].PhiBase)+int32(0))
+			return bbs[2].Render()
 		}
-		ctx.EnsureDesc(&d18)
-		if phiHomeOK2 {
-			ctx.EmitMovToReg(r0, d18)
-		} else {
-			ctx.EmitStoreToStack(d18, int32(bbs[1].PhiBase)+int32(0))
+		lbl17 := ctx.ReserveLabel()
+		ctx.EmitJump(d17.Condition, lbl2)
+		ctx.EmitJmp(lbl17)
+		ctx.FreeDesc(&d16)
+		snap18 := d5
+		snap19 := d6
+		snap20 := d7
+		snap21 := d8
+		snap22 := d9
+		snap23 := d10
+		snap24 := d11
+		snap25 := d12
+		snap26 := d13
+		snap27 := d14
+		snap28 := d15
+		snap29 := d16
+		snap30 := d17
+		alloc31 := ctx.SnapshotAllocState()
+		ctx.MarkLabel(lbl17)
+		ctx.EmitStoreToStack(scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(0)}, int32(bbs[2].PhiBase)+int32(0))
+		ctx.EmitJmp(lbl3)
+		ctx.RestoreAllocState(alloc31)
+		d5 = snap18
+		d6 = snap19
+		d7 = snap20
+		d8 = snap21
+		d9 = snap22
+		d10 = snap23
+		d11 = snap24
+		d12 = snap25
+		d13 = snap26
+		d14 = snap27
+		d15 = snap28
+		d16 = snap29
+		d17 = snap30
+		if !bbs[2].Rendered {
+			snap32 := d5
+			snap33 := d6
+			snap34 := d7
+			snap35 := d8
+			snap36 := d9
+			snap37 := d10
+			snap38 := d11
+			snap39 := d12
+			snap40 := d13
+			snap41 := d14
+			snap42 := d15
+			snap43 := d16
+			snap44 := d17
+			alloc45 := ctx.SnapshotAllocState()
+			bbs[2].Render()
+			ctx.RestoreAllocState(alloc45)
+			d5 = snap32
+			d6 = snap33
+			d7 = snap34
+			d8 = snap35
+			d9 = snap36
+			d10 = snap37
+			d11 = snap38
+			d12 = snap39
+			d13 = snap40
+			d14 = snap41
+			d15 = snap42
+			d16 = snap43
+			d17 = snap44
 		}
-		if phiHomeOK3 {
-			ctx.EmitMovToReg(r1, scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(0)})
-		} else {
-			ctx.EmitStoreToStack(scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(0)}, int32(bbs[1].PhiBase)+int32(16))
+		if !bbs[1].Rendered {
+			return bbs[1].Render()
 		}
-		d19 = d17
-		if d19.Loc == scm.LocNone {
-			panic("jit: phi source has no location")
-		}
-		ctx.EnsureDesc(&d19)
-		if phiHomeOK4 {
-			ctx.EmitMovToReg(r2, d19)
-		} else {
-			ctx.EmitStoreToStack(d19, int32(bbs[1].PhiBase)+int32(32))
-		}
-		if d15.Loc == scm.LocReg || d15.Loc == scm.LocFPReg {
-			ctx.UnprotectReg(d15.Reg)
-		} else if d15.Loc == scm.LocRegPair {
-			ctx.UnprotectReg(d15.Reg)
-			ctx.UnprotectReg(d15.Reg2)
-		}
-		if d17.Loc == scm.LocReg || d17.Loc == scm.LocFPReg {
-			ctx.UnprotectReg(d17.Reg)
-		} else if d17.Loc == scm.LocRegPair {
-			ctx.UnprotectReg(d17.Reg)
-			ctx.UnprotectReg(d17.Reg2)
-		}
-		return bbs[1].Render()
+		return result
 		return result
 	}
 	bbs[1].Render = func() scm.JITValueDesc {
@@ -710,625 +941,139 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_1 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl2)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
-		if phiHomeOK2 && d5.Loc == scm.LocReg {
-			ctx.BindReg(r0, &d5)
-		}
-		if phiHomeOK3 && d6.Loc == scm.LocReg {
-			ctx.BindReg(r1, &d6)
-		}
-		if phiHomeOK4 && d7.Loc == scm.LocReg {
-			ctx.BindReg(r2, &d7)
-		}
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d5)
-		d20 = d5
-		_ = d20
-		ctx.StabilizeDescForControlFlow(&d5)
-		bbpos_1_0 := int32(-1)
-		_ = bbpos_1_0
-		lbl15 := ctx.ReserveLabel()
-		_ = lbl15
-		bbpos_1_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
-		ctx.MarkLabel(lbl15)
-		ctx.ResolveFixups()
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
+		r5 := ctx.AllocReg()
 		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 48
-			val := *(*uint8)(unsafe.Pointer(fieldAddr))
-			d21 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).lastValue)
+			ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(fieldAddr))
+			ctx.EmitAtomicLoad64(r5, ctx.ScratchReg, 0)
 		} else {
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 48)
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).lastValue))
+			ctx.EmitAtomicLoad64(r5, thisptr.Reg, off)
+		}
+		d46 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r5}
+		ctx.BindReg(r5, &d46)
+		ctx.EnsureDesc(&d46)
+		ctx.EnsureDesc(&d46)
+		if d46.Loc == scm.LocImm {
+			d47 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint32(int64(d46.Imm.Int()))))}
+		} else {
 			r6 := ctx.AllocReg()
-			ctx.EmitMovRegMemB(r6, thisptr.Reg, off)
-			d21 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r6}
-			ctx.BindReg(r6, &d21)
+			ctx.EmitMovRegReg(r6, d46.Reg)
+			ctx.EmitShlRegImm8(r6, 32)
+			ctx.EmitShrRegImm8(r6, 32)
+			d47 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r6}
+			ctx.BindReg(r6, &d47)
 		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d21)
-		ctx.EnsureDesc(&d21)
-		if d21.Loc == scm.LocImm {
-			d22 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint8(d21.Imm.Int()))))}
+		ctx.StabilizeDescForControlFlow(&d47)
+		ctx.FreeDesc(&d46)
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).seqCount)
+			val := *(*uint32)(unsafe.Pointer(fieldAddr))
+			d48 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
 		} else {
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).seqCount))
 			r7 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r7, d21.Reg)
-			ctx.EmitShlRegImm8(r7, 56)
-			ctx.EmitShrRegImm8(r7, 56)
-			d22 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r7}
-			ctx.BindReg(r7, &d22)
+			ctx.EmitMovRegMemL(r7, thisptr.Reg, off)
+			d48 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r7}
+			ctx.BindReg(r7, &d48)
 		}
-		ctx.FreeDesc(&d21)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d20)
-		ctx.EnsureDesc(&d20)
-		if d20.Loc == scm.LocImm {
-			d23 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint32(d20.Imm.Int()))))}
+		ctx.EnsureDesc(&d48)
+		ctx.EnsureDesc(&d48)
+		if d48.Loc == scm.LocImm {
+			d49 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d48.Imm.Int() - 1)}
 		} else {
-			r8 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r8, d20.Reg)
-			ctx.EmitShlRegImm8(r8, 32)
-			ctx.EmitShrRegImm8(r8, 32)
-			d23 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r8}
-			ctx.BindReg(r8, &d23)
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d23)
-		ctx.EnsureDesc(&d22)
-		ctx.EnsureDescsTogether(&d23, &d22)
-		if d23.Loc == scm.LocImm && d22.Loc == scm.LocImm {
-			d24 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d23.Imm.Int() * d22.Imm.Int())}
-		} else if d23.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d22)
-			scratch := ctx.AllocRegExcept(d22.Reg)
-			ctx.EmitMovRegReg(scratch, d22.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d23.Imm.Int())
-			d24 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d24)
-		} else if d22.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d23)
-			scratch := ctx.AllocRegExcept(d23.Reg)
-			ctx.EmitMovRegReg(scratch, d23.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d22.Imm.Int())
-			d24 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d24)
-		} else {
-			ctx.EnsureDesc(&d23)
-			ctx.SyncDesc(&d22)
-			r9 := ctx.AllocRegExcept(d23.Reg, d22.Reg)
-			ctx.EmitMovRegReg(r9, d23.Reg)
-			ctx.EmitIntBinary(scm.JITIntMul, 64, r9, &d22)
-			d24 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r9}
-			ctx.BindReg(r9, &d24)
-		}
-		if d24.Loc == scm.LocReg && d23.Loc == scm.LocReg && d24.Reg == d23.Reg {
-			ctx.TransferReg(d23.Reg)
-			d23.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d23)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d24)
-		if d24.Loc == scm.LocImm {
-			d25 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d24.Imm.Int() / 64)}
-		} else {
-			r10 := ctx.AllocRegExcept(d24.Reg)
-			ctx.EmitMovRegReg(r10, d24.Reg)
-			ctx.EmitShrRegImm8(r10, 6)
-			d25 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r10}
-			ctx.BindReg(r10, &d25)
-		}
-		if d25.Loc == scm.LocReg && d24.Loc == scm.LocReg && d25.Reg == d24.Reg {
-			ctx.TransferReg(d24.Reg)
-			d24.Loc = scm.LocNone
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d24)
-		if d24.Loc == scm.LocImm {
-			d26 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d24.Imm.Int() % 64)}
-		} else {
-			r11 := ctx.AllocRegExcept(d24.Reg)
-			ctx.EmitMovRegReg(r11, d24.Reg)
-			ctx.EmitAndRegImm32(r11, 63)
-			d26 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r11}
-			ctx.BindReg(r11, &d26)
-		}
-		if d26.Loc == scm.LocReg && d24.Loc == scm.LocReg && d26.Reg == d24.Reg {
-			ctx.TransferReg(d24.Reg)
-			d24.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d24)
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 24
-			dataPtr := *(*uintptr)(unsafe.Pointer(fieldAddr))
-			sliceLen := *(*int)(unsafe.Pointer(fieldAddr + 8))
-			sliceCap := *(*int)(unsafe.Pointer(fieldAddr + 16))
-			d27 = scm.JITValueDesc{Loc: scm.LocMem, Type: scm.TagSlice, MemPtr: dataPtr, KnownSliceLen: int32(sliceLen), KnownSliceCap: int32(sliceCap), SliceSizeKnown: true, GoArray: true, RelocatablePointer: true, Rooted: true}
-		} else {
-			r12 := ctx.AllocReg()
-			r13 := ctx.AllocRegExcept(r12)
-			r14 := ctx.AllocRegExcept(r12, r13)
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 24)
-			ctx.EmitMovRegMem(r12, thisptr.Reg, off)
-			ctx.EmitMovRegMem(r13, thisptr.Reg, off+8)
-			ctx.EmitMovRegMem(r14, thisptr.Reg, off+16)
-			d27 = scm.JITValueDesc{Loc: scm.LocRegTriple, Type: scm.TagSlice, Reg: r12, Reg2: r13, Reg3: r14}
-			ctx.BindReg(r12, &d27)
-			ctx.BindReg(r13, &d27)
-			ctx.BindReg(r14, &d27)
-			ctx.BindReg(r12, &d27)
-			ctx.BindReg(r13, &d27)
-			ctx.BindReg(r14, &d27)
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d25)
-		ctx.ReclaimUntrackedRegs()
-		d28 = ctx.EmitLoadScalarSliceElement(&d27, &d25, 8, scm.TagInt)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d28)
-		ctx.EnsureDesc(&d26)
-		ctx.EnsureDescsTogether(&d28, &d26)
-		if d28.Loc == scm.LocImm && d26.Loc == scm.LocImm {
-			d29 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d28.Imm.Int()) << uint64(d26.Imm.Int())))}
-		} else if d26.Loc == scm.LocImm {
-			r15 := ctx.AllocRegExcept(d28.Reg)
-			ctx.EmitMovRegReg(r15, d28.Reg)
-			ctx.EmitShlRegImm8(r15, uint8(d26.Imm.Int()))
-			d29 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r15}
-			ctx.BindReg(r15, &d29)
-		} else {
-			shiftSrc := d28.Reg
-			r16 := ctx.AllocRegExcept(d28.Reg, d26.Reg)
-			ctx.EmitMovRegReg(r16, d28.Reg)
-			shiftSrc = r16
-			ctx.EmitShiftLeft(shiftSrc, d26.Reg, true)
-			d29 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d29)
-		}
-		if d29.Loc == scm.LocReg && d28.Loc == scm.LocReg && d29.Reg == d28.Reg {
-			ctx.TransferReg(d28.Reg)
-			d28.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d28)
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d25)
-		ctx.EnsureDesc(&d25)
-		if d25.Loc == scm.LocImm {
-			d30 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d25.Imm.Int() + 1)}
-		} else {
-			scratch := ctx.AllocRegExcept(d25.Reg)
-			ctx.EmitMovRegReg(scratch, d25.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, 1)
-			d30 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d30)
-		}
-		if d30.Loc == scm.LocReg && d25.Loc == scm.LocReg && d30.Reg == d25.Reg {
-			ctx.TransferReg(d25.Reg)
-			d25.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d25)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d30)
-		ctx.ReclaimUntrackedRegs()
-		d31 = ctx.EmitLoadScalarSliceElement(&d27, &d30, 8, scm.TagInt)
-		ctx.FreeDesc(&d30)
-		ctx.ReclaimUntrackedRegs()
-		d32 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
-		ctx.EnsureDesc(&d26)
-		ctx.EnsureDescsTogether(&d32, &d26)
-		if d32.Loc == scm.LocImm && d26.Loc == scm.LocImm {
-			d33 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d32.Imm.Int() - d26.Imm.Int())}
-		} else if d26.Loc == scm.LocImm && d26.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d32)
-			r17 := ctx.AllocRegExcept(d32.Reg)
-			ctx.EmitMovRegReg(r17, d32.Reg)
-			d33 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r17}
-			ctx.BindReg(r17, &d33)
-		} else if d32.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d26)
-			scratch := ctx.AllocRegExcept(d26.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d32.Imm.Int()))
-			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d26)
-			d33 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d33)
-		} else if d26.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d32)
-			scratch := ctx.AllocRegExcept(d32.Reg)
-			ctx.EmitMovRegReg(scratch, d32.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d26.Imm.Int())
-			d33 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d33)
-		} else {
-			ctx.EnsureDesc(&d32)
-			ctx.SyncDesc(&d26)
-			r18 := ctx.AllocRegExcept(d32.Reg, d26.Reg)
-			ctx.EmitMovRegReg(r18, d32.Reg)
-			ctx.EmitIntBinary(scm.JITIntSub, 64, r18, &d26)
-			d33 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r18}
-			ctx.BindReg(r18, &d33)
-		}
-		if d33.Loc == scm.LocReg && d32.Loc == scm.LocReg && d33.Reg == d32.Reg {
-			ctx.TransferReg(d32.Reg)
-			d32.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d26)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d31)
-		ctx.EnsureDesc(&d33)
-		ctx.EnsureDescsTogether(&d31, &d33)
-		if d31.Loc == scm.LocImm && d33.Loc == scm.LocImm {
-			d34 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d31.Imm.Int()) >> uint64(d33.Imm.Int())))}
-		} else if d33.Loc == scm.LocImm {
-			r19 := ctx.AllocRegExcept(d31.Reg)
-			ctx.EmitMovRegReg(r19, d31.Reg)
-			ctx.EmitShrRegImm8(r19, uint8(d33.Imm.Int()))
-			d34 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r19}
-			ctx.BindReg(r19, &d34)
-		} else {
-			shiftSrc := d31.Reg
-			r20 := ctx.AllocRegExcept(d31.Reg, d33.Reg)
-			ctx.EmitMovRegReg(r20, d31.Reg)
-			shiftSrc = r20
-			ctx.EmitShiftRight(shiftSrc, d33.Reg, false)
-			d34 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d34)
-		}
-		if d34.Loc == scm.LocReg && d31.Loc == scm.LocReg && d34.Reg == d31.Reg {
-			ctx.TransferReg(d31.Reg)
-			d31.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d31)
-		ctx.FreeDesc(&d33)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d29)
-		ctx.EnsureDesc(&d34)
-		if d29.Loc == scm.LocImm && d34.Loc == scm.LocImm {
-			d35 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d29.Imm.Int() | d34.Imm.Int())}
-		} else if d29.Loc == scm.LocImm && d29.Imm.Int() == 0 {
-			d35 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d34.Reg}
-			ctx.BindReg(d34.Reg, &d35)
-		} else if d34.Loc == scm.LocImm && d34.Imm.Int() == 0 {
-			r21 := ctx.AllocRegExcept(d29.Reg)
-			ctx.EmitMovRegReg(r21, d29.Reg)
-			d35 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r21}
-			ctx.BindReg(r21, &d35)
-		} else if d29.Loc == scm.LocImm {
-			scratch := ctx.AllocRegExcept(d34.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d29.Imm.Int()))
-			ctx.EmitOrInt64(scratch, d34.Reg)
-			d35 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d35)
-		} else if d34.Loc == scm.LocImm {
-			r22 := ctx.AllocRegExcept(d29.Reg)
-			ctx.EmitMovRegReg(r22, d29.Reg)
-			if d34.Imm.Int() >= -2147483648 && d34.Imm.Int() <= 2147483647 {
-				ctx.EmitOrRegImm32(r22, int32(d34.Imm.Int()))
+			var scratch scm.Reg
+			if phiHomeOK4 && r2 != d48.Reg {
+				scratch = r2
 			} else {
-				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d34.Imm.Int()))
-				ctx.EmitOrInt64(r22, ctx.ScratchReg)
+				scratch = ctx.AllocRegExcept(d48.Reg)
 			}
-			d35 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r22}
-			ctx.BindReg(r22, &d35)
+			ctx.EmitMovRegReg(scratch, d48.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 32, scratch, 1)
+			d49 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d49)
+		}
+		if d49.Loc == scm.LocReg && d48.Loc == scm.LocReg && d49.Reg == d48.Reg {
+			ctx.TransferReg(d48.Reg)
+			d48.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d48)
+		ctx.SyncDesc(&d47)
+		if d47.Loc == scm.LocReg || d47.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d47.Reg)
+		} else if d47.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d47.Reg)
+			ctx.ProtectReg(d47.Reg2)
+		}
+		ctx.SyncDesc(&d49)
+		if d49.Loc == scm.LocReg || d49.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d49.Reg)
+		} else if d49.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d49.Reg)
+			ctx.ProtectReg(d49.Reg2)
+		}
+		if phiHomeOK2 {
+			ctx.EmitMovToReg(r0, scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(0)})
 		} else {
-			r23 := ctx.AllocRegExcept(d29.Reg, d34.Reg)
-			ctx.EmitMovRegReg(r23, d29.Reg)
-			ctx.EmitOrInt64(r23, d34.Reg)
-			d35 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r23}
-			ctx.BindReg(r23, &d35)
+			ctx.EmitStoreToStack(scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(0)}, int32(bbs[3].PhiBase)+int32(0))
 		}
-		if d35.Loc == scm.LocReg && d29.Loc == scm.LocReg && d35.Reg == d29.Reg {
-			ctx.TransferReg(d29.Reg)
-			d29.Loc = scm.LocNone
+		d50 = d47
+		if d50.Loc == scm.LocNone {
+			panic("jit: phi source has no location")
 		}
-		ctx.FreeDesc(&d29)
-		ctx.FreeDesc(&d34)
-		ctx.ReclaimUntrackedRegs()
-		d36 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
-		ctx.EnsureDesc(&d22)
-		ctx.EnsureDescsTogether(&d36, &d22)
-		if d36.Loc == scm.LocImm && d22.Loc == scm.LocImm {
-			d37 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d36.Imm.Int() - d22.Imm.Int())}
-		} else if d22.Loc == scm.LocImm && d22.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d36)
-			r24 := ctx.AllocRegExcept(d36.Reg)
-			ctx.EmitMovRegReg(r24, d36.Reg)
-			d37 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r24}
-			ctx.BindReg(r24, &d37)
-		} else if d36.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d22)
-			scratch := ctx.AllocRegExcept(d22.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d36.Imm.Int()))
-			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d22)
-			d37 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d37)
-		} else if d22.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d36)
-			scratch := ctx.AllocRegExcept(d36.Reg)
-			ctx.EmitMovRegReg(scratch, d36.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d22.Imm.Int())
-			d37 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d37)
+		ctx.EnsureDesc(&d50)
+		if phiHomeOK3 {
+			ctx.EmitMovToReg(r1, d50)
 		} else {
-			ctx.EnsureDesc(&d36)
-			ctx.SyncDesc(&d22)
-			r25 := ctx.AllocRegExcept(d36.Reg, d22.Reg)
-			ctx.EmitMovRegReg(r25, d36.Reg)
-			ctx.EmitIntBinary(scm.JITIntSub, 64, r25, &d22)
-			d37 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r25}
-			ctx.BindReg(r25, &d37)
+			ctx.EmitStoreToStack(d50, int32(bbs[3].PhiBase)+int32(16))
 		}
-		if d37.Loc == scm.LocReg && d36.Loc == scm.LocReg && d37.Reg == d36.Reg {
-			ctx.TransferReg(d36.Reg)
-			d36.Loc = scm.LocNone
+		d51 = d49
+		if d51.Loc == scm.LocNone {
+			panic("jit: phi source has no location")
 		}
-		ctx.FreeDesc(&d22)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d35)
-		ctx.EnsureDesc(&d37)
-		ctx.EnsureDescsTogether(&d35, &d37)
-		if d35.Loc == scm.LocImm && d37.Loc == scm.LocImm {
-			d38 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d35.Imm.Int()) >> uint64(d37.Imm.Int())))}
-		} else if d37.Loc == scm.LocImm {
-			r26 := ctx.AllocRegExcept(d35.Reg)
-			ctx.EmitMovRegReg(r26, d35.Reg)
-			ctx.EmitShrRegImm8(r26, uint8(d37.Imm.Int()))
-			d38 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r26}
-			ctx.BindReg(r26, &d38)
+		ctx.EnsureDesc(&d51)
+		if phiHomeOK4 {
+			ctx.EmitMovToReg(r2, d51)
 		} else {
-			shiftSrc := d35.Reg
-			r27 := ctx.AllocRegExcept(d35.Reg, d37.Reg)
-			ctx.EmitMovRegReg(r27, d35.Reg)
-			shiftSrc = r27
-			ctx.EmitShiftRight(shiftSrc, d37.Reg, false)
-			d38 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d38)
+			ctx.EmitStoreToStack(d51, int32(bbs[3].PhiBase)+int32(32))
 		}
-		if d38.Loc == scm.LocReg && d35.Loc == scm.LocReg && d38.Reg == d35.Reg {
-			ctx.TransferReg(d35.Reg)
-			d35.Loc = scm.LocNone
+		if d47.Loc == scm.LocReg || d47.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d47.Reg)
+		} else if d47.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d47.Reg)
+			ctx.UnprotectReg(d47.Reg2)
 		}
-		ctx.FreeDesc(&d35)
-		ctx.FreeDesc(&d37)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d38)
-		ctx.EnsureDesc(&d38)
-		ctx.EnsureDesc(&d38)
-		if d38.Loc == scm.LocImm {
-			d39 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(int64(uint64(d38.Imm.Int()))))}
-		} else {
-			r28 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r28, d38.Reg)
-			d39 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r28}
-			ctx.BindReg(r28, &d39)
+		if d49.Loc == scm.LocReg || d49.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d49.Reg)
+		} else if d49.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d49.Reg)
+			ctx.UnprotectReg(d49.Reg2)
 		}
-		ctx.FreeDesc(&d38)
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 56
-			val := *(*int64)(unsafe.Pointer(fieldAddr))
-			d40 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(val)}
-		} else {
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 56)
-			r29 := ctx.AllocReg()
-			ctx.EmitMovRegMem(r29, thisptr.Reg, off)
-			d40 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r29}
-			ctx.BindReg(r29, &d40)
-		}
-		ctx.EnsureDesc(&d39)
-		ctx.EnsureDesc(&d40)
-		ctx.EnsureDescsTogether(&d39, &d40)
-		if d39.Loc == scm.LocImm && d40.Loc == scm.LocImm {
-			d41 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d39.Imm.Int() + d40.Imm.Int())}
-		} else if d40.Loc == scm.LocImm && d40.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d39)
-			r30 := ctx.AllocRegExcept(d39.Reg)
-			ctx.EmitMovRegReg(r30, d39.Reg)
-			d41 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r30}
-			ctx.BindReg(r30, &d41)
-		} else if d39.Loc == scm.LocImm && d39.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d40)
-			d41 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d40.Reg}
-			ctx.BindReg(d40.Reg, &d41)
-		} else if d39.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d40)
-			scratch := ctx.AllocRegExcept(d40.Reg)
-			ctx.EmitMovRegReg(scratch, d40.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d39.Imm.Int())
-			d41 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d41)
-		} else if d40.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d39)
-			scratch := ctx.AllocRegExcept(d39.Reg)
-			ctx.EmitMovRegReg(scratch, d39.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d40.Imm.Int())
-			d41 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d41)
-		} else {
-			ctx.EnsureDesc(&d39)
-			ctx.SyncDesc(&d40)
-			r31 := ctx.AllocRegExcept(d39.Reg, d40.Reg)
-			ctx.EmitMovRegReg(r31, d39.Reg)
-			ctx.EmitIntBinary(scm.JITIntAdd, 64, r31, &d40)
-			d41 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r31}
-			ctx.BindReg(r31, &d41)
-		}
-		if d41.Loc == scm.LocReg && d39.Loc == scm.LocReg && d41.Reg == d39.Reg {
-			ctx.TransferReg(d39.Reg)
-			d39.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d39)
-		ctx.FreeDesc(&d40)
-		ctx.EnsureDesc(&d41)
-		ctx.EnsureDesc(&d41)
-		if d41.Loc == scm.LocImm {
-			d42 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint32(int64(d41.Imm.Int()))))}
-		} else {
-			r32 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r32, d41.Reg)
-			ctx.EmitShlRegImm8(r32, 32)
-			ctx.EmitShrRegImm8(r32, 32)
-			d42 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r32}
-			ctx.BindReg(r32, &d42)
-		}
-		ctx.FreeDesc(&d41)
-		ctx.EnsureDesc(&idxInt)
-		ctx.EnsureDesc(&d42)
-		ctx.EnsureDescsTogether(&idxInt, &d42)
-		if idxInt.Loc == scm.LocImm && d42.Loc == scm.LocImm {
-			d43 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(uint64(idxInt.Imm.Int()) < uint64(d42.Imm.Int()))}
-		} else if d42.Loc == scm.LocImm {
-			r33 := ctx.AllocRegExcept(idxInt.Reg)
-			if d42.Imm.Int() >= -2147483648 && d42.Imm.Int() <= 2147483647 {
-				ctx.EmitCmpRegImm32(idxInt.Reg, int32(d42.Imm.Int()))
-			} else {
-				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d42.Imm.Int()))
-				ctx.EmitCmpInt64(idxInt.Reg, ctx.ScratchReg)
-			}
-			d43 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r33, Condition: scm.CondUnsignedBelow}
-			ctx.BindReg(r33, &d43)
-		} else if idxInt.Loc == scm.LocImm {
-			r34 := ctx.AllocReg()
-			ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(idxInt.Imm.Int()))
-			ctx.EmitCmpInt64(ctx.ScratchReg, d42.Reg)
-			d43 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r34, Condition: scm.CondUnsignedBelow}
-			ctx.BindReg(r34, &d43)
-		} else {
-			r35 := ctx.AllocRegExcept(idxInt.Reg)
-			ctx.EmitCmpInt64(idxInt.Reg, d42.Reg)
-			d43 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r35, Condition: scm.CondUnsignedBelow}
-			ctx.BindReg(r35, &d43)
-		}
-		ctx.FreeDesc(&d42)
-		d44 = d43
-		ctx.SyncDesc(&d44)
-		if d44.Loc != scm.LocImm && d44.Loc != scm.LocFlags {
-			panic("jit: fused If condition is neither scm.LocImm nor scm.LocFlags")
-		}
-		if d44.Loc == scm.LocImm {
-			if d44.Imm.Bool() {
-				return bbs[3].Render()
-			}
-			return bbs[5].Render()
-		}
-		ctx.EmitJump(d44.Condition, lbl4)
-		if bbs[5].Rendered {
-			ctx.EmitJmp(lbl6)
-		}
-		ctx.FreeDesc(&d43)
-		ctx.FlushRegisterMoves()
-		if !bbs[5].Rendered {
-			snap45 := d5
-			snap46 := d6
-			snap47 := d7
-			snap48 := d8
-			snap49 := d9
-			snap50 := d10
-			snap51 := d11
-			snap52 := d12
-			snap53 := d13
-			snap54 := d14
-			snap55 := d15
-			snap56 := d16
-			snap57 := d17
-			snap58 := d18
-			snap59 := d19
-			snap60 := d20
-			snap61 := d21
-			snap62 := d22
-			snap63 := d23
-			snap64 := d24
-			snap65 := d25
-			snap66 := d26
-			snap67 := d27
-			snap68 := d28
-			snap69 := d29
-			snap70 := d30
-			snap71 := d31
-			snap72 := d32
-			snap73 := d33
-			snap74 := d34
-			snap75 := d35
-			snap76 := d36
-			snap77 := d37
-			snap78 := d38
-			snap79 := d39
-			snap80 := d40
-			snap81 := d41
-			snap82 := d42
-			snap83 := d43
-			snap84 := d44
-			alloc85 := ctx.SnapshotAllocState()
-			bbs[5].Render()
-			ctx.RestoreAllocState(alloc85)
-			d5 = snap45
-			d6 = snap46
-			d7 = snap47
-			d8 = snap48
-			d9 = snap49
-			d10 = snap50
-			d11 = snap51
-			d12 = snap52
-			d13 = snap53
-			d14 = snap54
-			d15 = snap55
-			d16 = snap56
-			d17 = snap57
-			d18 = snap58
-			d19 = snap59
-			d20 = snap60
-			d21 = snap61
-			d22 = snap62
-			d23 = snap63
-			d24 = snap64
-			d25 = snap65
-			d26 = snap66
-			d27 = snap67
-			d28 = snap68
-			d29 = snap69
-			d30 = snap70
-			d31 = snap71
-			d32 = snap72
-			d33 = snap73
-			d34 = snap74
-			d35 = snap75
-			d36 = snap76
-			d37 = snap77
-			d38 = snap78
-			d39 = snap79
-			d40 = snap80
-			d41 = snap81
-			d42 = snap82
-			d43 = snap83
-			d44 = snap84
-		}
-		if !bbs[3].Rendered {
-			return bbs[3].Render()
-		}
-		return result
+		return bbs[3].Render()
 		return result
 	}
 	bbs[2].Render = func() scm.JITValueDesc {
@@ -1341,77 +1086,41 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_2 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl3)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
 		ctx.ReclaimUntrackedRegs()
-		ctx.StabilizeDescForControlFlow(&d8)
-		ctx.EnsureDesc(&d8)
-		ctx.EnsureDesc(&d8)
-		if d8.Loc == scm.LocImm {
-			d86 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(int64(uint32(d8.Imm.Int()))))}
-		} else {
-			r36 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r36, d8.Reg)
-			ctx.EmitShlRegImm8(r36, 32)
-			ctx.EmitShrRegImm8(r36, 32)
-			d86 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r36}
-			ctx.BindReg(r36, &d86)
-		}
-		ctx.EnsureDesc(&d86)
-		if thisptr.Loc == scm.LocImm {
-			baseReg := ctx.AllocReg()
-			if d86.Loc == scm.LocReg {
-				ctx.FreeReg(baseReg)
-				baseReg = ctx.AllocRegExcept(d86.Reg)
-			}
-			ctx.EmitMovRegImm64(baseReg, uint64(uintptr(thisptr.Imm.Int())+unsafe.Offsetof((*StorageSeq)(nil).lastValue)))
-			if d86.Loc == scm.LocImm {
-				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d86.Imm.Int()))
-				ctx.EmitAtomicStore64(ctx.ScratchReg, baseReg, 0)
-			} else {
-				ctx.EmitAtomicStore64(d86.Reg, baseReg, 0)
-			}
-			ctx.FreeReg(baseReg)
-		} else {
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).lastValue))
-			if d86.Loc == scm.LocImm {
-				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d86.Imm.Int()))
-				ctx.EmitAtomicStore64(ctx.ScratchReg, thisptr.Reg, off)
-			} else {
-				ctx.EmitAtomicStore64(d86.Reg, thisptr.Reg, off)
-			}
-		}
-		ctx.FreeDesc(&d86)
-		ctx.EnsureDesc(&d8)
-		d87 = d8
-		_ = d87
-		ctx.StabilizeDescForControlFlow(&d8)
-		bbpos_2_0 := int32(-1)
-		_ = bbpos_2_0
-		lbl16 := ctx.ReserveLabel()
-		_ = lbl16
-		bbpos_2_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
-		ctx.MarkLabel(lbl16)
+		ctx.StabilizeDescForControlFlow(&d5)
+		ctx.EnsureDesc(&d5)
+		d52 = d5
+		_ = d52
+		ctx.StabilizeDescForControlFlow(&d5)
+		bbpos_1_0 := int32(-1)
+		_ = bbpos_1_0
+		lbl18 := ctx.ReserveLabel()
+		_ = lbl18
+		bbpos_1_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+		ctx.MarkLabel(lbl18)
 		ctx.ResolveFixups()
 		ctx.ReclaimUntrackedRegs()
 		ctx.ReclaimUntrackedRegs()
@@ -1419,106 +1128,106 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		if thisptr.Loc == scm.LocImm {
 			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).start) + 48
 			val := *(*uint8)(unsafe.Pointer(fieldAddr))
-			d88 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
+			d53 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
 		} else {
 			off := int32(unsafe.Offsetof((*StorageSeq)(nil).start) + 48)
-			r37 := ctx.AllocReg()
-			ctx.EmitMovRegMemB(r37, thisptr.Reg, off)
-			d88 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r37}
-			ctx.BindReg(r37, &d88)
+			r8 := ctx.AllocReg()
+			ctx.EmitMovRegMemB(r8, thisptr.Reg, off)
+			d53 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r8}
+			ctx.BindReg(r8, &d53)
 		}
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d88)
-		ctx.EnsureDesc(&d88)
-		if d88.Loc == scm.LocImm {
-			d89 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint8(d88.Imm.Int()))))}
+		ctx.EnsureDesc(&d53)
+		ctx.EnsureDesc(&d53)
+		if d53.Loc == scm.LocImm {
+			d54 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint8(d53.Imm.Int()))))}
 		} else {
-			r38 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r38, d88.Reg)
-			ctx.EmitShlRegImm8(r38, 56)
-			ctx.EmitShrRegImm8(r38, 56)
-			d89 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r38}
-			ctx.BindReg(r38, &d89)
+			r9 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r9, d53.Reg)
+			ctx.EmitShlRegImm8(r9, 56)
+			ctx.EmitShrRegImm8(r9, 56)
+			d54 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r9}
+			ctx.BindReg(r9, &d54)
 		}
-		ctx.FreeDesc(&d88)
+		ctx.FreeDesc(&d53)
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d87)
-		ctx.EnsureDesc(&d87)
-		if d87.Loc == scm.LocImm {
-			d90 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint32(d87.Imm.Int()))))}
+		ctx.EnsureDesc(&d52)
+		ctx.EnsureDesc(&d52)
+		if d52.Loc == scm.LocImm {
+			d55 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint32(d52.Imm.Int()))))}
 		} else {
-			r39 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r39, d87.Reg)
-			ctx.EmitShlRegImm8(r39, 32)
-			ctx.EmitShrRegImm8(r39, 32)
-			d90 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r39}
-			ctx.BindReg(r39, &d90)
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d90)
-		ctx.EnsureDesc(&d89)
-		ctx.EnsureDescsTogether(&d90, &d89)
-		if d90.Loc == scm.LocImm && d89.Loc == scm.LocImm {
-			d91 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d90.Imm.Int() * d89.Imm.Int())}
-		} else if d90.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d89)
-			scratch := ctx.AllocRegExcept(d89.Reg)
-			ctx.EmitMovRegReg(scratch, d89.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d90.Imm.Int())
-			d91 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d91)
-		} else if d89.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d90)
-			scratch := ctx.AllocRegExcept(d90.Reg)
-			ctx.EmitMovRegReg(scratch, d90.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d89.Imm.Int())
-			d91 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d91)
-		} else {
-			ctx.EnsureDesc(&d90)
-			ctx.SyncDesc(&d89)
-			r40 := ctx.AllocRegExcept(d90.Reg, d89.Reg)
-			ctx.EmitMovRegReg(r40, d90.Reg)
-			ctx.EmitIntBinary(scm.JITIntMul, 64, r40, &d89)
-			d91 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r40}
-			ctx.BindReg(r40, &d91)
-		}
-		if d91.Loc == scm.LocReg && d90.Loc == scm.LocReg && d91.Reg == d90.Reg {
-			ctx.TransferReg(d90.Reg)
-			d90.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d90)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d91)
-		if d91.Loc == scm.LocImm {
-			d92 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d91.Imm.Int() / 64)}
-		} else {
-			r41 := ctx.AllocRegExcept(d91.Reg)
-			ctx.EmitMovRegReg(r41, d91.Reg)
-			ctx.EmitShrRegImm8(r41, 6)
-			d92 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r41}
-			ctx.BindReg(r41, &d92)
-		}
-		if d92.Loc == scm.LocReg && d91.Loc == scm.LocReg && d92.Reg == d91.Reg {
-			ctx.TransferReg(d91.Reg)
-			d91.Loc = scm.LocNone
+			r10 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r10, d52.Reg)
+			ctx.EmitShlRegImm8(r10, 32)
+			ctx.EmitShrRegImm8(r10, 32)
+			d55 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r10}
+			ctx.BindReg(r10, &d55)
 		}
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d91)
-		if d91.Loc == scm.LocImm {
-			d93 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d91.Imm.Int() % 64)}
+		ctx.EnsureDesc(&d55)
+		ctx.EnsureDesc(&d54)
+		ctx.EnsureDescsTogether(&d55, &d54)
+		if d55.Loc == scm.LocImm && d54.Loc == scm.LocImm {
+			d56 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d55.Imm.Int() * d54.Imm.Int())}
+		} else if d55.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d54)
+			scratch := ctx.AllocRegExcept(d54.Reg)
+			ctx.EmitMovRegReg(scratch, d54.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d55.Imm.Int())
+			d56 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d56)
+		} else if d54.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d55)
+			scratch := ctx.AllocRegExcept(d55.Reg)
+			ctx.EmitMovRegReg(scratch, d55.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d54.Imm.Int())
+			d56 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d56)
 		} else {
-			r42 := ctx.AllocRegExcept(d91.Reg)
-			ctx.EmitMovRegReg(r42, d91.Reg)
-			ctx.EmitAndRegImm32(r42, 63)
-			d93 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r42}
-			ctx.BindReg(r42, &d93)
+			ctx.EnsureDesc(&d55)
+			ctx.SyncDesc(&d54)
+			r11 := ctx.AllocRegExcept(d55.Reg, d54.Reg)
+			ctx.EmitMovRegReg(r11, d55.Reg)
+			ctx.EmitIntBinary(scm.JITIntMul, 64, r11, &d54)
+			d56 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r11}
+			ctx.BindReg(r11, &d56)
 		}
-		if d93.Loc == scm.LocReg && d91.Loc == scm.LocReg && d93.Reg == d91.Reg {
-			ctx.TransferReg(d91.Reg)
-			d91.Loc = scm.LocNone
+		if d56.Loc == scm.LocReg && d55.Loc == scm.LocReg && d56.Reg == d55.Reg {
+			ctx.TransferReg(d55.Reg)
+			d55.Loc = scm.LocNone
 		}
-		ctx.FreeDesc(&d91)
+		ctx.FreeDesc(&d55)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d56)
+		if d56.Loc == scm.LocImm {
+			d57 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d56.Imm.Int() / 64)}
+		} else {
+			r12 := ctx.AllocRegExcept(d56.Reg)
+			ctx.EmitMovRegReg(r12, d56.Reg)
+			ctx.EmitShrRegImm8(r12, 6)
+			d57 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r12}
+			ctx.BindReg(r12, &d57)
+		}
+		if d57.Loc == scm.LocReg && d56.Loc == scm.LocReg && d57.Reg == d56.Reg {
+			ctx.TransferReg(d56.Reg)
+			d56.Loc = scm.LocNone
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d56)
+		if d56.Loc == scm.LocImm {
+			d58 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d56.Imm.Int() % 64)}
+		} else {
+			r13 := ctx.AllocRegExcept(d56.Reg)
+			ctx.EmitMovRegReg(r13, d56.Reg)
+			ctx.EmitAndRegImm32(r13, 63)
+			d58 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r13}
+			ctx.BindReg(r13, &d58)
+		}
+		if d58.Loc == scm.LocReg && d56.Loc == scm.LocReg && d58.Reg == d56.Reg {
+			ctx.TransferReg(d56.Reg)
+			d56.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d56)
 		ctx.ReclaimUntrackedRegs()
 		ctx.ReclaimUntrackedRegs()
 		if thisptr.Loc == scm.LocImm {
@@ -1526,419 +1235,375 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 			dataPtr := *(*uintptr)(unsafe.Pointer(fieldAddr))
 			sliceLen := *(*int)(unsafe.Pointer(fieldAddr + 8))
 			sliceCap := *(*int)(unsafe.Pointer(fieldAddr + 16))
-			d94 = scm.JITValueDesc{Loc: scm.LocMem, Type: scm.TagSlice, MemPtr: dataPtr, KnownSliceLen: int32(sliceLen), KnownSliceCap: int32(sliceCap), SliceSizeKnown: true, GoArray: true, RelocatablePointer: true, Rooted: true}
+			d59 = scm.JITValueDesc{Loc: scm.LocMem, Type: scm.TagSlice, MemPtr: dataPtr, KnownSliceLen: int32(sliceLen), KnownSliceCap: int32(sliceCap), SliceSizeKnown: true, GoArray: true, RelocatablePointer: true, Rooted: true}
 		} else {
-			r43 := ctx.AllocReg()
-			r44 := ctx.AllocRegExcept(r43)
-			r45 := ctx.AllocRegExcept(r43, r44)
+			r14 := ctx.AllocReg()
+			r15 := ctx.AllocRegExcept(r14)
+			r16 := ctx.AllocRegExcept(r14, r15)
 			off := int32(unsafe.Offsetof((*StorageSeq)(nil).start) + 24)
-			ctx.EmitMovRegMem(r43, thisptr.Reg, off)
-			ctx.EmitMovRegMem(r44, thisptr.Reg, off+8)
-			ctx.EmitMovRegMem(r45, thisptr.Reg, off+16)
-			d94 = scm.JITValueDesc{Loc: scm.LocRegTriple, Type: scm.TagSlice, Reg: r43, Reg2: r44, Reg3: r45}
-			ctx.BindReg(r43, &d94)
-			ctx.BindReg(r44, &d94)
-			ctx.BindReg(r45, &d94)
-			ctx.BindReg(r43, &d94)
-			ctx.BindReg(r44, &d94)
-			ctx.BindReg(r45, &d94)
+			ctx.EmitMovRegMem(r14, thisptr.Reg, off)
+			ctx.EmitMovRegMem(r15, thisptr.Reg, off+8)
+			ctx.EmitMovRegMem(r16, thisptr.Reg, off+16)
+			d59 = scm.JITValueDesc{Loc: scm.LocRegTriple, Type: scm.TagSlice, Reg: r14, Reg2: r15, Reg3: r16}
+			ctx.BindReg(r14, &d59)
+			ctx.BindReg(r15, &d59)
+			ctx.BindReg(r16, &d59)
+			ctx.BindReg(r14, &d59)
+			ctx.BindReg(r15, &d59)
+			ctx.BindReg(r16, &d59)
 		}
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d92)
+		ctx.EnsureDesc(&d57)
 		ctx.ReclaimUntrackedRegs()
-		d95 = ctx.EmitLoadScalarSliceElement(&d94, &d92, 8, scm.TagInt)
+		d60 = ctx.EmitLoadScalarSliceElement(&d59, &d57, 8, scm.TagInt)
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d95)
-		ctx.EnsureDesc(&d93)
-		ctx.EnsureDescsTogether(&d95, &d93)
-		if d95.Loc == scm.LocImm && d93.Loc == scm.LocImm {
-			d96 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d95.Imm.Int()) << uint64(d93.Imm.Int())))}
-		} else if d93.Loc == scm.LocImm {
-			r46 := ctx.AllocRegExcept(d95.Reg)
-			ctx.EmitMovRegReg(r46, d95.Reg)
-			ctx.EmitShlRegImm8(r46, uint8(d93.Imm.Int()))
-			d96 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r46}
-			ctx.BindReg(r46, &d96)
+		ctx.EnsureDesc(&d60)
+		ctx.EnsureDesc(&d58)
+		ctx.EnsureDescsTogether(&d60, &d58)
+		if d60.Loc == scm.LocImm && d58.Loc == scm.LocImm {
+			d61 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d60.Imm.Int()) << uint64(d58.Imm.Int())))}
+		} else if d58.Loc == scm.LocImm {
+			r17 := ctx.AllocRegExcept(d60.Reg)
+			ctx.EmitMovRegReg(r17, d60.Reg)
+			ctx.EmitShlRegImm8(r17, uint8(d58.Imm.Int()))
+			d61 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r17}
+			ctx.BindReg(r17, &d61)
 		} else {
-			shiftSrc := d95.Reg
-			r47 := ctx.AllocRegExcept(d95.Reg, d93.Reg)
-			ctx.EmitMovRegReg(r47, d95.Reg)
-			shiftSrc = r47
-			ctx.EmitShiftLeft(shiftSrc, d93.Reg, true)
-			d96 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d96)
+			shiftSrc := d60.Reg
+			r18 := ctx.AllocRegExcept(d60.Reg, d58.Reg)
+			ctx.EmitMovRegReg(r18, d60.Reg)
+			shiftSrc = r18
+			ctx.EmitShiftLeft(shiftSrc, d58.Reg, true)
+			d61 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d61)
 		}
-		if d96.Loc == scm.LocReg && d95.Loc == scm.LocReg && d96.Reg == d95.Reg {
-			ctx.TransferReg(d95.Reg)
-			d95.Loc = scm.LocNone
+		if d61.Loc == scm.LocReg && d60.Loc == scm.LocReg && d61.Reg == d60.Reg {
+			ctx.TransferReg(d60.Reg)
+			d60.Loc = scm.LocNone
 		}
-		ctx.FreeDesc(&d95)
+		ctx.FreeDesc(&d60)
 		ctx.ReclaimUntrackedRegs()
 		ctx.ReclaimUntrackedRegs()
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d92)
-		ctx.EnsureDesc(&d92)
-		if d92.Loc == scm.LocImm {
-			d97 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d92.Imm.Int() + 1)}
+		ctx.EnsureDesc(&d57)
+		ctx.EnsureDesc(&d57)
+		if d57.Loc == scm.LocImm {
+			d62 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d57.Imm.Int() + 1)}
 		} else {
-			scratch := ctx.AllocRegExcept(d92.Reg)
-			ctx.EmitMovRegReg(scratch, d92.Reg)
+			scratch := ctx.AllocRegExcept(d57.Reg)
+			ctx.EmitMovRegReg(scratch, d57.Reg)
 			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, 1)
-			d97 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d97)
+			d62 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d62)
 		}
-		if d97.Loc == scm.LocReg && d92.Loc == scm.LocReg && d97.Reg == d92.Reg {
-			ctx.TransferReg(d92.Reg)
-			d92.Loc = scm.LocNone
+		if d62.Loc == scm.LocReg && d57.Loc == scm.LocReg && d62.Reg == d57.Reg {
+			ctx.TransferReg(d57.Reg)
+			d57.Loc = scm.LocNone
 		}
-		ctx.FreeDesc(&d92)
+		ctx.FreeDesc(&d57)
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d97)
+		ctx.EnsureDesc(&d62)
 		ctx.ReclaimUntrackedRegs()
-		d98 = ctx.EmitLoadScalarSliceElement(&d94, &d97, 8, scm.TagInt)
-		ctx.FreeDesc(&d97)
+		d63 = ctx.EmitLoadScalarSliceElement(&d59, &d62, 8, scm.TagInt)
+		ctx.FreeDesc(&d62)
 		ctx.ReclaimUntrackedRegs()
-		d99 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
-		ctx.EnsureDesc(&d93)
-		ctx.EnsureDescsTogether(&d99, &d93)
-		if d99.Loc == scm.LocImm && d93.Loc == scm.LocImm {
-			d100 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d99.Imm.Int() - d93.Imm.Int())}
-		} else if d93.Loc == scm.LocImm && d93.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d99)
-			r48 := ctx.AllocRegExcept(d99.Reg)
-			ctx.EmitMovRegReg(r48, d99.Reg)
-			d100 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r48}
-			ctx.BindReg(r48, &d100)
-		} else if d99.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d93)
-			scratch := ctx.AllocRegExcept(d93.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d99.Imm.Int()))
-			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d93)
-			d100 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d100)
-		} else if d93.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d99)
-			scratch := ctx.AllocRegExcept(d99.Reg)
-			ctx.EmitMovRegReg(scratch, d99.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d93.Imm.Int())
-			d100 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d100)
+		d64 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
+		ctx.EnsureDesc(&d58)
+		ctx.EnsureDescsTogether(&d64, &d58)
+		if d64.Loc == scm.LocImm && d58.Loc == scm.LocImm {
+			d65 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d64.Imm.Int() - d58.Imm.Int())}
+		} else if d58.Loc == scm.LocImm && d58.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d64)
+			r19 := ctx.AllocRegExcept(d64.Reg)
+			ctx.EmitMovRegReg(r19, d64.Reg)
+			d65 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r19}
+			ctx.BindReg(r19, &d65)
+		} else if d64.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d58)
+			scratch := ctx.AllocRegExcept(d58.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d64.Imm.Int()))
+			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d58)
+			d65 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d65)
+		} else if d58.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d64)
+			scratch := ctx.AllocRegExcept(d64.Reg)
+			ctx.EmitMovRegReg(scratch, d64.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d58.Imm.Int())
+			d65 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d65)
 		} else {
-			ctx.EnsureDesc(&d99)
-			ctx.SyncDesc(&d93)
-			r49 := ctx.AllocRegExcept(d99.Reg, d93.Reg)
-			ctx.EmitMovRegReg(r49, d99.Reg)
-			ctx.EmitIntBinary(scm.JITIntSub, 64, r49, &d93)
-			d100 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r49}
-			ctx.BindReg(r49, &d100)
+			ctx.EnsureDesc(&d64)
+			ctx.SyncDesc(&d58)
+			r20 := ctx.AllocRegExcept(d64.Reg, d58.Reg)
+			ctx.EmitMovRegReg(r20, d64.Reg)
+			ctx.EmitIntBinary(scm.JITIntSub, 64, r20, &d58)
+			d65 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r20}
+			ctx.BindReg(r20, &d65)
 		}
-		if d100.Loc == scm.LocReg && d99.Loc == scm.LocReg && d100.Reg == d99.Reg {
-			ctx.TransferReg(d99.Reg)
-			d99.Loc = scm.LocNone
+		if d65.Loc == scm.LocReg && d64.Loc == scm.LocReg && d65.Reg == d64.Reg {
+			ctx.TransferReg(d64.Reg)
+			d64.Loc = scm.LocNone
 		}
-		ctx.FreeDesc(&d93)
+		ctx.FreeDesc(&d58)
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d98)
-		ctx.EnsureDesc(&d100)
-		ctx.EnsureDescsTogether(&d98, &d100)
-		if d98.Loc == scm.LocImm && d100.Loc == scm.LocImm {
-			d101 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d98.Imm.Int()) >> uint64(d100.Imm.Int())))}
-		} else if d100.Loc == scm.LocImm {
-			r50 := ctx.AllocRegExcept(d98.Reg)
-			ctx.EmitMovRegReg(r50, d98.Reg)
-			ctx.EmitShrRegImm8(r50, uint8(d100.Imm.Int()))
-			d101 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r50}
-			ctx.BindReg(r50, &d101)
+		ctx.EnsureDesc(&d63)
+		ctx.EnsureDesc(&d65)
+		ctx.EnsureDescsTogether(&d63, &d65)
+		if d63.Loc == scm.LocImm && d65.Loc == scm.LocImm {
+			d66 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d63.Imm.Int()) >> uint64(d65.Imm.Int())))}
+		} else if d65.Loc == scm.LocImm {
+			r21 := ctx.AllocRegExcept(d63.Reg)
+			ctx.EmitMovRegReg(r21, d63.Reg)
+			ctx.EmitShrRegImm8(r21, uint8(d65.Imm.Int()))
+			d66 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r21}
+			ctx.BindReg(r21, &d66)
 		} else {
-			shiftSrc := d98.Reg
-			r51 := ctx.AllocRegExcept(d98.Reg, d100.Reg)
-			ctx.EmitMovRegReg(r51, d98.Reg)
-			shiftSrc = r51
-			ctx.EmitShiftRight(shiftSrc, d100.Reg, false)
-			d101 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d101)
+			shiftSrc := d63.Reg
+			r22 := ctx.AllocRegExcept(d63.Reg, d65.Reg)
+			ctx.EmitMovRegReg(r22, d63.Reg)
+			shiftSrc = r22
+			ctx.EmitShiftRight(shiftSrc, d65.Reg, false)
+			d66 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d66)
 		}
-		if d101.Loc == scm.LocReg && d98.Loc == scm.LocReg && d101.Reg == d98.Reg {
-			ctx.TransferReg(d98.Reg)
-			d98.Loc = scm.LocNone
+		if d66.Loc == scm.LocReg && d63.Loc == scm.LocReg && d66.Reg == d63.Reg {
+			ctx.TransferReg(d63.Reg)
+			d63.Loc = scm.LocNone
 		}
-		ctx.FreeDesc(&d98)
-		ctx.FreeDesc(&d100)
+		ctx.FreeDesc(&d63)
+		ctx.FreeDesc(&d65)
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d96)
-		ctx.EnsureDesc(&d101)
-		if d96.Loc == scm.LocImm && d101.Loc == scm.LocImm {
-			d102 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d96.Imm.Int() | d101.Imm.Int())}
-		} else if d96.Loc == scm.LocImm && d96.Imm.Int() == 0 {
-			d102 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d101.Reg}
-			ctx.BindReg(d101.Reg, &d102)
-		} else if d101.Loc == scm.LocImm && d101.Imm.Int() == 0 {
-			r52 := ctx.AllocRegExcept(d96.Reg)
-			ctx.EmitMovRegReg(r52, d96.Reg)
-			d102 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r52}
-			ctx.BindReg(r52, &d102)
-		} else if d96.Loc == scm.LocImm {
-			scratch := ctx.AllocRegExcept(d101.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d96.Imm.Int()))
-			ctx.EmitOrInt64(scratch, d101.Reg)
-			d102 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d102)
-		} else if d101.Loc == scm.LocImm {
-			r53 := ctx.AllocRegExcept(d96.Reg)
-			ctx.EmitMovRegReg(r53, d96.Reg)
-			if d101.Imm.Int() >= -2147483648 && d101.Imm.Int() <= 2147483647 {
-				ctx.EmitOrRegImm32(r53, int32(d101.Imm.Int()))
+		ctx.EnsureDesc(&d61)
+		ctx.EnsureDesc(&d66)
+		if d61.Loc == scm.LocImm && d66.Loc == scm.LocImm {
+			d67 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d61.Imm.Int() | d66.Imm.Int())}
+		} else if d61.Loc == scm.LocImm && d61.Imm.Int() == 0 {
+			d67 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d66.Reg}
+			ctx.BindReg(d66.Reg, &d67)
+		} else if d66.Loc == scm.LocImm && d66.Imm.Int() == 0 {
+			r23 := ctx.AllocRegExcept(d61.Reg)
+			ctx.EmitMovRegReg(r23, d61.Reg)
+			d67 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r23}
+			ctx.BindReg(r23, &d67)
+		} else if d61.Loc == scm.LocImm {
+			scratch := ctx.AllocRegExcept(d66.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d61.Imm.Int()))
+			ctx.EmitOrInt64(scratch, d66.Reg)
+			d67 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d67)
+		} else if d66.Loc == scm.LocImm {
+			r24 := ctx.AllocRegExcept(d61.Reg)
+			ctx.EmitMovRegReg(r24, d61.Reg)
+			if d66.Imm.Int() >= -2147483648 && d66.Imm.Int() <= 2147483647 {
+				ctx.EmitOrRegImm32(r24, int32(d66.Imm.Int()))
 			} else {
-				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d101.Imm.Int()))
-				ctx.EmitOrInt64(r53, ctx.ScratchReg)
+				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d66.Imm.Int()))
+				ctx.EmitOrInt64(r24, ctx.ScratchReg)
 			}
-			d102 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r53}
-			ctx.BindReg(r53, &d102)
+			d67 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r24}
+			ctx.BindReg(r24, &d67)
 		} else {
-			r54 := ctx.AllocRegExcept(d96.Reg, d101.Reg)
-			ctx.EmitMovRegReg(r54, d96.Reg)
-			ctx.EmitOrInt64(r54, d101.Reg)
-			d102 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r54}
-			ctx.BindReg(r54, &d102)
+			r25 := ctx.AllocRegExcept(d61.Reg, d66.Reg)
+			ctx.EmitMovRegReg(r25, d61.Reg)
+			ctx.EmitOrInt64(r25, d66.Reg)
+			d67 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r25}
+			ctx.BindReg(r25, &d67)
 		}
-		if d102.Loc == scm.LocReg && d96.Loc == scm.LocReg && d102.Reg == d96.Reg {
-			ctx.TransferReg(d96.Reg)
-			d96.Loc = scm.LocNone
+		if d67.Loc == scm.LocReg && d61.Loc == scm.LocReg && d67.Reg == d61.Reg {
+			ctx.TransferReg(d61.Reg)
+			d61.Loc = scm.LocNone
 		}
-		ctx.FreeDesc(&d96)
-		ctx.FreeDesc(&d101)
+		ctx.FreeDesc(&d61)
+		ctx.FreeDesc(&d66)
 		ctx.ReclaimUntrackedRegs()
-		d103 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
-		ctx.EnsureDesc(&d89)
-		ctx.EnsureDescsTogether(&d103, &d89)
-		if d103.Loc == scm.LocImm && d89.Loc == scm.LocImm {
-			d104 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d103.Imm.Int() - d89.Imm.Int())}
-		} else if d89.Loc == scm.LocImm && d89.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d103)
-			r55 := ctx.AllocRegExcept(d103.Reg)
-			ctx.EmitMovRegReg(r55, d103.Reg)
-			d104 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r55}
-			ctx.BindReg(r55, &d104)
-		} else if d103.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d89)
-			scratch := ctx.AllocRegExcept(d89.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d103.Imm.Int()))
-			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d89)
-			d104 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d104)
-		} else if d89.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d103)
-			scratch := ctx.AllocRegExcept(d103.Reg)
-			ctx.EmitMovRegReg(scratch, d103.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d89.Imm.Int())
-			d104 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d104)
+		d68 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
+		ctx.EnsureDesc(&d54)
+		ctx.EnsureDescsTogether(&d68, &d54)
+		if d68.Loc == scm.LocImm && d54.Loc == scm.LocImm {
+			d69 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d68.Imm.Int() - d54.Imm.Int())}
+		} else if d54.Loc == scm.LocImm && d54.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d68)
+			r26 := ctx.AllocRegExcept(d68.Reg)
+			ctx.EmitMovRegReg(r26, d68.Reg)
+			d69 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r26}
+			ctx.BindReg(r26, &d69)
+		} else if d68.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d54)
+			scratch := ctx.AllocRegExcept(d54.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d68.Imm.Int()))
+			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d54)
+			d69 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d69)
+		} else if d54.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d68)
+			scratch := ctx.AllocRegExcept(d68.Reg)
+			ctx.EmitMovRegReg(scratch, d68.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d54.Imm.Int())
+			d69 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d69)
 		} else {
-			ctx.EnsureDesc(&d103)
-			ctx.SyncDesc(&d89)
-			r56 := ctx.AllocRegExcept(d103.Reg, d89.Reg)
-			ctx.EmitMovRegReg(r56, d103.Reg)
-			ctx.EmitIntBinary(scm.JITIntSub, 64, r56, &d89)
-			d104 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r56}
-			ctx.BindReg(r56, &d104)
+			ctx.EnsureDesc(&d68)
+			ctx.SyncDesc(&d54)
+			r27 := ctx.AllocRegExcept(d68.Reg, d54.Reg)
+			ctx.EmitMovRegReg(r27, d68.Reg)
+			ctx.EmitIntBinary(scm.JITIntSub, 64, r27, &d54)
+			d69 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r27}
+			ctx.BindReg(r27, &d69)
 		}
-		if d104.Loc == scm.LocReg && d103.Loc == scm.LocReg && d104.Reg == d103.Reg {
-			ctx.TransferReg(d103.Reg)
-			d103.Loc = scm.LocNone
+		if d69.Loc == scm.LocReg && d68.Loc == scm.LocReg && d69.Reg == d68.Reg {
+			ctx.TransferReg(d68.Reg)
+			d68.Loc = scm.LocNone
 		}
-		ctx.FreeDesc(&d89)
+		ctx.FreeDesc(&d54)
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d102)
-		ctx.EnsureDesc(&d104)
-		ctx.EnsureDescsTogether(&d102, &d104)
-		if d102.Loc == scm.LocImm && d104.Loc == scm.LocImm {
-			d105 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d102.Imm.Int()) >> uint64(d104.Imm.Int())))}
-		} else if d104.Loc == scm.LocImm {
-			r57 := ctx.AllocRegExcept(d102.Reg)
-			ctx.EmitMovRegReg(r57, d102.Reg)
-			ctx.EmitShrRegImm8(r57, uint8(d104.Imm.Int()))
-			d105 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r57}
-			ctx.BindReg(r57, &d105)
+		ctx.EnsureDesc(&d67)
+		ctx.EnsureDesc(&d69)
+		ctx.EnsureDescsTogether(&d67, &d69)
+		if d67.Loc == scm.LocImm && d69.Loc == scm.LocImm {
+			d70 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d67.Imm.Int()) >> uint64(d69.Imm.Int())))}
+		} else if d69.Loc == scm.LocImm {
+			r28 := ctx.AllocRegExcept(d67.Reg)
+			ctx.EmitMovRegReg(r28, d67.Reg)
+			ctx.EmitShrRegImm8(r28, uint8(d69.Imm.Int()))
+			d70 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r28}
+			ctx.BindReg(r28, &d70)
 		} else {
-			shiftSrc := d102.Reg
-			r58 := ctx.AllocRegExcept(d102.Reg, d104.Reg)
-			ctx.EmitMovRegReg(r58, d102.Reg)
-			shiftSrc = r58
-			ctx.EmitShiftRight(shiftSrc, d104.Reg, false)
-			d105 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d105)
+			shiftSrc := d67.Reg
+			r29 := ctx.AllocRegExcept(d67.Reg, d69.Reg)
+			ctx.EmitMovRegReg(r29, d67.Reg)
+			shiftSrc = r29
+			ctx.EmitShiftRight(shiftSrc, d69.Reg, false)
+			d70 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d70)
 		}
-		if d105.Loc == scm.LocReg && d102.Loc == scm.LocReg && d105.Reg == d102.Reg {
-			ctx.TransferReg(d102.Reg)
-			d102.Loc = scm.LocNone
+		if d70.Loc == scm.LocReg && d67.Loc == scm.LocReg && d70.Reg == d67.Reg {
+			ctx.TransferReg(d67.Reg)
+			d67.Loc = scm.LocNone
 		}
-		ctx.FreeDesc(&d102)
-		ctx.FreeDesc(&d104)
+		ctx.FreeDesc(&d67)
+		ctx.FreeDesc(&d69)
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d105)
-		ctx.StabilizeDescForControlFlow(&d105)
+		ctx.EnsureDesc(&d70)
+		ctx.StabilizeDescForControlFlow(&d70)
 		if thisptr.Loc == scm.LocImm {
 			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).start) + 80
 			val := *(*bool)(unsafe.Pointer(fieldAddr))
-			d106 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(val)}
+			d71 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(val)}
 		} else {
 			off := int32(unsafe.Offsetof((*StorageSeq)(nil).start) + 80)
-			r59 := ctx.AllocReg()
-			ctx.EmitMovRegMemB(r59, thisptr.Reg, off)
-			d106 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r59}
-			ctx.BindReg(r59, &d106)
+			r30 := ctx.AllocReg()
+			ctx.EmitMovRegMemB(r30, thisptr.Reg, off)
+			d71 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r30}
+			ctx.BindReg(r30, &d71)
 		}
-		d107 = d106
-		ctx.EnsureDesc(&d107)
-		if d107.Loc != scm.LocImm && d107.Loc != scm.LocReg {
+		d72 = d71
+		ctx.EnsureDesc(&d72)
+		if d72.Loc != scm.LocImm && d72.Loc != scm.LocReg {
 			panic("jit: If condition is neither scm.LocImm nor scm.LocReg")
 		}
-		if d107.Loc == scm.LocImm {
-			if d107.Imm.Bool() {
-				return bbs[13].Render()
+		if d72.Loc == scm.LocImm {
+			if d72.Imm.Bool() {
+				return bbs[15].Render()
 			}
-			return bbs[12].Render()
+			return bbs[14].Render()
 		}
-		ctx.EmitCmpRegImm32(d107.Reg, 0)
-		ctx.EmitJump(scm.CondNotEqual, lbl14)
-		if bbs[12].Rendered {
-			ctx.EmitJmp(lbl13)
+		ctx.EmitCmpRegImm32(d72.Reg, 0)
+		ctx.EmitJump(scm.CondNotEqual, lbl16)
+		if bbs[14].Rendered {
+			ctx.EmitJmp(lbl15)
 		}
 		ctx.FlushRegisterMoves()
-		if !bbs[12].Rendered {
-			snap108 := d5
-			snap109 := d6
-			snap110 := d7
-			snap111 := d8
-			snap112 := d9
-			snap113 := d10
-			snap114 := d11
-			snap115 := d12
-			snap116 := d13
-			snap117 := d14
-			snap118 := d15
-			snap119 := d16
-			snap120 := d17
-			snap121 := d18
-			snap122 := d19
-			snap123 := d20
-			snap124 := d21
-			snap125 := d22
-			snap126 := d23
-			snap127 := d24
-			snap128 := d25
-			snap129 := d26
-			snap130 := d27
-			snap131 := d28
-			snap132 := d29
-			snap133 := d30
-			snap134 := d31
-			snap135 := d32
-			snap136 := d33
-			snap137 := d34
-			snap138 := d35
-			snap139 := d36
-			snap140 := d37
-			snap141 := d38
-			snap142 := d39
-			snap143 := d40
-			snap144 := d41
-			snap145 := d42
-			snap146 := d43
-			snap147 := d44
-			snap148 := d86
-			snap149 := d87
-			snap150 := d88
-			snap151 := d89
-			snap152 := d90
-			snap153 := d91
-			snap154 := d92
-			snap155 := d93
-			snap156 := d94
-			snap157 := d95
-			snap158 := d96
-			snap159 := d97
-			snap160 := d98
-			snap161 := d99
-			snap162 := d100
-			snap163 := d101
-			snap164 := d102
-			snap165 := d103
-			snap166 := d104
-			snap167 := d105
-			snap168 := d106
-			snap169 := d107
-			alloc170 := ctx.SnapshotAllocState()
-			bbs[12].Render()
-			ctx.RestoreAllocState(alloc170)
-			d5 = snap108
-			d6 = snap109
-			d7 = snap110
-			d8 = snap111
-			d9 = snap112
-			d10 = snap113
-			d11 = snap114
-			d12 = snap115
-			d13 = snap116
-			d14 = snap117
-			d15 = snap118
-			d16 = snap119
-			d17 = snap120
-			d18 = snap121
-			d19 = snap122
-			d20 = snap123
-			d21 = snap124
-			d22 = snap125
-			d23 = snap126
-			d24 = snap127
-			d25 = snap128
-			d26 = snap129
-			d27 = snap130
-			d28 = snap131
-			d29 = snap132
-			d30 = snap133
-			d31 = snap134
-			d32 = snap135
-			d33 = snap136
-			d34 = snap137
-			d35 = snap138
-			d36 = snap139
-			d37 = snap140
-			d38 = snap141
-			d39 = snap142
-			d40 = snap143
-			d41 = snap144
-			d42 = snap145
-			d43 = snap146
-			d44 = snap147
-			d86 = snap148
-			d87 = snap149
-			d88 = snap150
-			d89 = snap151
-			d90 = snap152
-			d91 = snap153
-			d92 = snap154
-			d93 = snap155
-			d94 = snap156
-			d95 = snap157
-			d96 = snap158
-			d97 = snap159
-			d98 = snap160
-			d99 = snap161
-			d100 = snap162
-			d101 = snap163
-			d102 = snap164
-			d103 = snap165
-			d104 = snap166
-			d105 = snap167
-			d106 = snap168
-			d107 = snap169
+		if !bbs[14].Rendered {
+			snap73 := d5
+			snap74 := d6
+			snap75 := d7
+			snap76 := d8
+			snap77 := d9
+			snap78 := d10
+			snap79 := d11
+			snap80 := d12
+			snap81 := d13
+			snap82 := d14
+			snap83 := d15
+			snap84 := d16
+			snap85 := d17
+			snap86 := d46
+			snap87 := d47
+			snap88 := d48
+			snap89 := d49
+			snap90 := d50
+			snap91 := d51
+			snap92 := d52
+			snap93 := d53
+			snap94 := d54
+			snap95 := d55
+			snap96 := d56
+			snap97 := d57
+			snap98 := d58
+			snap99 := d59
+			snap100 := d60
+			snap101 := d61
+			snap102 := d62
+			snap103 := d63
+			snap104 := d64
+			snap105 := d65
+			snap106 := d66
+			snap107 := d67
+			snap108 := d68
+			snap109 := d69
+			snap110 := d70
+			snap111 := d71
+			snap112 := d72
+			alloc113 := ctx.SnapshotAllocState()
+			bbs[14].Render()
+			ctx.RestoreAllocState(alloc113)
+			d5 = snap73
+			d6 = snap74
+			d7 = snap75
+			d8 = snap76
+			d9 = snap77
+			d10 = snap78
+			d11 = snap79
+			d12 = snap80
+			d13 = snap81
+			d14 = snap82
+			d15 = snap83
+			d16 = snap84
+			d17 = snap85
+			d46 = snap86
+			d47 = snap87
+			d48 = snap88
+			d49 = snap89
+			d50 = snap90
+			d51 = snap91
+			d52 = snap92
+			d53 = snap93
+			d54 = snap94
+			d55 = snap95
+			d56 = snap96
+			d57 = snap97
+			d58 = snap98
+			d59 = snap99
+			d60 = snap100
+			d61 = snap101
+			d62 = snap102
+			d63 = snap103
+			d64 = snap104
+			d65 = snap105
+			d66 = snap106
+			d67 = snap107
+			d68 = snap108
+			d69 = snap109
+			d70 = snap110
+			d71 = snap111
+			d72 = snap112
 		}
-		if !bbs[13].Rendered {
-			return bbs[13].Render()
+		if !bbs[15].Rendered {
+			return bbs[15].Render()
 		}
 		return result
-		ctx.FreeDesc(&d106)
+		ctx.FreeDesc(&d71)
 		return result
 	}
 	bbs[3].Render = func() scm.JITValueDesc {
@@ -1951,92 +1616,676 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_3 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl4)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
+		if phiHomeOK2 && d6.Loc == scm.LocReg {
+			ctx.BindReg(r0, &d6)
+		}
+		if phiHomeOK3 && d7.Loc == scm.LocReg {
+			ctx.BindReg(r1, &d7)
+		}
+		if phiHomeOK4 && d8.Loc == scm.LocReg {
+			ctx.BindReg(r2, &d8)
+		}
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d5)
-		ctx.EnsureDesc(&d5)
-		if d5.Loc == scm.LocImm {
-			d171 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d5.Imm.Int() - 1)}
+		ctx.EnsureDesc(&d7)
+		d114 = d7
+		_ = d114
+		ctx.StabilizeDescForControlFlow(&d7)
+		bbpos_2_0 := int32(-1)
+		_ = bbpos_2_0
+		lbl19 := ctx.ReserveLabel()
+		_ = lbl19
+		bbpos_2_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+		ctx.MarkLabel(lbl19)
+		ctx.ResolveFixups()
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 48
+			val := *(*uint8)(unsafe.Pointer(fieldAddr))
+			d115 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
 		} else {
-			scratch := ctx.AllocRegExcept(d5.Reg)
-			ctx.EmitMovRegReg(scratch, d5.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 32, scratch, 1)
-			d171 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d171)
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 48)
+			r31 := ctx.AllocReg()
+			ctx.EmitMovRegMemB(r31, thisptr.Reg, off)
+			d115 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r31}
+			ctx.BindReg(r31, &d115)
 		}
-		if d171.Loc == scm.LocReg && d5.Loc == scm.LocReg && d171.Reg == d5.Reg {
-			ctx.TransferReg(d5.Reg)
-			d5.Loc = scm.LocNone
-		}
-		ctx.EnsureDesc(&d171)
-		ctx.EmitStoreToStack(d171, int32(bbs[4].PhiBase)+int32(32))
-		ctx.StabilizeDescForControlFlow(&d171)
-		ctx.EnsureDesc(&d5)
-		ctx.EnsureDesc(&d5)
-		if d5.Loc == scm.LocImm {
-			d172 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d5.Imm.Int() - 1)}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d115)
+		ctx.EnsureDesc(&d115)
+		if d115.Loc == scm.LocImm {
+			d116 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint8(d115.Imm.Int()))))}
 		} else {
-			scratch := ctx.AllocRegExcept(d5.Reg)
-			ctx.EmitMovRegReg(scratch, d5.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 32, scratch, 1)
-			d172 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d172)
+			r32 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r32, d115.Reg)
+			ctx.EmitShlRegImm8(r32, 56)
+			ctx.EmitShrRegImm8(r32, 56)
+			d116 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r32}
+			ctx.BindReg(r32, &d116)
 		}
-		if d172.Loc == scm.LocReg && d5.Loc == scm.LocReg && d172.Reg == d5.Reg {
-			ctx.TransferReg(d5.Reg)
-			d5.Loc = scm.LocNone
-		}
-		ctx.EnsureDesc(&d172)
-		ctx.EmitStoreToStack(d172, int32(bbs[4].PhiBase)+int32(0))
-		ctx.StabilizeDescForControlFlow(&d172)
-		ctx.SyncDesc(&d6)
-		if d6.Loc == scm.LocReg || d6.Loc == scm.LocFPReg {
-			ctx.ProtectReg(d6.Reg)
-		} else if d6.Loc == scm.LocRegPair {
-			ctx.ProtectReg(d6.Reg)
-			ctx.ProtectReg(d6.Reg2)
-		}
-		d173 = d6
-		if d173.Loc == scm.LocNone {
-			panic("jit: phi source has no location")
-		}
-		ctx.EnsureDesc(&d173)
-		d174 = d173
-		if d174.Loc == scm.LocImm {
-			d174 = scm.JITValueDesc{Loc: scm.LocImm, Type: d174.Type, Imm: scm.NewInt(int64(uint64(d174.Imm.Int()) & 0xffffffff))}
+		ctx.FreeDesc(&d115)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d114)
+		ctx.EnsureDesc(&d114)
+		if d114.Loc == scm.LocImm {
+			d117 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint32(d114.Imm.Int()))))}
 		} else {
-			ctx.EmitShlRegImm8(d174.Reg, 32)
-			ctx.EmitShrRegImm8(d174.Reg, 32)
+			r33 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r33, d114.Reg)
+			ctx.EmitShlRegImm8(r33, 32)
+			ctx.EmitShrRegImm8(r33, 32)
+			d117 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r33}
+			ctx.BindReg(r33, &d117)
 		}
-		ctx.EmitStoreToStack(d174, int32(bbs[4].PhiBase)+int32(16))
-		if d6.Loc == scm.LocReg || d6.Loc == scm.LocFPReg {
-			ctx.UnprotectReg(d6.Reg)
-		} else if d6.Loc == scm.LocRegPair {
-			ctx.UnprotectReg(d6.Reg)
-			ctx.UnprotectReg(d6.Reg2)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d117)
+		ctx.EnsureDesc(&d116)
+		ctx.EnsureDescsTogether(&d117, &d116)
+		if d117.Loc == scm.LocImm && d116.Loc == scm.LocImm {
+			d118 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d117.Imm.Int() * d116.Imm.Int())}
+		} else if d117.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d116)
+			scratch := ctx.AllocRegExcept(d116.Reg)
+			ctx.EmitMovRegReg(scratch, d116.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d117.Imm.Int())
+			d118 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d118)
+		} else if d116.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d117)
+			scratch := ctx.AllocRegExcept(d117.Reg)
+			ctx.EmitMovRegReg(scratch, d117.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d116.Imm.Int())
+			d118 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d118)
+		} else {
+			ctx.EnsureDesc(&d117)
+			ctx.SyncDesc(&d116)
+			r34 := ctx.AllocRegExcept(d117.Reg, d116.Reg)
+			ctx.EmitMovRegReg(r34, d117.Reg)
+			ctx.EmitIntBinary(scm.JITIntMul, 64, r34, &d116)
+			d118 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r34}
+			ctx.BindReg(r34, &d118)
 		}
-		return bbs[4].Render()
+		if d118.Loc == scm.LocReg && d117.Loc == scm.LocReg && d118.Reg == d117.Reg {
+			ctx.TransferReg(d117.Reg)
+			d117.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d117)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d118)
+		if d118.Loc == scm.LocImm {
+			d119 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d118.Imm.Int() / 64)}
+		} else {
+			r35 := ctx.AllocRegExcept(d118.Reg)
+			ctx.EmitMovRegReg(r35, d118.Reg)
+			ctx.EmitShrRegImm8(r35, 6)
+			d119 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r35}
+			ctx.BindReg(r35, &d119)
+		}
+		if d119.Loc == scm.LocReg && d118.Loc == scm.LocReg && d119.Reg == d118.Reg {
+			ctx.TransferReg(d118.Reg)
+			d118.Loc = scm.LocNone
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d118)
+		if d118.Loc == scm.LocImm {
+			d120 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d118.Imm.Int() % 64)}
+		} else {
+			r36 := ctx.AllocRegExcept(d118.Reg)
+			ctx.EmitMovRegReg(r36, d118.Reg)
+			ctx.EmitAndRegImm32(r36, 63)
+			d120 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r36}
+			ctx.BindReg(r36, &d120)
+		}
+		if d120.Loc == scm.LocReg && d118.Loc == scm.LocReg && d120.Reg == d118.Reg {
+			ctx.TransferReg(d118.Reg)
+			d118.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d118)
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 24
+			dataPtr := *(*uintptr)(unsafe.Pointer(fieldAddr))
+			sliceLen := *(*int)(unsafe.Pointer(fieldAddr + 8))
+			sliceCap := *(*int)(unsafe.Pointer(fieldAddr + 16))
+			d121 = scm.JITValueDesc{Loc: scm.LocMem, Type: scm.TagSlice, MemPtr: dataPtr, KnownSliceLen: int32(sliceLen), KnownSliceCap: int32(sliceCap), SliceSizeKnown: true, GoArray: true, RelocatablePointer: true, Rooted: true}
+		} else {
+			r37 := ctx.AllocReg()
+			r38 := ctx.AllocRegExcept(r37)
+			r39 := ctx.AllocRegExcept(r37, r38)
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 24)
+			ctx.EmitMovRegMem(r37, thisptr.Reg, off)
+			ctx.EmitMovRegMem(r38, thisptr.Reg, off+8)
+			ctx.EmitMovRegMem(r39, thisptr.Reg, off+16)
+			d121 = scm.JITValueDesc{Loc: scm.LocRegTriple, Type: scm.TagSlice, Reg: r37, Reg2: r38, Reg3: r39}
+			ctx.BindReg(r37, &d121)
+			ctx.BindReg(r38, &d121)
+			ctx.BindReg(r39, &d121)
+			ctx.BindReg(r37, &d121)
+			ctx.BindReg(r38, &d121)
+			ctx.BindReg(r39, &d121)
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d119)
+		ctx.ReclaimUntrackedRegs()
+		d122 = ctx.EmitLoadScalarSliceElement(&d121, &d119, 8, scm.TagInt)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d122)
+		ctx.EnsureDesc(&d120)
+		ctx.EnsureDescsTogether(&d122, &d120)
+		if d122.Loc == scm.LocImm && d120.Loc == scm.LocImm {
+			d123 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d122.Imm.Int()) << uint64(d120.Imm.Int())))}
+		} else if d120.Loc == scm.LocImm {
+			r40 := ctx.AllocRegExcept(d122.Reg)
+			ctx.EmitMovRegReg(r40, d122.Reg)
+			ctx.EmitShlRegImm8(r40, uint8(d120.Imm.Int()))
+			d123 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r40}
+			ctx.BindReg(r40, &d123)
+		} else {
+			shiftSrc := d122.Reg
+			r41 := ctx.AllocRegExcept(d122.Reg, d120.Reg)
+			ctx.EmitMovRegReg(r41, d122.Reg)
+			shiftSrc = r41
+			ctx.EmitShiftLeft(shiftSrc, d120.Reg, true)
+			d123 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d123)
+		}
+		if d123.Loc == scm.LocReg && d122.Loc == scm.LocReg && d123.Reg == d122.Reg {
+			ctx.TransferReg(d122.Reg)
+			d122.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d122)
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d119)
+		ctx.EnsureDesc(&d119)
+		if d119.Loc == scm.LocImm {
+			d124 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d119.Imm.Int() + 1)}
+		} else {
+			scratch := ctx.AllocRegExcept(d119.Reg)
+			ctx.EmitMovRegReg(scratch, d119.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, 1)
+			d124 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d124)
+		}
+		if d124.Loc == scm.LocReg && d119.Loc == scm.LocReg && d124.Reg == d119.Reg {
+			ctx.TransferReg(d119.Reg)
+			d119.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d119)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d124)
+		ctx.ReclaimUntrackedRegs()
+		d125 = ctx.EmitLoadScalarSliceElement(&d121, &d124, 8, scm.TagInt)
+		ctx.FreeDesc(&d124)
+		ctx.ReclaimUntrackedRegs()
+		d126 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
+		ctx.EnsureDesc(&d120)
+		ctx.EnsureDescsTogether(&d126, &d120)
+		if d126.Loc == scm.LocImm && d120.Loc == scm.LocImm {
+			d127 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d126.Imm.Int() - d120.Imm.Int())}
+		} else if d120.Loc == scm.LocImm && d120.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d126)
+			r42 := ctx.AllocRegExcept(d126.Reg)
+			ctx.EmitMovRegReg(r42, d126.Reg)
+			d127 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r42}
+			ctx.BindReg(r42, &d127)
+		} else if d126.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d120)
+			scratch := ctx.AllocRegExcept(d120.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d126.Imm.Int()))
+			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d120)
+			d127 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d127)
+		} else if d120.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d126)
+			scratch := ctx.AllocRegExcept(d126.Reg)
+			ctx.EmitMovRegReg(scratch, d126.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d120.Imm.Int())
+			d127 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d127)
+		} else {
+			ctx.EnsureDesc(&d126)
+			ctx.SyncDesc(&d120)
+			r43 := ctx.AllocRegExcept(d126.Reg, d120.Reg)
+			ctx.EmitMovRegReg(r43, d126.Reg)
+			ctx.EmitIntBinary(scm.JITIntSub, 64, r43, &d120)
+			d127 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r43}
+			ctx.BindReg(r43, &d127)
+		}
+		if d127.Loc == scm.LocReg && d126.Loc == scm.LocReg && d127.Reg == d126.Reg {
+			ctx.TransferReg(d126.Reg)
+			d126.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d120)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d125)
+		ctx.EnsureDesc(&d127)
+		ctx.EnsureDescsTogether(&d125, &d127)
+		if d125.Loc == scm.LocImm && d127.Loc == scm.LocImm {
+			d128 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d125.Imm.Int()) >> uint64(d127.Imm.Int())))}
+		} else if d127.Loc == scm.LocImm {
+			r44 := ctx.AllocRegExcept(d125.Reg)
+			ctx.EmitMovRegReg(r44, d125.Reg)
+			ctx.EmitShrRegImm8(r44, uint8(d127.Imm.Int()))
+			d128 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r44}
+			ctx.BindReg(r44, &d128)
+		} else {
+			shiftSrc := d125.Reg
+			r45 := ctx.AllocRegExcept(d125.Reg, d127.Reg)
+			ctx.EmitMovRegReg(r45, d125.Reg)
+			shiftSrc = r45
+			ctx.EmitShiftRight(shiftSrc, d127.Reg, false)
+			d128 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d128)
+		}
+		if d128.Loc == scm.LocReg && d125.Loc == scm.LocReg && d128.Reg == d125.Reg {
+			ctx.TransferReg(d125.Reg)
+			d125.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d125)
+		ctx.FreeDesc(&d127)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d123)
+		ctx.EnsureDesc(&d128)
+		if d123.Loc == scm.LocImm && d128.Loc == scm.LocImm {
+			d129 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d123.Imm.Int() | d128.Imm.Int())}
+		} else if d123.Loc == scm.LocImm && d123.Imm.Int() == 0 {
+			d129 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d128.Reg}
+			ctx.BindReg(d128.Reg, &d129)
+		} else if d128.Loc == scm.LocImm && d128.Imm.Int() == 0 {
+			r46 := ctx.AllocRegExcept(d123.Reg)
+			ctx.EmitMovRegReg(r46, d123.Reg)
+			d129 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r46}
+			ctx.BindReg(r46, &d129)
+		} else if d123.Loc == scm.LocImm {
+			scratch := ctx.AllocRegExcept(d128.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d123.Imm.Int()))
+			ctx.EmitOrInt64(scratch, d128.Reg)
+			d129 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d129)
+		} else if d128.Loc == scm.LocImm {
+			r47 := ctx.AllocRegExcept(d123.Reg)
+			ctx.EmitMovRegReg(r47, d123.Reg)
+			if d128.Imm.Int() >= -2147483648 && d128.Imm.Int() <= 2147483647 {
+				ctx.EmitOrRegImm32(r47, int32(d128.Imm.Int()))
+			} else {
+				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d128.Imm.Int()))
+				ctx.EmitOrInt64(r47, ctx.ScratchReg)
+			}
+			d129 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r47}
+			ctx.BindReg(r47, &d129)
+		} else {
+			r48 := ctx.AllocRegExcept(d123.Reg, d128.Reg)
+			ctx.EmitMovRegReg(r48, d123.Reg)
+			ctx.EmitOrInt64(r48, d128.Reg)
+			d129 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r48}
+			ctx.BindReg(r48, &d129)
+		}
+		if d129.Loc == scm.LocReg && d123.Loc == scm.LocReg && d129.Reg == d123.Reg {
+			ctx.TransferReg(d123.Reg)
+			d123.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d123)
+		ctx.FreeDesc(&d128)
+		ctx.ReclaimUntrackedRegs()
+		d130 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
+		ctx.EnsureDesc(&d116)
+		ctx.EnsureDescsTogether(&d130, &d116)
+		if d130.Loc == scm.LocImm && d116.Loc == scm.LocImm {
+			d131 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d130.Imm.Int() - d116.Imm.Int())}
+		} else if d116.Loc == scm.LocImm && d116.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d130)
+			r49 := ctx.AllocRegExcept(d130.Reg)
+			ctx.EmitMovRegReg(r49, d130.Reg)
+			d131 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r49}
+			ctx.BindReg(r49, &d131)
+		} else if d130.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d116)
+			scratch := ctx.AllocRegExcept(d116.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d130.Imm.Int()))
+			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d116)
+			d131 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d131)
+		} else if d116.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d130)
+			scratch := ctx.AllocRegExcept(d130.Reg)
+			ctx.EmitMovRegReg(scratch, d130.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d116.Imm.Int())
+			d131 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d131)
+		} else {
+			ctx.EnsureDesc(&d130)
+			ctx.SyncDesc(&d116)
+			r50 := ctx.AllocRegExcept(d130.Reg, d116.Reg)
+			ctx.EmitMovRegReg(r50, d130.Reg)
+			ctx.EmitIntBinary(scm.JITIntSub, 64, r50, &d116)
+			d131 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r50}
+			ctx.BindReg(r50, &d131)
+		}
+		if d131.Loc == scm.LocReg && d130.Loc == scm.LocReg && d131.Reg == d130.Reg {
+			ctx.TransferReg(d130.Reg)
+			d130.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d116)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d129)
+		ctx.EnsureDesc(&d131)
+		ctx.EnsureDescsTogether(&d129, &d131)
+		if d129.Loc == scm.LocImm && d131.Loc == scm.LocImm {
+			d132 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d129.Imm.Int()) >> uint64(d131.Imm.Int())))}
+		} else if d131.Loc == scm.LocImm {
+			r51 := ctx.AllocRegExcept(d129.Reg)
+			ctx.EmitMovRegReg(r51, d129.Reg)
+			ctx.EmitShrRegImm8(r51, uint8(d131.Imm.Int()))
+			d132 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r51}
+			ctx.BindReg(r51, &d132)
+		} else {
+			shiftSrc := d129.Reg
+			r52 := ctx.AllocRegExcept(d129.Reg, d131.Reg)
+			ctx.EmitMovRegReg(r52, d129.Reg)
+			shiftSrc = r52
+			ctx.EmitShiftRight(shiftSrc, d131.Reg, false)
+			d132 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d132)
+		}
+		if d132.Loc == scm.LocReg && d129.Loc == scm.LocReg && d132.Reg == d129.Reg {
+			ctx.TransferReg(d129.Reg)
+			d129.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d129)
+		ctx.FreeDesc(&d131)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d132)
+		ctx.EnsureDesc(&d132)
+		ctx.EnsureDesc(&d132)
+		if d132.Loc == scm.LocImm {
+			d133 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(int64(uint64(d132.Imm.Int()))))}
+		} else {
+			r53 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r53, d132.Reg)
+			d133 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r53}
+			ctx.BindReg(r53, &d133)
+		}
+		ctx.FreeDesc(&d132)
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 56
+			val := *(*int64)(unsafe.Pointer(fieldAddr))
+			d134 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(val)}
+		} else {
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 56)
+			r54 := ctx.AllocReg()
+			ctx.EmitMovRegMem(r54, thisptr.Reg, off)
+			d134 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r54}
+			ctx.BindReg(r54, &d134)
+		}
+		ctx.EnsureDesc(&d133)
+		ctx.EnsureDesc(&d134)
+		ctx.EnsureDescsTogether(&d133, &d134)
+		if d133.Loc == scm.LocImm && d134.Loc == scm.LocImm {
+			d135 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d133.Imm.Int() + d134.Imm.Int())}
+		} else if d134.Loc == scm.LocImm && d134.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d133)
+			r55 := ctx.AllocRegExcept(d133.Reg)
+			ctx.EmitMovRegReg(r55, d133.Reg)
+			d135 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r55}
+			ctx.BindReg(r55, &d135)
+		} else if d133.Loc == scm.LocImm && d133.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d134)
+			d135 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d134.Reg}
+			ctx.BindReg(d134.Reg, &d135)
+		} else if d133.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d134)
+			scratch := ctx.AllocRegExcept(d134.Reg)
+			ctx.EmitMovRegReg(scratch, d134.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d133.Imm.Int())
+			d135 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d135)
+		} else if d134.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d133)
+			scratch := ctx.AllocRegExcept(d133.Reg)
+			ctx.EmitMovRegReg(scratch, d133.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d134.Imm.Int())
+			d135 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d135)
+		} else {
+			ctx.EnsureDesc(&d133)
+			ctx.SyncDesc(&d134)
+			r56 := ctx.AllocRegExcept(d133.Reg, d134.Reg)
+			ctx.EmitMovRegReg(r56, d133.Reg)
+			ctx.EmitIntBinary(scm.JITIntAdd, 64, r56, &d134)
+			d135 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r56}
+			ctx.BindReg(r56, &d135)
+		}
+		if d135.Loc == scm.LocReg && d133.Loc == scm.LocReg && d135.Reg == d133.Reg {
+			ctx.TransferReg(d133.Reg)
+			d133.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d133)
+		ctx.FreeDesc(&d134)
+		ctx.EnsureDesc(&d135)
+		ctx.EnsureDesc(&d135)
+		if d135.Loc == scm.LocImm {
+			d136 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint32(int64(d135.Imm.Int()))))}
+		} else {
+			r57 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r57, d135.Reg)
+			ctx.EmitShlRegImm8(r57, 32)
+			ctx.EmitShrRegImm8(r57, 32)
+			d136 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r57}
+			ctx.BindReg(r57, &d136)
+		}
+		ctx.FreeDesc(&d135)
+		ctx.EnsureDesc(&idxInt)
+		ctx.EnsureDesc(&d136)
+		ctx.EnsureDescsTogether(&idxInt, &d136)
+		if idxInt.Loc == scm.LocImm && d136.Loc == scm.LocImm {
+			d137 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(uint64(idxInt.Imm.Int()) < uint64(d136.Imm.Int()))}
+		} else if d136.Loc == scm.LocImm {
+			r58 := ctx.AllocRegExcept(idxInt.Reg)
+			if d136.Imm.Int() >= -2147483648 && d136.Imm.Int() <= 2147483647 {
+				ctx.EmitCmpRegImm32(idxInt.Reg, int32(d136.Imm.Int()))
+			} else {
+				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d136.Imm.Int()))
+				ctx.EmitCmpInt64(idxInt.Reg, ctx.ScratchReg)
+			}
+			d137 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r58, Condition: scm.CondUnsignedBelow}
+			ctx.BindReg(r58, &d137)
+		} else if idxInt.Loc == scm.LocImm {
+			r59 := ctx.AllocReg()
+			ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(idxInt.Imm.Int()))
+			ctx.EmitCmpInt64(ctx.ScratchReg, d136.Reg)
+			d137 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r59, Condition: scm.CondUnsignedBelow}
+			ctx.BindReg(r59, &d137)
+		} else {
+			r60 := ctx.AllocRegExcept(idxInt.Reg)
+			ctx.EmitCmpInt64(idxInt.Reg, d136.Reg)
+			d137 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r60, Condition: scm.CondUnsignedBelow}
+			ctx.BindReg(r60, &d137)
+		}
+		ctx.FreeDesc(&d136)
+		d138 = d137
+		ctx.SyncDesc(&d138)
+		if d138.Loc != scm.LocImm && d138.Loc != scm.LocFlags {
+			panic("jit: fused If condition is neither scm.LocImm nor scm.LocFlags")
+		}
+		if d138.Loc == scm.LocImm {
+			if d138.Imm.Bool() {
+				return bbs[5].Render()
+			}
+			return bbs[7].Render()
+		}
+		ctx.EmitJump(d138.Condition, lbl6)
+		if bbs[7].Rendered {
+			ctx.EmitJmp(lbl8)
+		}
+		ctx.FreeDesc(&d137)
+		ctx.FlushRegisterMoves()
+		if !bbs[7].Rendered {
+			snap139 := d5
+			snap140 := d6
+			snap141 := d7
+			snap142 := d8
+			snap143 := d9
+			snap144 := d10
+			snap145 := d11
+			snap146 := d12
+			snap147 := d13
+			snap148 := d14
+			snap149 := d15
+			snap150 := d16
+			snap151 := d17
+			snap152 := d46
+			snap153 := d47
+			snap154 := d48
+			snap155 := d49
+			snap156 := d50
+			snap157 := d51
+			snap158 := d52
+			snap159 := d53
+			snap160 := d54
+			snap161 := d55
+			snap162 := d56
+			snap163 := d57
+			snap164 := d58
+			snap165 := d59
+			snap166 := d60
+			snap167 := d61
+			snap168 := d62
+			snap169 := d63
+			snap170 := d64
+			snap171 := d65
+			snap172 := d66
+			snap173 := d67
+			snap174 := d68
+			snap175 := d69
+			snap176 := d70
+			snap177 := d71
+			snap178 := d72
+			snap179 := d114
+			snap180 := d115
+			snap181 := d116
+			snap182 := d117
+			snap183 := d118
+			snap184 := d119
+			snap185 := d120
+			snap186 := d121
+			snap187 := d122
+			snap188 := d123
+			snap189 := d124
+			snap190 := d125
+			snap191 := d126
+			snap192 := d127
+			snap193 := d128
+			snap194 := d129
+			snap195 := d130
+			snap196 := d131
+			snap197 := d132
+			snap198 := d133
+			snap199 := d134
+			snap200 := d135
+			snap201 := d136
+			snap202 := d137
+			snap203 := d138
+			alloc204 := ctx.SnapshotAllocState()
+			bbs[7].Render()
+			ctx.RestoreAllocState(alloc204)
+			d5 = snap139
+			d6 = snap140
+			d7 = snap141
+			d8 = snap142
+			d9 = snap143
+			d10 = snap144
+			d11 = snap145
+			d12 = snap146
+			d13 = snap147
+			d14 = snap148
+			d15 = snap149
+			d16 = snap150
+			d17 = snap151
+			d46 = snap152
+			d47 = snap153
+			d48 = snap154
+			d49 = snap155
+			d50 = snap156
+			d51 = snap157
+			d52 = snap158
+			d53 = snap159
+			d54 = snap160
+			d55 = snap161
+			d56 = snap162
+			d57 = snap163
+			d58 = snap164
+			d59 = snap165
+			d60 = snap166
+			d61 = snap167
+			d62 = snap168
+			d63 = snap169
+			d64 = snap170
+			d65 = snap171
+			d66 = snap172
+			d67 = snap173
+			d68 = snap174
+			d69 = snap175
+			d70 = snap176
+			d71 = snap177
+			d72 = snap178
+			d114 = snap179
+			d115 = snap180
+			d116 = snap181
+			d117 = snap182
+			d118 = snap183
+			d119 = snap184
+			d120 = snap185
+			d121 = snap186
+			d122 = snap187
+			d123 = snap188
+			d124 = snap189
+			d125 = snap190
+			d126 = snap191
+			d127 = snap192
+			d128 = snap193
+			d129 = snap194
+			d130 = snap195
+			d131 = snap196
+			d132 = snap197
+			d133 = snap198
+			d134 = snap199
+			d135 = snap200
+			d136 = snap201
+			d137 = snap202
+			d138 = snap203
+		}
+		if !bbs[5].Rendered {
+			return bbs[5].Render()
+		}
+		return result
 		return result
 	}
 	bbs[4].Render = func() scm.JITValueDesc {
@@ -2049,423 +2298,95 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_4 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl5)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
 		ctx.ReclaimUntrackedRegs()
 		ctx.StabilizeDescForControlFlow(&d9)
-		ctx.StabilizeDescForControlFlow(&d10)
-		ctx.StabilizeDescForControlFlow(&d11)
-		ctx.EnsureDesc(&d10)
-		ctx.EnsureDesc(&d11)
-		ctx.EnsureDescsTogether(&d10, &d11)
-		if d10.Loc == scm.LocImm && d11.Loc == scm.LocImm {
-			d175 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(uint64(d10.Imm.Int()) == uint64(d11.Imm.Int()))}
-		} else if d11.Loc == scm.LocImm {
-			r60 := ctx.AllocRegExcept(d10.Reg)
-			if d11.Imm.Int() >= -2147483648 && d11.Imm.Int() <= 2147483647 {
-				ctx.EmitCmpRegImm32(d10.Reg, int32(d11.Imm.Int()))
-			} else {
-				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d11.Imm.Int()))
-				ctx.EmitCmpInt64(d10.Reg, ctx.ScratchReg)
-			}
-			d175 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r60, Condition: scm.CondEqual}
-			ctx.BindReg(r60, &d175)
-		} else if d10.Loc == scm.LocImm {
-			r61 := ctx.AllocReg()
-			ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d10.Imm.Int()))
-			ctx.EmitCmpInt64(ctx.ScratchReg, d11.Reg)
-			d175 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r61, Condition: scm.CondEqual}
-			ctx.BindReg(r61, &d175)
+		ctx.EnsureDesc(&d9)
+		ctx.EnsureDesc(&d9)
+		if d9.Loc == scm.LocImm {
+			d205 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(int64(uint32(d9.Imm.Int()))))}
 		} else {
-			r62 := ctx.AllocRegExcept(d10.Reg)
-			ctx.EmitCmpInt64(d10.Reg, d11.Reg)
-			d175 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r62, Condition: scm.CondEqual}
-			ctx.BindReg(r62, &d175)
+			r61 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r61, d9.Reg)
+			ctx.EmitShlRegImm8(r61, 32)
+			ctx.EmitShrRegImm8(r61, 32)
+			d205 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r61}
+			ctx.BindReg(r61, &d205)
 		}
-		d176 = d175
-		ctx.SyncDesc(&d176)
-		if d176.Loc != scm.LocImm && d176.Loc != scm.LocFlags {
-			panic("jit: fused If condition is neither scm.LocImm nor scm.LocFlags")
-		}
-		if d176.Loc == scm.LocImm {
-			if d176.Imm.Bool() {
-				ctx.SyncDesc(&d10)
-				if d10.Loc == scm.LocReg || d10.Loc == scm.LocFPReg {
-					ctx.ProtectReg(d10.Reg)
-				} else if d10.Loc == scm.LocRegPair {
-					ctx.ProtectReg(d10.Reg)
-					ctx.ProtectReg(d10.Reg2)
-				}
-				d177 = d10
-				if d177.Loc == scm.LocNone {
-					panic("jit: phi source has no location")
-				}
-				ctx.EnsureDesc(&d177)
-				d178 = d177
-				if d178.Loc == scm.LocImm {
-					d178 = scm.JITValueDesc{Loc: scm.LocImm, Type: d178.Type, Imm: scm.NewInt(int64(uint64(d178.Imm.Int()) & 0xffffffff))}
-				} else {
-					ctx.EmitShlRegImm8(d178.Reg, 32)
-					ctx.EmitShrRegImm8(d178.Reg, 32)
-				}
-				ctx.EmitStoreToStack(d178, int32(bbs[2].PhiBase)+int32(0))
-				if d10.Loc == scm.LocReg || d10.Loc == scm.LocFPReg {
-					ctx.UnprotectReg(d10.Reg)
-				} else if d10.Loc == scm.LocRegPair {
-					ctx.UnprotectReg(d10.Reg)
-					ctx.UnprotectReg(d10.Reg2)
-				}
-				return bbs[2].Render()
+		ctx.EnsureDesc(&d205)
+		if thisptr.Loc == scm.LocImm {
+			baseReg := ctx.AllocReg()
+			if d205.Loc == scm.LocReg {
+				ctx.FreeReg(baseReg)
+				baseReg = ctx.AllocRegExcept(d205.Reg)
 			}
-			return bbs[6].Render()
+			ctx.EmitMovRegImm64(baseReg, uint64(uintptr(thisptr.Imm.Int())+unsafe.Offsetof((*StorageSeq)(nil).lastValue)))
+			if d205.Loc == scm.LocImm {
+				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d205.Imm.Int()))
+				ctx.EmitAtomicStore64(ctx.ScratchReg, baseReg, 0)
+			} else {
+				ctx.EmitAtomicStore64(d205.Reg, baseReg, 0)
+			}
+			ctx.FreeReg(baseReg)
+		} else {
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).lastValue))
+			if d205.Loc == scm.LocImm {
+				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d205.Imm.Int()))
+				ctx.EmitAtomicStore64(ctx.ScratchReg, thisptr.Reg, off)
+			} else {
+				ctx.EmitAtomicStore64(d205.Reg, thisptr.Reg, off)
+			}
 		}
-		lbl17 := ctx.ReserveLabel()
-		ctx.EmitJump(d176.Condition, lbl17)
-		ctx.EmitJmp(lbl7)
-		ctx.FreeDesc(&d175)
-		snap179 := d5
-		snap180 := d6
-		snap181 := d7
-		snap182 := d8
-		snap183 := d9
-		snap184 := d10
-		snap185 := d11
-		snap186 := d12
-		snap187 := d13
-		snap188 := d14
-		snap189 := d15
-		snap190 := d16
-		snap191 := d17
-		snap192 := d18
-		snap193 := d19
-		snap194 := d20
-		snap195 := d21
-		snap196 := d22
-		snap197 := d23
-		snap198 := d24
-		snap199 := d25
-		snap200 := d26
-		snap201 := d27
-		snap202 := d28
-		snap203 := d29
-		snap204 := d30
-		snap205 := d31
-		snap206 := d32
-		snap207 := d33
-		snap208 := d34
-		snap209 := d35
-		snap210 := d36
-		snap211 := d37
-		snap212 := d38
-		snap213 := d39
-		snap214 := d40
-		snap215 := d41
-		snap216 := d42
-		snap217 := d43
-		snap218 := d44
-		snap219 := d86
-		snap220 := d87
-		snap221 := d88
-		snap222 := d89
-		snap223 := d90
-		snap224 := d91
-		snap225 := d92
-		snap226 := d93
-		snap227 := d94
-		snap228 := d95
-		snap229 := d96
-		snap230 := d97
-		snap231 := d98
-		snap232 := d99
-		snap233 := d100
-		snap234 := d101
-		snap235 := d102
-		snap236 := d103
-		snap237 := d104
-		snap238 := d105
-		snap239 := d106
-		snap240 := d107
-		snap241 := d171
-		snap242 := d172
-		snap243 := d173
-		snap244 := d174
-		snap245 := d175
-		snap246 := d176
-		snap247 := d177
-		snap248 := d178
-		alloc249 := ctx.SnapshotAllocState()
-		ctx.MarkLabel(lbl17)
-		ctx.SyncDesc(&d10)
-		if d10.Loc == scm.LocReg || d10.Loc == scm.LocFPReg {
-			ctx.ProtectReg(d10.Reg)
-		} else if d10.Loc == scm.LocRegPair {
-			ctx.ProtectReg(d10.Reg)
-			ctx.ProtectReg(d10.Reg2)
+		ctx.FreeDesc(&d205)
+		ctx.SyncDesc(&d9)
+		if d9.Loc == scm.LocReg || d9.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d9.Reg)
+		} else if d9.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d9.Reg)
+			ctx.ProtectReg(d9.Reg2)
 		}
-		d250 = d10
-		if d250.Loc == scm.LocNone {
+		d206 = d9
+		if d206.Loc == scm.LocNone {
 			panic("jit: phi source has no location")
 		}
-		ctx.EnsureDesc(&d250)
-		d251 = d250
-		if d251.Loc == scm.LocImm {
-			d251 = scm.JITValueDesc{Loc: scm.LocImm, Type: d251.Type, Imm: scm.NewInt(int64(uint64(d251.Imm.Int()) & 0xffffffff))}
+		ctx.EnsureDesc(&d206)
+		d207 = d206
+		if d207.Loc == scm.LocImm {
+			d207 = scm.JITValueDesc{Loc: scm.LocImm, Type: d207.Type, Imm: scm.NewInt(int64(uint64(d207.Imm.Int()) & 0xffffffff))}
 		} else {
-			ctx.EmitShlRegImm8(d251.Reg, 32)
-			ctx.EmitShrRegImm8(d251.Reg, 32)
+			ctx.EmitShlRegImm8(d207.Reg, 32)
+			ctx.EmitShrRegImm8(d207.Reg, 32)
 		}
-		ctx.EmitStoreToStack(d251, int32(bbs[2].PhiBase)+int32(0))
-		if d10.Loc == scm.LocReg || d10.Loc == scm.LocFPReg {
-			ctx.UnprotectReg(d10.Reg)
-		} else if d10.Loc == scm.LocRegPair {
-			ctx.UnprotectReg(d10.Reg)
-			ctx.UnprotectReg(d10.Reg2)
+		ctx.EmitStoreToStack(d207, int32(bbs[2].PhiBase)+int32(0))
+		if d9.Loc == scm.LocReg || d9.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d9.Reg)
+		} else if d9.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d9.Reg)
+			ctx.UnprotectReg(d9.Reg2)
 		}
-		ctx.EmitJmp(lbl3)
-		ctx.RestoreAllocState(alloc249)
-		d5 = snap179
-		d6 = snap180
-		d7 = snap181
-		d8 = snap182
-		d9 = snap183
-		d10 = snap184
-		d11 = snap185
-		d12 = snap186
-		d13 = snap187
-		d14 = snap188
-		d15 = snap189
-		d16 = snap190
-		d17 = snap191
-		d18 = snap192
-		d19 = snap193
-		d20 = snap194
-		d21 = snap195
-		d22 = snap196
-		d23 = snap197
-		d24 = snap198
-		d25 = snap199
-		d26 = snap200
-		d27 = snap201
-		d28 = snap202
-		d29 = snap203
-		d30 = snap204
-		d31 = snap205
-		d32 = snap206
-		d33 = snap207
-		d34 = snap208
-		d35 = snap209
-		d36 = snap210
-		d37 = snap211
-		d38 = snap212
-		d39 = snap213
-		d40 = snap214
-		d41 = snap215
-		d42 = snap216
-		d43 = snap217
-		d44 = snap218
-		d86 = snap219
-		d87 = snap220
-		d88 = snap221
-		d89 = snap222
-		d90 = snap223
-		d91 = snap224
-		d92 = snap225
-		d93 = snap226
-		d94 = snap227
-		d95 = snap228
-		d96 = snap229
-		d97 = snap230
-		d98 = snap231
-		d99 = snap232
-		d100 = snap233
-		d101 = snap234
-		d102 = snap235
-		d103 = snap236
-		d104 = snap237
-		d105 = snap238
-		d106 = snap239
-		d107 = snap240
-		d171 = snap241
-		d172 = snap242
-		d173 = snap243
-		d174 = snap244
-		d175 = snap245
-		d176 = snap246
-		d177 = snap247
-		d178 = snap248
-		if !bbs[2].Rendered {
-			snap252 := d5
-			snap253 := d6
-			snap254 := d7
-			snap255 := d8
-			snap256 := d9
-			snap257 := d10
-			snap258 := d11
-			snap259 := d12
-			snap260 := d13
-			snap261 := d14
-			snap262 := d15
-			snap263 := d16
-			snap264 := d17
-			snap265 := d18
-			snap266 := d19
-			snap267 := d20
-			snap268 := d21
-			snap269 := d22
-			snap270 := d23
-			snap271 := d24
-			snap272 := d25
-			snap273 := d26
-			snap274 := d27
-			snap275 := d28
-			snap276 := d29
-			snap277 := d30
-			snap278 := d31
-			snap279 := d32
-			snap280 := d33
-			snap281 := d34
-			snap282 := d35
-			snap283 := d36
-			snap284 := d37
-			snap285 := d38
-			snap286 := d39
-			snap287 := d40
-			snap288 := d41
-			snap289 := d42
-			snap290 := d43
-			snap291 := d44
-			snap292 := d86
-			snap293 := d87
-			snap294 := d88
-			snap295 := d89
-			snap296 := d90
-			snap297 := d91
-			snap298 := d92
-			snap299 := d93
-			snap300 := d94
-			snap301 := d95
-			snap302 := d96
-			snap303 := d97
-			snap304 := d98
-			snap305 := d99
-			snap306 := d100
-			snap307 := d101
-			snap308 := d102
-			snap309 := d103
-			snap310 := d104
-			snap311 := d105
-			snap312 := d106
-			snap313 := d107
-			snap314 := d171
-			snap315 := d172
-			snap316 := d173
-			snap317 := d174
-			snap318 := d175
-			snap319 := d176
-			snap320 := d177
-			snap321 := d178
-			snap322 := d250
-			snap323 := d251
-			alloc324 := ctx.SnapshotAllocState()
-			bbs[2].Render()
-			ctx.RestoreAllocState(alloc324)
-			d5 = snap252
-			d6 = snap253
-			d7 = snap254
-			d8 = snap255
-			d9 = snap256
-			d10 = snap257
-			d11 = snap258
-			d12 = snap259
-			d13 = snap260
-			d14 = snap261
-			d15 = snap262
-			d16 = snap263
-			d17 = snap264
-			d18 = snap265
-			d19 = snap266
-			d20 = snap267
-			d21 = snap268
-			d22 = snap269
-			d23 = snap270
-			d24 = snap271
-			d25 = snap272
-			d26 = snap273
-			d27 = snap274
-			d28 = snap275
-			d29 = snap276
-			d30 = snap277
-			d31 = snap278
-			d32 = snap279
-			d33 = snap280
-			d34 = snap281
-			d35 = snap282
-			d36 = snap283
-			d37 = snap284
-			d38 = snap285
-			d39 = snap286
-			d40 = snap287
-			d41 = snap288
-			d42 = snap289
-			d43 = snap290
-			d44 = snap291
-			d86 = snap292
-			d87 = snap293
-			d88 = snap294
-			d89 = snap295
-			d90 = snap296
-			d91 = snap297
-			d92 = snap298
-			d93 = snap299
-			d94 = snap300
-			d95 = snap301
-			d96 = snap302
-			d97 = snap303
-			d98 = snap304
-			d99 = snap305
-			d100 = snap306
-			d101 = snap307
-			d102 = snap308
-			d103 = snap309
-			d104 = snap310
-			d105 = snap311
-			d106 = snap312
-			d107 = snap313
-			d171 = snap314
-			d172 = snap315
-			d173 = snap316
-			d174 = snap317
-			d175 = snap318
-			d176 = snap319
-			d177 = snap320
-			d178 = snap321
-			d250 = snap322
-			d251 = snap323
-		}
-		if !bbs[6].Rendered {
-			return bbs[6].Render()
-		}
-		return result
+		return bbs[2].Render()
 		return result
 	}
 	bbs[5].Render = func() scm.JITValueDesc {
@@ -2478,100 +2399,93 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_5 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl6)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d5)
-		ctx.EnsureDesc(&d5)
-		if d5.Loc == scm.LocImm {
-			d325 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d5.Imm.Int() + 1)}
+		ctx.EnsureDesc(&d7)
+		ctx.EnsureDesc(&d7)
+		if d7.Loc == scm.LocImm {
+			d208 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d7.Imm.Int() - 1)}
 		} else {
-			scratch := ctx.AllocRegExcept(d5.Reg)
-			ctx.EmitMovRegReg(scratch, d5.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 32, scratch, 1)
-			d325 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d325)
+			scratch := ctx.AllocRegExcept(d7.Reg)
+			ctx.EmitMovRegReg(scratch, d7.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 32, scratch, 1)
+			d208 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d208)
 		}
-		if d325.Loc == scm.LocReg && d5.Loc == scm.LocReg && d325.Reg == d5.Reg {
-			ctx.TransferReg(d5.Reg)
-			d5.Loc = scm.LocNone
+		if d208.Loc == scm.LocReg && d7.Loc == scm.LocReg && d208.Reg == d7.Reg {
+			ctx.TransferReg(d7.Reg)
+			d7.Loc = scm.LocNone
 		}
-		ctx.EnsureDesc(&d325)
-		ctx.EmitStoreToStack(d325, int32(bbs[4].PhiBase)+int32(0))
-		ctx.StabilizeDescForControlFlow(&d325)
-		ctx.SyncDesc(&d5)
-		if d5.Loc == scm.LocReg || d5.Loc == scm.LocFPReg {
-			ctx.ProtectReg(d5.Reg)
-		} else if d5.Loc == scm.LocRegPair {
-			ctx.ProtectReg(d5.Reg)
-			ctx.ProtectReg(d5.Reg2)
+		ctx.EnsureDesc(&d208)
+		ctx.EmitStoreToStack(d208, int32(bbs[6].PhiBase)+int32(32))
+		ctx.StabilizeDescForControlFlow(&d208)
+		ctx.EnsureDesc(&d7)
+		ctx.EnsureDesc(&d7)
+		if d7.Loc == scm.LocImm {
+			d209 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d7.Imm.Int() - 1)}
+		} else {
+			scratch := ctx.AllocRegExcept(d7.Reg)
+			ctx.EmitMovRegReg(scratch, d7.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 32, scratch, 1)
+			d209 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d209)
 		}
-		ctx.SyncDesc(&d7)
-		if d7.Loc == scm.LocReg || d7.Loc == scm.LocFPReg {
-			ctx.ProtectReg(d7.Reg)
-		} else if d7.Loc == scm.LocRegPair {
-			ctx.ProtectReg(d7.Reg)
-			ctx.ProtectReg(d7.Reg2)
+		if d209.Loc == scm.LocReg && d7.Loc == scm.LocReg && d209.Reg == d7.Reg {
+			ctx.TransferReg(d7.Reg)
+			d7.Loc = scm.LocNone
 		}
-		d326 = d5
-		if d326.Loc == scm.LocNone {
+		ctx.EnsureDesc(&d209)
+		ctx.EmitStoreToStack(d209, int32(bbs[6].PhiBase)+int32(16))
+		ctx.StabilizeDescForControlFlow(&d209)
+		ctx.SyncDesc(&d6)
+		if d6.Loc == scm.LocReg || d6.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d6.Reg)
+		} else if d6.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d6.Reg)
+			ctx.ProtectReg(d6.Reg2)
+		}
+		d210 = d6
+		if d210.Loc == scm.LocNone {
 			panic("jit: phi source has no location")
 		}
-		ctx.EnsureDesc(&d326)
-		d327 = d326
-		if d327.Loc == scm.LocImm {
-			d327 = scm.JITValueDesc{Loc: scm.LocImm, Type: d327.Type, Imm: scm.NewInt(int64(uint64(d327.Imm.Int()) & 0xffffffff))}
+		ctx.EnsureDesc(&d210)
+		d211 = d210
+		if d211.Loc == scm.LocImm {
+			d211 = scm.JITValueDesc{Loc: scm.LocImm, Type: d211.Type, Imm: scm.NewInt(int64(uint64(d211.Imm.Int()) & 0xffffffff))}
 		} else {
-			ctx.EmitShlRegImm8(d327.Reg, 32)
-			ctx.EmitShrRegImm8(d327.Reg, 32)
+			ctx.EmitShlRegImm8(d211.Reg, 32)
+			ctx.EmitShrRegImm8(d211.Reg, 32)
 		}
-		ctx.EmitStoreToStack(d327, int32(bbs[4].PhiBase)+int32(16))
-		d328 = d7
-		if d328.Loc == scm.LocNone {
-			panic("jit: phi source has no location")
+		ctx.EmitStoreToStack(d211, int32(bbs[6].PhiBase)+int32(0))
+		if d6.Loc == scm.LocReg || d6.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d6.Reg)
+		} else if d6.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d6.Reg)
+			ctx.UnprotectReg(d6.Reg2)
 		}
-		ctx.EnsureDesc(&d328)
-		d329 = d328
-		if d329.Loc == scm.LocImm {
-			d329 = scm.JITValueDesc{Loc: scm.LocImm, Type: d329.Type, Imm: scm.NewInt(int64(uint64(d329.Imm.Int()) & 0xffffffff))}
-		} else {
-			ctx.EmitShlRegImm8(d329.Reg, 32)
-			ctx.EmitShrRegImm8(d329.Reg, 32)
-		}
-		ctx.EmitStoreToStack(d329, int32(bbs[4].PhiBase)+int32(32))
-		if d5.Loc == scm.LocReg || d5.Loc == scm.LocFPReg {
-			ctx.UnprotectReg(d5.Reg)
-		} else if d5.Loc == scm.LocRegPair {
-			ctx.UnprotectReg(d5.Reg)
-			ctx.UnprotectReg(d5.Reg2)
-		}
-		if d7.Loc == scm.LocReg || d7.Loc == scm.LocFPReg {
-			ctx.UnprotectReg(d7.Reg)
-		} else if d7.Loc == scm.LocRegPair {
-			ctx.UnprotectReg(d7.Reg)
-			ctx.UnprotectReg(d7.Reg2)
-		}
-		return bbs[4].Render()
+		return bbs[6].Render()
 		return result
 	}
 	bbs[6].Render = func() scm.JITValueDesc {
@@ -2584,738 +2498,446 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_6 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl7)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d9)
-		d330 = d9
-		_ = d330
-		ctx.StabilizeDescForControlFlow(&d9)
-		bbpos_3_0 := int32(-1)
-		_ = bbpos_3_0
-		lbl18 := ctx.ReserveLabel()
-		_ = lbl18
-		bbpos_3_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
-		ctx.MarkLabel(lbl18)
-		ctx.ResolveFixups()
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 48
-			val := *(*uint8)(unsafe.Pointer(fieldAddr))
-			d331 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
-		} else {
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 48)
+		ctx.StabilizeDescForControlFlow(&d10)
+		ctx.StabilizeDescForControlFlow(&d11)
+		ctx.StabilizeDescForControlFlow(&d12)
+		ctx.EnsureDesc(&d10)
+		ctx.EnsureDesc(&d12)
+		ctx.EnsureDescsTogether(&d10, &d12)
+		if d10.Loc == scm.LocImm && d12.Loc == scm.LocImm {
+			d212 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(uint64(d10.Imm.Int()) == uint64(d12.Imm.Int()))}
+		} else if d12.Loc == scm.LocImm {
+			r62 := ctx.AllocRegExcept(d10.Reg)
+			if d12.Imm.Int() >= -2147483648 && d12.Imm.Int() <= 2147483647 {
+				ctx.EmitCmpRegImm32(d10.Reg, int32(d12.Imm.Int()))
+			} else {
+				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d12.Imm.Int()))
+				ctx.EmitCmpInt64(d10.Reg, ctx.ScratchReg)
+			}
+			d212 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r62, Condition: scm.CondEqual}
+			ctx.BindReg(r62, &d212)
+		} else if d10.Loc == scm.LocImm {
 			r63 := ctx.AllocReg()
-			ctx.EmitMovRegMemB(r63, thisptr.Reg, off)
-			d331 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r63}
-			ctx.BindReg(r63, &d331)
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d331)
-		ctx.EnsureDesc(&d331)
-		if d331.Loc == scm.LocImm {
-			d332 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint8(d331.Imm.Int()))))}
+			ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d10.Imm.Int()))
+			ctx.EmitCmpInt64(ctx.ScratchReg, d12.Reg)
+			d212 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r63, Condition: scm.CondEqual}
+			ctx.BindReg(r63, &d212)
 		} else {
-			r64 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r64, d331.Reg)
-			ctx.EmitShlRegImm8(r64, 56)
-			ctx.EmitShrRegImm8(r64, 56)
-			d332 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r64}
-			ctx.BindReg(r64, &d332)
+			r64 := ctx.AllocRegExcept(d10.Reg)
+			ctx.EmitCmpInt64(d10.Reg, d12.Reg)
+			d212 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r64, Condition: scm.CondEqual}
+			ctx.BindReg(r64, &d212)
 		}
-		ctx.FreeDesc(&d331)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d330)
-		ctx.EnsureDesc(&d330)
-		if d330.Loc == scm.LocImm {
-			d333 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint32(d330.Imm.Int()))))}
-		} else {
-			r65 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r65, d330.Reg)
-			ctx.EmitShlRegImm8(r65, 32)
-			ctx.EmitShrRegImm8(r65, 32)
-			d333 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r65}
-			ctx.BindReg(r65, &d333)
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d333)
-		ctx.EnsureDesc(&d332)
-		ctx.EnsureDescsTogether(&d333, &d332)
-		if d333.Loc == scm.LocImm && d332.Loc == scm.LocImm {
-			d334 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d333.Imm.Int() * d332.Imm.Int())}
-		} else if d333.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d332)
-			scratch := ctx.AllocRegExcept(d332.Reg)
-			ctx.EmitMovRegReg(scratch, d332.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d333.Imm.Int())
-			d334 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d334)
-		} else if d332.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d333)
-			scratch := ctx.AllocRegExcept(d333.Reg)
-			ctx.EmitMovRegReg(scratch, d333.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d332.Imm.Int())
-			d334 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d334)
-		} else {
-			ctx.EnsureDesc(&d333)
-			ctx.SyncDesc(&d332)
-			r66 := ctx.AllocRegExcept(d333.Reg, d332.Reg)
-			ctx.EmitMovRegReg(r66, d333.Reg)
-			ctx.EmitIntBinary(scm.JITIntMul, 64, r66, &d332)
-			d334 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r66}
-			ctx.BindReg(r66, &d334)
-		}
-		if d334.Loc == scm.LocReg && d333.Loc == scm.LocReg && d334.Reg == d333.Reg {
-			ctx.TransferReg(d333.Reg)
-			d333.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d333)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d334)
-		if d334.Loc == scm.LocImm {
-			d335 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d334.Imm.Int() / 64)}
-		} else {
-			r67 := ctx.AllocRegExcept(d334.Reg)
-			ctx.EmitMovRegReg(r67, d334.Reg)
-			ctx.EmitShrRegImm8(r67, 6)
-			d335 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r67}
-			ctx.BindReg(r67, &d335)
-		}
-		if d335.Loc == scm.LocReg && d334.Loc == scm.LocReg && d335.Reg == d334.Reg {
-			ctx.TransferReg(d334.Reg)
-			d334.Loc = scm.LocNone
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d334)
-		if d334.Loc == scm.LocImm {
-			d336 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d334.Imm.Int() % 64)}
-		} else {
-			r68 := ctx.AllocRegExcept(d334.Reg)
-			ctx.EmitMovRegReg(r68, d334.Reg)
-			ctx.EmitAndRegImm32(r68, 63)
-			d336 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r68}
-			ctx.BindReg(r68, &d336)
-		}
-		if d336.Loc == scm.LocReg && d334.Loc == scm.LocReg && d336.Reg == d334.Reg {
-			ctx.TransferReg(d334.Reg)
-			d334.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d334)
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 24
-			dataPtr := *(*uintptr)(unsafe.Pointer(fieldAddr))
-			sliceLen := *(*int)(unsafe.Pointer(fieldAddr + 8))
-			sliceCap := *(*int)(unsafe.Pointer(fieldAddr + 16))
-			d337 = scm.JITValueDesc{Loc: scm.LocMem, Type: scm.TagSlice, MemPtr: dataPtr, KnownSliceLen: int32(sliceLen), KnownSliceCap: int32(sliceCap), SliceSizeKnown: true, GoArray: true, RelocatablePointer: true, Rooted: true}
-		} else {
-			r69 := ctx.AllocReg()
-			r70 := ctx.AllocRegExcept(r69)
-			r71 := ctx.AllocRegExcept(r69, r70)
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 24)
-			ctx.EmitMovRegMem(r69, thisptr.Reg, off)
-			ctx.EmitMovRegMem(r70, thisptr.Reg, off+8)
-			ctx.EmitMovRegMem(r71, thisptr.Reg, off+16)
-			d337 = scm.JITValueDesc{Loc: scm.LocRegTriple, Type: scm.TagSlice, Reg: r69, Reg2: r70, Reg3: r71}
-			ctx.BindReg(r69, &d337)
-			ctx.BindReg(r70, &d337)
-			ctx.BindReg(r71, &d337)
-			ctx.BindReg(r69, &d337)
-			ctx.BindReg(r70, &d337)
-			ctx.BindReg(r71, &d337)
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d335)
-		ctx.ReclaimUntrackedRegs()
-		d338 = ctx.EmitLoadScalarSliceElement(&d337, &d335, 8, scm.TagInt)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d338)
-		ctx.EnsureDesc(&d336)
-		ctx.EnsureDescsTogether(&d338, &d336)
-		if d338.Loc == scm.LocImm && d336.Loc == scm.LocImm {
-			d339 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d338.Imm.Int()) << uint64(d336.Imm.Int())))}
-		} else if d336.Loc == scm.LocImm {
-			r72 := ctx.AllocRegExcept(d338.Reg)
-			ctx.EmitMovRegReg(r72, d338.Reg)
-			ctx.EmitShlRegImm8(r72, uint8(d336.Imm.Int()))
-			d339 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r72}
-			ctx.BindReg(r72, &d339)
-		} else {
-			shiftSrc := d338.Reg
-			r73 := ctx.AllocRegExcept(d338.Reg, d336.Reg)
-			ctx.EmitMovRegReg(r73, d338.Reg)
-			shiftSrc = r73
-			ctx.EmitShiftLeft(shiftSrc, d336.Reg, true)
-			d339 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d339)
-		}
-		if d339.Loc == scm.LocReg && d338.Loc == scm.LocReg && d339.Reg == d338.Reg {
-			ctx.TransferReg(d338.Reg)
-			d338.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d338)
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d335)
-		ctx.EnsureDesc(&d335)
-		if d335.Loc == scm.LocImm {
-			d340 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d335.Imm.Int() + 1)}
-		} else {
-			scratch := ctx.AllocRegExcept(d335.Reg)
-			ctx.EmitMovRegReg(scratch, d335.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, 1)
-			d340 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d340)
-		}
-		if d340.Loc == scm.LocReg && d335.Loc == scm.LocReg && d340.Reg == d335.Reg {
-			ctx.TransferReg(d335.Reg)
-			d335.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d335)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d340)
-		ctx.ReclaimUntrackedRegs()
-		d341 = ctx.EmitLoadScalarSliceElement(&d337, &d340, 8, scm.TagInt)
-		ctx.FreeDesc(&d340)
-		ctx.ReclaimUntrackedRegs()
-		d342 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
-		ctx.EnsureDesc(&d336)
-		ctx.EnsureDescsTogether(&d342, &d336)
-		if d342.Loc == scm.LocImm && d336.Loc == scm.LocImm {
-			d343 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d342.Imm.Int() - d336.Imm.Int())}
-		} else if d336.Loc == scm.LocImm && d336.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d342)
-			r74 := ctx.AllocRegExcept(d342.Reg)
-			ctx.EmitMovRegReg(r74, d342.Reg)
-			d343 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r74}
-			ctx.BindReg(r74, &d343)
-		} else if d342.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d336)
-			scratch := ctx.AllocRegExcept(d336.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d342.Imm.Int()))
-			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d336)
-			d343 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d343)
-		} else if d336.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d342)
-			scratch := ctx.AllocRegExcept(d342.Reg)
-			ctx.EmitMovRegReg(scratch, d342.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d336.Imm.Int())
-			d343 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d343)
-		} else {
-			ctx.EnsureDesc(&d342)
-			ctx.SyncDesc(&d336)
-			r75 := ctx.AllocRegExcept(d342.Reg, d336.Reg)
-			ctx.EmitMovRegReg(r75, d342.Reg)
-			ctx.EmitIntBinary(scm.JITIntSub, 64, r75, &d336)
-			d343 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r75}
-			ctx.BindReg(r75, &d343)
-		}
-		if d343.Loc == scm.LocReg && d342.Loc == scm.LocReg && d343.Reg == d342.Reg {
-			ctx.TransferReg(d342.Reg)
-			d342.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d336)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d341)
-		ctx.EnsureDesc(&d343)
-		ctx.EnsureDescsTogether(&d341, &d343)
-		if d341.Loc == scm.LocImm && d343.Loc == scm.LocImm {
-			d344 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d341.Imm.Int()) >> uint64(d343.Imm.Int())))}
-		} else if d343.Loc == scm.LocImm {
-			r76 := ctx.AllocRegExcept(d341.Reg)
-			ctx.EmitMovRegReg(r76, d341.Reg)
-			ctx.EmitShrRegImm8(r76, uint8(d343.Imm.Int()))
-			d344 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r76}
-			ctx.BindReg(r76, &d344)
-		} else {
-			shiftSrc := d341.Reg
-			r77 := ctx.AllocRegExcept(d341.Reg, d343.Reg)
-			ctx.EmitMovRegReg(r77, d341.Reg)
-			shiftSrc = r77
-			ctx.EmitShiftRight(shiftSrc, d343.Reg, false)
-			d344 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d344)
-		}
-		if d344.Loc == scm.LocReg && d341.Loc == scm.LocReg && d344.Reg == d341.Reg {
-			ctx.TransferReg(d341.Reg)
-			d341.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d341)
-		ctx.FreeDesc(&d343)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d339)
-		ctx.EnsureDesc(&d344)
-		if d339.Loc == scm.LocImm && d344.Loc == scm.LocImm {
-			d345 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d339.Imm.Int() | d344.Imm.Int())}
-		} else if d339.Loc == scm.LocImm && d339.Imm.Int() == 0 {
-			d345 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d344.Reg}
-			ctx.BindReg(d344.Reg, &d345)
-		} else if d344.Loc == scm.LocImm && d344.Imm.Int() == 0 {
-			r78 := ctx.AllocRegExcept(d339.Reg)
-			ctx.EmitMovRegReg(r78, d339.Reg)
-			d345 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r78}
-			ctx.BindReg(r78, &d345)
-		} else if d339.Loc == scm.LocImm {
-			scratch := ctx.AllocRegExcept(d344.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d339.Imm.Int()))
-			ctx.EmitOrInt64(scratch, d344.Reg)
-			d345 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d345)
-		} else if d344.Loc == scm.LocImm {
-			r79 := ctx.AllocRegExcept(d339.Reg)
-			ctx.EmitMovRegReg(r79, d339.Reg)
-			if d344.Imm.Int() >= -2147483648 && d344.Imm.Int() <= 2147483647 {
-				ctx.EmitOrRegImm32(r79, int32(d344.Imm.Int()))
-			} else {
-				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d344.Imm.Int()))
-				ctx.EmitOrInt64(r79, ctx.ScratchReg)
-			}
-			d345 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r79}
-			ctx.BindReg(r79, &d345)
-		} else {
-			r80 := ctx.AllocRegExcept(d339.Reg, d344.Reg)
-			ctx.EmitMovRegReg(r80, d339.Reg)
-			ctx.EmitOrInt64(r80, d344.Reg)
-			d345 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r80}
-			ctx.BindReg(r80, &d345)
-		}
-		if d345.Loc == scm.LocReg && d339.Loc == scm.LocReg && d345.Reg == d339.Reg {
-			ctx.TransferReg(d339.Reg)
-			d339.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d339)
-		ctx.FreeDesc(&d344)
-		ctx.ReclaimUntrackedRegs()
-		d346 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
-		ctx.EnsureDesc(&d332)
-		ctx.EnsureDescsTogether(&d346, &d332)
-		if d346.Loc == scm.LocImm && d332.Loc == scm.LocImm {
-			d347 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d346.Imm.Int() - d332.Imm.Int())}
-		} else if d332.Loc == scm.LocImm && d332.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d346)
-			r81 := ctx.AllocRegExcept(d346.Reg)
-			ctx.EmitMovRegReg(r81, d346.Reg)
-			d347 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r81}
-			ctx.BindReg(r81, &d347)
-		} else if d346.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d332)
-			scratch := ctx.AllocRegExcept(d332.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d346.Imm.Int()))
-			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d332)
-			d347 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d347)
-		} else if d332.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d346)
-			scratch := ctx.AllocRegExcept(d346.Reg)
-			ctx.EmitMovRegReg(scratch, d346.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d332.Imm.Int())
-			d347 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d347)
-		} else {
-			ctx.EnsureDesc(&d346)
-			ctx.SyncDesc(&d332)
-			r82 := ctx.AllocRegExcept(d346.Reg, d332.Reg)
-			ctx.EmitMovRegReg(r82, d346.Reg)
-			ctx.EmitIntBinary(scm.JITIntSub, 64, r82, &d332)
-			d347 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r82}
-			ctx.BindReg(r82, &d347)
-		}
-		if d347.Loc == scm.LocReg && d346.Loc == scm.LocReg && d347.Reg == d346.Reg {
-			ctx.TransferReg(d346.Reg)
-			d346.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d332)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d345)
-		ctx.EnsureDesc(&d347)
-		ctx.EnsureDescsTogether(&d345, &d347)
-		if d345.Loc == scm.LocImm && d347.Loc == scm.LocImm {
-			d348 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d345.Imm.Int()) >> uint64(d347.Imm.Int())))}
-		} else if d347.Loc == scm.LocImm {
-			r83 := ctx.AllocRegExcept(d345.Reg)
-			ctx.EmitMovRegReg(r83, d345.Reg)
-			ctx.EmitShrRegImm8(r83, uint8(d347.Imm.Int()))
-			d348 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r83}
-			ctx.BindReg(r83, &d348)
-		} else {
-			shiftSrc := d345.Reg
-			r84 := ctx.AllocRegExcept(d345.Reg, d347.Reg)
-			ctx.EmitMovRegReg(r84, d345.Reg)
-			shiftSrc = r84
-			ctx.EmitShiftRight(shiftSrc, d347.Reg, false)
-			d348 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d348)
-		}
-		if d348.Loc == scm.LocReg && d345.Loc == scm.LocReg && d348.Reg == d345.Reg {
-			ctx.TransferReg(d345.Reg)
-			d345.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d345)
-		ctx.FreeDesc(&d347)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d348)
-		ctx.EnsureDesc(&d348)
-		ctx.EnsureDesc(&d348)
-		if d348.Loc == scm.LocImm {
-			d349 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(int64(uint64(d348.Imm.Int()))))}
-		} else {
-			r85 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r85, d348.Reg)
-			d349 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r85}
-			ctx.BindReg(r85, &d349)
-		}
-		ctx.FreeDesc(&d348)
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 56
-			val := *(*int64)(unsafe.Pointer(fieldAddr))
-			d350 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(val)}
-		} else {
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 56)
-			r86 := ctx.AllocReg()
-			ctx.EmitMovRegMem(r86, thisptr.Reg, off)
-			d350 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r86}
-			ctx.BindReg(r86, &d350)
-		}
-		ctx.EnsureDesc(&d349)
-		ctx.EnsureDesc(&d350)
-		ctx.EnsureDescsTogether(&d349, &d350)
-		if d349.Loc == scm.LocImm && d350.Loc == scm.LocImm {
-			d351 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d349.Imm.Int() + d350.Imm.Int())}
-		} else if d350.Loc == scm.LocImm && d350.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d349)
-			r87 := ctx.AllocRegExcept(d349.Reg)
-			ctx.EmitMovRegReg(r87, d349.Reg)
-			d351 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r87}
-			ctx.BindReg(r87, &d351)
-		} else if d349.Loc == scm.LocImm && d349.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d350)
-			d351 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d350.Reg}
-			ctx.BindReg(d350.Reg, &d351)
-		} else if d349.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d350)
-			scratch := ctx.AllocRegExcept(d350.Reg)
-			ctx.EmitMovRegReg(scratch, d350.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d349.Imm.Int())
-			d351 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d351)
-		} else if d350.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d349)
-			scratch := ctx.AllocRegExcept(d349.Reg)
-			ctx.EmitMovRegReg(scratch, d349.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d350.Imm.Int())
-			d351 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d351)
-		} else {
-			ctx.EnsureDesc(&d349)
-			ctx.SyncDesc(&d350)
-			r88 := ctx.AllocRegExcept(d349.Reg, d350.Reg)
-			ctx.EmitMovRegReg(r88, d349.Reg)
-			ctx.EmitIntBinary(scm.JITIntAdd, 64, r88, &d350)
-			d351 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r88}
-			ctx.BindReg(r88, &d351)
-		}
-		if d351.Loc == scm.LocReg && d349.Loc == scm.LocReg && d351.Reg == d349.Reg {
-			ctx.TransferReg(d349.Reg)
-			d349.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d349)
-		ctx.FreeDesc(&d350)
-		ctx.EnsureDesc(&d351)
-		ctx.EnsureDesc(&d351)
-		if d351.Loc == scm.LocImm {
-			d352 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint32(int64(d351.Imm.Int()))))}
-		} else {
-			r89 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r89, d351.Reg)
-			ctx.EmitShlRegImm8(r89, 32)
-			ctx.EmitShrRegImm8(r89, 32)
-			d352 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r89}
-			ctx.BindReg(r89, &d352)
-		}
-		ctx.FreeDesc(&d351)
-		ctx.EnsureDesc(&idxInt)
-		ctx.EnsureDesc(&d352)
-		ctx.EnsureDescsTogether(&idxInt, &d352)
-		if idxInt.Loc == scm.LocImm && d352.Loc == scm.LocImm {
-			d353 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(uint64(idxInt.Imm.Int()) < uint64(d352.Imm.Int()))}
-		} else if d352.Loc == scm.LocImm {
-			r90 := ctx.AllocRegExcept(idxInt.Reg)
-			if d352.Imm.Int() >= -2147483648 && d352.Imm.Int() <= 2147483647 {
-				ctx.EmitCmpRegImm32(idxInt.Reg, int32(d352.Imm.Int()))
-			} else {
-				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d352.Imm.Int()))
-				ctx.EmitCmpInt64(idxInt.Reg, ctx.ScratchReg)
-			}
-			d353 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r90, Condition: scm.CondUnsignedBelow}
-			ctx.BindReg(r90, &d353)
-		} else if idxInt.Loc == scm.LocImm {
-			r91 := ctx.AllocReg()
-			ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(idxInt.Imm.Int()))
-			ctx.EmitCmpInt64(ctx.ScratchReg, d352.Reg)
-			d353 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r91, Condition: scm.CondUnsignedBelow}
-			ctx.BindReg(r91, &d353)
-		} else {
-			r92 := ctx.AllocRegExcept(idxInt.Reg)
-			ctx.EmitCmpInt64(idxInt.Reg, d352.Reg)
-			d353 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r92, Condition: scm.CondUnsignedBelow}
-			ctx.BindReg(r92, &d353)
-		}
-		ctx.FreeDesc(&d352)
-		d354 = d353
-		ctx.SyncDesc(&d354)
-		if d354.Loc != scm.LocImm && d354.Loc != scm.LocFlags {
+		d213 = d212
+		ctx.SyncDesc(&d213)
+		if d213.Loc != scm.LocImm && d213.Loc != scm.LocFlags {
 			panic("jit: fused If condition is neither scm.LocImm nor scm.LocFlags")
 		}
-		if d354.Loc == scm.LocImm {
-			if d354.Imm.Bool() {
-				return bbs[7].Render()
+		if d213.Loc == scm.LocImm {
+			if d213.Imm.Bool() {
+				ctx.SyncDesc(&d10)
+				if d10.Loc == scm.LocReg || d10.Loc == scm.LocFPReg {
+					ctx.ProtectReg(d10.Reg)
+				} else if d10.Loc == scm.LocRegPair {
+					ctx.ProtectReg(d10.Reg)
+					ctx.ProtectReg(d10.Reg2)
+				}
+				d214 = d10
+				if d214.Loc == scm.LocNone {
+					panic("jit: phi source has no location")
+				}
+				ctx.EnsureDesc(&d214)
+				d215 = d214
+				if d215.Loc == scm.LocImm {
+					d215 = scm.JITValueDesc{Loc: scm.LocImm, Type: d215.Type, Imm: scm.NewInt(int64(uint64(d215.Imm.Int()) & 0xffffffff))}
+				} else {
+					ctx.EmitShlRegImm8(d215.Reg, 32)
+					ctx.EmitShrRegImm8(d215.Reg, 32)
+				}
+				ctx.EmitStoreToStack(d215, int32(bbs[4].PhiBase)+int32(0))
+				if d10.Loc == scm.LocReg || d10.Loc == scm.LocFPReg {
+					ctx.UnprotectReg(d10.Reg)
+				} else if d10.Loc == scm.LocRegPair {
+					ctx.UnprotectReg(d10.Reg)
+					ctx.UnprotectReg(d10.Reg2)
+				}
+				return bbs[4].Render()
 			}
-			return bbs[9].Render()
+			return bbs[8].Render()
 		}
-		ctx.EmitJump(d354.Condition, lbl8)
-		if bbs[9].Rendered {
-			ctx.EmitJmp(lbl10)
+		lbl20 := ctx.ReserveLabel()
+		ctx.EmitJump(d213.Condition, lbl20)
+		ctx.EmitJmp(lbl9)
+		ctx.FreeDesc(&d212)
+		snap216 := d5
+		snap217 := d6
+		snap218 := d7
+		snap219 := d8
+		snap220 := d9
+		snap221 := d10
+		snap222 := d11
+		snap223 := d12
+		snap224 := d13
+		snap225 := d14
+		snap226 := d15
+		snap227 := d16
+		snap228 := d17
+		snap229 := d46
+		snap230 := d47
+		snap231 := d48
+		snap232 := d49
+		snap233 := d50
+		snap234 := d51
+		snap235 := d52
+		snap236 := d53
+		snap237 := d54
+		snap238 := d55
+		snap239 := d56
+		snap240 := d57
+		snap241 := d58
+		snap242 := d59
+		snap243 := d60
+		snap244 := d61
+		snap245 := d62
+		snap246 := d63
+		snap247 := d64
+		snap248 := d65
+		snap249 := d66
+		snap250 := d67
+		snap251 := d68
+		snap252 := d69
+		snap253 := d70
+		snap254 := d71
+		snap255 := d72
+		snap256 := d114
+		snap257 := d115
+		snap258 := d116
+		snap259 := d117
+		snap260 := d118
+		snap261 := d119
+		snap262 := d120
+		snap263 := d121
+		snap264 := d122
+		snap265 := d123
+		snap266 := d124
+		snap267 := d125
+		snap268 := d126
+		snap269 := d127
+		snap270 := d128
+		snap271 := d129
+		snap272 := d130
+		snap273 := d131
+		snap274 := d132
+		snap275 := d133
+		snap276 := d134
+		snap277 := d135
+		snap278 := d136
+		snap279 := d137
+		snap280 := d138
+		snap281 := d205
+		snap282 := d206
+		snap283 := d207
+		snap284 := d208
+		snap285 := d209
+		snap286 := d210
+		snap287 := d211
+		snap288 := d212
+		snap289 := d213
+		snap290 := d214
+		snap291 := d215
+		alloc292 := ctx.SnapshotAllocState()
+		ctx.MarkLabel(lbl20)
+		ctx.SyncDesc(&d10)
+		if d10.Loc == scm.LocReg || d10.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d10.Reg)
+		} else if d10.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d10.Reg)
+			ctx.ProtectReg(d10.Reg2)
 		}
-		ctx.FreeDesc(&d353)
-		ctx.FlushRegisterMoves()
-		if !bbs[9].Rendered {
-			snap355 := d5
-			snap356 := d6
-			snap357 := d7
-			snap358 := d8
-			snap359 := d9
-			snap360 := d10
-			snap361 := d11
-			snap362 := d12
-			snap363 := d13
-			snap364 := d14
-			snap365 := d15
-			snap366 := d16
-			snap367 := d17
-			snap368 := d18
-			snap369 := d19
-			snap370 := d20
-			snap371 := d21
-			snap372 := d22
-			snap373 := d23
-			snap374 := d24
-			snap375 := d25
-			snap376 := d26
-			snap377 := d27
-			snap378 := d28
-			snap379 := d29
-			snap380 := d30
-			snap381 := d31
-			snap382 := d32
-			snap383 := d33
-			snap384 := d34
-			snap385 := d35
-			snap386 := d36
-			snap387 := d37
-			snap388 := d38
-			snap389 := d39
-			snap390 := d40
-			snap391 := d41
-			snap392 := d42
-			snap393 := d43
-			snap394 := d44
-			snap395 := d86
-			snap396 := d87
-			snap397 := d88
-			snap398 := d89
-			snap399 := d90
-			snap400 := d91
-			snap401 := d92
-			snap402 := d93
-			snap403 := d94
-			snap404 := d95
-			snap405 := d96
-			snap406 := d97
-			snap407 := d98
-			snap408 := d99
-			snap409 := d100
-			snap410 := d101
-			snap411 := d102
-			snap412 := d103
-			snap413 := d104
-			snap414 := d105
-			snap415 := d106
-			snap416 := d107
-			snap417 := d171
-			snap418 := d172
-			snap419 := d173
-			snap420 := d174
-			snap421 := d175
-			snap422 := d176
-			snap423 := d177
-			snap424 := d178
-			snap425 := d250
-			snap426 := d251
-			snap427 := d325
-			snap428 := d326
-			snap429 := d327
-			snap430 := d328
-			snap431 := d329
-			snap432 := d330
-			snap433 := d331
-			snap434 := d332
-			snap435 := d333
-			snap436 := d334
-			snap437 := d335
-			snap438 := d336
-			snap439 := d337
-			snap440 := d338
-			snap441 := d339
-			snap442 := d340
-			snap443 := d341
-			snap444 := d342
-			snap445 := d343
-			snap446 := d344
-			snap447 := d345
-			snap448 := d346
-			snap449 := d347
-			snap450 := d348
-			snap451 := d349
-			snap452 := d350
-			snap453 := d351
-			snap454 := d352
-			snap455 := d353
-			snap456 := d354
-			alloc457 := ctx.SnapshotAllocState()
-			bbs[9].Render()
-			ctx.RestoreAllocState(alloc457)
-			d5 = snap355
-			d6 = snap356
-			d7 = snap357
-			d8 = snap358
-			d9 = snap359
-			d10 = snap360
-			d11 = snap361
-			d12 = snap362
-			d13 = snap363
-			d14 = snap364
-			d15 = snap365
-			d16 = snap366
-			d17 = snap367
-			d18 = snap368
-			d19 = snap369
-			d20 = snap370
-			d21 = snap371
-			d22 = snap372
-			d23 = snap373
-			d24 = snap374
-			d25 = snap375
-			d26 = snap376
-			d27 = snap377
-			d28 = snap378
-			d29 = snap379
-			d30 = snap380
-			d31 = snap381
-			d32 = snap382
-			d33 = snap383
-			d34 = snap384
-			d35 = snap385
-			d36 = snap386
-			d37 = snap387
-			d38 = snap388
-			d39 = snap389
-			d40 = snap390
-			d41 = snap391
-			d42 = snap392
-			d43 = snap393
-			d44 = snap394
-			d86 = snap395
-			d87 = snap396
-			d88 = snap397
-			d89 = snap398
-			d90 = snap399
-			d91 = snap400
-			d92 = snap401
-			d93 = snap402
-			d94 = snap403
-			d95 = snap404
-			d96 = snap405
-			d97 = snap406
-			d98 = snap407
-			d99 = snap408
-			d100 = snap409
-			d101 = snap410
-			d102 = snap411
-			d103 = snap412
-			d104 = snap413
-			d105 = snap414
-			d106 = snap415
-			d107 = snap416
-			d171 = snap417
-			d172 = snap418
-			d173 = snap419
-			d174 = snap420
-			d175 = snap421
-			d176 = snap422
-			d177 = snap423
-			d178 = snap424
-			d250 = snap425
-			d251 = snap426
-			d325 = snap427
-			d326 = snap428
-			d327 = snap429
-			d328 = snap430
-			d329 = snap431
-			d330 = snap432
-			d331 = snap433
-			d332 = snap434
-			d333 = snap435
-			d334 = snap436
-			d335 = snap437
-			d336 = snap438
-			d337 = snap439
-			d338 = snap440
-			d339 = snap441
-			d340 = snap442
-			d341 = snap443
-			d342 = snap444
-			d343 = snap445
-			d344 = snap446
-			d345 = snap447
-			d346 = snap448
-			d347 = snap449
-			d348 = snap450
-			d349 = snap451
-			d350 = snap452
-			d351 = snap453
-			d352 = snap454
-			d353 = snap455
-			d354 = snap456
+		d293 = d10
+		if d293.Loc == scm.LocNone {
+			panic("jit: phi source has no location")
 		}
-		if !bbs[7].Rendered {
-			return bbs[7].Render()
+		ctx.EnsureDesc(&d293)
+		d294 = d293
+		if d294.Loc == scm.LocImm {
+			d294 = scm.JITValueDesc{Loc: scm.LocImm, Type: d294.Type, Imm: scm.NewInt(int64(uint64(d294.Imm.Int()) & 0xffffffff))}
+		} else {
+			ctx.EmitShlRegImm8(d294.Reg, 32)
+			ctx.EmitShrRegImm8(d294.Reg, 32)
+		}
+		ctx.EmitStoreToStack(d294, int32(bbs[4].PhiBase)+int32(0))
+		if d10.Loc == scm.LocReg || d10.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d10.Reg)
+		} else if d10.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d10.Reg)
+			ctx.UnprotectReg(d10.Reg2)
+		}
+		ctx.EmitJmp(lbl5)
+		ctx.RestoreAllocState(alloc292)
+		d5 = snap216
+		d6 = snap217
+		d7 = snap218
+		d8 = snap219
+		d9 = snap220
+		d10 = snap221
+		d11 = snap222
+		d12 = snap223
+		d13 = snap224
+		d14 = snap225
+		d15 = snap226
+		d16 = snap227
+		d17 = snap228
+		d46 = snap229
+		d47 = snap230
+		d48 = snap231
+		d49 = snap232
+		d50 = snap233
+		d51 = snap234
+		d52 = snap235
+		d53 = snap236
+		d54 = snap237
+		d55 = snap238
+		d56 = snap239
+		d57 = snap240
+		d58 = snap241
+		d59 = snap242
+		d60 = snap243
+		d61 = snap244
+		d62 = snap245
+		d63 = snap246
+		d64 = snap247
+		d65 = snap248
+		d66 = snap249
+		d67 = snap250
+		d68 = snap251
+		d69 = snap252
+		d70 = snap253
+		d71 = snap254
+		d72 = snap255
+		d114 = snap256
+		d115 = snap257
+		d116 = snap258
+		d117 = snap259
+		d118 = snap260
+		d119 = snap261
+		d120 = snap262
+		d121 = snap263
+		d122 = snap264
+		d123 = snap265
+		d124 = snap266
+		d125 = snap267
+		d126 = snap268
+		d127 = snap269
+		d128 = snap270
+		d129 = snap271
+		d130 = snap272
+		d131 = snap273
+		d132 = snap274
+		d133 = snap275
+		d134 = snap276
+		d135 = snap277
+		d136 = snap278
+		d137 = snap279
+		d138 = snap280
+		d205 = snap281
+		d206 = snap282
+		d207 = snap283
+		d208 = snap284
+		d209 = snap285
+		d210 = snap286
+		d211 = snap287
+		d212 = snap288
+		d213 = snap289
+		d214 = snap290
+		d215 = snap291
+		if !bbs[4].Rendered {
+			snap295 := d5
+			snap296 := d6
+			snap297 := d7
+			snap298 := d8
+			snap299 := d9
+			snap300 := d10
+			snap301 := d11
+			snap302 := d12
+			snap303 := d13
+			snap304 := d14
+			snap305 := d15
+			snap306 := d16
+			snap307 := d17
+			snap308 := d46
+			snap309 := d47
+			snap310 := d48
+			snap311 := d49
+			snap312 := d50
+			snap313 := d51
+			snap314 := d52
+			snap315 := d53
+			snap316 := d54
+			snap317 := d55
+			snap318 := d56
+			snap319 := d57
+			snap320 := d58
+			snap321 := d59
+			snap322 := d60
+			snap323 := d61
+			snap324 := d62
+			snap325 := d63
+			snap326 := d64
+			snap327 := d65
+			snap328 := d66
+			snap329 := d67
+			snap330 := d68
+			snap331 := d69
+			snap332 := d70
+			snap333 := d71
+			snap334 := d72
+			snap335 := d114
+			snap336 := d115
+			snap337 := d116
+			snap338 := d117
+			snap339 := d118
+			snap340 := d119
+			snap341 := d120
+			snap342 := d121
+			snap343 := d122
+			snap344 := d123
+			snap345 := d124
+			snap346 := d125
+			snap347 := d126
+			snap348 := d127
+			snap349 := d128
+			snap350 := d129
+			snap351 := d130
+			snap352 := d131
+			snap353 := d132
+			snap354 := d133
+			snap355 := d134
+			snap356 := d135
+			snap357 := d136
+			snap358 := d137
+			snap359 := d138
+			snap360 := d205
+			snap361 := d206
+			snap362 := d207
+			snap363 := d208
+			snap364 := d209
+			snap365 := d210
+			snap366 := d211
+			snap367 := d212
+			snap368 := d213
+			snap369 := d214
+			snap370 := d215
+			snap371 := d293
+			snap372 := d294
+			alloc373 := ctx.SnapshotAllocState()
+			bbs[4].Render()
+			ctx.RestoreAllocState(alloc373)
+			d5 = snap295
+			d6 = snap296
+			d7 = snap297
+			d8 = snap298
+			d9 = snap299
+			d10 = snap300
+			d11 = snap301
+			d12 = snap302
+			d13 = snap303
+			d14 = snap304
+			d15 = snap305
+			d16 = snap306
+			d17 = snap307
+			d46 = snap308
+			d47 = snap309
+			d48 = snap310
+			d49 = snap311
+			d50 = snap312
+			d51 = snap313
+			d52 = snap314
+			d53 = snap315
+			d54 = snap316
+			d55 = snap317
+			d56 = snap318
+			d57 = snap319
+			d58 = snap320
+			d59 = snap321
+			d60 = snap322
+			d61 = snap323
+			d62 = snap324
+			d63 = snap325
+			d64 = snap326
+			d65 = snap327
+			d66 = snap328
+			d67 = snap329
+			d68 = snap330
+			d69 = snap331
+			d70 = snap332
+			d71 = snap333
+			d72 = snap334
+			d114 = snap335
+			d115 = snap336
+			d116 = snap337
+			d117 = snap338
+			d118 = snap339
+			d119 = snap340
+			d120 = snap341
+			d121 = snap342
+			d122 = snap343
+			d123 = snap344
+			d124 = snap345
+			d125 = snap346
+			d126 = snap347
+			d127 = snap348
+			d128 = snap349
+			d129 = snap350
+			d130 = snap351
+			d131 = snap352
+			d132 = snap353
+			d133 = snap354
+			d134 = snap355
+			d135 = snap356
+			d136 = snap357
+			d137 = snap358
+			d138 = snap359
+			d205 = snap360
+			d206 = snap361
+			d207 = snap362
+			d208 = snap363
+			d209 = snap364
+			d210 = snap365
+			d211 = snap366
+			d212 = snap367
+			d213 = snap368
+			d214 = snap369
+			d215 = snap370
+			d293 = snap371
+			d294 = snap372
+		}
+		if !bbs[8].Rendered {
+			return bbs[8].Render()
 		}
 		return result
 		return result
@@ -3330,74 +2952,101 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_7 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl8)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d9)
-		ctx.EnsureDesc(&d9)
-		if d9.Loc == scm.LocImm {
-			d458 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d9.Imm.Int() - 1)}
+		ctx.EnsureDesc(&d7)
+		ctx.EnsureDesc(&d7)
+		if d7.Loc == scm.LocImm {
+			d374 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d7.Imm.Int() + 1)}
 		} else {
-			scratch := ctx.AllocRegExcept(d9.Reg)
-			ctx.EmitMovRegReg(scratch, d9.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 32, scratch, 1)
-			d458 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d458)
+			scratch := ctx.AllocRegExcept(d7.Reg)
+			ctx.EmitMovRegReg(scratch, d7.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 32, scratch, 1)
+			d374 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d374)
 		}
-		if d458.Loc == scm.LocReg && d9.Loc == scm.LocReg && d458.Reg == d9.Reg {
-			ctx.TransferReg(d9.Reg)
-			d9.Loc = scm.LocNone
+		if d374.Loc == scm.LocReg && d7.Loc == scm.LocReg && d374.Reg == d7.Reg {
+			ctx.TransferReg(d7.Reg)
+			d7.Loc = scm.LocNone
 		}
-		ctx.EnsureDesc(&d458)
-		ctx.EmitStoreToStack(d458, int32(bbs[8].PhiBase)+int32(16))
-		ctx.StabilizeDescForControlFlow(&d458)
-		ctx.SyncDesc(&d10)
-		if d10.Loc == scm.LocReg || d10.Loc == scm.LocFPReg {
-			ctx.ProtectReg(d10.Reg)
-		} else if d10.Loc == scm.LocRegPair {
-			ctx.ProtectReg(d10.Reg)
-			ctx.ProtectReg(d10.Reg2)
+		ctx.EnsureDesc(&d374)
+		ctx.EmitStoreToStack(d374, int32(bbs[6].PhiBase)+int32(16))
+		ctx.StabilizeDescForControlFlow(&d374)
+		ctx.SyncDesc(&d7)
+		if d7.Loc == scm.LocReg || d7.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d7.Reg)
+		} else if d7.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d7.Reg)
+			ctx.ProtectReg(d7.Reg2)
 		}
-		d459 = d10
-		if d459.Loc == scm.LocNone {
+		ctx.SyncDesc(&d8)
+		if d8.Loc == scm.LocReg || d8.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d8.Reg)
+		} else if d8.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d8.Reg)
+			ctx.ProtectReg(d8.Reg2)
+		}
+		d375 = d7
+		if d375.Loc == scm.LocNone {
 			panic("jit: phi source has no location")
 		}
-		ctx.EnsureDesc(&d459)
-		d460 = d459
-		if d460.Loc == scm.LocImm {
-			d460 = scm.JITValueDesc{Loc: scm.LocImm, Type: d460.Type, Imm: scm.NewInt(int64(uint64(d460.Imm.Int()) & 0xffffffff))}
+		ctx.EnsureDesc(&d375)
+		d376 = d375
+		if d376.Loc == scm.LocImm {
+			d376 = scm.JITValueDesc{Loc: scm.LocImm, Type: d376.Type, Imm: scm.NewInt(int64(uint64(d376.Imm.Int()) & 0xffffffff))}
 		} else {
-			ctx.EmitShlRegImm8(d460.Reg, 32)
-			ctx.EmitShrRegImm8(d460.Reg, 32)
+			ctx.EmitShlRegImm8(d376.Reg, 32)
+			ctx.EmitShrRegImm8(d376.Reg, 32)
 		}
-		ctx.EmitStoreToStack(d460, int32(bbs[8].PhiBase)+int32(0))
-		if d10.Loc == scm.LocReg || d10.Loc == scm.LocFPReg {
-			ctx.UnprotectReg(d10.Reg)
-		} else if d10.Loc == scm.LocRegPair {
-			ctx.UnprotectReg(d10.Reg)
-			ctx.UnprotectReg(d10.Reg2)
+		ctx.EmitStoreToStack(d376, int32(bbs[6].PhiBase)+int32(0))
+		d377 = d8
+		if d377.Loc == scm.LocNone {
+			panic("jit: phi source has no location")
 		}
-		return bbs[8].Render()
+		ctx.EnsureDesc(&d377)
+		d378 = d377
+		if d378.Loc == scm.LocImm {
+			d378 = scm.JITValueDesc{Loc: scm.LocImm, Type: d378.Type, Imm: scm.NewInt(int64(uint64(d378.Imm.Int()) & 0xffffffff))}
+		} else {
+			ctx.EmitShlRegImm8(d378.Reg, 32)
+			ctx.EmitShrRegImm8(d378.Reg, 32)
+		}
+		ctx.EmitStoreToStack(d378, int32(bbs[6].PhiBase)+int32(32))
+		if d7.Loc == scm.LocReg || d7.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d7.Reg)
+		} else if d7.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d7.Reg)
+			ctx.UnprotectReg(d7.Reg2)
+		}
+		if d8.Loc == scm.LocReg || d8.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d8.Reg)
+		} else if d8.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d8.Reg)
+			ctx.UnprotectReg(d8.Reg2)
+		}
+		return bbs[6].Render()
 		return result
 	}
 	bbs[8].Render = func() scm.JITValueDesc {
@@ -3410,576 +3059,751 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_8 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl9)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
 		ctx.ReclaimUntrackedRegs()
-		ctx.StabilizeDescForControlFlow(&d12)
-		ctx.StabilizeDescForControlFlow(&d13)
-		ctx.EnsureDesc(&d12)
-		ctx.EnsureDesc(&d13)
-		ctx.EnsureDescsTogether(&d12, &d13)
-		if d12.Loc == scm.LocImm && d13.Loc == scm.LocImm {
-			d461 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(uint64(d12.Imm.Int()) == uint64(d13.Imm.Int()))}
-		} else if d13.Loc == scm.LocImm {
-			r93 := ctx.AllocRegExcept(d12.Reg)
-			if d13.Imm.Int() >= -2147483648 && d13.Imm.Int() <= 2147483647 {
-				ctx.EmitCmpRegImm32(d12.Reg, int32(d13.Imm.Int()))
-			} else {
-				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d13.Imm.Int()))
-				ctx.EmitCmpInt64(d12.Reg, ctx.ScratchReg)
-			}
-			d461 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r93, Condition: scm.CondEqual}
-			ctx.BindReg(r93, &d461)
-		} else if d12.Loc == scm.LocImm {
-			r94 := ctx.AllocReg()
-			ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d12.Imm.Int()))
-			ctx.EmitCmpInt64(ctx.ScratchReg, d13.Reg)
-			d461 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r94, Condition: scm.CondEqual}
-			ctx.BindReg(r94, &d461)
+		ctx.EnsureDesc(&d11)
+		d379 = d11
+		_ = d379
+		ctx.StabilizeDescForControlFlow(&d11)
+		bbpos_3_0 := int32(-1)
+		_ = bbpos_3_0
+		lbl21 := ctx.ReserveLabel()
+		_ = lbl21
+		bbpos_3_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+		ctx.MarkLabel(lbl21)
+		ctx.ResolveFixups()
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 48
+			val := *(*uint8)(unsafe.Pointer(fieldAddr))
+			d380 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
 		} else {
-			r95 := ctx.AllocRegExcept(d12.Reg)
-			ctx.EmitCmpInt64(d12.Reg, d13.Reg)
-			d461 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r95, Condition: scm.CondEqual}
-			ctx.BindReg(r95, &d461)
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 48)
+			r65 := ctx.AllocReg()
+			ctx.EmitMovRegMemB(r65, thisptr.Reg, off)
+			d380 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r65}
+			ctx.BindReg(r65, &d380)
 		}
-		d462 = d461
-		ctx.SyncDesc(&d462)
-		if d462.Loc != scm.LocImm && d462.Loc != scm.LocFlags {
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d380)
+		ctx.EnsureDesc(&d380)
+		if d380.Loc == scm.LocImm {
+			d381 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint8(d380.Imm.Int()))))}
+		} else {
+			r66 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r66, d380.Reg)
+			ctx.EmitShlRegImm8(r66, 56)
+			ctx.EmitShrRegImm8(r66, 56)
+			d381 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r66}
+			ctx.BindReg(r66, &d381)
+		}
+		ctx.FreeDesc(&d380)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d379)
+		ctx.EnsureDesc(&d379)
+		if d379.Loc == scm.LocImm {
+			d382 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint32(d379.Imm.Int()))))}
+		} else {
+			r67 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r67, d379.Reg)
+			ctx.EmitShlRegImm8(r67, 32)
+			ctx.EmitShrRegImm8(r67, 32)
+			d382 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r67}
+			ctx.BindReg(r67, &d382)
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d382)
+		ctx.EnsureDesc(&d381)
+		ctx.EnsureDescsTogether(&d382, &d381)
+		if d382.Loc == scm.LocImm && d381.Loc == scm.LocImm {
+			d383 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d382.Imm.Int() * d381.Imm.Int())}
+		} else if d382.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d381)
+			scratch := ctx.AllocRegExcept(d381.Reg)
+			ctx.EmitMovRegReg(scratch, d381.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d382.Imm.Int())
+			d383 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d383)
+		} else if d381.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d382)
+			scratch := ctx.AllocRegExcept(d382.Reg)
+			ctx.EmitMovRegReg(scratch, d382.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d381.Imm.Int())
+			d383 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d383)
+		} else {
+			ctx.EnsureDesc(&d382)
+			ctx.SyncDesc(&d381)
+			r68 := ctx.AllocRegExcept(d382.Reg, d381.Reg)
+			ctx.EmitMovRegReg(r68, d382.Reg)
+			ctx.EmitIntBinary(scm.JITIntMul, 64, r68, &d381)
+			d383 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r68}
+			ctx.BindReg(r68, &d383)
+		}
+		if d383.Loc == scm.LocReg && d382.Loc == scm.LocReg && d383.Reg == d382.Reg {
+			ctx.TransferReg(d382.Reg)
+			d382.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d382)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d383)
+		if d383.Loc == scm.LocImm {
+			d384 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d383.Imm.Int() / 64)}
+		} else {
+			r69 := ctx.AllocRegExcept(d383.Reg)
+			ctx.EmitMovRegReg(r69, d383.Reg)
+			ctx.EmitShrRegImm8(r69, 6)
+			d384 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r69}
+			ctx.BindReg(r69, &d384)
+		}
+		if d384.Loc == scm.LocReg && d383.Loc == scm.LocReg && d384.Reg == d383.Reg {
+			ctx.TransferReg(d383.Reg)
+			d383.Loc = scm.LocNone
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d383)
+		if d383.Loc == scm.LocImm {
+			d385 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d383.Imm.Int() % 64)}
+		} else {
+			r70 := ctx.AllocRegExcept(d383.Reg)
+			ctx.EmitMovRegReg(r70, d383.Reg)
+			ctx.EmitAndRegImm32(r70, 63)
+			d385 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r70}
+			ctx.BindReg(r70, &d385)
+		}
+		if d385.Loc == scm.LocReg && d383.Loc == scm.LocReg && d385.Reg == d383.Reg {
+			ctx.TransferReg(d383.Reg)
+			d383.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d383)
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 24
+			dataPtr := *(*uintptr)(unsafe.Pointer(fieldAddr))
+			sliceLen := *(*int)(unsafe.Pointer(fieldAddr + 8))
+			sliceCap := *(*int)(unsafe.Pointer(fieldAddr + 16))
+			d386 = scm.JITValueDesc{Loc: scm.LocMem, Type: scm.TagSlice, MemPtr: dataPtr, KnownSliceLen: int32(sliceLen), KnownSliceCap: int32(sliceCap), SliceSizeKnown: true, GoArray: true, RelocatablePointer: true, Rooted: true}
+		} else {
+			r71 := ctx.AllocReg()
+			r72 := ctx.AllocRegExcept(r71)
+			r73 := ctx.AllocRegExcept(r71, r72)
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 24)
+			ctx.EmitMovRegMem(r71, thisptr.Reg, off)
+			ctx.EmitMovRegMem(r72, thisptr.Reg, off+8)
+			ctx.EmitMovRegMem(r73, thisptr.Reg, off+16)
+			d386 = scm.JITValueDesc{Loc: scm.LocRegTriple, Type: scm.TagSlice, Reg: r71, Reg2: r72, Reg3: r73}
+			ctx.BindReg(r71, &d386)
+			ctx.BindReg(r72, &d386)
+			ctx.BindReg(r73, &d386)
+			ctx.BindReg(r71, &d386)
+			ctx.BindReg(r72, &d386)
+			ctx.BindReg(r73, &d386)
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d384)
+		ctx.ReclaimUntrackedRegs()
+		d387 = ctx.EmitLoadScalarSliceElement(&d386, &d384, 8, scm.TagInt)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d387)
+		ctx.EnsureDesc(&d385)
+		ctx.EnsureDescsTogether(&d387, &d385)
+		if d387.Loc == scm.LocImm && d385.Loc == scm.LocImm {
+			d388 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d387.Imm.Int()) << uint64(d385.Imm.Int())))}
+		} else if d385.Loc == scm.LocImm {
+			r74 := ctx.AllocRegExcept(d387.Reg)
+			ctx.EmitMovRegReg(r74, d387.Reg)
+			ctx.EmitShlRegImm8(r74, uint8(d385.Imm.Int()))
+			d388 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r74}
+			ctx.BindReg(r74, &d388)
+		} else {
+			shiftSrc := d387.Reg
+			r75 := ctx.AllocRegExcept(d387.Reg, d385.Reg)
+			ctx.EmitMovRegReg(r75, d387.Reg)
+			shiftSrc = r75
+			ctx.EmitShiftLeft(shiftSrc, d385.Reg, true)
+			d388 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d388)
+		}
+		if d388.Loc == scm.LocReg && d387.Loc == scm.LocReg && d388.Reg == d387.Reg {
+			ctx.TransferReg(d387.Reg)
+			d387.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d387)
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d384)
+		ctx.EnsureDesc(&d384)
+		if d384.Loc == scm.LocImm {
+			d389 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d384.Imm.Int() + 1)}
+		} else {
+			scratch := ctx.AllocRegExcept(d384.Reg)
+			ctx.EmitMovRegReg(scratch, d384.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, 1)
+			d389 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d389)
+		}
+		if d389.Loc == scm.LocReg && d384.Loc == scm.LocReg && d389.Reg == d384.Reg {
+			ctx.TransferReg(d384.Reg)
+			d384.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d384)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d389)
+		ctx.ReclaimUntrackedRegs()
+		d390 = ctx.EmitLoadScalarSliceElement(&d386, &d389, 8, scm.TagInt)
+		ctx.FreeDesc(&d389)
+		ctx.ReclaimUntrackedRegs()
+		d391 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
+		ctx.EnsureDesc(&d385)
+		ctx.EnsureDescsTogether(&d391, &d385)
+		if d391.Loc == scm.LocImm && d385.Loc == scm.LocImm {
+			d392 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d391.Imm.Int() - d385.Imm.Int())}
+		} else if d385.Loc == scm.LocImm && d385.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d391)
+			r76 := ctx.AllocRegExcept(d391.Reg)
+			ctx.EmitMovRegReg(r76, d391.Reg)
+			d392 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r76}
+			ctx.BindReg(r76, &d392)
+		} else if d391.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d385)
+			scratch := ctx.AllocRegExcept(d385.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d391.Imm.Int()))
+			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d385)
+			d392 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d392)
+		} else if d385.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d391)
+			scratch := ctx.AllocRegExcept(d391.Reg)
+			ctx.EmitMovRegReg(scratch, d391.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d385.Imm.Int())
+			d392 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d392)
+		} else {
+			ctx.EnsureDesc(&d391)
+			ctx.SyncDesc(&d385)
+			r77 := ctx.AllocRegExcept(d391.Reg, d385.Reg)
+			ctx.EmitMovRegReg(r77, d391.Reg)
+			ctx.EmitIntBinary(scm.JITIntSub, 64, r77, &d385)
+			d392 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r77}
+			ctx.BindReg(r77, &d392)
+		}
+		if d392.Loc == scm.LocReg && d391.Loc == scm.LocReg && d392.Reg == d391.Reg {
+			ctx.TransferReg(d391.Reg)
+			d391.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d385)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d390)
+		ctx.EnsureDesc(&d392)
+		ctx.EnsureDescsTogether(&d390, &d392)
+		if d390.Loc == scm.LocImm && d392.Loc == scm.LocImm {
+			d393 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d390.Imm.Int()) >> uint64(d392.Imm.Int())))}
+		} else if d392.Loc == scm.LocImm {
+			r78 := ctx.AllocRegExcept(d390.Reg)
+			ctx.EmitMovRegReg(r78, d390.Reg)
+			ctx.EmitShrRegImm8(r78, uint8(d392.Imm.Int()))
+			d393 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r78}
+			ctx.BindReg(r78, &d393)
+		} else {
+			shiftSrc := d390.Reg
+			r79 := ctx.AllocRegExcept(d390.Reg, d392.Reg)
+			ctx.EmitMovRegReg(r79, d390.Reg)
+			shiftSrc = r79
+			ctx.EmitShiftRight(shiftSrc, d392.Reg, false)
+			d393 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d393)
+		}
+		if d393.Loc == scm.LocReg && d390.Loc == scm.LocReg && d393.Reg == d390.Reg {
+			ctx.TransferReg(d390.Reg)
+			d390.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d390)
+		ctx.FreeDesc(&d392)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d388)
+		ctx.EnsureDesc(&d393)
+		if d388.Loc == scm.LocImm && d393.Loc == scm.LocImm {
+			d394 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d388.Imm.Int() | d393.Imm.Int())}
+		} else if d388.Loc == scm.LocImm && d388.Imm.Int() == 0 {
+			d394 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d393.Reg}
+			ctx.BindReg(d393.Reg, &d394)
+		} else if d393.Loc == scm.LocImm && d393.Imm.Int() == 0 {
+			r80 := ctx.AllocRegExcept(d388.Reg)
+			ctx.EmitMovRegReg(r80, d388.Reg)
+			d394 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r80}
+			ctx.BindReg(r80, &d394)
+		} else if d388.Loc == scm.LocImm {
+			scratch := ctx.AllocRegExcept(d393.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d388.Imm.Int()))
+			ctx.EmitOrInt64(scratch, d393.Reg)
+			d394 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d394)
+		} else if d393.Loc == scm.LocImm {
+			r81 := ctx.AllocRegExcept(d388.Reg)
+			ctx.EmitMovRegReg(r81, d388.Reg)
+			if d393.Imm.Int() >= -2147483648 && d393.Imm.Int() <= 2147483647 {
+				ctx.EmitOrRegImm32(r81, int32(d393.Imm.Int()))
+			} else {
+				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d393.Imm.Int()))
+				ctx.EmitOrInt64(r81, ctx.ScratchReg)
+			}
+			d394 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r81}
+			ctx.BindReg(r81, &d394)
+		} else {
+			r82 := ctx.AllocRegExcept(d388.Reg, d393.Reg)
+			ctx.EmitMovRegReg(r82, d388.Reg)
+			ctx.EmitOrInt64(r82, d393.Reg)
+			d394 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r82}
+			ctx.BindReg(r82, &d394)
+		}
+		if d394.Loc == scm.LocReg && d388.Loc == scm.LocReg && d394.Reg == d388.Reg {
+			ctx.TransferReg(d388.Reg)
+			d388.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d388)
+		ctx.FreeDesc(&d393)
+		ctx.ReclaimUntrackedRegs()
+		d395 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
+		ctx.EnsureDesc(&d381)
+		ctx.EnsureDescsTogether(&d395, &d381)
+		if d395.Loc == scm.LocImm && d381.Loc == scm.LocImm {
+			d396 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d395.Imm.Int() - d381.Imm.Int())}
+		} else if d381.Loc == scm.LocImm && d381.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d395)
+			r83 := ctx.AllocRegExcept(d395.Reg)
+			ctx.EmitMovRegReg(r83, d395.Reg)
+			d396 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r83}
+			ctx.BindReg(r83, &d396)
+		} else if d395.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d381)
+			scratch := ctx.AllocRegExcept(d381.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d395.Imm.Int()))
+			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d381)
+			d396 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d396)
+		} else if d381.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d395)
+			scratch := ctx.AllocRegExcept(d395.Reg)
+			ctx.EmitMovRegReg(scratch, d395.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d381.Imm.Int())
+			d396 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d396)
+		} else {
+			ctx.EnsureDesc(&d395)
+			ctx.SyncDesc(&d381)
+			r84 := ctx.AllocRegExcept(d395.Reg, d381.Reg)
+			ctx.EmitMovRegReg(r84, d395.Reg)
+			ctx.EmitIntBinary(scm.JITIntSub, 64, r84, &d381)
+			d396 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r84}
+			ctx.BindReg(r84, &d396)
+		}
+		if d396.Loc == scm.LocReg && d395.Loc == scm.LocReg && d396.Reg == d395.Reg {
+			ctx.TransferReg(d395.Reg)
+			d395.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d381)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d394)
+		ctx.EnsureDesc(&d396)
+		ctx.EnsureDescsTogether(&d394, &d396)
+		if d394.Loc == scm.LocImm && d396.Loc == scm.LocImm {
+			d397 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d394.Imm.Int()) >> uint64(d396.Imm.Int())))}
+		} else if d396.Loc == scm.LocImm {
+			r85 := ctx.AllocRegExcept(d394.Reg)
+			ctx.EmitMovRegReg(r85, d394.Reg)
+			ctx.EmitShrRegImm8(r85, uint8(d396.Imm.Int()))
+			d397 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r85}
+			ctx.BindReg(r85, &d397)
+		} else {
+			shiftSrc := d394.Reg
+			r86 := ctx.AllocRegExcept(d394.Reg, d396.Reg)
+			ctx.EmitMovRegReg(r86, d394.Reg)
+			shiftSrc = r86
+			ctx.EmitShiftRight(shiftSrc, d396.Reg, false)
+			d397 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d397)
+		}
+		if d397.Loc == scm.LocReg && d394.Loc == scm.LocReg && d397.Reg == d394.Reg {
+			ctx.TransferReg(d394.Reg)
+			d394.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d394)
+		ctx.FreeDesc(&d396)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d397)
+		ctx.EnsureDesc(&d397)
+		ctx.EnsureDesc(&d397)
+		if d397.Loc == scm.LocImm {
+			d398 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(int64(uint64(d397.Imm.Int()))))}
+		} else {
+			r87 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r87, d397.Reg)
+			d398 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r87}
+			ctx.BindReg(r87, &d398)
+		}
+		ctx.FreeDesc(&d397)
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 56
+			val := *(*int64)(unsafe.Pointer(fieldAddr))
+			d399 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(val)}
+		} else {
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 56)
+			r88 := ctx.AllocReg()
+			ctx.EmitMovRegMem(r88, thisptr.Reg, off)
+			d399 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r88}
+			ctx.BindReg(r88, &d399)
+		}
+		ctx.EnsureDesc(&d398)
+		ctx.EnsureDesc(&d399)
+		ctx.EnsureDescsTogether(&d398, &d399)
+		if d398.Loc == scm.LocImm && d399.Loc == scm.LocImm {
+			d400 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d398.Imm.Int() + d399.Imm.Int())}
+		} else if d399.Loc == scm.LocImm && d399.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d398)
+			r89 := ctx.AllocRegExcept(d398.Reg)
+			ctx.EmitMovRegReg(r89, d398.Reg)
+			d400 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r89}
+			ctx.BindReg(r89, &d400)
+		} else if d398.Loc == scm.LocImm && d398.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d399)
+			d400 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d399.Reg}
+			ctx.BindReg(d399.Reg, &d400)
+		} else if d398.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d399)
+			scratch := ctx.AllocRegExcept(d399.Reg)
+			ctx.EmitMovRegReg(scratch, d399.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d398.Imm.Int())
+			d400 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d400)
+		} else if d399.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d398)
+			scratch := ctx.AllocRegExcept(d398.Reg)
+			ctx.EmitMovRegReg(scratch, d398.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d399.Imm.Int())
+			d400 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d400)
+		} else {
+			ctx.EnsureDesc(&d398)
+			ctx.SyncDesc(&d399)
+			r90 := ctx.AllocRegExcept(d398.Reg, d399.Reg)
+			ctx.EmitMovRegReg(r90, d398.Reg)
+			ctx.EmitIntBinary(scm.JITIntAdd, 64, r90, &d399)
+			d400 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r90}
+			ctx.BindReg(r90, &d400)
+		}
+		if d400.Loc == scm.LocReg && d398.Loc == scm.LocReg && d400.Reg == d398.Reg {
+			ctx.TransferReg(d398.Reg)
+			d398.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d398)
+		ctx.FreeDesc(&d399)
+		ctx.EnsureDesc(&d400)
+		ctx.EnsureDesc(&d400)
+		if d400.Loc == scm.LocImm {
+			d401 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint32(int64(d400.Imm.Int()))))}
+		} else {
+			r91 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r91, d400.Reg)
+			ctx.EmitShlRegImm8(r91, 32)
+			ctx.EmitShrRegImm8(r91, 32)
+			d401 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r91}
+			ctx.BindReg(r91, &d401)
+		}
+		ctx.FreeDesc(&d400)
+		ctx.EnsureDesc(&idxInt)
+		ctx.EnsureDesc(&d401)
+		ctx.EnsureDescsTogether(&idxInt, &d401)
+		if idxInt.Loc == scm.LocImm && d401.Loc == scm.LocImm {
+			d402 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(uint64(idxInt.Imm.Int()) < uint64(d401.Imm.Int()))}
+		} else if d401.Loc == scm.LocImm {
+			r92 := ctx.AllocRegExcept(idxInt.Reg)
+			if d401.Imm.Int() >= -2147483648 && d401.Imm.Int() <= 2147483647 {
+				ctx.EmitCmpRegImm32(idxInt.Reg, int32(d401.Imm.Int()))
+			} else {
+				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d401.Imm.Int()))
+				ctx.EmitCmpInt64(idxInt.Reg, ctx.ScratchReg)
+			}
+			d402 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r92, Condition: scm.CondUnsignedBelow}
+			ctx.BindReg(r92, &d402)
+		} else if idxInt.Loc == scm.LocImm {
+			r93 := ctx.AllocReg()
+			ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(idxInt.Imm.Int()))
+			ctx.EmitCmpInt64(ctx.ScratchReg, d401.Reg)
+			d402 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r93, Condition: scm.CondUnsignedBelow}
+			ctx.BindReg(r93, &d402)
+		} else {
+			r94 := ctx.AllocRegExcept(idxInt.Reg)
+			ctx.EmitCmpInt64(idxInt.Reg, d401.Reg)
+			d402 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r94, Condition: scm.CondUnsignedBelow}
+			ctx.BindReg(r94, &d402)
+		}
+		ctx.FreeDesc(&d401)
+		d403 = d402
+		ctx.SyncDesc(&d403)
+		if d403.Loc != scm.LocImm && d403.Loc != scm.LocFlags {
 			panic("jit: fused If condition is neither scm.LocImm nor scm.LocFlags")
 		}
-		if d462.Loc == scm.LocImm {
-			if d462.Imm.Bool() {
-				ctx.SyncDesc(&d12)
-				if d12.Loc == scm.LocReg || d12.Loc == scm.LocFPReg {
-					ctx.ProtectReg(d12.Reg)
-				} else if d12.Loc == scm.LocRegPair {
-					ctx.ProtectReg(d12.Reg)
-					ctx.ProtectReg(d12.Reg2)
-				}
-				d463 = d12
-				if d463.Loc == scm.LocNone {
-					panic("jit: phi source has no location")
-				}
-				ctx.EnsureDesc(&d463)
-				d464 = d463
-				if d464.Loc == scm.LocImm {
-					d464 = scm.JITValueDesc{Loc: scm.LocImm, Type: d464.Type, Imm: scm.NewInt(int64(uint64(d464.Imm.Int()) & 0xffffffff))}
-				} else {
-					ctx.EmitShlRegImm8(d464.Reg, 32)
-					ctx.EmitShrRegImm8(d464.Reg, 32)
-				}
-				ctx.EmitStoreToStack(d464, int32(bbs[2].PhiBase)+int32(0))
-				if d12.Loc == scm.LocReg || d12.Loc == scm.LocFPReg {
-					ctx.UnprotectReg(d12.Reg)
-				} else if d12.Loc == scm.LocRegPair {
-					ctx.UnprotectReg(d12.Reg)
-					ctx.UnprotectReg(d12.Reg2)
-				}
-				return bbs[2].Render()
+		if d403.Loc == scm.LocImm {
+			if d403.Imm.Bool() {
+				return bbs[9].Render()
 			}
-			return bbs[10].Render()
+			return bbs[11].Render()
 		}
-		lbl19 := ctx.ReserveLabel()
-		ctx.EmitJump(d462.Condition, lbl19)
-		ctx.EmitJmp(lbl11)
-		ctx.FreeDesc(&d461)
-		snap465 := d5
-		snap466 := d6
-		snap467 := d7
-		snap468 := d8
-		snap469 := d9
-		snap470 := d10
-		snap471 := d11
-		snap472 := d12
-		snap473 := d13
-		snap474 := d14
-		snap475 := d15
-		snap476 := d16
-		snap477 := d17
-		snap478 := d18
-		snap479 := d19
-		snap480 := d20
-		snap481 := d21
-		snap482 := d22
-		snap483 := d23
-		snap484 := d24
-		snap485 := d25
-		snap486 := d26
-		snap487 := d27
-		snap488 := d28
-		snap489 := d29
-		snap490 := d30
-		snap491 := d31
-		snap492 := d32
-		snap493 := d33
-		snap494 := d34
-		snap495 := d35
-		snap496 := d36
-		snap497 := d37
-		snap498 := d38
-		snap499 := d39
-		snap500 := d40
-		snap501 := d41
-		snap502 := d42
-		snap503 := d43
-		snap504 := d44
-		snap505 := d86
-		snap506 := d87
-		snap507 := d88
-		snap508 := d89
-		snap509 := d90
-		snap510 := d91
-		snap511 := d92
-		snap512 := d93
-		snap513 := d94
-		snap514 := d95
-		snap515 := d96
-		snap516 := d97
-		snap517 := d98
-		snap518 := d99
-		snap519 := d100
-		snap520 := d101
-		snap521 := d102
-		snap522 := d103
-		snap523 := d104
-		snap524 := d105
-		snap525 := d106
-		snap526 := d107
-		snap527 := d171
-		snap528 := d172
-		snap529 := d173
-		snap530 := d174
-		snap531 := d175
-		snap532 := d176
-		snap533 := d177
-		snap534 := d178
-		snap535 := d250
-		snap536 := d251
-		snap537 := d325
-		snap538 := d326
-		snap539 := d327
-		snap540 := d328
-		snap541 := d329
-		snap542 := d330
-		snap543 := d331
-		snap544 := d332
-		snap545 := d333
-		snap546 := d334
-		snap547 := d335
-		snap548 := d336
-		snap549 := d337
-		snap550 := d338
-		snap551 := d339
-		snap552 := d340
-		snap553 := d341
-		snap554 := d342
-		snap555 := d343
-		snap556 := d344
-		snap557 := d345
-		snap558 := d346
-		snap559 := d347
-		snap560 := d348
-		snap561 := d349
-		snap562 := d350
-		snap563 := d351
-		snap564 := d352
-		snap565 := d353
-		snap566 := d354
-		snap567 := d458
-		snap568 := d459
-		snap569 := d460
-		snap570 := d461
-		snap571 := d462
-		snap572 := d463
-		snap573 := d464
-		alloc574 := ctx.SnapshotAllocState()
-		ctx.MarkLabel(lbl19)
-		ctx.SyncDesc(&d12)
-		if d12.Loc == scm.LocReg || d12.Loc == scm.LocFPReg {
-			ctx.ProtectReg(d12.Reg)
-		} else if d12.Loc == scm.LocRegPair {
-			ctx.ProtectReg(d12.Reg)
-			ctx.ProtectReg(d12.Reg2)
+		ctx.EmitJump(d403.Condition, lbl10)
+		if bbs[11].Rendered {
+			ctx.EmitJmp(lbl12)
 		}
-		d575 = d12
-		if d575.Loc == scm.LocNone {
-			panic("jit: phi source has no location")
+		ctx.FreeDesc(&d402)
+		ctx.FlushRegisterMoves()
+		if !bbs[11].Rendered {
+			snap404 := d5
+			snap405 := d6
+			snap406 := d7
+			snap407 := d8
+			snap408 := d9
+			snap409 := d10
+			snap410 := d11
+			snap411 := d12
+			snap412 := d13
+			snap413 := d14
+			snap414 := d15
+			snap415 := d16
+			snap416 := d17
+			snap417 := d46
+			snap418 := d47
+			snap419 := d48
+			snap420 := d49
+			snap421 := d50
+			snap422 := d51
+			snap423 := d52
+			snap424 := d53
+			snap425 := d54
+			snap426 := d55
+			snap427 := d56
+			snap428 := d57
+			snap429 := d58
+			snap430 := d59
+			snap431 := d60
+			snap432 := d61
+			snap433 := d62
+			snap434 := d63
+			snap435 := d64
+			snap436 := d65
+			snap437 := d66
+			snap438 := d67
+			snap439 := d68
+			snap440 := d69
+			snap441 := d70
+			snap442 := d71
+			snap443 := d72
+			snap444 := d114
+			snap445 := d115
+			snap446 := d116
+			snap447 := d117
+			snap448 := d118
+			snap449 := d119
+			snap450 := d120
+			snap451 := d121
+			snap452 := d122
+			snap453 := d123
+			snap454 := d124
+			snap455 := d125
+			snap456 := d126
+			snap457 := d127
+			snap458 := d128
+			snap459 := d129
+			snap460 := d130
+			snap461 := d131
+			snap462 := d132
+			snap463 := d133
+			snap464 := d134
+			snap465 := d135
+			snap466 := d136
+			snap467 := d137
+			snap468 := d138
+			snap469 := d205
+			snap470 := d206
+			snap471 := d207
+			snap472 := d208
+			snap473 := d209
+			snap474 := d210
+			snap475 := d211
+			snap476 := d212
+			snap477 := d213
+			snap478 := d214
+			snap479 := d215
+			snap480 := d293
+			snap481 := d294
+			snap482 := d374
+			snap483 := d375
+			snap484 := d376
+			snap485 := d377
+			snap486 := d378
+			snap487 := d379
+			snap488 := d380
+			snap489 := d381
+			snap490 := d382
+			snap491 := d383
+			snap492 := d384
+			snap493 := d385
+			snap494 := d386
+			snap495 := d387
+			snap496 := d388
+			snap497 := d389
+			snap498 := d390
+			snap499 := d391
+			snap500 := d392
+			snap501 := d393
+			snap502 := d394
+			snap503 := d395
+			snap504 := d396
+			snap505 := d397
+			snap506 := d398
+			snap507 := d399
+			snap508 := d400
+			snap509 := d401
+			snap510 := d402
+			snap511 := d403
+			alloc512 := ctx.SnapshotAllocState()
+			bbs[11].Render()
+			ctx.RestoreAllocState(alloc512)
+			d5 = snap404
+			d6 = snap405
+			d7 = snap406
+			d8 = snap407
+			d9 = snap408
+			d10 = snap409
+			d11 = snap410
+			d12 = snap411
+			d13 = snap412
+			d14 = snap413
+			d15 = snap414
+			d16 = snap415
+			d17 = snap416
+			d46 = snap417
+			d47 = snap418
+			d48 = snap419
+			d49 = snap420
+			d50 = snap421
+			d51 = snap422
+			d52 = snap423
+			d53 = snap424
+			d54 = snap425
+			d55 = snap426
+			d56 = snap427
+			d57 = snap428
+			d58 = snap429
+			d59 = snap430
+			d60 = snap431
+			d61 = snap432
+			d62 = snap433
+			d63 = snap434
+			d64 = snap435
+			d65 = snap436
+			d66 = snap437
+			d67 = snap438
+			d68 = snap439
+			d69 = snap440
+			d70 = snap441
+			d71 = snap442
+			d72 = snap443
+			d114 = snap444
+			d115 = snap445
+			d116 = snap446
+			d117 = snap447
+			d118 = snap448
+			d119 = snap449
+			d120 = snap450
+			d121 = snap451
+			d122 = snap452
+			d123 = snap453
+			d124 = snap454
+			d125 = snap455
+			d126 = snap456
+			d127 = snap457
+			d128 = snap458
+			d129 = snap459
+			d130 = snap460
+			d131 = snap461
+			d132 = snap462
+			d133 = snap463
+			d134 = snap464
+			d135 = snap465
+			d136 = snap466
+			d137 = snap467
+			d138 = snap468
+			d205 = snap469
+			d206 = snap470
+			d207 = snap471
+			d208 = snap472
+			d209 = snap473
+			d210 = snap474
+			d211 = snap475
+			d212 = snap476
+			d213 = snap477
+			d214 = snap478
+			d215 = snap479
+			d293 = snap480
+			d294 = snap481
+			d374 = snap482
+			d375 = snap483
+			d376 = snap484
+			d377 = snap485
+			d378 = snap486
+			d379 = snap487
+			d380 = snap488
+			d381 = snap489
+			d382 = snap490
+			d383 = snap491
+			d384 = snap492
+			d385 = snap493
+			d386 = snap494
+			d387 = snap495
+			d388 = snap496
+			d389 = snap497
+			d390 = snap498
+			d391 = snap499
+			d392 = snap500
+			d393 = snap501
+			d394 = snap502
+			d395 = snap503
+			d396 = snap504
+			d397 = snap505
+			d398 = snap506
+			d399 = snap507
+			d400 = snap508
+			d401 = snap509
+			d402 = snap510
+			d403 = snap511
 		}
-		ctx.EnsureDesc(&d575)
-		d576 = d575
-		if d576.Loc == scm.LocImm {
-			d576 = scm.JITValueDesc{Loc: scm.LocImm, Type: d576.Type, Imm: scm.NewInt(int64(uint64(d576.Imm.Int()) & 0xffffffff))}
-		} else {
-			ctx.EmitShlRegImm8(d576.Reg, 32)
-			ctx.EmitShrRegImm8(d576.Reg, 32)
-		}
-		ctx.EmitStoreToStack(d576, int32(bbs[2].PhiBase)+int32(0))
-		if d12.Loc == scm.LocReg || d12.Loc == scm.LocFPReg {
-			ctx.UnprotectReg(d12.Reg)
-		} else if d12.Loc == scm.LocRegPair {
-			ctx.UnprotectReg(d12.Reg)
-			ctx.UnprotectReg(d12.Reg2)
-		}
-		ctx.EmitJmp(lbl3)
-		ctx.RestoreAllocState(alloc574)
-		d5 = snap465
-		d6 = snap466
-		d7 = snap467
-		d8 = snap468
-		d9 = snap469
-		d10 = snap470
-		d11 = snap471
-		d12 = snap472
-		d13 = snap473
-		d14 = snap474
-		d15 = snap475
-		d16 = snap476
-		d17 = snap477
-		d18 = snap478
-		d19 = snap479
-		d20 = snap480
-		d21 = snap481
-		d22 = snap482
-		d23 = snap483
-		d24 = snap484
-		d25 = snap485
-		d26 = snap486
-		d27 = snap487
-		d28 = snap488
-		d29 = snap489
-		d30 = snap490
-		d31 = snap491
-		d32 = snap492
-		d33 = snap493
-		d34 = snap494
-		d35 = snap495
-		d36 = snap496
-		d37 = snap497
-		d38 = snap498
-		d39 = snap499
-		d40 = snap500
-		d41 = snap501
-		d42 = snap502
-		d43 = snap503
-		d44 = snap504
-		d86 = snap505
-		d87 = snap506
-		d88 = snap507
-		d89 = snap508
-		d90 = snap509
-		d91 = snap510
-		d92 = snap511
-		d93 = snap512
-		d94 = snap513
-		d95 = snap514
-		d96 = snap515
-		d97 = snap516
-		d98 = snap517
-		d99 = snap518
-		d100 = snap519
-		d101 = snap520
-		d102 = snap521
-		d103 = snap522
-		d104 = snap523
-		d105 = snap524
-		d106 = snap525
-		d107 = snap526
-		d171 = snap527
-		d172 = snap528
-		d173 = snap529
-		d174 = snap530
-		d175 = snap531
-		d176 = snap532
-		d177 = snap533
-		d178 = snap534
-		d250 = snap535
-		d251 = snap536
-		d325 = snap537
-		d326 = snap538
-		d327 = snap539
-		d328 = snap540
-		d329 = snap541
-		d330 = snap542
-		d331 = snap543
-		d332 = snap544
-		d333 = snap545
-		d334 = snap546
-		d335 = snap547
-		d336 = snap548
-		d337 = snap549
-		d338 = snap550
-		d339 = snap551
-		d340 = snap552
-		d341 = snap553
-		d342 = snap554
-		d343 = snap555
-		d344 = snap556
-		d345 = snap557
-		d346 = snap558
-		d347 = snap559
-		d348 = snap560
-		d349 = snap561
-		d350 = snap562
-		d351 = snap563
-		d352 = snap564
-		d353 = snap565
-		d354 = snap566
-		d458 = snap567
-		d459 = snap568
-		d460 = snap569
-		d461 = snap570
-		d462 = snap571
-		d463 = snap572
-		d464 = snap573
-		if !bbs[2].Rendered {
-			snap577 := d5
-			snap578 := d6
-			snap579 := d7
-			snap580 := d8
-			snap581 := d9
-			snap582 := d10
-			snap583 := d11
-			snap584 := d12
-			snap585 := d13
-			snap586 := d14
-			snap587 := d15
-			snap588 := d16
-			snap589 := d17
-			snap590 := d18
-			snap591 := d19
-			snap592 := d20
-			snap593 := d21
-			snap594 := d22
-			snap595 := d23
-			snap596 := d24
-			snap597 := d25
-			snap598 := d26
-			snap599 := d27
-			snap600 := d28
-			snap601 := d29
-			snap602 := d30
-			snap603 := d31
-			snap604 := d32
-			snap605 := d33
-			snap606 := d34
-			snap607 := d35
-			snap608 := d36
-			snap609 := d37
-			snap610 := d38
-			snap611 := d39
-			snap612 := d40
-			snap613 := d41
-			snap614 := d42
-			snap615 := d43
-			snap616 := d44
-			snap617 := d86
-			snap618 := d87
-			snap619 := d88
-			snap620 := d89
-			snap621 := d90
-			snap622 := d91
-			snap623 := d92
-			snap624 := d93
-			snap625 := d94
-			snap626 := d95
-			snap627 := d96
-			snap628 := d97
-			snap629 := d98
-			snap630 := d99
-			snap631 := d100
-			snap632 := d101
-			snap633 := d102
-			snap634 := d103
-			snap635 := d104
-			snap636 := d105
-			snap637 := d106
-			snap638 := d107
-			snap639 := d171
-			snap640 := d172
-			snap641 := d173
-			snap642 := d174
-			snap643 := d175
-			snap644 := d176
-			snap645 := d177
-			snap646 := d178
-			snap647 := d250
-			snap648 := d251
-			snap649 := d325
-			snap650 := d326
-			snap651 := d327
-			snap652 := d328
-			snap653 := d329
-			snap654 := d330
-			snap655 := d331
-			snap656 := d332
-			snap657 := d333
-			snap658 := d334
-			snap659 := d335
-			snap660 := d336
-			snap661 := d337
-			snap662 := d338
-			snap663 := d339
-			snap664 := d340
-			snap665 := d341
-			snap666 := d342
-			snap667 := d343
-			snap668 := d344
-			snap669 := d345
-			snap670 := d346
-			snap671 := d347
-			snap672 := d348
-			snap673 := d349
-			snap674 := d350
-			snap675 := d351
-			snap676 := d352
-			snap677 := d353
-			snap678 := d354
-			snap679 := d458
-			snap680 := d459
-			snap681 := d460
-			snap682 := d461
-			snap683 := d462
-			snap684 := d463
-			snap685 := d464
-			snap686 := d575
-			snap687 := d576
-			alloc688 := ctx.SnapshotAllocState()
-			bbs[2].Render()
-			ctx.RestoreAllocState(alloc688)
-			d5 = snap577
-			d6 = snap578
-			d7 = snap579
-			d8 = snap580
-			d9 = snap581
-			d10 = snap582
-			d11 = snap583
-			d12 = snap584
-			d13 = snap585
-			d14 = snap586
-			d15 = snap587
-			d16 = snap588
-			d17 = snap589
-			d18 = snap590
-			d19 = snap591
-			d20 = snap592
-			d21 = snap593
-			d22 = snap594
-			d23 = snap595
-			d24 = snap596
-			d25 = snap597
-			d26 = snap598
-			d27 = snap599
-			d28 = snap600
-			d29 = snap601
-			d30 = snap602
-			d31 = snap603
-			d32 = snap604
-			d33 = snap605
-			d34 = snap606
-			d35 = snap607
-			d36 = snap608
-			d37 = snap609
-			d38 = snap610
-			d39 = snap611
-			d40 = snap612
-			d41 = snap613
-			d42 = snap614
-			d43 = snap615
-			d44 = snap616
-			d86 = snap617
-			d87 = snap618
-			d88 = snap619
-			d89 = snap620
-			d90 = snap621
-			d91 = snap622
-			d92 = snap623
-			d93 = snap624
-			d94 = snap625
-			d95 = snap626
-			d96 = snap627
-			d97 = snap628
-			d98 = snap629
-			d99 = snap630
-			d100 = snap631
-			d101 = snap632
-			d102 = snap633
-			d103 = snap634
-			d104 = snap635
-			d105 = snap636
-			d106 = snap637
-			d107 = snap638
-			d171 = snap639
-			d172 = snap640
-			d173 = snap641
-			d174 = snap642
-			d175 = snap643
-			d176 = snap644
-			d177 = snap645
-			d178 = snap646
-			d250 = snap647
-			d251 = snap648
-			d325 = snap649
-			d326 = snap650
-			d327 = snap651
-			d328 = snap652
-			d329 = snap653
-			d330 = snap654
-			d331 = snap655
-			d332 = snap656
-			d333 = snap657
-			d334 = snap658
-			d335 = snap659
-			d336 = snap660
-			d337 = snap661
-			d338 = snap662
-			d339 = snap663
-			d340 = snap664
-			d341 = snap665
-			d342 = snap666
-			d343 = snap667
-			d344 = snap668
-			d345 = snap669
-			d346 = snap670
-			d347 = snap671
-			d348 = snap672
-			d349 = snap673
-			d350 = snap674
-			d351 = snap675
-			d352 = snap676
-			d353 = snap677
-			d354 = snap678
-			d458 = snap679
-			d459 = snap680
-			d460 = snap681
-			d461 = snap682
-			d462 = snap683
-			d463 = snap684
-			d464 = snap685
-			d575 = snap686
-			d576 = snap687
-		}
-		if !bbs[10].Rendered {
-			return bbs[10].Render()
+		if !bbs[9].Rendered {
+			return bbs[9].Render()
 		}
 		return result
 		return result
@@ -3994,82 +3818,75 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_9 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl10)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
 		ctx.ReclaimUntrackedRegs()
-		ctx.SyncDesc(&d9)
-		if d9.Loc == scm.LocReg || d9.Loc == scm.LocFPReg {
-			ctx.ProtectReg(d9.Reg)
-		} else if d9.Loc == scm.LocRegPair {
-			ctx.ProtectReg(d9.Reg)
-			ctx.ProtectReg(d9.Reg2)
+		ctx.EnsureDesc(&d11)
+		ctx.EnsureDesc(&d11)
+		if d11.Loc == scm.LocImm {
+			d513 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d11.Imm.Int() - 1)}
+		} else {
+			scratch := ctx.AllocRegExcept(d11.Reg)
+			ctx.EmitMovRegReg(scratch, d11.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 32, scratch, 1)
+			d513 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d513)
 		}
-		ctx.SyncDesc(&d11)
-		if d11.Loc == scm.LocReg || d11.Loc == scm.LocFPReg {
-			ctx.ProtectReg(d11.Reg)
-		} else if d11.Loc == scm.LocRegPair {
-			ctx.ProtectReg(d11.Reg)
-			ctx.ProtectReg(d11.Reg2)
+		if d513.Loc == scm.LocReg && d11.Loc == scm.LocReg && d513.Reg == d11.Reg {
+			ctx.TransferReg(d11.Reg)
+			d11.Loc = scm.LocNone
 		}
-		d689 = d9
-		if d689.Loc == scm.LocNone {
+		ctx.EnsureDesc(&d513)
+		ctx.EmitStoreToStack(d513, int32(bbs[10].PhiBase)+int32(16))
+		ctx.StabilizeDescForControlFlow(&d513)
+		ctx.SyncDesc(&d10)
+		if d10.Loc == scm.LocReg || d10.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d10.Reg)
+		} else if d10.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d10.Reg)
+			ctx.ProtectReg(d10.Reg2)
+		}
+		d514 = d10
+		if d514.Loc == scm.LocNone {
 			panic("jit: phi source has no location")
 		}
-		ctx.EnsureDesc(&d689)
-		d690 = d689
-		if d690.Loc == scm.LocImm {
-			d690 = scm.JITValueDesc{Loc: scm.LocImm, Type: d690.Type, Imm: scm.NewInt(int64(uint64(d690.Imm.Int()) & 0xffffffff))}
+		ctx.EnsureDesc(&d514)
+		d515 = d514
+		if d515.Loc == scm.LocImm {
+			d515 = scm.JITValueDesc{Loc: scm.LocImm, Type: d515.Type, Imm: scm.NewInt(int64(uint64(d515.Imm.Int()) & 0xffffffff))}
 		} else {
-			ctx.EmitShlRegImm8(d690.Reg, 32)
-			ctx.EmitShrRegImm8(d690.Reg, 32)
+			ctx.EmitShlRegImm8(d515.Reg, 32)
+			ctx.EmitShrRegImm8(d515.Reg, 32)
 		}
-		ctx.EmitStoreToStack(d690, int32(bbs[8].PhiBase)+int32(0))
-		d691 = d11
-		if d691.Loc == scm.LocNone {
-			panic("jit: phi source has no location")
+		ctx.EmitStoreToStack(d515, int32(bbs[10].PhiBase)+int32(0))
+		if d10.Loc == scm.LocReg || d10.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d10.Reg)
+		} else if d10.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d10.Reg)
+			ctx.UnprotectReg(d10.Reg2)
 		}
-		ctx.EnsureDesc(&d691)
-		d692 = d691
-		if d692.Loc == scm.LocImm {
-			d692 = scm.JITValueDesc{Loc: scm.LocImm, Type: d692.Type, Imm: scm.NewInt(int64(uint64(d692.Imm.Int()) & 0xffffffff))}
-		} else {
-			ctx.EmitShlRegImm8(d692.Reg, 32)
-			ctx.EmitShrRegImm8(d692.Reg, 32)
-		}
-		ctx.EmitStoreToStack(d692, int32(bbs[8].PhiBase)+int32(16))
-		if d9.Loc == scm.LocReg || d9.Loc == scm.LocFPReg {
-			ctx.UnprotectReg(d9.Reg)
-		} else if d9.Loc == scm.LocRegPair {
-			ctx.UnprotectReg(d9.Reg)
-			ctx.UnprotectReg(d9.Reg2)
-		}
-		if d11.Loc == scm.LocReg || d11.Loc == scm.LocFPReg {
-			ctx.UnprotectReg(d11.Reg)
-		} else if d11.Loc == scm.LocRegPair {
-			ctx.UnprotectReg(d11.Reg)
-			ctx.UnprotectReg(d11.Reg2)
-		}
-		return bbs[8].Render()
+		return bbs[10].Render()
 		return result
 	}
 	bbs[10].Render = func() scm.JITValueDesc {
@@ -4082,99 +3899,217 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_10 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl11)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d12)
+		ctx.StabilizeDescForControlFlow(&d13)
+		ctx.StabilizeDescForControlFlow(&d14)
 		ctx.EnsureDesc(&d13)
-		ctx.EnsureDescsTogether(&d12, &d13)
-		if d12.Loc == scm.LocImm && d13.Loc == scm.LocImm {
-			d693 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d12.Imm.Int() + d13.Imm.Int())}
-		} else if d13.Loc == scm.LocImm && d13.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d12)
-			r96 := ctx.AllocRegExcept(d12.Reg)
-			ctx.EmitMovRegReg(r96, d12.Reg)
-			d693 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r96}
-			ctx.BindReg(r96, &d693)
-		} else if d12.Loc == scm.LocImm && d12.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d13)
-			d693 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d13.Reg}
-			ctx.BindReg(d13.Reg, &d693)
-		} else if d12.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d13)
-			scratch := ctx.AllocRegExcept(d13.Reg)
-			ctx.EmitMovRegReg(scratch, d13.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 32, scratch, d12.Imm.Int())
-			d693 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d693)
+		ctx.EnsureDesc(&d14)
+		ctx.EnsureDescsTogether(&d13, &d14)
+		if d13.Loc == scm.LocImm && d14.Loc == scm.LocImm {
+			d516 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(uint64(d13.Imm.Int()) == uint64(d14.Imm.Int()))}
+		} else if d14.Loc == scm.LocImm {
+			r95 := ctx.AllocRegExcept(d13.Reg)
+			if d14.Imm.Int() >= -2147483648 && d14.Imm.Int() <= 2147483647 {
+				ctx.EmitCmpRegImm32(d13.Reg, int32(d14.Imm.Int()))
+			} else {
+				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d14.Imm.Int()))
+				ctx.EmitCmpInt64(d13.Reg, ctx.ScratchReg)
+			}
+			d516 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r95, Condition: scm.CondEqual}
+			ctx.BindReg(r95, &d516)
 		} else if d13.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d12)
-			scratch := ctx.AllocRegExcept(d12.Reg)
-			ctx.EmitMovRegReg(scratch, d12.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 32, scratch, d13.Imm.Int())
-			d693 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d693)
+			r96 := ctx.AllocReg()
+			ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d13.Imm.Int()))
+			ctx.EmitCmpInt64(ctx.ScratchReg, d14.Reg)
+			d516 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r96, Condition: scm.CondEqual}
+			ctx.BindReg(r96, &d516)
 		} else {
-			ctx.EnsureDesc(&d12)
-			ctx.SyncDesc(&d13)
-			r97 := ctx.AllocRegExcept(d12.Reg, d13.Reg)
-			ctx.EmitMovRegReg(r97, d12.Reg)
-			ctx.EmitIntBinary(scm.JITIntAdd, 32, r97, &d13)
-			d693 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r97}
-			ctx.BindReg(r97, &d693)
+			r97 := ctx.AllocRegExcept(d13.Reg)
+			ctx.EmitCmpInt64(d13.Reg, d14.Reg)
+			d516 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r97, Condition: scm.CondEqual}
+			ctx.BindReg(r97, &d516)
 		}
-		if d693.Loc == scm.LocReg && d12.Loc == scm.LocReg && d693.Reg == d12.Reg {
-			ctx.TransferReg(d12.Reg)
-			d12.Loc = scm.LocNone
+		d517 = d516
+		ctx.SyncDesc(&d517)
+		if d517.Loc != scm.LocImm && d517.Loc != scm.LocFlags {
+			panic("jit: fused If condition is neither scm.LocImm nor scm.LocFlags")
 		}
-		ctx.EnsureDesc(&d693)
-		if d693.Loc == scm.LocImm {
-			d694 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d693.Imm.Int() / 2)}
-		} else {
-			r98 := ctx.AllocRegExcept(d693.Reg)
-			ctx.EmitMovRegReg(r98, d693.Reg)
-			ctx.EmitShrRegImm8(r98, 1)
-			d694 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r98}
-			ctx.BindReg(r98, &d694)
+		if d517.Loc == scm.LocImm {
+			if d517.Imm.Bool() {
+				ctx.SyncDesc(&d13)
+				if d13.Loc == scm.LocReg || d13.Loc == scm.LocFPReg {
+					ctx.ProtectReg(d13.Reg)
+				} else if d13.Loc == scm.LocRegPair {
+					ctx.ProtectReg(d13.Reg)
+					ctx.ProtectReg(d13.Reg2)
+				}
+				d518 = d13
+				if d518.Loc == scm.LocNone {
+					panic("jit: phi source has no location")
+				}
+				ctx.EnsureDesc(&d518)
+				d519 = d518
+				if d519.Loc == scm.LocImm {
+					d519 = scm.JITValueDesc{Loc: scm.LocImm, Type: d519.Type, Imm: scm.NewInt(int64(uint64(d519.Imm.Int()) & 0xffffffff))}
+				} else {
+					ctx.EmitShlRegImm8(d519.Reg, 32)
+					ctx.EmitShrRegImm8(d519.Reg, 32)
+				}
+				ctx.EmitStoreToStack(d519, int32(bbs[4].PhiBase)+int32(0))
+				if d13.Loc == scm.LocReg || d13.Loc == scm.LocFPReg {
+					ctx.UnprotectReg(d13.Reg)
+				} else if d13.Loc == scm.LocRegPair {
+					ctx.UnprotectReg(d13.Reg)
+					ctx.UnprotectReg(d13.Reg2)
+				}
+				return bbs[4].Render()
+			}
+			return bbs[12].Render()
 		}
-		if d694.Loc == scm.LocImm {
-			d694 = scm.JITValueDesc{Loc: scm.LocImm, Type: d694.Type, Imm: scm.NewInt(int64(uint64(d694.Imm.Int()) & 0xffffffff))}
-		} else {
-			ctx.EmitShlRegImm8(d694.Reg, 32)
-			ctx.EmitShrRegImm8(d694.Reg, 32)
-		}
-		if d694.Loc == scm.LocReg && d693.Loc == scm.LocReg && d694.Reg == d693.Reg {
-			ctx.TransferReg(d693.Reg)
-			d693.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d693)
-		ctx.SyncDesc(&d12)
-		if d12.Loc == scm.LocReg || d12.Loc == scm.LocFPReg {
-			ctx.ProtectReg(d12.Reg)
-		} else if d12.Loc == scm.LocRegPair {
-			ctx.ProtectReg(d12.Reg)
-			ctx.ProtectReg(d12.Reg2)
-		}
+		lbl22 := ctx.ReserveLabel()
+		ctx.EmitJump(d517.Condition, lbl22)
+		ctx.EmitJmp(lbl13)
+		ctx.FreeDesc(&d516)
+		snap520 := d5
+		snap521 := d6
+		snap522 := d7
+		snap523 := d8
+		snap524 := d9
+		snap525 := d10
+		snap526 := d11
+		snap527 := d12
+		snap528 := d13
+		snap529 := d14
+		snap530 := d15
+		snap531 := d16
+		snap532 := d17
+		snap533 := d46
+		snap534 := d47
+		snap535 := d48
+		snap536 := d49
+		snap537 := d50
+		snap538 := d51
+		snap539 := d52
+		snap540 := d53
+		snap541 := d54
+		snap542 := d55
+		snap543 := d56
+		snap544 := d57
+		snap545 := d58
+		snap546 := d59
+		snap547 := d60
+		snap548 := d61
+		snap549 := d62
+		snap550 := d63
+		snap551 := d64
+		snap552 := d65
+		snap553 := d66
+		snap554 := d67
+		snap555 := d68
+		snap556 := d69
+		snap557 := d70
+		snap558 := d71
+		snap559 := d72
+		snap560 := d114
+		snap561 := d115
+		snap562 := d116
+		snap563 := d117
+		snap564 := d118
+		snap565 := d119
+		snap566 := d120
+		snap567 := d121
+		snap568 := d122
+		snap569 := d123
+		snap570 := d124
+		snap571 := d125
+		snap572 := d126
+		snap573 := d127
+		snap574 := d128
+		snap575 := d129
+		snap576 := d130
+		snap577 := d131
+		snap578 := d132
+		snap579 := d133
+		snap580 := d134
+		snap581 := d135
+		snap582 := d136
+		snap583 := d137
+		snap584 := d138
+		snap585 := d205
+		snap586 := d206
+		snap587 := d207
+		snap588 := d208
+		snap589 := d209
+		snap590 := d210
+		snap591 := d211
+		snap592 := d212
+		snap593 := d213
+		snap594 := d214
+		snap595 := d215
+		snap596 := d293
+		snap597 := d294
+		snap598 := d374
+		snap599 := d375
+		snap600 := d376
+		snap601 := d377
+		snap602 := d378
+		snap603 := d379
+		snap604 := d380
+		snap605 := d381
+		snap606 := d382
+		snap607 := d383
+		snap608 := d384
+		snap609 := d385
+		snap610 := d386
+		snap611 := d387
+		snap612 := d388
+		snap613 := d389
+		snap614 := d390
+		snap615 := d391
+		snap616 := d392
+		snap617 := d393
+		snap618 := d394
+		snap619 := d395
+		snap620 := d396
+		snap621 := d397
+		snap622 := d398
+		snap623 := d399
+		snap624 := d400
+		snap625 := d401
+		snap626 := d402
+		snap627 := d403
+		snap628 := d513
+		snap629 := d514
+		snap630 := d515
+		snap631 := d516
+		snap632 := d517
+		snap633 := d518
+		snap634 := d519
+		alloc635 := ctx.SnapshotAllocState()
+		ctx.MarkLabel(lbl22)
 		ctx.SyncDesc(&d13)
 		if d13.Loc == scm.LocReg || d13.Loc == scm.LocFPReg {
 			ctx.ProtectReg(d13.Reg)
@@ -4182,83 +4117,385 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 			ctx.ProtectReg(d13.Reg)
 			ctx.ProtectReg(d13.Reg2)
 		}
-		ctx.SyncDesc(&d694)
-		if d694.Loc == scm.LocReg || d694.Loc == scm.LocFPReg {
-			ctx.ProtectReg(d694.Reg)
-		} else if d694.Loc == scm.LocRegPair {
-			ctx.ProtectReg(d694.Reg)
-			ctx.ProtectReg(d694.Reg2)
-		}
-		d695 = d694
-		if d695.Loc == scm.LocNone {
+		d636 = d13
+		if d636.Loc == scm.LocNone {
 			panic("jit: phi source has no location")
 		}
-		ctx.EnsureDesc(&d695)
-		d696 = d695
-		if d696.Loc == scm.LocImm {
-			d696 = scm.JITValueDesc{Loc: scm.LocImm, Type: d696.Type, Imm: scm.NewInt(int64(uint64(d696.Imm.Int()) & 0xffffffff))}
+		ctx.EnsureDesc(&d636)
+		d637 = d636
+		if d637.Loc == scm.LocImm {
+			d637 = scm.JITValueDesc{Loc: scm.LocImm, Type: d637.Type, Imm: scm.NewInt(int64(uint64(d637.Imm.Int()) & 0xffffffff))}
 		} else {
-			ctx.EmitShlRegImm8(d696.Reg, 32)
-			ctx.EmitShrRegImm8(d696.Reg, 32)
+			ctx.EmitShlRegImm8(d637.Reg, 32)
+			ctx.EmitShrRegImm8(d637.Reg, 32)
 		}
-		if phiHomeOK2 {
-			ctx.EmitMovToReg(r0, d696)
-		} else {
-			ctx.EmitStoreToStack(d696, int32(bbs[1].PhiBase)+int32(0))
-		}
-		d697 = d12
-		if d697.Loc == scm.LocNone {
-			panic("jit: phi source has no location")
-		}
-		ctx.EnsureDesc(&d697)
-		d698 = d697
-		if d698.Loc == scm.LocImm {
-			d698 = scm.JITValueDesc{Loc: scm.LocImm, Type: d698.Type, Imm: scm.NewInt(int64(uint64(d698.Imm.Int()) & 0xffffffff))}
-		} else {
-			ctx.EmitShlRegImm8(d698.Reg, 32)
-			ctx.EmitShrRegImm8(d698.Reg, 32)
-		}
-		if phiHomeOK3 {
-			ctx.EmitMovToReg(r1, d698)
-		} else {
-			ctx.EmitStoreToStack(d698, int32(bbs[1].PhiBase)+int32(16))
-		}
-		d699 = d13
-		if d699.Loc == scm.LocNone {
-			panic("jit: phi source has no location")
-		}
-		ctx.EnsureDesc(&d699)
-		d700 = d699
-		if d700.Loc == scm.LocImm {
-			d700 = scm.JITValueDesc{Loc: scm.LocImm, Type: d700.Type, Imm: scm.NewInt(int64(uint64(d700.Imm.Int()) & 0xffffffff))}
-		} else {
-			ctx.EmitShlRegImm8(d700.Reg, 32)
-			ctx.EmitShrRegImm8(d700.Reg, 32)
-		}
-		if phiHomeOK4 {
-			ctx.EmitMovToReg(r2, d700)
-		} else {
-			ctx.EmitStoreToStack(d700, int32(bbs[1].PhiBase)+int32(32))
-		}
-		if d12.Loc == scm.LocReg || d12.Loc == scm.LocFPReg {
-			ctx.UnprotectReg(d12.Reg)
-		} else if d12.Loc == scm.LocRegPair {
-			ctx.UnprotectReg(d12.Reg)
-			ctx.UnprotectReg(d12.Reg2)
-		}
+		ctx.EmitStoreToStack(d637, int32(bbs[4].PhiBase)+int32(0))
 		if d13.Loc == scm.LocReg || d13.Loc == scm.LocFPReg {
 			ctx.UnprotectReg(d13.Reg)
 		} else if d13.Loc == scm.LocRegPair {
 			ctx.UnprotectReg(d13.Reg)
 			ctx.UnprotectReg(d13.Reg2)
 		}
-		if d694.Loc == scm.LocReg || d694.Loc == scm.LocFPReg {
-			ctx.UnprotectReg(d694.Reg)
-		} else if d694.Loc == scm.LocRegPair {
-			ctx.UnprotectReg(d694.Reg)
-			ctx.UnprotectReg(d694.Reg2)
+		ctx.EmitJmp(lbl5)
+		ctx.RestoreAllocState(alloc635)
+		d5 = snap520
+		d6 = snap521
+		d7 = snap522
+		d8 = snap523
+		d9 = snap524
+		d10 = snap525
+		d11 = snap526
+		d12 = snap527
+		d13 = snap528
+		d14 = snap529
+		d15 = snap530
+		d16 = snap531
+		d17 = snap532
+		d46 = snap533
+		d47 = snap534
+		d48 = snap535
+		d49 = snap536
+		d50 = snap537
+		d51 = snap538
+		d52 = snap539
+		d53 = snap540
+		d54 = snap541
+		d55 = snap542
+		d56 = snap543
+		d57 = snap544
+		d58 = snap545
+		d59 = snap546
+		d60 = snap547
+		d61 = snap548
+		d62 = snap549
+		d63 = snap550
+		d64 = snap551
+		d65 = snap552
+		d66 = snap553
+		d67 = snap554
+		d68 = snap555
+		d69 = snap556
+		d70 = snap557
+		d71 = snap558
+		d72 = snap559
+		d114 = snap560
+		d115 = snap561
+		d116 = snap562
+		d117 = snap563
+		d118 = snap564
+		d119 = snap565
+		d120 = snap566
+		d121 = snap567
+		d122 = snap568
+		d123 = snap569
+		d124 = snap570
+		d125 = snap571
+		d126 = snap572
+		d127 = snap573
+		d128 = snap574
+		d129 = snap575
+		d130 = snap576
+		d131 = snap577
+		d132 = snap578
+		d133 = snap579
+		d134 = snap580
+		d135 = snap581
+		d136 = snap582
+		d137 = snap583
+		d138 = snap584
+		d205 = snap585
+		d206 = snap586
+		d207 = snap587
+		d208 = snap588
+		d209 = snap589
+		d210 = snap590
+		d211 = snap591
+		d212 = snap592
+		d213 = snap593
+		d214 = snap594
+		d215 = snap595
+		d293 = snap596
+		d294 = snap597
+		d374 = snap598
+		d375 = snap599
+		d376 = snap600
+		d377 = snap601
+		d378 = snap602
+		d379 = snap603
+		d380 = snap604
+		d381 = snap605
+		d382 = snap606
+		d383 = snap607
+		d384 = snap608
+		d385 = snap609
+		d386 = snap610
+		d387 = snap611
+		d388 = snap612
+		d389 = snap613
+		d390 = snap614
+		d391 = snap615
+		d392 = snap616
+		d393 = snap617
+		d394 = snap618
+		d395 = snap619
+		d396 = snap620
+		d397 = snap621
+		d398 = snap622
+		d399 = snap623
+		d400 = snap624
+		d401 = snap625
+		d402 = snap626
+		d403 = snap627
+		d513 = snap628
+		d514 = snap629
+		d515 = snap630
+		d516 = snap631
+		d517 = snap632
+		d518 = snap633
+		d519 = snap634
+		if !bbs[4].Rendered {
+			snap638 := d5
+			snap639 := d6
+			snap640 := d7
+			snap641 := d8
+			snap642 := d9
+			snap643 := d10
+			snap644 := d11
+			snap645 := d12
+			snap646 := d13
+			snap647 := d14
+			snap648 := d15
+			snap649 := d16
+			snap650 := d17
+			snap651 := d46
+			snap652 := d47
+			snap653 := d48
+			snap654 := d49
+			snap655 := d50
+			snap656 := d51
+			snap657 := d52
+			snap658 := d53
+			snap659 := d54
+			snap660 := d55
+			snap661 := d56
+			snap662 := d57
+			snap663 := d58
+			snap664 := d59
+			snap665 := d60
+			snap666 := d61
+			snap667 := d62
+			snap668 := d63
+			snap669 := d64
+			snap670 := d65
+			snap671 := d66
+			snap672 := d67
+			snap673 := d68
+			snap674 := d69
+			snap675 := d70
+			snap676 := d71
+			snap677 := d72
+			snap678 := d114
+			snap679 := d115
+			snap680 := d116
+			snap681 := d117
+			snap682 := d118
+			snap683 := d119
+			snap684 := d120
+			snap685 := d121
+			snap686 := d122
+			snap687 := d123
+			snap688 := d124
+			snap689 := d125
+			snap690 := d126
+			snap691 := d127
+			snap692 := d128
+			snap693 := d129
+			snap694 := d130
+			snap695 := d131
+			snap696 := d132
+			snap697 := d133
+			snap698 := d134
+			snap699 := d135
+			snap700 := d136
+			snap701 := d137
+			snap702 := d138
+			snap703 := d205
+			snap704 := d206
+			snap705 := d207
+			snap706 := d208
+			snap707 := d209
+			snap708 := d210
+			snap709 := d211
+			snap710 := d212
+			snap711 := d213
+			snap712 := d214
+			snap713 := d215
+			snap714 := d293
+			snap715 := d294
+			snap716 := d374
+			snap717 := d375
+			snap718 := d376
+			snap719 := d377
+			snap720 := d378
+			snap721 := d379
+			snap722 := d380
+			snap723 := d381
+			snap724 := d382
+			snap725 := d383
+			snap726 := d384
+			snap727 := d385
+			snap728 := d386
+			snap729 := d387
+			snap730 := d388
+			snap731 := d389
+			snap732 := d390
+			snap733 := d391
+			snap734 := d392
+			snap735 := d393
+			snap736 := d394
+			snap737 := d395
+			snap738 := d396
+			snap739 := d397
+			snap740 := d398
+			snap741 := d399
+			snap742 := d400
+			snap743 := d401
+			snap744 := d402
+			snap745 := d403
+			snap746 := d513
+			snap747 := d514
+			snap748 := d515
+			snap749 := d516
+			snap750 := d517
+			snap751 := d518
+			snap752 := d519
+			snap753 := d636
+			snap754 := d637
+			alloc755 := ctx.SnapshotAllocState()
+			bbs[4].Render()
+			ctx.RestoreAllocState(alloc755)
+			d5 = snap638
+			d6 = snap639
+			d7 = snap640
+			d8 = snap641
+			d9 = snap642
+			d10 = snap643
+			d11 = snap644
+			d12 = snap645
+			d13 = snap646
+			d14 = snap647
+			d15 = snap648
+			d16 = snap649
+			d17 = snap650
+			d46 = snap651
+			d47 = snap652
+			d48 = snap653
+			d49 = snap654
+			d50 = snap655
+			d51 = snap656
+			d52 = snap657
+			d53 = snap658
+			d54 = snap659
+			d55 = snap660
+			d56 = snap661
+			d57 = snap662
+			d58 = snap663
+			d59 = snap664
+			d60 = snap665
+			d61 = snap666
+			d62 = snap667
+			d63 = snap668
+			d64 = snap669
+			d65 = snap670
+			d66 = snap671
+			d67 = snap672
+			d68 = snap673
+			d69 = snap674
+			d70 = snap675
+			d71 = snap676
+			d72 = snap677
+			d114 = snap678
+			d115 = snap679
+			d116 = snap680
+			d117 = snap681
+			d118 = snap682
+			d119 = snap683
+			d120 = snap684
+			d121 = snap685
+			d122 = snap686
+			d123 = snap687
+			d124 = snap688
+			d125 = snap689
+			d126 = snap690
+			d127 = snap691
+			d128 = snap692
+			d129 = snap693
+			d130 = snap694
+			d131 = snap695
+			d132 = snap696
+			d133 = snap697
+			d134 = snap698
+			d135 = snap699
+			d136 = snap700
+			d137 = snap701
+			d138 = snap702
+			d205 = snap703
+			d206 = snap704
+			d207 = snap705
+			d208 = snap706
+			d209 = snap707
+			d210 = snap708
+			d211 = snap709
+			d212 = snap710
+			d213 = snap711
+			d214 = snap712
+			d215 = snap713
+			d293 = snap714
+			d294 = snap715
+			d374 = snap716
+			d375 = snap717
+			d376 = snap718
+			d377 = snap719
+			d378 = snap720
+			d379 = snap721
+			d380 = snap722
+			d381 = snap723
+			d382 = snap724
+			d383 = snap725
+			d384 = snap726
+			d385 = snap727
+			d386 = snap728
+			d387 = snap729
+			d388 = snap730
+			d389 = snap731
+			d390 = snap732
+			d391 = snap733
+			d392 = snap734
+			d393 = snap735
+			d394 = snap736
+			d395 = snap737
+			d396 = snap738
+			d397 = snap739
+			d398 = snap740
+			d399 = snap741
+			d400 = snap742
+			d401 = snap743
+			d402 = snap744
+			d403 = snap745
+			d513 = snap746
+			d514 = snap747
+			d515 = snap748
+			d516 = snap749
+			d517 = snap750
+			d518 = snap751
+			d519 = snap752
+			d636 = snap753
+			d637 = snap754
 		}
-		return bbs[1].Render()
+		if !bbs[12].Rendered {
+			return bbs[12].Render()
+		}
+		return result
 		return result
 	}
 	bbs[11].Render = func() scm.JITValueDesc {
@@ -4271,49 +4508,83 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_11 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl12)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
 		ctx.ReclaimUntrackedRegs()
-		d701 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagNil, Imm: scm.NewNil()}
-		d702 = result
-		ctx.EnsureDesc(&d701)
-		if d701.Loc == scm.LocRegPair {
-			ctx.EmitMovPairToResult(&d701, &d702)
-		} else {
-			switch d701.Type {
-			case scm.TagBool:
-				ctx.EmitMakeBool(d702, d701)
-			case scm.TagInt:
-				ctx.EmitMakeInt(d702, d701)
-			case scm.TagFloat:
-				ctx.EmitMakeFloat(d702, d701)
-			case scm.TagNil:
-				ctx.EmitMakeNil(d702)
-			default:
-				ctx.EmitMovPairToResult(&d701, &d702)
-			}
+		ctx.SyncDesc(&d11)
+		if d11.Loc == scm.LocReg || d11.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d11.Reg)
+		} else if d11.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d11.Reg)
+			ctx.ProtectReg(d11.Reg2)
 		}
-		ctx.EmitJmp(lbl0)
+		ctx.SyncDesc(&d12)
+		if d12.Loc == scm.LocReg || d12.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d12.Reg)
+		} else if d12.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d12.Reg)
+			ctx.ProtectReg(d12.Reg2)
+		}
+		d756 = d11
+		if d756.Loc == scm.LocNone {
+			panic("jit: phi source has no location")
+		}
+		ctx.EnsureDesc(&d756)
+		d757 = d756
+		if d757.Loc == scm.LocImm {
+			d757 = scm.JITValueDesc{Loc: scm.LocImm, Type: d757.Type, Imm: scm.NewInt(int64(uint64(d757.Imm.Int()) & 0xffffffff))}
+		} else {
+			ctx.EmitShlRegImm8(d757.Reg, 32)
+			ctx.EmitShrRegImm8(d757.Reg, 32)
+		}
+		ctx.EmitStoreToStack(d757, int32(bbs[10].PhiBase)+int32(0))
+		d758 = d12
+		if d758.Loc == scm.LocNone {
+			panic("jit: phi source has no location")
+		}
+		ctx.EnsureDesc(&d758)
+		d759 = d758
+		if d759.Loc == scm.LocImm {
+			d759 = scm.JITValueDesc{Loc: scm.LocImm, Type: d759.Type, Imm: scm.NewInt(int64(uint64(d759.Imm.Int()) & 0xffffffff))}
+		} else {
+			ctx.EmitShlRegImm8(d759.Reg, 32)
+			ctx.EmitShrRegImm8(d759.Reg, 32)
+		}
+		ctx.EmitStoreToStack(d759, int32(bbs[10].PhiBase)+int32(16))
+		if d11.Loc == scm.LocReg || d11.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d11.Reg)
+		} else if d11.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d11.Reg)
+			ctx.UnprotectReg(d11.Reg2)
+		}
+		if d12.Loc == scm.LocReg || d12.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d12.Reg)
+		} else if d12.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d12.Reg)
+			ctx.UnprotectReg(d12.Reg2)
+		}
+		return bbs[10].Render()
 		return result
 	}
 	bbs[12].Render = func() scm.JITValueDesc {
@@ -4326,1130 +4597,184 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_12 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl13)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
 		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d105)
-		ctx.EnsureDesc(&d105)
-		if d105.Loc == scm.LocImm {
-			d703 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(int64(uint64(d105.Imm.Int()))))}
+		ctx.EnsureDesc(&d13)
+		ctx.EnsureDesc(&d14)
+		ctx.EnsureDescsTogether(&d13, &d14)
+		if d13.Loc == scm.LocImm && d14.Loc == scm.LocImm {
+			d760 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d13.Imm.Int() + d14.Imm.Int())}
+		} else if d14.Loc == scm.LocImm && d14.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d13)
+			r98 := ctx.AllocRegExcept(d13.Reg)
+			ctx.EmitMovRegReg(r98, d13.Reg)
+			d760 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r98}
+			ctx.BindReg(r98, &d760)
+		} else if d13.Loc == scm.LocImm && d13.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d14)
+			d760 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d14.Reg}
+			ctx.BindReg(d14.Reg, &d760)
+		} else if d13.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d14)
+			scratch := ctx.AllocRegExcept(d14.Reg)
+			ctx.EmitMovRegReg(scratch, d14.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 32, scratch, d13.Imm.Int())
+			d760 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d760)
+		} else if d14.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d13)
+			scratch := ctx.AllocRegExcept(d13.Reg)
+			ctx.EmitMovRegReg(scratch, d13.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 32, scratch, d14.Imm.Int())
+			d760 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d760)
 		} else {
-			r99 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r99, d105.Reg)
-			d703 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r99}
-			ctx.BindReg(r99, &d703)
+			ctx.EnsureDesc(&d13)
+			ctx.SyncDesc(&d14)
+			r99 := ctx.AllocRegExcept(d13.Reg, d14.Reg)
+			ctx.EmitMovRegReg(r99, d13.Reg)
+			ctx.EmitIntBinary(scm.JITIntAdd, 32, r99, &d14)
+			d760 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r99}
+			ctx.BindReg(r99, &d760)
 		}
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).start) + 56
-			val := *(*int64)(unsafe.Pointer(fieldAddr))
-			d704 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(val)}
+		if d760.Loc == scm.LocReg && d13.Loc == scm.LocReg && d760.Reg == d13.Reg {
+			ctx.TransferReg(d13.Reg)
+			d13.Loc = scm.LocNone
+		}
+		ctx.EnsureDesc(&d760)
+		if d760.Loc == scm.LocImm {
+			d761 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d760.Imm.Int() / 2)}
 		} else {
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).start) + 56)
-			r100 := ctx.AllocReg()
-			ctx.EmitMovRegMem(r100, thisptr.Reg, off)
-			d704 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r100}
-			ctx.BindReg(r100, &d704)
+			r100 := ctx.AllocRegExcept(d760.Reg)
+			ctx.EmitMovRegReg(r100, d760.Reg)
+			ctx.EmitShrRegImm8(r100, 1)
+			d761 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r100}
+			ctx.BindReg(r100, &d761)
 		}
-		ctx.EnsureDesc(&d703)
-		ctx.EnsureDesc(&d704)
-		ctx.EnsureDescsTogether(&d703, &d704)
-		if d703.Loc == scm.LocImm && d704.Loc == scm.LocImm {
-			d705 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d703.Imm.Int() + d704.Imm.Int())}
-		} else if d704.Loc == scm.LocImm && d704.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d703)
-			r101 := ctx.AllocRegExcept(d703.Reg)
-			ctx.EmitMovRegReg(r101, d703.Reg)
-			d705 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r101}
-			ctx.BindReg(r101, &d705)
-		} else if d703.Loc == scm.LocImm && d703.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d704)
-			d705 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d704.Reg}
-			ctx.BindReg(d704.Reg, &d705)
-		} else if d703.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d704)
-			scratch := ctx.AllocRegExcept(d704.Reg)
-			ctx.EmitMovRegReg(scratch, d704.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d703.Imm.Int())
-			d705 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d705)
-		} else if d704.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d703)
-			scratch := ctx.AllocRegExcept(d703.Reg)
-			ctx.EmitMovRegReg(scratch, d703.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d704.Imm.Int())
-			d705 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d705)
+		if d761.Loc == scm.LocImm {
+			d761 = scm.JITValueDesc{Loc: scm.LocImm, Type: d761.Type, Imm: scm.NewInt(int64(uint64(d761.Imm.Int()) & 0xffffffff))}
 		} else {
-			ctx.EnsureDesc(&d703)
-			ctx.SyncDesc(&d704)
-			r102 := ctx.AllocRegExcept(d703.Reg, d704.Reg)
-			ctx.EmitMovRegReg(r102, d703.Reg)
-			ctx.EmitIntBinary(scm.JITIntAdd, 64, r102, &d704)
-			d705 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r102}
-			ctx.BindReg(r102, &d705)
+			ctx.EmitShlRegImm8(d761.Reg, 32)
+			ctx.EmitShrRegImm8(d761.Reg, 32)
 		}
-		if d705.Loc == scm.LocReg && d703.Loc == scm.LocReg && d705.Reg == d703.Reg {
-			ctx.TransferReg(d703.Reg)
-			d703.Loc = scm.LocNone
+		if d761.Loc == scm.LocReg && d760.Loc == scm.LocReg && d761.Reg == d760.Reg {
+			ctx.TransferReg(d760.Reg)
+			d760.Loc = scm.LocNone
 		}
-		ctx.FreeDesc(&d703)
-		ctx.FreeDesc(&d704)
-		ctx.EnsureDesc(&d8)
-		d706 = d8
-		_ = d706
-		ctx.StabilizeDescForControlFlow(&d8)
-		bbpos_4_0 := int32(-1)
-		_ = bbpos_4_0
-		lbl20 := ctx.ReserveLabel()
-		_ = lbl20
-		bbpos_4_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
-		ctx.MarkLabel(lbl20)
-		ctx.ResolveFixups()
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).stride) + 48
-			val := *(*uint8)(unsafe.Pointer(fieldAddr))
-			d707 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
+		ctx.FreeDesc(&d760)
+		ctx.SyncDesc(&d13)
+		if d13.Loc == scm.LocReg || d13.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d13.Reg)
+		} else if d13.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d13.Reg)
+			ctx.ProtectReg(d13.Reg2)
+		}
+		ctx.SyncDesc(&d14)
+		if d14.Loc == scm.LocReg || d14.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d14.Reg)
+		} else if d14.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d14.Reg)
+			ctx.ProtectReg(d14.Reg2)
+		}
+		ctx.SyncDesc(&d761)
+		if d761.Loc == scm.LocReg || d761.Loc == scm.LocFPReg {
+			ctx.ProtectReg(d761.Reg)
+		} else if d761.Loc == scm.LocRegPair {
+			ctx.ProtectReg(d761.Reg)
+			ctx.ProtectReg(d761.Reg2)
+		}
+		d762 = d13
+		if d762.Loc == scm.LocNone {
+			panic("jit: phi source has no location")
+		}
+		ctx.EnsureDesc(&d762)
+		d763 = d762
+		if d763.Loc == scm.LocImm {
+			d763 = scm.JITValueDesc{Loc: scm.LocImm, Type: d763.Type, Imm: scm.NewInt(int64(uint64(d763.Imm.Int()) & 0xffffffff))}
 		} else {
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).stride) + 48)
-			r103 := ctx.AllocReg()
-			ctx.EmitMovRegMemB(r103, thisptr.Reg, off)
-			d707 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r103}
-			ctx.BindReg(r103, &d707)
+			ctx.EmitShlRegImm8(d763.Reg, 32)
+			ctx.EmitShrRegImm8(d763.Reg, 32)
 		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d707)
-		ctx.EnsureDesc(&d707)
-		if d707.Loc == scm.LocImm {
-			d708 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint8(d707.Imm.Int()))))}
+		if phiHomeOK2 {
+			ctx.EmitMovToReg(r0, d763)
 		} else {
-			r104 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r104, d707.Reg)
-			ctx.EmitShlRegImm8(r104, 56)
-			ctx.EmitShrRegImm8(r104, 56)
-			d708 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r104}
-			ctx.BindReg(r104, &d708)
+			ctx.EmitStoreToStack(d763, int32(bbs[3].PhiBase)+int32(0))
 		}
-		ctx.FreeDesc(&d707)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d706)
-		ctx.EnsureDesc(&d706)
-		if d706.Loc == scm.LocImm {
-			d709 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint32(d706.Imm.Int()))))}
+		d764 = d761
+		if d764.Loc == scm.LocNone {
+			panic("jit: phi source has no location")
+		}
+		ctx.EnsureDesc(&d764)
+		d765 = d764
+		if d765.Loc == scm.LocImm {
+			d765 = scm.JITValueDesc{Loc: scm.LocImm, Type: d765.Type, Imm: scm.NewInt(int64(uint64(d765.Imm.Int()) & 0xffffffff))}
 		} else {
-			r105 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r105, d706.Reg)
-			ctx.EmitShlRegImm8(r105, 32)
-			ctx.EmitShrRegImm8(r105, 32)
-			d709 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r105}
-			ctx.BindReg(r105, &d709)
+			ctx.EmitShlRegImm8(d765.Reg, 32)
+			ctx.EmitShrRegImm8(d765.Reg, 32)
 		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d709)
-		ctx.EnsureDesc(&d708)
-		ctx.EnsureDescsTogether(&d709, &d708)
-		if d709.Loc == scm.LocImm && d708.Loc == scm.LocImm {
-			d710 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d709.Imm.Int() * d708.Imm.Int())}
-		} else if d709.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d708)
-			scratch := ctx.AllocRegExcept(d708.Reg)
-			ctx.EmitMovRegReg(scratch, d708.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d709.Imm.Int())
-			d710 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d710)
-		} else if d708.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d709)
-			scratch := ctx.AllocRegExcept(d709.Reg)
-			ctx.EmitMovRegReg(scratch, d709.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d708.Imm.Int())
-			d710 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d710)
+		if phiHomeOK3 {
+			ctx.EmitMovToReg(r1, d765)
 		} else {
-			ctx.EnsureDesc(&d709)
-			ctx.SyncDesc(&d708)
-			r106 := ctx.AllocRegExcept(d709.Reg, d708.Reg)
-			ctx.EmitMovRegReg(r106, d709.Reg)
-			ctx.EmitIntBinary(scm.JITIntMul, 64, r106, &d708)
-			d710 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r106}
-			ctx.BindReg(r106, &d710)
+			ctx.EmitStoreToStack(d765, int32(bbs[3].PhiBase)+int32(16))
 		}
-		if d710.Loc == scm.LocReg && d709.Loc == scm.LocReg && d710.Reg == d709.Reg {
-			ctx.TransferReg(d709.Reg)
-			d709.Loc = scm.LocNone
+		d766 = d14
+		if d766.Loc == scm.LocNone {
+			panic("jit: phi source has no location")
 		}
-		ctx.FreeDesc(&d709)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d710)
-		if d710.Loc == scm.LocImm {
-			d711 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d710.Imm.Int() / 64)}
+		ctx.EnsureDesc(&d766)
+		d767 = d766
+		if d767.Loc == scm.LocImm {
+			d767 = scm.JITValueDesc{Loc: scm.LocImm, Type: d767.Type, Imm: scm.NewInt(int64(uint64(d767.Imm.Int()) & 0xffffffff))}
 		} else {
-			r107 := ctx.AllocRegExcept(d710.Reg)
-			ctx.EmitMovRegReg(r107, d710.Reg)
-			ctx.EmitShrRegImm8(r107, 6)
-			d711 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r107}
-			ctx.BindReg(r107, &d711)
+			ctx.EmitShlRegImm8(d767.Reg, 32)
+			ctx.EmitShrRegImm8(d767.Reg, 32)
 		}
-		if d711.Loc == scm.LocReg && d710.Loc == scm.LocReg && d711.Reg == d710.Reg {
-			ctx.TransferReg(d710.Reg)
-			d710.Loc = scm.LocNone
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d710)
-		if d710.Loc == scm.LocImm {
-			d712 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d710.Imm.Int() % 64)}
+		if phiHomeOK4 {
+			ctx.EmitMovToReg(r2, d767)
 		} else {
-			r108 := ctx.AllocRegExcept(d710.Reg)
-			ctx.EmitMovRegReg(r108, d710.Reg)
-			ctx.EmitAndRegImm32(r108, 63)
-			d712 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r108}
-			ctx.BindReg(r108, &d712)
+			ctx.EmitStoreToStack(d767, int32(bbs[3].PhiBase)+int32(32))
 		}
-		if d712.Loc == scm.LocReg && d710.Loc == scm.LocReg && d712.Reg == d710.Reg {
-			ctx.TransferReg(d710.Reg)
-			d710.Loc = scm.LocNone
+		if d13.Loc == scm.LocReg || d13.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d13.Reg)
+		} else if d13.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d13.Reg)
+			ctx.UnprotectReg(d13.Reg2)
 		}
-		ctx.FreeDesc(&d710)
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).stride) + 24
-			dataPtr := *(*uintptr)(unsafe.Pointer(fieldAddr))
-			sliceLen := *(*int)(unsafe.Pointer(fieldAddr + 8))
-			sliceCap := *(*int)(unsafe.Pointer(fieldAddr + 16))
-			d713 = scm.JITValueDesc{Loc: scm.LocMem, Type: scm.TagSlice, MemPtr: dataPtr, KnownSliceLen: int32(sliceLen), KnownSliceCap: int32(sliceCap), SliceSizeKnown: true, GoArray: true, RelocatablePointer: true, Rooted: true}
-		} else {
-			r109 := ctx.AllocReg()
-			r110 := ctx.AllocRegExcept(r109)
-			r111 := ctx.AllocRegExcept(r109, r110)
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).stride) + 24)
-			ctx.EmitMovRegMem(r109, thisptr.Reg, off)
-			ctx.EmitMovRegMem(r110, thisptr.Reg, off+8)
-			ctx.EmitMovRegMem(r111, thisptr.Reg, off+16)
-			d713 = scm.JITValueDesc{Loc: scm.LocRegTriple, Type: scm.TagSlice, Reg: r109, Reg2: r110, Reg3: r111}
-			ctx.BindReg(r109, &d713)
-			ctx.BindReg(r110, &d713)
-			ctx.BindReg(r111, &d713)
-			ctx.BindReg(r109, &d713)
-			ctx.BindReg(r110, &d713)
-			ctx.BindReg(r111, &d713)
+		if d14.Loc == scm.LocReg || d14.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d14.Reg)
+		} else if d14.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d14.Reg)
+			ctx.UnprotectReg(d14.Reg2)
 		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d711)
-		ctx.ReclaimUntrackedRegs()
-		d714 = ctx.EmitLoadScalarSliceElement(&d713, &d711, 8, scm.TagInt)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d714)
-		ctx.EnsureDesc(&d712)
-		ctx.EnsureDescsTogether(&d714, &d712)
-		if d714.Loc == scm.LocImm && d712.Loc == scm.LocImm {
-			d715 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d714.Imm.Int()) << uint64(d712.Imm.Int())))}
-		} else if d712.Loc == scm.LocImm {
-			r112 := ctx.AllocRegExcept(d714.Reg)
-			ctx.EmitMovRegReg(r112, d714.Reg)
-			ctx.EmitShlRegImm8(r112, uint8(d712.Imm.Int()))
-			d715 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r112}
-			ctx.BindReg(r112, &d715)
-		} else {
-			shiftSrc := d714.Reg
-			r113 := ctx.AllocRegExcept(d714.Reg, d712.Reg)
-			ctx.EmitMovRegReg(r113, d714.Reg)
-			shiftSrc = r113
-			ctx.EmitShiftLeft(shiftSrc, d712.Reg, true)
-			d715 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d715)
+		if d761.Loc == scm.LocReg || d761.Loc == scm.LocFPReg {
+			ctx.UnprotectReg(d761.Reg)
+		} else if d761.Loc == scm.LocRegPair {
+			ctx.UnprotectReg(d761.Reg)
+			ctx.UnprotectReg(d761.Reg2)
 		}
-		if d715.Loc == scm.LocReg && d714.Loc == scm.LocReg && d715.Reg == d714.Reg {
-			ctx.TransferReg(d714.Reg)
-			d714.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d714)
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d711)
-		ctx.EnsureDesc(&d711)
-		if d711.Loc == scm.LocImm {
-			d716 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d711.Imm.Int() + 1)}
-		} else {
-			scratch := ctx.AllocRegExcept(d711.Reg)
-			ctx.EmitMovRegReg(scratch, d711.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, 1)
-			d716 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d716)
-		}
-		if d716.Loc == scm.LocReg && d711.Loc == scm.LocReg && d716.Reg == d711.Reg {
-			ctx.TransferReg(d711.Reg)
-			d711.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d711)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d716)
-		ctx.ReclaimUntrackedRegs()
-		d717 = ctx.EmitLoadScalarSliceElement(&d713, &d716, 8, scm.TagInt)
-		ctx.FreeDesc(&d716)
-		ctx.ReclaimUntrackedRegs()
-		d718 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
-		ctx.EnsureDesc(&d712)
-		ctx.EnsureDescsTogether(&d718, &d712)
-		if d718.Loc == scm.LocImm && d712.Loc == scm.LocImm {
-			d719 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d718.Imm.Int() - d712.Imm.Int())}
-		} else if d712.Loc == scm.LocImm && d712.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d718)
-			r114 := ctx.AllocRegExcept(d718.Reg)
-			ctx.EmitMovRegReg(r114, d718.Reg)
-			d719 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r114}
-			ctx.BindReg(r114, &d719)
-		} else if d718.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d712)
-			scratch := ctx.AllocRegExcept(d712.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d718.Imm.Int()))
-			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d712)
-			d719 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d719)
-		} else if d712.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d718)
-			scratch := ctx.AllocRegExcept(d718.Reg)
-			ctx.EmitMovRegReg(scratch, d718.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d712.Imm.Int())
-			d719 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d719)
-		} else {
-			ctx.EnsureDesc(&d718)
-			ctx.SyncDesc(&d712)
-			r115 := ctx.AllocRegExcept(d718.Reg, d712.Reg)
-			ctx.EmitMovRegReg(r115, d718.Reg)
-			ctx.EmitIntBinary(scm.JITIntSub, 64, r115, &d712)
-			d719 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r115}
-			ctx.BindReg(r115, &d719)
-		}
-		if d719.Loc == scm.LocReg && d718.Loc == scm.LocReg && d719.Reg == d718.Reg {
-			ctx.TransferReg(d718.Reg)
-			d718.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d712)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d717)
-		ctx.EnsureDesc(&d719)
-		ctx.EnsureDescsTogether(&d717, &d719)
-		if d717.Loc == scm.LocImm && d719.Loc == scm.LocImm {
-			d720 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d717.Imm.Int()) >> uint64(d719.Imm.Int())))}
-		} else if d719.Loc == scm.LocImm {
-			r116 := ctx.AllocRegExcept(d717.Reg)
-			ctx.EmitMovRegReg(r116, d717.Reg)
-			ctx.EmitShrRegImm8(r116, uint8(d719.Imm.Int()))
-			d720 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r116}
-			ctx.BindReg(r116, &d720)
-		} else {
-			shiftSrc := d717.Reg
-			r117 := ctx.AllocRegExcept(d717.Reg, d719.Reg)
-			ctx.EmitMovRegReg(r117, d717.Reg)
-			shiftSrc = r117
-			ctx.EmitShiftRight(shiftSrc, d719.Reg, false)
-			d720 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d720)
-		}
-		if d720.Loc == scm.LocReg && d717.Loc == scm.LocReg && d720.Reg == d717.Reg {
-			ctx.TransferReg(d717.Reg)
-			d717.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d717)
-		ctx.FreeDesc(&d719)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d715)
-		ctx.EnsureDesc(&d720)
-		if d715.Loc == scm.LocImm && d720.Loc == scm.LocImm {
-			d721 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d715.Imm.Int() | d720.Imm.Int())}
-		} else if d715.Loc == scm.LocImm && d715.Imm.Int() == 0 {
-			d721 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d720.Reg}
-			ctx.BindReg(d720.Reg, &d721)
-		} else if d720.Loc == scm.LocImm && d720.Imm.Int() == 0 {
-			r118 := ctx.AllocRegExcept(d715.Reg)
-			ctx.EmitMovRegReg(r118, d715.Reg)
-			d721 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r118}
-			ctx.BindReg(r118, &d721)
-		} else if d715.Loc == scm.LocImm {
-			scratch := ctx.AllocRegExcept(d720.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d715.Imm.Int()))
-			ctx.EmitOrInt64(scratch, d720.Reg)
-			d721 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d721)
-		} else if d720.Loc == scm.LocImm {
-			r119 := ctx.AllocRegExcept(d715.Reg)
-			ctx.EmitMovRegReg(r119, d715.Reg)
-			if d720.Imm.Int() >= -2147483648 && d720.Imm.Int() <= 2147483647 {
-				ctx.EmitOrRegImm32(r119, int32(d720.Imm.Int()))
-			} else {
-				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d720.Imm.Int()))
-				ctx.EmitOrInt64(r119, ctx.ScratchReg)
-			}
-			d721 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r119}
-			ctx.BindReg(r119, &d721)
-		} else {
-			r120 := ctx.AllocRegExcept(d715.Reg, d720.Reg)
-			ctx.EmitMovRegReg(r120, d715.Reg)
-			ctx.EmitOrInt64(r120, d720.Reg)
-			d721 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r120}
-			ctx.BindReg(r120, &d721)
-		}
-		if d721.Loc == scm.LocReg && d715.Loc == scm.LocReg && d721.Reg == d715.Reg {
-			ctx.TransferReg(d715.Reg)
-			d715.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d715)
-		ctx.FreeDesc(&d720)
-		ctx.ReclaimUntrackedRegs()
-		d722 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
-		ctx.EnsureDesc(&d708)
-		ctx.EnsureDescsTogether(&d722, &d708)
-		if d722.Loc == scm.LocImm && d708.Loc == scm.LocImm {
-			d723 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d722.Imm.Int() - d708.Imm.Int())}
-		} else if d708.Loc == scm.LocImm && d708.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d722)
-			r121 := ctx.AllocRegExcept(d722.Reg)
-			ctx.EmitMovRegReg(r121, d722.Reg)
-			d723 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r121}
-			ctx.BindReg(r121, &d723)
-		} else if d722.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d708)
-			scratch := ctx.AllocRegExcept(d708.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d722.Imm.Int()))
-			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d708)
-			d723 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d723)
-		} else if d708.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d722)
-			scratch := ctx.AllocRegExcept(d722.Reg)
-			ctx.EmitMovRegReg(scratch, d722.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d708.Imm.Int())
-			d723 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d723)
-		} else {
-			ctx.EnsureDesc(&d722)
-			ctx.SyncDesc(&d708)
-			r122 := ctx.AllocRegExcept(d722.Reg, d708.Reg)
-			ctx.EmitMovRegReg(r122, d722.Reg)
-			ctx.EmitIntBinary(scm.JITIntSub, 64, r122, &d708)
-			d723 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r122}
-			ctx.BindReg(r122, &d723)
-		}
-		if d723.Loc == scm.LocReg && d722.Loc == scm.LocReg && d723.Reg == d722.Reg {
-			ctx.TransferReg(d722.Reg)
-			d722.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d708)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d721)
-		ctx.EnsureDesc(&d723)
-		ctx.EnsureDescsTogether(&d721, &d723)
-		if d721.Loc == scm.LocImm && d723.Loc == scm.LocImm {
-			d724 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d721.Imm.Int()) >> uint64(d723.Imm.Int())))}
-		} else if d723.Loc == scm.LocImm {
-			r123 := ctx.AllocRegExcept(d721.Reg)
-			ctx.EmitMovRegReg(r123, d721.Reg)
-			ctx.EmitShrRegImm8(r123, uint8(d723.Imm.Int()))
-			d724 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r123}
-			ctx.BindReg(r123, &d724)
-		} else {
-			shiftSrc := d721.Reg
-			r124 := ctx.AllocRegExcept(d721.Reg, d723.Reg)
-			ctx.EmitMovRegReg(r124, d721.Reg)
-			shiftSrc = r124
-			ctx.EmitShiftRight(shiftSrc, d723.Reg, false)
-			d724 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d724)
-		}
-		if d724.Loc == scm.LocReg && d721.Loc == scm.LocReg && d724.Reg == d721.Reg {
-			ctx.TransferReg(d721.Reg)
-			d721.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d721)
-		ctx.FreeDesc(&d723)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d724)
-		ctx.EnsureDesc(&d724)
-		ctx.EnsureDesc(&d724)
-		if d724.Loc == scm.LocImm {
-			d725 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(int64(uint64(d724.Imm.Int()))))}
-		} else {
-			r125 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r125, d724.Reg)
-			d725 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r125}
-			ctx.BindReg(r125, &d725)
-		}
-		ctx.FreeDesc(&d724)
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).stride) + 56
-			val := *(*int64)(unsafe.Pointer(fieldAddr))
-			d726 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(val)}
-		} else {
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).stride) + 56)
-			r126 := ctx.AllocReg()
-			ctx.EmitMovRegMem(r126, thisptr.Reg, off)
-			d726 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r126}
-			ctx.BindReg(r126, &d726)
-		}
-		ctx.EnsureDesc(&d725)
-		ctx.EnsureDesc(&d726)
-		ctx.EnsureDescsTogether(&d725, &d726)
-		if d725.Loc == scm.LocImm && d726.Loc == scm.LocImm {
-			d727 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d725.Imm.Int() + d726.Imm.Int())}
-		} else if d726.Loc == scm.LocImm && d726.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d725)
-			r127 := ctx.AllocRegExcept(d725.Reg)
-			ctx.EmitMovRegReg(r127, d725.Reg)
-			d727 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r127}
-			ctx.BindReg(r127, &d727)
-		} else if d725.Loc == scm.LocImm && d725.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d726)
-			d727 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d726.Reg}
-			ctx.BindReg(d726.Reg, &d727)
-		} else if d725.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d726)
-			scratch := ctx.AllocRegExcept(d726.Reg)
-			ctx.EmitMovRegReg(scratch, d726.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d725.Imm.Int())
-			d727 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d727)
-		} else if d726.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d725)
-			scratch := ctx.AllocRegExcept(d725.Reg)
-			ctx.EmitMovRegReg(scratch, d725.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d726.Imm.Int())
-			d727 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d727)
-		} else {
-			ctx.EnsureDesc(&d725)
-			ctx.SyncDesc(&d726)
-			r128 := ctx.AllocRegExcept(d725.Reg, d726.Reg)
-			ctx.EmitMovRegReg(r128, d725.Reg)
-			ctx.EmitIntBinary(scm.JITIntAdd, 64, r128, &d726)
-			d727 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r128}
-			ctx.BindReg(r128, &d727)
-		}
-		if d727.Loc == scm.LocReg && d725.Loc == scm.LocReg && d727.Reg == d725.Reg {
-			ctx.TransferReg(d725.Reg)
-			d725.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d725)
-		ctx.FreeDesc(&d726)
-		ctx.EnsureDesc(&d8)
-		d728 = d8
-		_ = d728
-		bbpos_5_0 := int32(-1)
-		_ = bbpos_5_0
-		lbl21 := ctx.ReserveLabel()
-		_ = lbl21
-		bbpos_5_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
-		ctx.MarkLabel(lbl21)
-		ctx.ResolveFixups()
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 48
-			val := *(*uint8)(unsafe.Pointer(fieldAddr))
-			d729 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
-		} else {
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 48)
-			r129 := ctx.AllocReg()
-			ctx.EmitMovRegMemB(r129, thisptr.Reg, off)
-			d729 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r129}
-			ctx.BindReg(r129, &d729)
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d729)
-		ctx.EnsureDesc(&d729)
-		if d729.Loc == scm.LocImm {
-			d730 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint8(d729.Imm.Int()))))}
-		} else {
-			r130 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r130, d729.Reg)
-			ctx.EmitShlRegImm8(r130, 56)
-			ctx.EmitShrRegImm8(r130, 56)
-			d730 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r130}
-			ctx.BindReg(r130, &d730)
-		}
-		ctx.FreeDesc(&d729)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d728)
-		ctx.EnsureDesc(&d728)
-		if d728.Loc == scm.LocImm {
-			d731 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint32(d728.Imm.Int()))))}
-		} else {
-			r131 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r131, d728.Reg)
-			ctx.EmitShlRegImm8(r131, 32)
-			ctx.EmitShrRegImm8(r131, 32)
-			d731 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r131}
-			ctx.BindReg(r131, &d731)
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d731)
-		ctx.EnsureDesc(&d730)
-		ctx.EnsureDescsTogether(&d731, &d730)
-		if d731.Loc == scm.LocImm && d730.Loc == scm.LocImm {
-			d732 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d731.Imm.Int() * d730.Imm.Int())}
-		} else if d731.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d730)
-			scratch := ctx.AllocRegExcept(d730.Reg)
-			ctx.EmitMovRegReg(scratch, d730.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d731.Imm.Int())
-			d732 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d732)
-		} else if d730.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d731)
-			scratch := ctx.AllocRegExcept(d731.Reg)
-			ctx.EmitMovRegReg(scratch, d731.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d730.Imm.Int())
-			d732 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d732)
-		} else {
-			ctx.EnsureDesc(&d731)
-			ctx.SyncDesc(&d730)
-			r132 := ctx.AllocRegExcept(d731.Reg, d730.Reg)
-			ctx.EmitMovRegReg(r132, d731.Reg)
-			ctx.EmitIntBinary(scm.JITIntMul, 64, r132, &d730)
-			d732 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r132}
-			ctx.BindReg(r132, &d732)
-		}
-		if d732.Loc == scm.LocReg && d731.Loc == scm.LocReg && d732.Reg == d731.Reg {
-			ctx.TransferReg(d731.Reg)
-			d731.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d731)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d732)
-		if d732.Loc == scm.LocImm {
-			d733 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d732.Imm.Int() / 64)}
-		} else {
-			r133 := ctx.AllocRegExcept(d732.Reg)
-			ctx.EmitMovRegReg(r133, d732.Reg)
-			ctx.EmitShrRegImm8(r133, 6)
-			d733 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r133}
-			ctx.BindReg(r133, &d733)
-		}
-		if d733.Loc == scm.LocReg && d732.Loc == scm.LocReg && d733.Reg == d732.Reg {
-			ctx.TransferReg(d732.Reg)
-			d732.Loc = scm.LocNone
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d732)
-		if d732.Loc == scm.LocImm {
-			d734 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d732.Imm.Int() % 64)}
-		} else {
-			r134 := ctx.AllocRegExcept(d732.Reg)
-			ctx.EmitMovRegReg(r134, d732.Reg)
-			ctx.EmitAndRegImm32(r134, 63)
-			d734 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r134}
-			ctx.BindReg(r134, &d734)
-		}
-		if d734.Loc == scm.LocReg && d732.Loc == scm.LocReg && d734.Reg == d732.Reg {
-			ctx.TransferReg(d732.Reg)
-			d732.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d732)
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 24
-			dataPtr := *(*uintptr)(unsafe.Pointer(fieldAddr))
-			sliceLen := *(*int)(unsafe.Pointer(fieldAddr + 8))
-			sliceCap := *(*int)(unsafe.Pointer(fieldAddr + 16))
-			d735 = scm.JITValueDesc{Loc: scm.LocMem, Type: scm.TagSlice, MemPtr: dataPtr, KnownSliceLen: int32(sliceLen), KnownSliceCap: int32(sliceCap), SliceSizeKnown: true, GoArray: true, RelocatablePointer: true, Rooted: true}
-		} else {
-			r135 := ctx.AllocReg()
-			r136 := ctx.AllocRegExcept(r135)
-			r137 := ctx.AllocRegExcept(r135, r136)
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 24)
-			ctx.EmitMovRegMem(r135, thisptr.Reg, off)
-			ctx.EmitMovRegMem(r136, thisptr.Reg, off+8)
-			ctx.EmitMovRegMem(r137, thisptr.Reg, off+16)
-			d735 = scm.JITValueDesc{Loc: scm.LocRegTriple, Type: scm.TagSlice, Reg: r135, Reg2: r136, Reg3: r137}
-			ctx.BindReg(r135, &d735)
-			ctx.BindReg(r136, &d735)
-			ctx.BindReg(r137, &d735)
-			ctx.BindReg(r135, &d735)
-			ctx.BindReg(r136, &d735)
-			ctx.BindReg(r137, &d735)
-		}
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d733)
-		ctx.ReclaimUntrackedRegs()
-		d736 = ctx.EmitLoadScalarSliceElement(&d735, &d733, 8, scm.TagInt)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d736)
-		ctx.EnsureDesc(&d734)
-		ctx.EnsureDescsTogether(&d736, &d734)
-		if d736.Loc == scm.LocImm && d734.Loc == scm.LocImm {
-			d737 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d736.Imm.Int()) << uint64(d734.Imm.Int())))}
-		} else if d734.Loc == scm.LocImm {
-			r138 := ctx.AllocRegExcept(d736.Reg)
-			ctx.EmitMovRegReg(r138, d736.Reg)
-			ctx.EmitShlRegImm8(r138, uint8(d734.Imm.Int()))
-			d737 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r138}
-			ctx.BindReg(r138, &d737)
-		} else {
-			shiftSrc := d736.Reg
-			r139 := ctx.AllocRegExcept(d736.Reg, d734.Reg)
-			ctx.EmitMovRegReg(r139, d736.Reg)
-			shiftSrc = r139
-			ctx.EmitShiftLeft(shiftSrc, d734.Reg, true)
-			d737 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d737)
-		}
-		if d737.Loc == scm.LocReg && d736.Loc == scm.LocReg && d737.Reg == d736.Reg {
-			ctx.TransferReg(d736.Reg)
-			d736.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d736)
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d733)
-		ctx.EnsureDesc(&d733)
-		if d733.Loc == scm.LocImm {
-			d738 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d733.Imm.Int() + 1)}
-		} else {
-			scratch := ctx.AllocRegExcept(d733.Reg)
-			ctx.EmitMovRegReg(scratch, d733.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, 1)
-			d738 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d738)
-		}
-		if d738.Loc == scm.LocReg && d733.Loc == scm.LocReg && d738.Reg == d733.Reg {
-			ctx.TransferReg(d733.Reg)
-			d733.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d733)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d738)
-		ctx.ReclaimUntrackedRegs()
-		d739 = ctx.EmitLoadScalarSliceElement(&d735, &d738, 8, scm.TagInt)
-		ctx.FreeDesc(&d738)
-		ctx.ReclaimUntrackedRegs()
-		d740 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
-		ctx.EnsureDesc(&d734)
-		ctx.EnsureDescsTogether(&d740, &d734)
-		if d740.Loc == scm.LocImm && d734.Loc == scm.LocImm {
-			d741 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d740.Imm.Int() - d734.Imm.Int())}
-		} else if d734.Loc == scm.LocImm && d734.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d740)
-			r140 := ctx.AllocRegExcept(d740.Reg)
-			ctx.EmitMovRegReg(r140, d740.Reg)
-			d741 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r140}
-			ctx.BindReg(r140, &d741)
-		} else if d740.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d734)
-			scratch := ctx.AllocRegExcept(d734.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d740.Imm.Int()))
-			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d734)
-			d741 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d741)
-		} else if d734.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d740)
-			scratch := ctx.AllocRegExcept(d740.Reg)
-			ctx.EmitMovRegReg(scratch, d740.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d734.Imm.Int())
-			d741 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d741)
-		} else {
-			ctx.EnsureDesc(&d740)
-			ctx.SyncDesc(&d734)
-			r141 := ctx.AllocRegExcept(d740.Reg, d734.Reg)
-			ctx.EmitMovRegReg(r141, d740.Reg)
-			ctx.EmitIntBinary(scm.JITIntSub, 64, r141, &d734)
-			d741 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r141}
-			ctx.BindReg(r141, &d741)
-		}
-		if d741.Loc == scm.LocReg && d740.Loc == scm.LocReg && d741.Reg == d740.Reg {
-			ctx.TransferReg(d740.Reg)
-			d740.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d734)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d739)
-		ctx.EnsureDesc(&d741)
-		ctx.EnsureDescsTogether(&d739, &d741)
-		if d739.Loc == scm.LocImm && d741.Loc == scm.LocImm {
-			d742 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d739.Imm.Int()) >> uint64(d741.Imm.Int())))}
-		} else if d741.Loc == scm.LocImm {
-			r142 := ctx.AllocRegExcept(d739.Reg)
-			ctx.EmitMovRegReg(r142, d739.Reg)
-			ctx.EmitShrRegImm8(r142, uint8(d741.Imm.Int()))
-			d742 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r142}
-			ctx.BindReg(r142, &d742)
-		} else {
-			shiftSrc := d739.Reg
-			r143 := ctx.AllocRegExcept(d739.Reg, d741.Reg)
-			ctx.EmitMovRegReg(r143, d739.Reg)
-			shiftSrc = r143
-			ctx.EmitShiftRight(shiftSrc, d741.Reg, false)
-			d742 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d742)
-		}
-		if d742.Loc == scm.LocReg && d739.Loc == scm.LocReg && d742.Reg == d739.Reg {
-			ctx.TransferReg(d739.Reg)
-			d739.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d739)
-		ctx.FreeDesc(&d741)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d737)
-		ctx.EnsureDesc(&d742)
-		if d737.Loc == scm.LocImm && d742.Loc == scm.LocImm {
-			d743 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d737.Imm.Int() | d742.Imm.Int())}
-		} else if d737.Loc == scm.LocImm && d737.Imm.Int() == 0 {
-			d743 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d742.Reg}
-			ctx.BindReg(d742.Reg, &d743)
-		} else if d742.Loc == scm.LocImm && d742.Imm.Int() == 0 {
-			r144 := ctx.AllocRegExcept(d737.Reg)
-			ctx.EmitMovRegReg(r144, d737.Reg)
-			d743 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r144}
-			ctx.BindReg(r144, &d743)
-		} else if d737.Loc == scm.LocImm {
-			scratch := ctx.AllocRegExcept(d742.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d737.Imm.Int()))
-			ctx.EmitOrInt64(scratch, d742.Reg)
-			d743 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d743)
-		} else if d742.Loc == scm.LocImm {
-			r145 := ctx.AllocRegExcept(d737.Reg)
-			ctx.EmitMovRegReg(r145, d737.Reg)
-			if d742.Imm.Int() >= -2147483648 && d742.Imm.Int() <= 2147483647 {
-				ctx.EmitOrRegImm32(r145, int32(d742.Imm.Int()))
-			} else {
-				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d742.Imm.Int()))
-				ctx.EmitOrInt64(r145, ctx.ScratchReg)
-			}
-			d743 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r145}
-			ctx.BindReg(r145, &d743)
-		} else {
-			r146 := ctx.AllocRegExcept(d737.Reg, d742.Reg)
-			ctx.EmitMovRegReg(r146, d737.Reg)
-			ctx.EmitOrInt64(r146, d742.Reg)
-			d743 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r146}
-			ctx.BindReg(r146, &d743)
-		}
-		if d743.Loc == scm.LocReg && d737.Loc == scm.LocReg && d743.Reg == d737.Reg {
-			ctx.TransferReg(d737.Reg)
-			d737.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d737)
-		ctx.FreeDesc(&d742)
-		ctx.ReclaimUntrackedRegs()
-		d744 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
-		ctx.EnsureDesc(&d730)
-		ctx.EnsureDescsTogether(&d744, &d730)
-		if d744.Loc == scm.LocImm && d730.Loc == scm.LocImm {
-			d745 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d744.Imm.Int() - d730.Imm.Int())}
-		} else if d730.Loc == scm.LocImm && d730.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d744)
-			r147 := ctx.AllocRegExcept(d744.Reg)
-			ctx.EmitMovRegReg(r147, d744.Reg)
-			d745 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r147}
-			ctx.BindReg(r147, &d745)
-		} else if d744.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d730)
-			scratch := ctx.AllocRegExcept(d730.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(d744.Imm.Int()))
-			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d730)
-			d745 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d745)
-		} else if d730.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d744)
-			scratch := ctx.AllocRegExcept(d744.Reg)
-			ctx.EmitMovRegReg(scratch, d744.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d730.Imm.Int())
-			d745 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d745)
-		} else {
-			ctx.EnsureDesc(&d744)
-			ctx.SyncDesc(&d730)
-			r148 := ctx.AllocRegExcept(d744.Reg, d730.Reg)
-			ctx.EmitMovRegReg(r148, d744.Reg)
-			ctx.EmitIntBinary(scm.JITIntSub, 64, r148, &d730)
-			d745 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r148}
-			ctx.BindReg(r148, &d745)
-		}
-		if d745.Loc == scm.LocReg && d744.Loc == scm.LocReg && d745.Reg == d744.Reg {
-			ctx.TransferReg(d744.Reg)
-			d744.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d730)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d743)
-		ctx.EnsureDesc(&d745)
-		ctx.EnsureDescsTogether(&d743, &d745)
-		if d743.Loc == scm.LocImm && d745.Loc == scm.LocImm {
-			d746 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d743.Imm.Int()) >> uint64(d745.Imm.Int())))}
-		} else if d745.Loc == scm.LocImm {
-			r149 := ctx.AllocRegExcept(d743.Reg)
-			ctx.EmitMovRegReg(r149, d743.Reg)
-			ctx.EmitShrRegImm8(r149, uint8(d745.Imm.Int()))
-			d746 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r149}
-			ctx.BindReg(r149, &d746)
-		} else {
-			shiftSrc := d743.Reg
-			r150 := ctx.AllocRegExcept(d743.Reg, d745.Reg)
-			ctx.EmitMovRegReg(r150, d743.Reg)
-			shiftSrc = r150
-			ctx.EmitShiftRight(shiftSrc, d745.Reg, false)
-			d746 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
-			ctx.BindReg(shiftSrc, &d746)
-		}
-		if d746.Loc == scm.LocReg && d743.Loc == scm.LocReg && d746.Reg == d743.Reg {
-			ctx.TransferReg(d743.Reg)
-			d743.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d743)
-		ctx.FreeDesc(&d745)
-		ctx.ReclaimUntrackedRegs()
-		ctx.EnsureDesc(&d746)
-		ctx.EnsureDesc(&d746)
-		ctx.EnsureDesc(&d746)
-		if d746.Loc == scm.LocImm {
-			d747 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(int64(uint64(d746.Imm.Int()))))}
-		} else {
-			r151 := ctx.AllocReg()
-			ctx.EmitMovRegReg(r151, d746.Reg)
-			d747 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r151}
-			ctx.BindReg(r151, &d747)
-		}
-		ctx.FreeDesc(&d746)
-		if thisptr.Loc == scm.LocImm {
-			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 56
-			val := *(*int64)(unsafe.Pointer(fieldAddr))
-			d748 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(val)}
-		} else {
-			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 56)
-			r152 := ctx.AllocReg()
-			ctx.EmitMovRegMem(r152, thisptr.Reg, off)
-			d748 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r152}
-			ctx.BindReg(r152, &d748)
-		}
-		ctx.EnsureDesc(&d747)
-		ctx.EnsureDesc(&d748)
-		ctx.EnsureDescsTogether(&d747, &d748)
-		if d747.Loc == scm.LocImm && d748.Loc == scm.LocImm {
-			d749 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d747.Imm.Int() + d748.Imm.Int())}
-		} else if d748.Loc == scm.LocImm && d748.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d747)
-			r153 := ctx.AllocRegExcept(d747.Reg)
-			ctx.EmitMovRegReg(r153, d747.Reg)
-			d749 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r153}
-			ctx.BindReg(r153, &d749)
-		} else if d747.Loc == scm.LocImm && d747.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d748)
-			d749 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d748.Reg}
-			ctx.BindReg(d748.Reg, &d749)
-		} else if d747.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d748)
-			scratch := ctx.AllocRegExcept(d748.Reg)
-			ctx.EmitMovRegReg(scratch, d748.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d747.Imm.Int())
-			d749 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d749)
-		} else if d748.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d747)
-			scratch := ctx.AllocRegExcept(d747.Reg)
-			ctx.EmitMovRegReg(scratch, d747.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d748.Imm.Int())
-			d749 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d749)
-		} else {
-			ctx.EnsureDesc(&d747)
-			ctx.SyncDesc(&d748)
-			r154 := ctx.AllocRegExcept(d747.Reg, d748.Reg)
-			ctx.EmitMovRegReg(r154, d747.Reg)
-			ctx.EmitIntBinary(scm.JITIntAdd, 64, r154, &d748)
-			d749 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r154}
-			ctx.BindReg(r154, &d749)
-		}
-		if d749.Loc == scm.LocReg && d747.Loc == scm.LocReg && d749.Reg == d747.Reg {
-			ctx.TransferReg(d747.Reg)
-			d747.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d747)
-		ctx.FreeDesc(&d748)
-		ctx.EnsureDesc(&idxInt)
-		ctx.EnsureDesc(&idxInt)
-		ctx.EnsureDesc(&idxInt)
-		ctx.EnsureDesc(&d749)
-		ctx.EnsureDescsTogether(&idxInt, &d749)
-		if idxInt.Loc == scm.LocImm && d749.Loc == scm.LocImm {
-			d751 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(idxInt.Imm.Int() - d749.Imm.Int())}
-		} else if d749.Loc == scm.LocImm && d749.Imm.Int() == 0 {
-			ctx.EnsureDesc(&idxInt)
-			r155 := ctx.AllocRegExcept(idxInt.Reg)
-			ctx.EmitMovRegReg(r155, idxInt.Reg)
-			d751 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r155}
-			ctx.BindReg(r155, &d751)
-		} else if idxInt.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d749)
-			scratch := ctx.AllocRegExcept(d749.Reg)
-			ctx.EmitMovRegImm64(scratch, uint64(idxInt.Imm.Int()))
-			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d749)
-			d751 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d751)
-		} else if d749.Loc == scm.LocImm {
-			ctx.EnsureDesc(&idxInt)
-			scratch := ctx.AllocRegExcept(idxInt.Reg)
-			ctx.EmitMovRegReg(scratch, idxInt.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d749.Imm.Int())
-			d751 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d751)
-		} else {
-			ctx.EnsureDesc(&idxInt)
-			ctx.SyncDesc(&d749)
-			r156 := ctx.AllocRegExcept(idxInt.Reg, d749.Reg)
-			ctx.EmitMovRegReg(r156, idxInt.Reg)
-			ctx.EmitIntBinary(scm.JITIntSub, 64, r156, &d749)
-			d751 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r156}
-			ctx.BindReg(r156, &d751)
-		}
-		if d751.Loc == scm.LocReg && idxInt.Loc == scm.LocReg && d751.Reg == idxInt.Reg {
-			ctx.TransferReg(idxInt.Reg)
-			idxInt.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&idxInt)
-		ctx.FreeDesc(&d749)
-		ctx.EnsureDesc(&d751)
-		ctx.EnsureDesc(&d727)
-		ctx.EnsureDescsTogether(&d751, &d727)
-		if d751.Loc == scm.LocImm && d727.Loc == scm.LocImm {
-			d752 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d751.Imm.Int() * d727.Imm.Int())}
-		} else if d751.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d727)
-			scratch := ctx.AllocRegExcept(d727.Reg)
-			ctx.EmitMovRegReg(scratch, d727.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d751.Imm.Int())
-			d752 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d752)
-		} else if d727.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d751)
-			scratch := ctx.AllocRegExcept(d751.Reg)
-			ctx.EmitMovRegReg(scratch, d751.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d727.Imm.Int())
-			d752 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d752)
-		} else {
-			ctx.EnsureDesc(&d751)
-			ctx.SyncDesc(&d727)
-			r157 := ctx.AllocRegExcept(d751.Reg, d727.Reg)
-			ctx.EmitMovRegReg(r157, d751.Reg)
-			ctx.EmitIntBinary(scm.JITIntMul, 64, r157, &d727)
-			d752 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r157}
-			ctx.BindReg(r157, &d752)
-		}
-		if d752.Loc == scm.LocReg && d751.Loc == scm.LocReg && d752.Reg == d751.Reg {
-			ctx.TransferReg(d751.Reg)
-			d751.Loc = scm.LocNone
-		}
-		ctx.FreeDesc(&d751)
-		ctx.FreeDesc(&d727)
-		ctx.EnsureDesc(&d705)
-		resultTarget753 := false
-		_ = resultTarget753
-		ctx.EnsureDesc(&d752)
-		ctx.EnsureDescsTogether(&d705, &d752)
-		if d705.Loc == scm.LocImm && d752.Loc == scm.LocImm {
-			d754 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d705.Imm.Int() + d752.Imm.Int())}
-		} else if d752.Loc == scm.LocImm && d752.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d705)
-			var r158 scm.Reg
-			if result.Loc == scm.LocRegPair && result.Reg2 != d705.Reg {
-				r158 = result.Reg2
-				resultTarget753 = true
-			} else {
-				r158 = ctx.AllocRegExcept(d705.Reg)
-			}
-			ctx.EmitMovRegReg(r158, d705.Reg)
-			d754 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r158}
-			ctx.BindReg(r158, &d754)
-		} else if d705.Loc == scm.LocImm && d705.Imm.Int() == 0 {
-			ctx.EnsureDesc(&d752)
-			d754 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d752.Reg}
-			ctx.BindReg(d752.Reg, &d754)
-		} else if d705.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d752)
-			var scratch scm.Reg
-			if result.Loc == scm.LocRegPair && result.Reg2 != d752.Reg {
-				scratch = result.Reg2
-				resultTarget753 = true
-			} else {
-				scratch = ctx.AllocRegExcept(d752.Reg)
-			}
-			ctx.EmitMovRegReg(scratch, d752.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d705.Imm.Int())
-			d754 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d754)
-		} else if d752.Loc == scm.LocImm {
-			ctx.EnsureDesc(&d705)
-			var scratch scm.Reg
-			if result.Loc == scm.LocRegPair && result.Reg2 != d705.Reg {
-				scratch = result.Reg2
-				resultTarget753 = true
-			} else {
-				scratch = ctx.AllocRegExcept(d705.Reg)
-			}
-			ctx.EmitMovRegReg(scratch, d705.Reg)
-			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d752.Imm.Int())
-			d754 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
-			ctx.BindReg(scratch, &d754)
-		} else {
-			ctx.EnsureDesc(&d705)
-			ctx.SyncDesc(&d752)
-			var r159 scm.Reg
-			if result.Loc == scm.LocRegPair && result.Reg2 != d705.Reg && result.Reg2 != d752.Reg {
-				r159 = result.Reg2
-				resultTarget753 = true
-			} else {
-				r159 = ctx.AllocRegExcept(d705.Reg, d752.Reg)
-			}
-			ctx.EmitMovRegReg(r159, d705.Reg)
-			ctx.EmitIntBinary(scm.JITIntAdd, 64, r159, &d752)
-			d754 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r159}
-			ctx.BindReg(r159, &d754)
-		}
-		if d754.Loc == scm.LocReg && d705.Loc == scm.LocReg && d754.Reg == d705.Reg {
-			ctx.TransferReg(d705.Reg)
-			d705.Loc = scm.LocNone
-		}
-		if resultTarget753 && d754.Loc == scm.LocReg {
-			ctx.BindReg(result.Reg2, &result)
-		}
-		ctx.FreeDesc(&d705)
-		ctx.FreeDesc(&d752)
-		ctx.EnsureDesc(&d754)
-		d755 = result
-		ctx.EnsureDesc(&d754)
-		ctx.EmitMakeInt(d755, d754)
-		if d754.Loc == scm.LocReg {
-			ctx.FreeReg(d754.Reg)
-		}
-		ctx.EmitJmp(lbl0)
+		return bbs[3].Render()
 		return result
 	}
 	bbs[13].Render = func() scm.JITValueDesc {
@@ -5462,452 +4787,1658 @@ func (s *StorageSeq) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		bbpos_0_13 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 		ctx.MarkLabel(lbl14)
 		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
 		if phiHomeOK2 {
-			d5 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
-		} else {
-			d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
-		}
-		if phiHomeOK3 {
-			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
 		} else {
 			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
 		}
-		if phiHomeOK4 {
-			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
 		} else {
 			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
 		}
-		d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
 		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
 		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
 		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
 		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
 		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
+		idxInt = storageIdxIntHome
+		ctx.ReclaimUntrackedRegs()
+		d768 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagNil, Imm: scm.NewNil()}
+		d769 = result
+		ctx.EnsureDesc(&d768)
+		if d768.Loc == scm.LocRegPair {
+			ctx.EmitMovPairToResult(&d768, &d769)
+		} else {
+			switch d768.Type {
+			case scm.TagBool:
+				ctx.EmitMakeBool(d769, d768)
+			case scm.TagInt:
+				ctx.EmitMakeInt(d769, d768)
+			case scm.TagFloat:
+				ctx.EmitMakeFloat(d769, d768)
+			case scm.TagNil:
+				ctx.EmitMakeNil(d769)
+			default:
+				ctx.EmitMovPairToResult(&d768, &d769)
+			}
+		}
+		ctx.EmitJmp(lbl0)
+		return result
+	}
+	bbs[14].Render = func() scm.JITValueDesc {
+		if bbs[14].Rendered {
+			ctx.EmitJmp(lbl15)
+			return result
+		}
+		bbs[14].Rendered = true
+		ctx.FlushRegisterMoves()
+		bbpos_0_14 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+		ctx.MarkLabel(lbl15)
+		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
+		if phiHomeOK2 {
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
+		} else {
+			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
+		}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+		} else {
+			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
+		}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
+		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
+		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
+		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
+		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
+		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
+		idxInt = storageIdxIntHome
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d70)
+		ctx.EnsureDesc(&d70)
+		if d70.Loc == scm.LocImm {
+			d770 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(int64(uint64(d70.Imm.Int()))))}
+		} else {
+			r101 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r101, d70.Reg)
+			d770 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r101}
+			ctx.BindReg(r101, &d770)
+		}
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).start) + 56
+			val := *(*int64)(unsafe.Pointer(fieldAddr))
+			d771 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(val)}
+		} else {
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).start) + 56)
+			r102 := ctx.AllocReg()
+			ctx.EmitMovRegMem(r102, thisptr.Reg, off)
+			d771 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r102}
+			ctx.BindReg(r102, &d771)
+		}
+		ctx.EnsureDesc(&d770)
+		ctx.EnsureDesc(&d771)
+		ctx.EnsureDescsTogether(&d770, &d771)
+		if d770.Loc == scm.LocImm && d771.Loc == scm.LocImm {
+			d772 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d770.Imm.Int() + d771.Imm.Int())}
+		} else if d771.Loc == scm.LocImm && d771.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d770)
+			r103 := ctx.AllocRegExcept(d770.Reg)
+			ctx.EmitMovRegReg(r103, d770.Reg)
+			d772 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r103}
+			ctx.BindReg(r103, &d772)
+		} else if d770.Loc == scm.LocImm && d770.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d771)
+			d772 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d771.Reg}
+			ctx.BindReg(d771.Reg, &d772)
+		} else if d770.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d771)
+			scratch := ctx.AllocRegExcept(d771.Reg)
+			ctx.EmitMovRegReg(scratch, d771.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d770.Imm.Int())
+			d772 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d772)
+		} else if d771.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d770)
+			scratch := ctx.AllocRegExcept(d770.Reg)
+			ctx.EmitMovRegReg(scratch, d770.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d771.Imm.Int())
+			d772 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d772)
+		} else {
+			ctx.EnsureDesc(&d770)
+			ctx.SyncDesc(&d771)
+			r104 := ctx.AllocRegExcept(d770.Reg, d771.Reg)
+			ctx.EmitMovRegReg(r104, d770.Reg)
+			ctx.EmitIntBinary(scm.JITIntAdd, 64, r104, &d771)
+			d772 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r104}
+			ctx.BindReg(r104, &d772)
+		}
+		if d772.Loc == scm.LocReg && d770.Loc == scm.LocReg && d772.Reg == d770.Reg {
+			ctx.TransferReg(d770.Reg)
+			d770.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d770)
+		ctx.FreeDesc(&d771)
+		ctx.EnsureDesc(&d5)
+		d773 = d5
+		_ = d773
+		ctx.StabilizeDescForControlFlow(&d5)
+		bbpos_4_0 := int32(-1)
+		_ = bbpos_4_0
+		lbl23 := ctx.ReserveLabel()
+		_ = lbl23
+		bbpos_4_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+		ctx.MarkLabel(lbl23)
+		ctx.ResolveFixups()
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).stride) + 48
+			val := *(*uint8)(unsafe.Pointer(fieldAddr))
+			d774 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
+		} else {
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).stride) + 48)
+			r105 := ctx.AllocReg()
+			ctx.EmitMovRegMemB(r105, thisptr.Reg, off)
+			d774 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r105}
+			ctx.BindReg(r105, &d774)
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d774)
+		ctx.EnsureDesc(&d774)
+		if d774.Loc == scm.LocImm {
+			d775 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint8(d774.Imm.Int()))))}
+		} else {
+			r106 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r106, d774.Reg)
+			ctx.EmitShlRegImm8(r106, 56)
+			ctx.EmitShrRegImm8(r106, 56)
+			d775 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r106}
+			ctx.BindReg(r106, &d775)
+		}
+		ctx.FreeDesc(&d774)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d773)
+		ctx.EnsureDesc(&d773)
+		if d773.Loc == scm.LocImm {
+			d776 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint32(d773.Imm.Int()))))}
+		} else {
+			r107 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r107, d773.Reg)
+			ctx.EmitShlRegImm8(r107, 32)
+			ctx.EmitShrRegImm8(r107, 32)
+			d776 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r107}
+			ctx.BindReg(r107, &d776)
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d776)
+		ctx.EnsureDesc(&d775)
+		ctx.EnsureDescsTogether(&d776, &d775)
+		if d776.Loc == scm.LocImm && d775.Loc == scm.LocImm {
+			d777 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d776.Imm.Int() * d775.Imm.Int())}
+		} else if d776.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d775)
+			scratch := ctx.AllocRegExcept(d775.Reg)
+			ctx.EmitMovRegReg(scratch, d775.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d776.Imm.Int())
+			d777 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d777)
+		} else if d775.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d776)
+			scratch := ctx.AllocRegExcept(d776.Reg)
+			ctx.EmitMovRegReg(scratch, d776.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d775.Imm.Int())
+			d777 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d777)
+		} else {
+			ctx.EnsureDesc(&d776)
+			ctx.SyncDesc(&d775)
+			r108 := ctx.AllocRegExcept(d776.Reg, d775.Reg)
+			ctx.EmitMovRegReg(r108, d776.Reg)
+			ctx.EmitIntBinary(scm.JITIntMul, 64, r108, &d775)
+			d777 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r108}
+			ctx.BindReg(r108, &d777)
+		}
+		if d777.Loc == scm.LocReg && d776.Loc == scm.LocReg && d777.Reg == d776.Reg {
+			ctx.TransferReg(d776.Reg)
+			d776.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d776)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d777)
+		if d777.Loc == scm.LocImm {
+			d778 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d777.Imm.Int() / 64)}
+		} else {
+			r109 := ctx.AllocRegExcept(d777.Reg)
+			ctx.EmitMovRegReg(r109, d777.Reg)
+			ctx.EmitShrRegImm8(r109, 6)
+			d778 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r109}
+			ctx.BindReg(r109, &d778)
+		}
+		if d778.Loc == scm.LocReg && d777.Loc == scm.LocReg && d778.Reg == d777.Reg {
+			ctx.TransferReg(d777.Reg)
+			d777.Loc = scm.LocNone
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d777)
+		if d777.Loc == scm.LocImm {
+			d779 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d777.Imm.Int() % 64)}
+		} else {
+			r110 := ctx.AllocRegExcept(d777.Reg)
+			ctx.EmitMovRegReg(r110, d777.Reg)
+			ctx.EmitAndRegImm32(r110, 63)
+			d779 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r110}
+			ctx.BindReg(r110, &d779)
+		}
+		if d779.Loc == scm.LocReg && d777.Loc == scm.LocReg && d779.Reg == d777.Reg {
+			ctx.TransferReg(d777.Reg)
+			d777.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d777)
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).stride) + 24
+			dataPtr := *(*uintptr)(unsafe.Pointer(fieldAddr))
+			sliceLen := *(*int)(unsafe.Pointer(fieldAddr + 8))
+			sliceCap := *(*int)(unsafe.Pointer(fieldAddr + 16))
+			d780 = scm.JITValueDesc{Loc: scm.LocMem, Type: scm.TagSlice, MemPtr: dataPtr, KnownSliceLen: int32(sliceLen), KnownSliceCap: int32(sliceCap), SliceSizeKnown: true, GoArray: true, RelocatablePointer: true, Rooted: true}
+		} else {
+			r111 := ctx.AllocReg()
+			r112 := ctx.AllocRegExcept(r111)
+			r113 := ctx.AllocRegExcept(r111, r112)
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).stride) + 24)
+			ctx.EmitMovRegMem(r111, thisptr.Reg, off)
+			ctx.EmitMovRegMem(r112, thisptr.Reg, off+8)
+			ctx.EmitMovRegMem(r113, thisptr.Reg, off+16)
+			d780 = scm.JITValueDesc{Loc: scm.LocRegTriple, Type: scm.TagSlice, Reg: r111, Reg2: r112, Reg3: r113}
+			ctx.BindReg(r111, &d780)
+			ctx.BindReg(r112, &d780)
+			ctx.BindReg(r113, &d780)
+			ctx.BindReg(r111, &d780)
+			ctx.BindReg(r112, &d780)
+			ctx.BindReg(r113, &d780)
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d778)
+		ctx.ReclaimUntrackedRegs()
+		d781 = ctx.EmitLoadScalarSliceElement(&d780, &d778, 8, scm.TagInt)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d781)
+		ctx.EnsureDesc(&d779)
+		ctx.EnsureDescsTogether(&d781, &d779)
+		if d781.Loc == scm.LocImm && d779.Loc == scm.LocImm {
+			d782 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d781.Imm.Int()) << uint64(d779.Imm.Int())))}
+		} else if d779.Loc == scm.LocImm {
+			r114 := ctx.AllocRegExcept(d781.Reg)
+			ctx.EmitMovRegReg(r114, d781.Reg)
+			ctx.EmitShlRegImm8(r114, uint8(d779.Imm.Int()))
+			d782 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r114}
+			ctx.BindReg(r114, &d782)
+		} else {
+			shiftSrc := d781.Reg
+			r115 := ctx.AllocRegExcept(d781.Reg, d779.Reg)
+			ctx.EmitMovRegReg(r115, d781.Reg)
+			shiftSrc = r115
+			ctx.EmitShiftLeft(shiftSrc, d779.Reg, true)
+			d782 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d782)
+		}
+		if d782.Loc == scm.LocReg && d781.Loc == scm.LocReg && d782.Reg == d781.Reg {
+			ctx.TransferReg(d781.Reg)
+			d781.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d781)
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d778)
+		ctx.EnsureDesc(&d778)
+		if d778.Loc == scm.LocImm {
+			d783 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d778.Imm.Int() + 1)}
+		} else {
+			scratch := ctx.AllocRegExcept(d778.Reg)
+			ctx.EmitMovRegReg(scratch, d778.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, 1)
+			d783 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d783)
+		}
+		if d783.Loc == scm.LocReg && d778.Loc == scm.LocReg && d783.Reg == d778.Reg {
+			ctx.TransferReg(d778.Reg)
+			d778.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d778)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d783)
+		ctx.ReclaimUntrackedRegs()
+		d784 = ctx.EmitLoadScalarSliceElement(&d780, &d783, 8, scm.TagInt)
+		ctx.FreeDesc(&d783)
+		ctx.ReclaimUntrackedRegs()
+		d785 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
+		ctx.EnsureDesc(&d779)
+		ctx.EnsureDescsTogether(&d785, &d779)
+		if d785.Loc == scm.LocImm && d779.Loc == scm.LocImm {
+			d786 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d785.Imm.Int() - d779.Imm.Int())}
+		} else if d779.Loc == scm.LocImm && d779.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d785)
+			r116 := ctx.AllocRegExcept(d785.Reg)
+			ctx.EmitMovRegReg(r116, d785.Reg)
+			d786 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r116}
+			ctx.BindReg(r116, &d786)
+		} else if d785.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d779)
+			scratch := ctx.AllocRegExcept(d779.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d785.Imm.Int()))
+			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d779)
+			d786 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d786)
+		} else if d779.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d785)
+			scratch := ctx.AllocRegExcept(d785.Reg)
+			ctx.EmitMovRegReg(scratch, d785.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d779.Imm.Int())
+			d786 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d786)
+		} else {
+			ctx.EnsureDesc(&d785)
+			ctx.SyncDesc(&d779)
+			r117 := ctx.AllocRegExcept(d785.Reg, d779.Reg)
+			ctx.EmitMovRegReg(r117, d785.Reg)
+			ctx.EmitIntBinary(scm.JITIntSub, 64, r117, &d779)
+			d786 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r117}
+			ctx.BindReg(r117, &d786)
+		}
+		if d786.Loc == scm.LocReg && d785.Loc == scm.LocReg && d786.Reg == d785.Reg {
+			ctx.TransferReg(d785.Reg)
+			d785.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d779)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d784)
+		ctx.EnsureDesc(&d786)
+		ctx.EnsureDescsTogether(&d784, &d786)
+		if d784.Loc == scm.LocImm && d786.Loc == scm.LocImm {
+			d787 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d784.Imm.Int()) >> uint64(d786.Imm.Int())))}
+		} else if d786.Loc == scm.LocImm {
+			r118 := ctx.AllocRegExcept(d784.Reg)
+			ctx.EmitMovRegReg(r118, d784.Reg)
+			ctx.EmitShrRegImm8(r118, uint8(d786.Imm.Int()))
+			d787 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r118}
+			ctx.BindReg(r118, &d787)
+		} else {
+			shiftSrc := d784.Reg
+			r119 := ctx.AllocRegExcept(d784.Reg, d786.Reg)
+			ctx.EmitMovRegReg(r119, d784.Reg)
+			shiftSrc = r119
+			ctx.EmitShiftRight(shiftSrc, d786.Reg, false)
+			d787 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d787)
+		}
+		if d787.Loc == scm.LocReg && d784.Loc == scm.LocReg && d787.Reg == d784.Reg {
+			ctx.TransferReg(d784.Reg)
+			d784.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d784)
+		ctx.FreeDesc(&d786)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d782)
+		ctx.EnsureDesc(&d787)
+		if d782.Loc == scm.LocImm && d787.Loc == scm.LocImm {
+			d788 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d782.Imm.Int() | d787.Imm.Int())}
+		} else if d782.Loc == scm.LocImm && d782.Imm.Int() == 0 {
+			d788 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d787.Reg}
+			ctx.BindReg(d787.Reg, &d788)
+		} else if d787.Loc == scm.LocImm && d787.Imm.Int() == 0 {
+			r120 := ctx.AllocRegExcept(d782.Reg)
+			ctx.EmitMovRegReg(r120, d782.Reg)
+			d788 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r120}
+			ctx.BindReg(r120, &d788)
+		} else if d782.Loc == scm.LocImm {
+			scratch := ctx.AllocRegExcept(d787.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d782.Imm.Int()))
+			ctx.EmitOrInt64(scratch, d787.Reg)
+			d788 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d788)
+		} else if d787.Loc == scm.LocImm {
+			r121 := ctx.AllocRegExcept(d782.Reg)
+			ctx.EmitMovRegReg(r121, d782.Reg)
+			if d787.Imm.Int() >= -2147483648 && d787.Imm.Int() <= 2147483647 {
+				ctx.EmitOrRegImm32(r121, int32(d787.Imm.Int()))
+			} else {
+				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d787.Imm.Int()))
+				ctx.EmitOrInt64(r121, ctx.ScratchReg)
+			}
+			d788 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r121}
+			ctx.BindReg(r121, &d788)
+		} else {
+			r122 := ctx.AllocRegExcept(d782.Reg, d787.Reg)
+			ctx.EmitMovRegReg(r122, d782.Reg)
+			ctx.EmitOrInt64(r122, d787.Reg)
+			d788 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r122}
+			ctx.BindReg(r122, &d788)
+		}
+		if d788.Loc == scm.LocReg && d782.Loc == scm.LocReg && d788.Reg == d782.Reg {
+			ctx.TransferReg(d782.Reg)
+			d782.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d782)
+		ctx.FreeDesc(&d787)
+		ctx.ReclaimUntrackedRegs()
+		d789 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
+		ctx.EnsureDesc(&d775)
+		ctx.EnsureDescsTogether(&d789, &d775)
+		if d789.Loc == scm.LocImm && d775.Loc == scm.LocImm {
+			d790 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d789.Imm.Int() - d775.Imm.Int())}
+		} else if d775.Loc == scm.LocImm && d775.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d789)
+			r123 := ctx.AllocRegExcept(d789.Reg)
+			ctx.EmitMovRegReg(r123, d789.Reg)
+			d790 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r123}
+			ctx.BindReg(r123, &d790)
+		} else if d789.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d775)
+			scratch := ctx.AllocRegExcept(d775.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d789.Imm.Int()))
+			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d775)
+			d790 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d790)
+		} else if d775.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d789)
+			scratch := ctx.AllocRegExcept(d789.Reg)
+			ctx.EmitMovRegReg(scratch, d789.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d775.Imm.Int())
+			d790 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d790)
+		} else {
+			ctx.EnsureDesc(&d789)
+			ctx.SyncDesc(&d775)
+			r124 := ctx.AllocRegExcept(d789.Reg, d775.Reg)
+			ctx.EmitMovRegReg(r124, d789.Reg)
+			ctx.EmitIntBinary(scm.JITIntSub, 64, r124, &d775)
+			d790 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r124}
+			ctx.BindReg(r124, &d790)
+		}
+		if d790.Loc == scm.LocReg && d789.Loc == scm.LocReg && d790.Reg == d789.Reg {
+			ctx.TransferReg(d789.Reg)
+			d789.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d775)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d788)
+		ctx.EnsureDesc(&d790)
+		ctx.EnsureDescsTogether(&d788, &d790)
+		if d788.Loc == scm.LocImm && d790.Loc == scm.LocImm {
+			d791 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d788.Imm.Int()) >> uint64(d790.Imm.Int())))}
+		} else if d790.Loc == scm.LocImm {
+			r125 := ctx.AllocRegExcept(d788.Reg)
+			ctx.EmitMovRegReg(r125, d788.Reg)
+			ctx.EmitShrRegImm8(r125, uint8(d790.Imm.Int()))
+			d791 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r125}
+			ctx.BindReg(r125, &d791)
+		} else {
+			shiftSrc := d788.Reg
+			r126 := ctx.AllocRegExcept(d788.Reg, d790.Reg)
+			ctx.EmitMovRegReg(r126, d788.Reg)
+			shiftSrc = r126
+			ctx.EmitShiftRight(shiftSrc, d790.Reg, false)
+			d791 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d791)
+		}
+		if d791.Loc == scm.LocReg && d788.Loc == scm.LocReg && d791.Reg == d788.Reg {
+			ctx.TransferReg(d788.Reg)
+			d788.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d788)
+		ctx.FreeDesc(&d790)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d791)
+		ctx.EnsureDesc(&d791)
+		ctx.EnsureDesc(&d791)
+		if d791.Loc == scm.LocImm {
+			d792 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(int64(uint64(d791.Imm.Int()))))}
+		} else {
+			r127 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r127, d791.Reg)
+			d792 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r127}
+			ctx.BindReg(r127, &d792)
+		}
+		ctx.FreeDesc(&d791)
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).stride) + 56
+			val := *(*int64)(unsafe.Pointer(fieldAddr))
+			d793 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(val)}
+		} else {
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).stride) + 56)
+			r128 := ctx.AllocReg()
+			ctx.EmitMovRegMem(r128, thisptr.Reg, off)
+			d793 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r128}
+			ctx.BindReg(r128, &d793)
+		}
+		ctx.EnsureDesc(&d792)
+		ctx.EnsureDesc(&d793)
+		ctx.EnsureDescsTogether(&d792, &d793)
+		if d792.Loc == scm.LocImm && d793.Loc == scm.LocImm {
+			d794 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d792.Imm.Int() + d793.Imm.Int())}
+		} else if d793.Loc == scm.LocImm && d793.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d792)
+			r129 := ctx.AllocRegExcept(d792.Reg)
+			ctx.EmitMovRegReg(r129, d792.Reg)
+			d794 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r129}
+			ctx.BindReg(r129, &d794)
+		} else if d792.Loc == scm.LocImm && d792.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d793)
+			d794 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d793.Reg}
+			ctx.BindReg(d793.Reg, &d794)
+		} else if d792.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d793)
+			scratch := ctx.AllocRegExcept(d793.Reg)
+			ctx.EmitMovRegReg(scratch, d793.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d792.Imm.Int())
+			d794 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d794)
+		} else if d793.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d792)
+			scratch := ctx.AllocRegExcept(d792.Reg)
+			ctx.EmitMovRegReg(scratch, d792.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d793.Imm.Int())
+			d794 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d794)
+		} else {
+			ctx.EnsureDesc(&d792)
+			ctx.SyncDesc(&d793)
+			r130 := ctx.AllocRegExcept(d792.Reg, d793.Reg)
+			ctx.EmitMovRegReg(r130, d792.Reg)
+			ctx.EmitIntBinary(scm.JITIntAdd, 64, r130, &d793)
+			d794 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r130}
+			ctx.BindReg(r130, &d794)
+		}
+		if d794.Loc == scm.LocReg && d792.Loc == scm.LocReg && d794.Reg == d792.Reg {
+			ctx.TransferReg(d792.Reg)
+			d792.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d792)
+		ctx.FreeDesc(&d793)
+		ctx.EnsureDesc(&d5)
+		d795 = d5
+		_ = d795
+		bbpos_5_0 := int32(-1)
+		_ = bbpos_5_0
+		lbl24 := ctx.ReserveLabel()
+		_ = lbl24
+		bbpos_5_0 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+		ctx.MarkLabel(lbl24)
+		ctx.ResolveFixups()
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 48
+			val := *(*uint8)(unsafe.Pointer(fieldAddr))
+			d796 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
+		} else {
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 48)
+			r131 := ctx.AllocReg()
+			ctx.EmitMovRegMemB(r131, thisptr.Reg, off)
+			d796 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r131}
+			ctx.BindReg(r131, &d796)
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d796)
+		ctx.EnsureDesc(&d796)
+		if d796.Loc == scm.LocImm {
+			d797 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint8(d796.Imm.Int()))))}
+		} else {
+			r132 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r132, d796.Reg)
+			ctx.EmitShlRegImm8(r132, 56)
+			ctx.EmitShrRegImm8(r132, 56)
+			d797 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r132}
+			ctx.BindReg(r132, &d797)
+		}
+		ctx.FreeDesc(&d796)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d795)
+		ctx.EnsureDesc(&d795)
+		if d795.Loc == scm.LocImm {
+			d798 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(uint32(d795.Imm.Int()))))}
+		} else {
+			r133 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r133, d795.Reg)
+			ctx.EmitShlRegImm8(r133, 32)
+			ctx.EmitShrRegImm8(r133, 32)
+			d798 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r133}
+			ctx.BindReg(r133, &d798)
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d798)
+		ctx.EnsureDesc(&d797)
+		ctx.EnsureDescsTogether(&d798, &d797)
+		if d798.Loc == scm.LocImm && d797.Loc == scm.LocImm {
+			d799 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d798.Imm.Int() * d797.Imm.Int())}
+		} else if d798.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d797)
+			scratch := ctx.AllocRegExcept(d797.Reg)
+			ctx.EmitMovRegReg(scratch, d797.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d798.Imm.Int())
+			d799 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d799)
+		} else if d797.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d798)
+			scratch := ctx.AllocRegExcept(d798.Reg)
+			ctx.EmitMovRegReg(scratch, d798.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d797.Imm.Int())
+			d799 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d799)
+		} else {
+			ctx.EnsureDesc(&d798)
+			ctx.SyncDesc(&d797)
+			r134 := ctx.AllocRegExcept(d798.Reg, d797.Reg)
+			ctx.EmitMovRegReg(r134, d798.Reg)
+			ctx.EmitIntBinary(scm.JITIntMul, 64, r134, &d797)
+			d799 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r134}
+			ctx.BindReg(r134, &d799)
+		}
+		if d799.Loc == scm.LocReg && d798.Loc == scm.LocReg && d799.Reg == d798.Reg {
+			ctx.TransferReg(d798.Reg)
+			d798.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d798)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d799)
+		if d799.Loc == scm.LocImm {
+			d800 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d799.Imm.Int() / 64)}
+		} else {
+			r135 := ctx.AllocRegExcept(d799.Reg)
+			ctx.EmitMovRegReg(r135, d799.Reg)
+			ctx.EmitShrRegImm8(r135, 6)
+			d800 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r135}
+			ctx.BindReg(r135, &d800)
+		}
+		if d800.Loc == scm.LocReg && d799.Loc == scm.LocReg && d800.Reg == d799.Reg {
+			ctx.TransferReg(d799.Reg)
+			d799.Loc = scm.LocNone
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d799)
+		if d799.Loc == scm.LocImm {
+			d801 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d799.Imm.Int() % 64)}
+		} else {
+			r136 := ctx.AllocRegExcept(d799.Reg)
+			ctx.EmitMovRegReg(r136, d799.Reg)
+			ctx.EmitAndRegImm32(r136, 63)
+			d801 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r136}
+			ctx.BindReg(r136, &d801)
+		}
+		if d801.Loc == scm.LocReg && d799.Loc == scm.LocReg && d801.Reg == d799.Reg {
+			ctx.TransferReg(d799.Reg)
+			d799.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d799)
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 24
+			dataPtr := *(*uintptr)(unsafe.Pointer(fieldAddr))
+			sliceLen := *(*int)(unsafe.Pointer(fieldAddr + 8))
+			sliceCap := *(*int)(unsafe.Pointer(fieldAddr + 16))
+			d802 = scm.JITValueDesc{Loc: scm.LocMem, Type: scm.TagSlice, MemPtr: dataPtr, KnownSliceLen: int32(sliceLen), KnownSliceCap: int32(sliceCap), SliceSizeKnown: true, GoArray: true, RelocatablePointer: true, Rooted: true}
+		} else {
+			r137 := ctx.AllocReg()
+			r138 := ctx.AllocRegExcept(r137)
+			r139 := ctx.AllocRegExcept(r137, r138)
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 24)
+			ctx.EmitMovRegMem(r137, thisptr.Reg, off)
+			ctx.EmitMovRegMem(r138, thisptr.Reg, off+8)
+			ctx.EmitMovRegMem(r139, thisptr.Reg, off+16)
+			d802 = scm.JITValueDesc{Loc: scm.LocRegTriple, Type: scm.TagSlice, Reg: r137, Reg2: r138, Reg3: r139}
+			ctx.BindReg(r137, &d802)
+			ctx.BindReg(r138, &d802)
+			ctx.BindReg(r139, &d802)
+			ctx.BindReg(r137, &d802)
+			ctx.BindReg(r138, &d802)
+			ctx.BindReg(r139, &d802)
+		}
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d800)
+		ctx.ReclaimUntrackedRegs()
+		d803 = ctx.EmitLoadScalarSliceElement(&d802, &d800, 8, scm.TagInt)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d803)
+		ctx.EnsureDesc(&d801)
+		ctx.EnsureDescsTogether(&d803, &d801)
+		if d803.Loc == scm.LocImm && d801.Loc == scm.LocImm {
+			d804 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d803.Imm.Int()) << uint64(d801.Imm.Int())))}
+		} else if d801.Loc == scm.LocImm {
+			r140 := ctx.AllocRegExcept(d803.Reg)
+			ctx.EmitMovRegReg(r140, d803.Reg)
+			ctx.EmitShlRegImm8(r140, uint8(d801.Imm.Int()))
+			d804 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r140}
+			ctx.BindReg(r140, &d804)
+		} else {
+			shiftSrc := d803.Reg
+			r141 := ctx.AllocRegExcept(d803.Reg, d801.Reg)
+			ctx.EmitMovRegReg(r141, d803.Reg)
+			shiftSrc = r141
+			ctx.EmitShiftLeft(shiftSrc, d801.Reg, true)
+			d804 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d804)
+		}
+		if d804.Loc == scm.LocReg && d803.Loc == scm.LocReg && d804.Reg == d803.Reg {
+			ctx.TransferReg(d803.Reg)
+			d803.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d803)
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d800)
+		ctx.EnsureDesc(&d800)
+		if d800.Loc == scm.LocImm {
+			d805 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d800.Imm.Int() + 1)}
+		} else {
+			scratch := ctx.AllocRegExcept(d800.Reg)
+			ctx.EmitMovRegReg(scratch, d800.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, 1)
+			d805 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d805)
+		}
+		if d805.Loc == scm.LocReg && d800.Loc == scm.LocReg && d805.Reg == d800.Reg {
+			ctx.TransferReg(d800.Reg)
+			d800.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d800)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d805)
+		ctx.ReclaimUntrackedRegs()
+		d806 = ctx.EmitLoadScalarSliceElement(&d802, &d805, 8, scm.TagInt)
+		ctx.FreeDesc(&d805)
+		ctx.ReclaimUntrackedRegs()
+		d807 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
+		ctx.EnsureDesc(&d801)
+		ctx.EnsureDescsTogether(&d807, &d801)
+		if d807.Loc == scm.LocImm && d801.Loc == scm.LocImm {
+			d808 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d807.Imm.Int() - d801.Imm.Int())}
+		} else if d801.Loc == scm.LocImm && d801.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d807)
+			r142 := ctx.AllocRegExcept(d807.Reg)
+			ctx.EmitMovRegReg(r142, d807.Reg)
+			d808 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r142}
+			ctx.BindReg(r142, &d808)
+		} else if d807.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d801)
+			scratch := ctx.AllocRegExcept(d801.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d807.Imm.Int()))
+			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d801)
+			d808 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d808)
+		} else if d801.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d807)
+			scratch := ctx.AllocRegExcept(d807.Reg)
+			ctx.EmitMovRegReg(scratch, d807.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d801.Imm.Int())
+			d808 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d808)
+		} else {
+			ctx.EnsureDesc(&d807)
+			ctx.SyncDesc(&d801)
+			r143 := ctx.AllocRegExcept(d807.Reg, d801.Reg)
+			ctx.EmitMovRegReg(r143, d807.Reg)
+			ctx.EmitIntBinary(scm.JITIntSub, 64, r143, &d801)
+			d808 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r143}
+			ctx.BindReg(r143, &d808)
+		}
+		if d808.Loc == scm.LocReg && d807.Loc == scm.LocReg && d808.Reg == d807.Reg {
+			ctx.TransferReg(d807.Reg)
+			d807.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d801)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d806)
+		ctx.EnsureDesc(&d808)
+		ctx.EnsureDescsTogether(&d806, &d808)
+		if d806.Loc == scm.LocImm && d808.Loc == scm.LocImm {
+			d809 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d806.Imm.Int()) >> uint64(d808.Imm.Int())))}
+		} else if d808.Loc == scm.LocImm {
+			r144 := ctx.AllocRegExcept(d806.Reg)
+			ctx.EmitMovRegReg(r144, d806.Reg)
+			ctx.EmitShrRegImm8(r144, uint8(d808.Imm.Int()))
+			d809 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r144}
+			ctx.BindReg(r144, &d809)
+		} else {
+			shiftSrc := d806.Reg
+			r145 := ctx.AllocRegExcept(d806.Reg, d808.Reg)
+			ctx.EmitMovRegReg(r145, d806.Reg)
+			shiftSrc = r145
+			ctx.EmitShiftRight(shiftSrc, d808.Reg, false)
+			d809 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d809)
+		}
+		if d809.Loc == scm.LocReg && d806.Loc == scm.LocReg && d809.Reg == d806.Reg {
+			ctx.TransferReg(d806.Reg)
+			d806.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d806)
+		ctx.FreeDesc(&d808)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d804)
+		ctx.EnsureDesc(&d809)
+		if d804.Loc == scm.LocImm && d809.Loc == scm.LocImm {
+			d810 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d804.Imm.Int() | d809.Imm.Int())}
+		} else if d804.Loc == scm.LocImm && d804.Imm.Int() == 0 {
+			d810 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d809.Reg}
+			ctx.BindReg(d809.Reg, &d810)
+		} else if d809.Loc == scm.LocImm && d809.Imm.Int() == 0 {
+			r146 := ctx.AllocRegExcept(d804.Reg)
+			ctx.EmitMovRegReg(r146, d804.Reg)
+			d810 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r146}
+			ctx.BindReg(r146, &d810)
+		} else if d804.Loc == scm.LocImm {
+			scratch := ctx.AllocRegExcept(d809.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d804.Imm.Int()))
+			ctx.EmitOrInt64(scratch, d809.Reg)
+			d810 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d810)
+		} else if d809.Loc == scm.LocImm {
+			r147 := ctx.AllocRegExcept(d804.Reg)
+			ctx.EmitMovRegReg(r147, d804.Reg)
+			if d809.Imm.Int() >= -2147483648 && d809.Imm.Int() <= 2147483647 {
+				ctx.EmitOrRegImm32(r147, int32(d809.Imm.Int()))
+			} else {
+				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d809.Imm.Int()))
+				ctx.EmitOrInt64(r147, ctx.ScratchReg)
+			}
+			d810 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r147}
+			ctx.BindReg(r147, &d810)
+		} else {
+			r148 := ctx.AllocRegExcept(d804.Reg, d809.Reg)
+			ctx.EmitMovRegReg(r148, d804.Reg)
+			ctx.EmitOrInt64(r148, d809.Reg)
+			d810 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r148}
+			ctx.BindReg(r148, &d810)
+		}
+		if d810.Loc == scm.LocReg && d804.Loc == scm.LocReg && d810.Reg == d804.Reg {
+			ctx.TransferReg(d804.Reg)
+			d804.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d804)
+		ctx.FreeDesc(&d809)
+		ctx.ReclaimUntrackedRegs()
+		d811 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(64)}
+		ctx.EnsureDesc(&d797)
+		ctx.EnsureDescsTogether(&d811, &d797)
+		if d811.Loc == scm.LocImm && d797.Loc == scm.LocImm {
+			d812 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d811.Imm.Int() - d797.Imm.Int())}
+		} else if d797.Loc == scm.LocImm && d797.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d811)
+			r149 := ctx.AllocRegExcept(d811.Reg)
+			ctx.EmitMovRegReg(r149, d811.Reg)
+			d812 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r149}
+			ctx.BindReg(r149, &d812)
+		} else if d811.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d797)
+			scratch := ctx.AllocRegExcept(d797.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(d811.Imm.Int()))
+			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d797)
+			d812 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d812)
+		} else if d797.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d811)
+			scratch := ctx.AllocRegExcept(d811.Reg)
+			ctx.EmitMovRegReg(scratch, d811.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d797.Imm.Int())
+			d812 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d812)
+		} else {
+			ctx.EnsureDesc(&d811)
+			ctx.SyncDesc(&d797)
+			r150 := ctx.AllocRegExcept(d811.Reg, d797.Reg)
+			ctx.EmitMovRegReg(r150, d811.Reg)
+			ctx.EmitIntBinary(scm.JITIntSub, 64, r150, &d797)
+			d812 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r150}
+			ctx.BindReg(r150, &d812)
+		}
+		if d812.Loc == scm.LocReg && d811.Loc == scm.LocReg && d812.Reg == d811.Reg {
+			ctx.TransferReg(d811.Reg)
+			d811.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d797)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d810)
+		ctx.EnsureDesc(&d812)
+		ctx.EnsureDescsTogether(&d810, &d812)
+		if d810.Loc == scm.LocImm && d812.Loc == scm.LocImm {
+			d813 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(uint64(d810.Imm.Int()) >> uint64(d812.Imm.Int())))}
+		} else if d812.Loc == scm.LocImm {
+			r151 := ctx.AllocRegExcept(d810.Reg)
+			ctx.EmitMovRegReg(r151, d810.Reg)
+			ctx.EmitShrRegImm8(r151, uint8(d812.Imm.Int()))
+			d813 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r151}
+			ctx.BindReg(r151, &d813)
+		} else {
+			shiftSrc := d810.Reg
+			r152 := ctx.AllocRegExcept(d810.Reg, d812.Reg)
+			ctx.EmitMovRegReg(r152, d810.Reg)
+			shiftSrc = r152
+			ctx.EmitShiftRight(shiftSrc, d812.Reg, false)
+			d813 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: shiftSrc}
+			ctx.BindReg(shiftSrc, &d813)
+		}
+		if d813.Loc == scm.LocReg && d810.Loc == scm.LocReg && d813.Reg == d810.Reg {
+			ctx.TransferReg(d810.Reg)
+			d810.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d810)
+		ctx.FreeDesc(&d812)
+		ctx.ReclaimUntrackedRegs()
+		ctx.EnsureDesc(&d813)
+		ctx.EnsureDesc(&d813)
+		ctx.EnsureDesc(&d813)
+		if d813.Loc == scm.LocImm {
+			d814 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(int64(uint64(d813.Imm.Int()))))}
+		} else {
+			r153 := ctx.AllocReg()
+			ctx.EmitMovRegReg(r153, d813.Reg)
+			d814 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r153}
+			ctx.BindReg(r153, &d814)
+		}
+		ctx.FreeDesc(&d813)
+		if thisptr.Loc == scm.LocImm {
+			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).recordId) + 56
+			val := *(*int64)(unsafe.Pointer(fieldAddr))
+			d815 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(val)}
+		} else {
+			off := int32(unsafe.Offsetof((*StorageSeq)(nil).recordId) + 56)
+			r154 := ctx.AllocReg()
+			ctx.EmitMovRegMem(r154, thisptr.Reg, off)
+			d815 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r154}
+			ctx.BindReg(r154, &d815)
+		}
+		ctx.EnsureDesc(&d814)
+		ctx.EnsureDesc(&d815)
+		ctx.EnsureDescsTogether(&d814, &d815)
+		if d814.Loc == scm.LocImm && d815.Loc == scm.LocImm {
+			d816 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d814.Imm.Int() + d815.Imm.Int())}
+		} else if d815.Loc == scm.LocImm && d815.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d814)
+			r155 := ctx.AllocRegExcept(d814.Reg)
+			ctx.EmitMovRegReg(r155, d814.Reg)
+			d816 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r155}
+			ctx.BindReg(r155, &d816)
+		} else if d814.Loc == scm.LocImm && d814.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d815)
+			d816 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d815.Reg}
+			ctx.BindReg(d815.Reg, &d816)
+		} else if d814.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d815)
+			scratch := ctx.AllocRegExcept(d815.Reg)
+			ctx.EmitMovRegReg(scratch, d815.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d814.Imm.Int())
+			d816 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d816)
+		} else if d815.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d814)
+			scratch := ctx.AllocRegExcept(d814.Reg)
+			ctx.EmitMovRegReg(scratch, d814.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d815.Imm.Int())
+			d816 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d816)
+		} else {
+			ctx.EnsureDesc(&d814)
+			ctx.SyncDesc(&d815)
+			r156 := ctx.AllocRegExcept(d814.Reg, d815.Reg)
+			ctx.EmitMovRegReg(r156, d814.Reg)
+			ctx.EmitIntBinary(scm.JITIntAdd, 64, r156, &d815)
+			d816 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r156}
+			ctx.BindReg(r156, &d816)
+		}
+		if d816.Loc == scm.LocReg && d814.Loc == scm.LocReg && d816.Reg == d814.Reg {
+			ctx.TransferReg(d814.Reg)
+			d814.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d814)
+		ctx.FreeDesc(&d815)
+		ctx.EnsureDesc(&idxInt)
+		ctx.EnsureDesc(&idxInt)
+		ctx.EnsureDesc(&idxInt)
+		ctx.EnsureDesc(&d816)
+		ctx.EnsureDescsTogether(&idxInt, &d816)
+		if idxInt.Loc == scm.LocImm && d816.Loc == scm.LocImm {
+			d818 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(idxInt.Imm.Int() - d816.Imm.Int())}
+		} else if d816.Loc == scm.LocImm && d816.Imm.Int() == 0 {
+			ctx.EnsureDesc(&idxInt)
+			r157 := ctx.AllocRegExcept(idxInt.Reg)
+			ctx.EmitMovRegReg(r157, idxInt.Reg)
+			d818 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r157}
+			ctx.BindReg(r157, &d818)
+		} else if idxInt.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d816)
+			scratch := ctx.AllocRegExcept(d816.Reg)
+			ctx.EmitMovRegImm64(scratch, uint64(idxInt.Imm.Int()))
+			ctx.EmitIntBinary(scm.JITIntSub, 64, scratch, &d816)
+			d818 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d818)
+		} else if d816.Loc == scm.LocImm {
+			ctx.EnsureDesc(&idxInt)
+			scratch := ctx.AllocRegExcept(idxInt.Reg)
+			ctx.EmitMovRegReg(scratch, idxInt.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntSub, 64, scratch, d816.Imm.Int())
+			d818 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d818)
+		} else {
+			ctx.EnsureDesc(&idxInt)
+			ctx.SyncDesc(&d816)
+			r158 := ctx.AllocRegExcept(idxInt.Reg, d816.Reg)
+			ctx.EmitMovRegReg(r158, idxInt.Reg)
+			ctx.EmitIntBinary(scm.JITIntSub, 64, r158, &d816)
+			d818 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r158}
+			ctx.BindReg(r158, &d818)
+		}
+		if d818.Loc == scm.LocReg && idxInt.Loc == scm.LocReg && d818.Reg == idxInt.Reg {
+			ctx.TransferReg(idxInt.Reg)
+			idxInt.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&idxInt)
+		ctx.FreeDesc(&d816)
+		ctx.EnsureDesc(&d818)
+		ctx.EnsureDesc(&d794)
+		ctx.EnsureDescsTogether(&d818, &d794)
+		if d818.Loc == scm.LocImm && d794.Loc == scm.LocImm {
+			d819 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d818.Imm.Int() * d794.Imm.Int())}
+		} else if d818.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d794)
+			scratch := ctx.AllocRegExcept(d794.Reg)
+			ctx.EmitMovRegReg(scratch, d794.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d818.Imm.Int())
+			d819 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d819)
+		} else if d794.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d818)
+			scratch := ctx.AllocRegExcept(d818.Reg)
+			ctx.EmitMovRegReg(scratch, d818.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntMul, 64, scratch, d794.Imm.Int())
+			d819 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d819)
+		} else {
+			ctx.EnsureDesc(&d818)
+			ctx.SyncDesc(&d794)
+			r159 := ctx.AllocRegExcept(d818.Reg, d794.Reg)
+			ctx.EmitMovRegReg(r159, d818.Reg)
+			ctx.EmitIntBinary(scm.JITIntMul, 64, r159, &d794)
+			d819 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r159}
+			ctx.BindReg(r159, &d819)
+		}
+		if d819.Loc == scm.LocReg && d818.Loc == scm.LocReg && d819.Reg == d818.Reg {
+			ctx.TransferReg(d818.Reg)
+			d818.Loc = scm.LocNone
+		}
+		ctx.FreeDesc(&d818)
+		ctx.FreeDesc(&d794)
+		ctx.EnsureDesc(&d772)
+		resultTarget820 := false
+		_ = resultTarget820
+		ctx.EnsureDesc(&d819)
+		ctx.EnsureDescsTogether(&d772, &d819)
+		if d772.Loc == scm.LocImm && d819.Loc == scm.LocImm {
+			d821 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(d772.Imm.Int() + d819.Imm.Int())}
+		} else if d819.Loc == scm.LocImm && d819.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d772)
+			var r160 scm.Reg
+			if result.Loc == scm.LocRegPair && result.Reg2 != d772.Reg {
+				r160 = result.Reg2
+				resultTarget820 = true
+			} else {
+				r160 = ctx.AllocRegExcept(d772.Reg)
+			}
+			ctx.EmitMovRegReg(r160, d772.Reg)
+			d821 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r160}
+			ctx.BindReg(r160, &d821)
+		} else if d772.Loc == scm.LocImm && d772.Imm.Int() == 0 {
+			ctx.EnsureDesc(&d819)
+			d821 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: d819.Reg}
+			ctx.BindReg(d819.Reg, &d821)
+		} else if d772.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d819)
+			var scratch scm.Reg
+			if result.Loc == scm.LocRegPair && result.Reg2 != d819.Reg {
+				scratch = result.Reg2
+				resultTarget820 = true
+			} else {
+				scratch = ctx.AllocRegExcept(d819.Reg)
+			}
+			ctx.EmitMovRegReg(scratch, d819.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d772.Imm.Int())
+			d821 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d821)
+		} else if d819.Loc == scm.LocImm {
+			ctx.EnsureDesc(&d772)
+			var scratch scm.Reg
+			if result.Loc == scm.LocRegPair && result.Reg2 != d772.Reg {
+				scratch = result.Reg2
+				resultTarget820 = true
+			} else {
+				scratch = ctx.AllocRegExcept(d772.Reg)
+			}
+			ctx.EmitMovRegReg(scratch, d772.Reg)
+			ctx.EmitIntBinaryImm(scm.JITIntAdd, 64, scratch, d819.Imm.Int())
+			d821 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: scratch}
+			ctx.BindReg(scratch, &d821)
+		} else {
+			ctx.EnsureDesc(&d772)
+			ctx.SyncDesc(&d819)
+			var r161 scm.Reg
+			if result.Loc == scm.LocRegPair && result.Reg2 != d772.Reg && result.Reg2 != d819.Reg {
+				r161 = result.Reg2
+				resultTarget820 = true
+			} else {
+				r161 = ctx.AllocRegExcept(d772.Reg, d819.Reg)
+			}
+			ctx.EmitMovRegReg(r161, d772.Reg)
+			ctx.EmitIntBinary(scm.JITIntAdd, 64, r161, &d819)
+			d821 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r161}
+			ctx.BindReg(r161, &d821)
+		}
+		if d821.Loc == scm.LocReg && d772.Loc == scm.LocReg && d821.Reg == d772.Reg {
+			ctx.TransferReg(d772.Reg)
+			d772.Loc = scm.LocNone
+		}
+		if resultTarget820 && d821.Loc == scm.LocReg {
+			ctx.BindReg(result.Reg2, &result)
+		}
+		ctx.FreeDesc(&d772)
+		ctx.FreeDesc(&d819)
+		ctx.EnsureDesc(&d821)
+		d822 = result
+		ctx.EnsureDesc(&d821)
+		ctx.EmitMakeInt(d822, d821)
+		if d821.Loc == scm.LocReg {
+			ctx.FreeReg(d821.Reg)
+		}
+		ctx.EmitJmp(lbl0)
+		return result
+	}
+	bbs[15].Render = func() scm.JITValueDesc {
+		if bbs[15].Rendered {
+			ctx.EmitJmp(lbl16)
+			return result
+		}
+		bbs[15].Rendered = true
+		ctx.FlushRegisterMoves()
+		bbpos_0_15 = int32(uintptr(ctx.Ptr) - uintptr(ctx.Start))
+		ctx.MarkLabel(lbl16)
+		ctx.ResolveFixups()
+		d5 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(0)}
+		if phiHomeOK2 {
+			d6 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r0, ID: 0}
+		} else {
+			d6 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(16)}
+		}
+		if phiHomeOK3 {
+			d7 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r1, ID: 0}
+		} else {
+			d7 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(32)}
+		}
+		if phiHomeOK4 {
+			d8 = scm.JITValueDesc{Loc: scm.LocReg, Type: scm.TagInt, Reg: r2, ID: 0}
+		} else {
+			d8 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(48)}
+		}
+		d9 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(64)}
+		d10 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(80)}
+		d11 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(96)}
+		d12 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(112)}
+		d13 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(128)}
+		d14 = scm.JITValueDesc{Loc: scm.LocStack, Type: scm.TagInt, StackOff: int32(phiBase0) + int32(144)}
 		idxInt = storageIdxIntHome
 		ctx.ReclaimUntrackedRegs()
 		if thisptr.Loc == scm.LocImm {
 			fieldAddr := uintptr(thisptr.Imm.Int()) + unsafe.Offsetof((*StorageSeq)(nil).start) + 88
 			val := *(*uint64)(unsafe.Pointer(fieldAddr))
-			d756 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
+			d823 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagInt, Imm: scm.NewInt(int64(val))}
 		} else {
 			off := int32(unsafe.Offsetof((*StorageSeq)(nil).start) + 88)
-			r160 := ctx.AllocReg()
-			ctx.EmitMovRegMem(r160, thisptr.Reg, off)
-			d756 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r160}
-			ctx.BindReg(r160, &d756)
-		}
-		ctx.EnsureDesc(&d105)
-		ctx.EnsureDesc(&d756)
-		ctx.EnsureDescsTogether(&d105, &d756)
-		if d105.Loc == scm.LocImm && d756.Loc == scm.LocImm {
-			d757 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(uint64(d105.Imm.Int()) == uint64(d756.Imm.Int()))}
-		} else if d756.Loc == scm.LocImm {
-			r161 := ctx.AllocRegExcept(d105.Reg)
-			if d756.Imm.Int() >= -2147483648 && d756.Imm.Int() <= 2147483647 {
-				ctx.EmitCmpRegImm32(d105.Reg, int32(d756.Imm.Int()))
-			} else {
-				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d756.Imm.Int()))
-				ctx.EmitCmpInt64(d105.Reg, ctx.ScratchReg)
-			}
-			d757 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r161, Condition: scm.CondEqual}
-			ctx.BindReg(r161, &d757)
-		} else if d105.Loc == scm.LocImm {
 			r162 := ctx.AllocReg()
-			ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d105.Imm.Int()))
-			ctx.EmitCmpInt64(ctx.ScratchReg, d756.Reg)
-			d757 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r162, Condition: scm.CondEqual}
-			ctx.BindReg(r162, &d757)
-		} else {
-			r163 := ctx.AllocRegExcept(d105.Reg)
-			ctx.EmitCmpInt64(d105.Reg, d756.Reg)
-			d757 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r163, Condition: scm.CondEqual}
-			ctx.BindReg(r163, &d757)
+			ctx.EmitMovRegMem(r162, thisptr.Reg, off)
+			d823 = scm.JITValueDesc{Loc: scm.LocReg, Reg: r162}
+			ctx.BindReg(r162, &d823)
 		}
-		ctx.FreeDesc(&d756)
-		d758 = d757
-		ctx.SyncDesc(&d758)
-		if d758.Loc != scm.LocImm && d758.Loc != scm.LocFlags {
+		ctx.EnsureDesc(&d70)
+		ctx.EnsureDesc(&d823)
+		ctx.EnsureDescsTogether(&d70, &d823)
+		if d70.Loc == scm.LocImm && d823.Loc == scm.LocImm {
+			d824 = scm.JITValueDesc{Loc: scm.LocImm, Type: scm.TagBool, Imm: scm.NewBool(uint64(d70.Imm.Int()) == uint64(d823.Imm.Int()))}
+		} else if d823.Loc == scm.LocImm {
+			r163 := ctx.AllocRegExcept(d70.Reg)
+			if d823.Imm.Int() >= -2147483648 && d823.Imm.Int() <= 2147483647 {
+				ctx.EmitCmpRegImm32(d70.Reg, int32(d823.Imm.Int()))
+			} else {
+				ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d823.Imm.Int()))
+				ctx.EmitCmpInt64(d70.Reg, ctx.ScratchReg)
+			}
+			d824 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r163, Condition: scm.CondEqual}
+			ctx.BindReg(r163, &d824)
+		} else if d70.Loc == scm.LocImm {
+			r164 := ctx.AllocReg()
+			ctx.EmitMovRegImm64(ctx.ScratchReg, uint64(d70.Imm.Int()))
+			ctx.EmitCmpInt64(ctx.ScratchReg, d823.Reg)
+			d824 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r164, Condition: scm.CondEqual}
+			ctx.BindReg(r164, &d824)
+		} else {
+			r165 := ctx.AllocRegExcept(d70.Reg)
+			ctx.EmitCmpInt64(d70.Reg, d823.Reg)
+			d824 = scm.JITValueDesc{Loc: scm.LocFlags, Type: scm.TagBool, Reg: r165, Condition: scm.CondEqual}
+			ctx.BindReg(r165, &d824)
+		}
+		ctx.FreeDesc(&d823)
+		d825 = d824
+		ctx.SyncDesc(&d825)
+		if d825.Loc != scm.LocImm && d825.Loc != scm.LocFlags {
 			panic("jit: fused If condition is neither scm.LocImm nor scm.LocFlags")
 		}
-		if d758.Loc == scm.LocImm {
-			if d758.Imm.Bool() {
-				return bbs[11].Render()
+		if d825.Loc == scm.LocImm {
+			if d825.Imm.Bool() {
+				return bbs[13].Render()
 			}
-			return bbs[12].Render()
+			return bbs[14].Render()
 		}
-		ctx.EmitJump(d758.Condition, lbl12)
-		if bbs[12].Rendered {
-			ctx.EmitJmp(lbl13)
+		ctx.EmitJump(d825.Condition, lbl14)
+		if bbs[14].Rendered {
+			ctx.EmitJmp(lbl15)
 		}
-		ctx.FreeDesc(&d757)
+		ctx.FreeDesc(&d824)
 		ctx.FlushRegisterMoves()
-		if !bbs[12].Rendered {
-			snap759 := d5
-			snap760 := d6
-			snap761 := d7
-			snap762 := d8
-			snap763 := d9
-			snap764 := d10
-			snap765 := d11
-			snap766 := d12
-			snap767 := d13
-			snap768 := d14
-			snap769 := d15
-			snap770 := d16
-			snap771 := d17
-			snap772 := d18
-			snap773 := d19
-			snap774 := d20
-			snap775 := d21
-			snap776 := d22
-			snap777 := d23
-			snap778 := d24
-			snap779 := d25
-			snap780 := d26
-			snap781 := d27
-			snap782 := d28
-			snap783 := d29
-			snap784 := d30
-			snap785 := d31
-			snap786 := d32
-			snap787 := d33
-			snap788 := d34
-			snap789 := d35
-			snap790 := d36
-			snap791 := d37
-			snap792 := d38
-			snap793 := d39
-			snap794 := d40
-			snap795 := d41
-			snap796 := d42
-			snap797 := d43
-			snap798 := d44
-			snap799 := d86
-			snap800 := d87
-			snap801 := d88
-			snap802 := d89
-			snap803 := d90
-			snap804 := d91
-			snap805 := d92
-			snap806 := d93
-			snap807 := d94
-			snap808 := d95
-			snap809 := d96
-			snap810 := d97
-			snap811 := d98
-			snap812 := d99
-			snap813 := d100
-			snap814 := d101
-			snap815 := d102
-			snap816 := d103
-			snap817 := d104
-			snap818 := d105
-			snap819 := d106
-			snap820 := d107
-			snap821 := d171
-			snap822 := d172
-			snap823 := d173
-			snap824 := d174
-			snap825 := d175
-			snap826 := d176
-			snap827 := d177
-			snap828 := d178
-			snap829 := d250
-			snap830 := d251
-			snap831 := d325
-			snap832 := d326
-			snap833 := d327
-			snap834 := d328
-			snap835 := d329
-			snap836 := d330
-			snap837 := d331
-			snap838 := d332
-			snap839 := d333
-			snap840 := d334
-			snap841 := d335
-			snap842 := d336
-			snap843 := d337
-			snap844 := d338
-			snap845 := d339
-			snap846 := d340
-			snap847 := d341
-			snap848 := d342
-			snap849 := d343
-			snap850 := d344
-			snap851 := d345
-			snap852 := d346
-			snap853 := d347
-			snap854 := d348
-			snap855 := d349
-			snap856 := d350
-			snap857 := d351
-			snap858 := d352
-			snap859 := d353
-			snap860 := d354
-			snap861 := d458
-			snap862 := d459
-			snap863 := d460
-			snap864 := d461
-			snap865 := d462
-			snap866 := d463
-			snap867 := d464
-			snap868 := d575
-			snap869 := d576
-			snap870 := d689
-			snap871 := d690
-			snap872 := d691
-			snap873 := d692
-			snap874 := d693
-			snap875 := d694
-			snap876 := d695
-			snap877 := d696
-			snap878 := d697
-			snap879 := d698
-			snap880 := d699
-			snap881 := d700
-			snap882 := d701
-			snap883 := d702
-			snap884 := d703
-			snap885 := d704
-			snap886 := d705
-			snap887 := d706
-			snap888 := d707
-			snap889 := d708
-			snap890 := d709
-			snap891 := d710
-			snap892 := d711
-			snap893 := d712
-			snap894 := d713
-			snap895 := d714
-			snap896 := d715
-			snap897 := d716
-			snap898 := d717
-			snap899 := d718
-			snap900 := d719
-			snap901 := d720
-			snap902 := d721
-			snap903 := d722
-			snap904 := d723
-			snap905 := d724
-			snap906 := d725
-			snap907 := d726
-			snap908 := d727
-			snap909 := d728
-			snap910 := d729
-			snap911 := d730
-			snap912 := d731
-			snap913 := d732
-			snap914 := d733
-			snap915 := d734
-			snap916 := d735
-			snap917 := d736
-			snap918 := d737
-			snap919 := d738
-			snap920 := d739
-			snap921 := d740
-			snap922 := d741
-			snap923 := d742
-			snap924 := d743
-			snap925 := d744
-			snap926 := d745
-			snap927 := d746
-			snap928 := d747
-			snap929 := d748
-			snap930 := d749
-			snap931 := d750
-			snap932 := d751
-			snap933 := d752
-			snap934 := d754
-			snap935 := d755
-			snap936 := d756
-			snap937 := d757
-			snap938 := d758
-			alloc939 := ctx.SnapshotAllocState()
-			bbs[12].Render()
-			ctx.RestoreAllocState(alloc939)
-			d5 = snap759
-			d6 = snap760
-			d7 = snap761
-			d8 = snap762
-			d9 = snap763
-			d10 = snap764
-			d11 = snap765
-			d12 = snap766
-			d13 = snap767
-			d14 = snap768
-			d15 = snap769
-			d16 = snap770
-			d17 = snap771
-			d18 = snap772
-			d19 = snap773
-			d20 = snap774
-			d21 = snap775
-			d22 = snap776
-			d23 = snap777
-			d24 = snap778
-			d25 = snap779
-			d26 = snap780
-			d27 = snap781
-			d28 = snap782
-			d29 = snap783
-			d30 = snap784
-			d31 = snap785
-			d32 = snap786
-			d33 = snap787
-			d34 = snap788
-			d35 = snap789
-			d36 = snap790
-			d37 = snap791
-			d38 = snap792
-			d39 = snap793
-			d40 = snap794
-			d41 = snap795
-			d42 = snap796
-			d43 = snap797
-			d44 = snap798
-			d86 = snap799
-			d87 = snap800
-			d88 = snap801
-			d89 = snap802
-			d90 = snap803
-			d91 = snap804
-			d92 = snap805
-			d93 = snap806
-			d94 = snap807
-			d95 = snap808
-			d96 = snap809
-			d97 = snap810
-			d98 = snap811
-			d99 = snap812
-			d100 = snap813
-			d101 = snap814
-			d102 = snap815
-			d103 = snap816
-			d104 = snap817
-			d105 = snap818
-			d106 = snap819
-			d107 = snap820
-			d171 = snap821
-			d172 = snap822
-			d173 = snap823
-			d174 = snap824
-			d175 = snap825
-			d176 = snap826
-			d177 = snap827
-			d178 = snap828
-			d250 = snap829
-			d251 = snap830
-			d325 = snap831
-			d326 = snap832
-			d327 = snap833
-			d328 = snap834
-			d329 = snap835
-			d330 = snap836
-			d331 = snap837
-			d332 = snap838
-			d333 = snap839
-			d334 = snap840
-			d335 = snap841
-			d336 = snap842
-			d337 = snap843
-			d338 = snap844
-			d339 = snap845
-			d340 = snap846
-			d341 = snap847
-			d342 = snap848
-			d343 = snap849
-			d344 = snap850
-			d345 = snap851
-			d346 = snap852
-			d347 = snap853
-			d348 = snap854
-			d349 = snap855
-			d350 = snap856
-			d351 = snap857
-			d352 = snap858
-			d353 = snap859
-			d354 = snap860
-			d458 = snap861
-			d459 = snap862
-			d460 = snap863
-			d461 = snap864
-			d462 = snap865
-			d463 = snap866
-			d464 = snap867
-			d575 = snap868
-			d576 = snap869
-			d689 = snap870
-			d690 = snap871
-			d691 = snap872
-			d692 = snap873
-			d693 = snap874
-			d694 = snap875
-			d695 = snap876
-			d696 = snap877
-			d697 = snap878
-			d698 = snap879
-			d699 = snap880
-			d700 = snap881
-			d701 = snap882
-			d702 = snap883
-			d703 = snap884
-			d704 = snap885
-			d705 = snap886
-			d706 = snap887
-			d707 = snap888
-			d708 = snap889
-			d709 = snap890
-			d710 = snap891
-			d711 = snap892
-			d712 = snap893
-			d713 = snap894
-			d714 = snap895
-			d715 = snap896
-			d716 = snap897
-			d717 = snap898
-			d718 = snap899
-			d719 = snap900
-			d720 = snap901
-			d721 = snap902
-			d722 = snap903
-			d723 = snap904
-			d724 = snap905
-			d725 = snap906
-			d726 = snap907
-			d727 = snap908
-			d728 = snap909
-			d729 = snap910
-			d730 = snap911
-			d731 = snap912
-			d732 = snap913
-			d733 = snap914
-			d734 = snap915
-			d735 = snap916
-			d736 = snap917
-			d737 = snap918
-			d738 = snap919
-			d739 = snap920
-			d740 = snap921
-			d741 = snap922
-			d742 = snap923
-			d743 = snap924
-			d744 = snap925
-			d745 = snap926
-			d746 = snap927
-			d747 = snap928
-			d748 = snap929
-			d749 = snap930
-			d750 = snap931
-			d751 = snap932
-			d752 = snap933
-			d754 = snap934
-			d755 = snap935
-			d756 = snap936
-			d757 = snap937
-			d758 = snap938
+		if !bbs[14].Rendered {
+			snap826 := d5
+			snap827 := d6
+			snap828 := d7
+			snap829 := d8
+			snap830 := d9
+			snap831 := d10
+			snap832 := d11
+			snap833 := d12
+			snap834 := d13
+			snap835 := d14
+			snap836 := d15
+			snap837 := d16
+			snap838 := d17
+			snap839 := d46
+			snap840 := d47
+			snap841 := d48
+			snap842 := d49
+			snap843 := d50
+			snap844 := d51
+			snap845 := d52
+			snap846 := d53
+			snap847 := d54
+			snap848 := d55
+			snap849 := d56
+			snap850 := d57
+			snap851 := d58
+			snap852 := d59
+			snap853 := d60
+			snap854 := d61
+			snap855 := d62
+			snap856 := d63
+			snap857 := d64
+			snap858 := d65
+			snap859 := d66
+			snap860 := d67
+			snap861 := d68
+			snap862 := d69
+			snap863 := d70
+			snap864 := d71
+			snap865 := d72
+			snap866 := d114
+			snap867 := d115
+			snap868 := d116
+			snap869 := d117
+			snap870 := d118
+			snap871 := d119
+			snap872 := d120
+			snap873 := d121
+			snap874 := d122
+			snap875 := d123
+			snap876 := d124
+			snap877 := d125
+			snap878 := d126
+			snap879 := d127
+			snap880 := d128
+			snap881 := d129
+			snap882 := d130
+			snap883 := d131
+			snap884 := d132
+			snap885 := d133
+			snap886 := d134
+			snap887 := d135
+			snap888 := d136
+			snap889 := d137
+			snap890 := d138
+			snap891 := d205
+			snap892 := d206
+			snap893 := d207
+			snap894 := d208
+			snap895 := d209
+			snap896 := d210
+			snap897 := d211
+			snap898 := d212
+			snap899 := d213
+			snap900 := d214
+			snap901 := d215
+			snap902 := d293
+			snap903 := d294
+			snap904 := d374
+			snap905 := d375
+			snap906 := d376
+			snap907 := d377
+			snap908 := d378
+			snap909 := d379
+			snap910 := d380
+			snap911 := d381
+			snap912 := d382
+			snap913 := d383
+			snap914 := d384
+			snap915 := d385
+			snap916 := d386
+			snap917 := d387
+			snap918 := d388
+			snap919 := d389
+			snap920 := d390
+			snap921 := d391
+			snap922 := d392
+			snap923 := d393
+			snap924 := d394
+			snap925 := d395
+			snap926 := d396
+			snap927 := d397
+			snap928 := d398
+			snap929 := d399
+			snap930 := d400
+			snap931 := d401
+			snap932 := d402
+			snap933 := d403
+			snap934 := d513
+			snap935 := d514
+			snap936 := d515
+			snap937 := d516
+			snap938 := d517
+			snap939 := d518
+			snap940 := d519
+			snap941 := d636
+			snap942 := d637
+			snap943 := d756
+			snap944 := d757
+			snap945 := d758
+			snap946 := d759
+			snap947 := d760
+			snap948 := d761
+			snap949 := d762
+			snap950 := d763
+			snap951 := d764
+			snap952 := d765
+			snap953 := d766
+			snap954 := d767
+			snap955 := d768
+			snap956 := d769
+			snap957 := d770
+			snap958 := d771
+			snap959 := d772
+			snap960 := d773
+			snap961 := d774
+			snap962 := d775
+			snap963 := d776
+			snap964 := d777
+			snap965 := d778
+			snap966 := d779
+			snap967 := d780
+			snap968 := d781
+			snap969 := d782
+			snap970 := d783
+			snap971 := d784
+			snap972 := d785
+			snap973 := d786
+			snap974 := d787
+			snap975 := d788
+			snap976 := d789
+			snap977 := d790
+			snap978 := d791
+			snap979 := d792
+			snap980 := d793
+			snap981 := d794
+			snap982 := d795
+			snap983 := d796
+			snap984 := d797
+			snap985 := d798
+			snap986 := d799
+			snap987 := d800
+			snap988 := d801
+			snap989 := d802
+			snap990 := d803
+			snap991 := d804
+			snap992 := d805
+			snap993 := d806
+			snap994 := d807
+			snap995 := d808
+			snap996 := d809
+			snap997 := d810
+			snap998 := d811
+			snap999 := d812
+			snap1000 := d813
+			snap1001 := d814
+			snap1002 := d815
+			snap1003 := d816
+			snap1004 := d817
+			snap1005 := d818
+			snap1006 := d819
+			snap1007 := d821
+			snap1008 := d822
+			snap1009 := d823
+			snap1010 := d824
+			snap1011 := d825
+			alloc1012 := ctx.SnapshotAllocState()
+			bbs[14].Render()
+			ctx.RestoreAllocState(alloc1012)
+			d5 = snap826
+			d6 = snap827
+			d7 = snap828
+			d8 = snap829
+			d9 = snap830
+			d10 = snap831
+			d11 = snap832
+			d12 = snap833
+			d13 = snap834
+			d14 = snap835
+			d15 = snap836
+			d16 = snap837
+			d17 = snap838
+			d46 = snap839
+			d47 = snap840
+			d48 = snap841
+			d49 = snap842
+			d50 = snap843
+			d51 = snap844
+			d52 = snap845
+			d53 = snap846
+			d54 = snap847
+			d55 = snap848
+			d56 = snap849
+			d57 = snap850
+			d58 = snap851
+			d59 = snap852
+			d60 = snap853
+			d61 = snap854
+			d62 = snap855
+			d63 = snap856
+			d64 = snap857
+			d65 = snap858
+			d66 = snap859
+			d67 = snap860
+			d68 = snap861
+			d69 = snap862
+			d70 = snap863
+			d71 = snap864
+			d72 = snap865
+			d114 = snap866
+			d115 = snap867
+			d116 = snap868
+			d117 = snap869
+			d118 = snap870
+			d119 = snap871
+			d120 = snap872
+			d121 = snap873
+			d122 = snap874
+			d123 = snap875
+			d124 = snap876
+			d125 = snap877
+			d126 = snap878
+			d127 = snap879
+			d128 = snap880
+			d129 = snap881
+			d130 = snap882
+			d131 = snap883
+			d132 = snap884
+			d133 = snap885
+			d134 = snap886
+			d135 = snap887
+			d136 = snap888
+			d137 = snap889
+			d138 = snap890
+			d205 = snap891
+			d206 = snap892
+			d207 = snap893
+			d208 = snap894
+			d209 = snap895
+			d210 = snap896
+			d211 = snap897
+			d212 = snap898
+			d213 = snap899
+			d214 = snap900
+			d215 = snap901
+			d293 = snap902
+			d294 = snap903
+			d374 = snap904
+			d375 = snap905
+			d376 = snap906
+			d377 = snap907
+			d378 = snap908
+			d379 = snap909
+			d380 = snap910
+			d381 = snap911
+			d382 = snap912
+			d383 = snap913
+			d384 = snap914
+			d385 = snap915
+			d386 = snap916
+			d387 = snap917
+			d388 = snap918
+			d389 = snap919
+			d390 = snap920
+			d391 = snap921
+			d392 = snap922
+			d393 = snap923
+			d394 = snap924
+			d395 = snap925
+			d396 = snap926
+			d397 = snap927
+			d398 = snap928
+			d399 = snap929
+			d400 = snap930
+			d401 = snap931
+			d402 = snap932
+			d403 = snap933
+			d513 = snap934
+			d514 = snap935
+			d515 = snap936
+			d516 = snap937
+			d517 = snap938
+			d518 = snap939
+			d519 = snap940
+			d636 = snap941
+			d637 = snap942
+			d756 = snap943
+			d757 = snap944
+			d758 = snap945
+			d759 = snap946
+			d760 = snap947
+			d761 = snap948
+			d762 = snap949
+			d763 = snap950
+			d764 = snap951
+			d765 = snap952
+			d766 = snap953
+			d767 = snap954
+			d768 = snap955
+			d769 = snap956
+			d770 = snap957
+			d771 = snap958
+			d772 = snap959
+			d773 = snap960
+			d774 = snap961
+			d775 = snap962
+			d776 = snap963
+			d777 = snap964
+			d778 = snap965
+			d779 = snap966
+			d780 = snap967
+			d781 = snap968
+			d782 = snap969
+			d783 = snap970
+			d784 = snap971
+			d785 = snap972
+			d786 = snap973
+			d787 = snap974
+			d788 = snap975
+			d789 = snap976
+			d790 = snap977
+			d791 = snap978
+			d792 = snap979
+			d793 = snap980
+			d794 = snap981
+			d795 = snap982
+			d796 = snap983
+			d797 = snap984
+			d798 = snap985
+			d799 = snap986
+			d800 = snap987
+			d801 = snap988
+			d802 = snap989
+			d803 = snap990
+			d804 = snap991
+			d805 = snap992
+			d806 = snap993
+			d807 = snap994
+			d808 = snap995
+			d809 = snap996
+			d810 = snap997
+			d811 = snap998
+			d812 = snap999
+			d813 = snap1000
+			d814 = snap1001
+			d815 = snap1002
+			d816 = snap1003
+			d817 = snap1004
+			d818 = snap1005
+			d819 = snap1006
+			d821 = snap1007
+			d822 = snap1008
+			d823 = snap1009
+			d824 = snap1010
+			d825 = snap1011
 		}
-		if !bbs[11].Rendered {
-			return bbs[11].Render()
+		if !bbs[13].Rendered {
+			return bbs[13].Render()
 		}
 		return result
 		return result
@@ -5970,37 +6501,39 @@ func (s *StorageSeq) GetCachedReader(hints ColumnReadHints) ColumnReader {
 
 func (s *StorageSeq) GetValue(i uint32) scm.Scmer {
 	// bisect to the correct index where to find (lowest idx to find our sequence)
-	pivot := uint32(s.lastValue.Load()) // atomic pivot cache for concurrent access
 	min := uint32(0)
-	max := s.seqCount - 1
-	for {
-		recid := int64(s.recordId.GetValueUInt(pivot)) + s.recordId.offset
-		if i < uint32(recid) {
-			max = pivot - 1
-			pivot--
-		} else {
-			min = pivot
-			pivot++
-		}
-		if min == max {
-			break // we found the sequence for i
+	if s.seqCount > 1 {
+		pivot := uint32(s.lastValue.Load()) // atomic pivot cache for concurrent access
+		max := s.seqCount - 1
+		for {
+			recid := int64(s.recordId.GetValueUInt(pivot)) + s.recordId.offset
+			if i < uint32(recid) {
+				max = pivot - 1
+				pivot--
+			} else {
+				min = pivot
+				pivot++
+			}
+			if min == max {
+				break // we found the sequence for i
+			}
+
+			// also read the next neighbour (we are in the cache line anyway and we achieve O(1) in case the same sequence is read again!)
+			recid = int64(s.recordId.GetValueUInt(pivot)) + s.recordId.offset
+			if i < uint32(recid) {
+				max = pivot - 1
+			} else {
+				min = pivot
+			}
+			if min == max {
+				break // we found the sequence for i
+			}
+			pivot = (min + max) / 2
 		}
 
-		// also read the next neighbour (we are in the cache line anyway and we achieve O(1) in case the same sequence is read again!)
-		recid = int64(s.recordId.GetValueUInt(pivot)) + s.recordId.offset
-		if i < uint32(recid) {
-			max = pivot - 1
-		} else {
-			min = pivot
-		}
-		if min == max {
-			break // we found the sequence for i
-		}
-		pivot = (min + max) / 2
+		// remember match for next time
+		s.lastValue.Store(int64(min))
 	}
-
-	// remember match for next time
-	s.lastValue.Store(int64(min))
 
 	var value, stride int64
 	startRaw := s.start.GetValueUInt(min)
@@ -6280,3 +6813,10 @@ func (s *StorageSeq) proposeCompression(i uint32) ColumnStorage {
 }
 
 func (s *StorageSeq) DistinctCount() uint { return uint(s.count) }
+
+// BEGIN jitgen prepared Go ABI entries
+var jitGoABI_dba147db6180ad70 uint64
+
+func init() {
+	jitGoABI_dba147db6180ad70 = scm.GoFuncAddr((*StorageSeq).GetValue)
+}

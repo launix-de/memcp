@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -52,6 +52,7 @@ type JITCostCalibration struct {
 	BufferCompileUnitNS            float64
 	BufferCurrentNS                float64
 	BufferDirectNativeNS           float64
+	VectorCompileNS, VectorRowNS   float64
 	BufferDirectJITNS              float64
 	BufferFusedNS                  float64
 	BufferSavedNS                  float64
@@ -405,6 +406,7 @@ func measureMapReduceBufferCalibration(source string, width int, direct *JITCost
 		jitCalibrationSink = acc
 	}
 	if direct != nil {
+		direct.VectorCompileNS, direct.VectorRowNS = measureVectorReducer(proc, rows)
 		direct.BufferDirectNativeNS = measureDirectReducer(PrepareSerialProc(Globalenv.Vars["sql_sum_reduce"]), values)
 		direct.BufferDirectJITNS = measureDirectReducer(PrepareSerialProc(compiled), values)
 	}
@@ -414,6 +416,86 @@ func measureMapReduceBufferCalibration(source string, width int, direct *JITCost
 	runtime.KeepAlive(compiled)
 	runtime.KeepAlive(fused)
 	return compileNS, currentNS, fusedNS, expressionUnits
+}
+
+type calibrationWords []uint64
+
+func (words *calibrationWords) JITEmit(ctx *JITContext, idx, result JITValueDesc) JITValueDesc {
+	return ctx.VectorLoadUint64(*words, idx)
+}
+
+// Use the same SUM probe and sample count as the direct scalar reducer.
+// The direct reader also pays for materialization, omitted conservatively.
+func measureVectorReducer(proc *Proc, rows int) (float64, float64) {
+	words := make(calibrationWords, rows)
+	columns := []JITVectorColumn{&words}
+	for i := range words {
+		words[i] = uint64(i & 255)
+	}
+	var compile, run [jitCalibrationSamples]float64
+	for i := range compile {
+		started := time.Now()
+		k := CompileJITVectorReducer(0, nil, nil, NewNil(), proc, columns, NewInt(0))
+		compile[i] = float64(time.Since(started).Nanoseconds())
+		if k == nil {
+			return 0, 0
+		}
+		started = time.Now()
+		acc, n, _ := k.Reduce(NewInt(0), 0, rows)
+		run[i] = float64(time.Since(started).Nanoseconds()) / float64(rows)
+		if n != rows {
+			return 0, 0
+		}
+		jitCalibrationSink = acc
+	}
+	return medianFloat64(compile[:]), medianFloat64(run[:])
+}
+
+// VectorLoopBudget limits extra masked control flow in getters. A larger
+// shard can amortize compilation but cannot recover a per-row loss.
+// Price a generated temporary as one calibrated vector load/add and
+// reserve half the equivalent typed expression time for the rest of the
+// kernel. The normal row thresholds still govern straight-line getters.
+func (c JITCostCalibration) VectorLoopBudget(units int, filter bool) int {
+	cost, probe := c.BufferFusedNS, c.BufferMaxUnits
+	if filter {
+		cost, probe = c.FilterBufferFusedNS, c.FilterBufferMaxUnits
+	}
+	if !c.Enabled || c.VectorRowNS <= 0 || cost <= 0 || probe <= 0 {
+		return 0
+	}
+	return int(cost * float64(max(1, units)) / (2 * c.VectorRowNS * float64(probe)))
+}
+
+// VectorReducerBreakEven applies to an independent dense map-reduction.
+// Fusing a predicate already admitted by FilterBufferBreakEven shares the
+// publication cost and does not require a separate reducer compilation.
+func (c JITCostCalibration) VectorReducerBreakEven(kind SerialProcKind, units int) int {
+	if !c.Enabled || c.VectorCompileNS <= 0 || c.VectorRowNS <= 0 {
+		return math.MaxInt
+	}
+	var current float64
+	switch kind {
+	case SerialProcNative:
+		current = c.BufferDirectNativeNS
+	case SerialProcGeneral:
+		current = c.FilterBufferInterpretedSavedNS
+	case SerialProcJIT, SerialProcJITMetadata:
+		current = c.BufferDirectJITNS
+	default:
+		return math.MaxInt
+	}
+	if current <= c.VectorRowNS {
+		return math.MaxInt
+	}
+	cost := c.VectorCompileNS
+	if units > c.BufferMaxUnits {
+		if c.BufferCompileUnitNS < 0 {
+			return math.MaxInt
+		}
+		cost += float64(units-c.BufferMaxUnits) * c.BufferCompileUnitNS
+	}
+	return int(math.Ceil(2 * cost / (current - c.VectorRowNS)))
 }
 
 func measureDirectReducer(program SerialProc, values []Scmer) float64 {
@@ -532,11 +614,23 @@ func runJITCalibrationEmits(template *Proc, codeBuffer []byte, iterations int) (
 // newly generated builtin automatically participates in startup calibration and
 // scan-fusion decisions through its Declaration metadata.
 func JITExpressionCost(expression Scmer) int {
+	return jitExpressionCost(expression, nil)
+}
+
+// JITVectorExpressionCost collects vector eligibility during the existing cost
+// walk. Avoid reserving executable memory for a known scalar call boundary.
+func JITVectorExpressionCost(expression Scmer) (int, bool) {
+	vector := true
+	units := jitExpressionCost(expression, &vector)
+	return units, vector
+}
+
+func jitExpressionCost(expression Scmer, vector *bool) int {
 	for expression.GetTag() == tagSourceInfo {
 		expression = expression.SourceInfo().value
 	}
 	if expression.GetTag() == tagProc && expression.Proc() != nil {
-		return JITExpressionCost(expression.Proc().Body)
+		return jitExpressionCost(expression.Proc().Body, vector)
 	}
 	if expression.GetTag() != tagSlice {
 		return 0
@@ -547,6 +641,28 @@ func JITExpressionCost(expression Scmer) int {
 	}
 	cost := 1
 	declaration := DeclarationForValue(list[0])
+	if vector != nil && *vector {
+		if declaration == nil || declaration.Type == nil || (!declaration.Type.jitUnboxed && !jitLanePredicate(declaration)) {
+			*vector = false
+		} else if required := declaration.Type.jitNonzeroArgs; required != 0 {
+			// Discard a known failure before reserving executable memory. Nested
+			// expressions may still fold to constants inside the emitter.
+			for i := 1; required != 0; i, required = i+1, required>>1 {
+				if required&1 == 0 {
+					continue
+				}
+				if i >= len(list) {
+					*vector = false
+					break
+				}
+				arg := serialProcBody(list[i])
+				if !arg.IsSlice() && (!arg.IsInt() || arg.Int() == 0) {
+					*vector = false
+					break
+				}
+			}
+		}
+	}
 	if declaration != nil && declaration.Type != nil {
 		cost = int(declaration.Type.JITInlineCost)
 		if cost == 0 {
@@ -567,7 +683,7 @@ func JITExpressionCost(expression Scmer) int {
 		}
 	}
 	for _, argument := range arguments {
-		cost += JITExpressionCost(argument)
+		cost += jitExpressionCost(argument, vector)
 	}
 	return cost
 }

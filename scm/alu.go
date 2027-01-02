@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 Copyright (C) 2013  Pieter Kelchtermans (originally licensed unter WTFPL 2.0)
 
     This program is free software: you can redistribute it and/or modify
@@ -124,6 +124,15 @@ func init_alu() {
 			Const:         true,
 			JITInlineCost: 29,
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 2, 3, 4:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntAnd, args[0], args[1])
+						return v1
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations["bit_and"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -693,6 +702,7 @@ func init_alu() {
 				result.ReturnTypeMerged = returnTypeSeen
 				return result
 			},
+			jitUnboxed: true,
 		},
 	})
 
@@ -716,6 +726,15 @@ func init_alu() {
 			Const:         true,
 			JITInlineCost: 29,
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 2, 3, 4:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntOr, args[0], args[1])
+						return v1
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations["bit_or"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -1293,6 +1312,7 @@ func init_alu() {
 				result.ReturnTypeMerged = returnTypeSeen
 				return result
 			},
+			jitUnboxed: true,
 		},
 	})
 
@@ -1316,6 +1336,15 @@ func init_alu() {
 			Const:         true,
 			JITInlineCost: 29,
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 2, 3, 4:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntXor, args[0], args[1])
+						return v1
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations["bit_xor"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -1872,6 +1901,7 @@ func init_alu() {
 				result.ReturnTypeMerged = returnTypeSeen
 				return result
 			},
+			jitUnboxed: true,
 		},
 	})
 
@@ -1894,6 +1924,15 @@ func init_alu() {
 			Const:         true,
 			JITInlineCost: 18,
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 1, 2, 3, 4:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntSub, JITIntImmediate(-1), args[0])
+						return v1
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations["bit_not"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -2283,6 +2322,7 @@ func init_alu() {
 				result.ReturnTypeMerged = returnTypeSeen
 				return result
 			},
+			jitUnboxed: true,
 		},
 	})
 
@@ -4673,7 +4713,8 @@ func init_alu() {
 		},
 	})
 	Declare(&Globalenv, &Declaration{
-		Name: "+",
+		Name:       "+",
+		VectorFold: JITFoldAdd,
 
 		Fn: func(a ...Scmer) Scmer {
 			// Fast path: accumulate ints until first non-int, then promote to float if needed
@@ -4710,6 +4751,33 @@ func init_alu() {
 			Const:  true,
 
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 1:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntAdd, JITIntImmediate(0), args[0])
+						return v1
+					case 2:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntAdd, JITIntImmediate(0), args[0])
+						v2 := ctx.EmitIntValue(JITIntAdd, v1, args[1])
+						return v2
+					case 3:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntAdd, JITIntImmediate(0), args[0])
+						v2 := ctx.EmitIntValue(JITIntAdd, v1, args[1])
+						v3 := ctx.EmitIntValue(JITIntAdd, v2, args[2])
+						return v3
+					case 4:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntAdd, JITIntImmediate(0), args[0])
+						v2 := ctx.EmitIntValue(JITIntAdd, v1, args[1])
+						v3 := ctx.EmitIntValue(JITIntAdd, v2, args[2])
+						v4 := ctx.EmitIntValue(JITIntAdd, v3, args[3])
+						return v4
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations["+"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -5818,11 +5886,13 @@ func init_alu() {
 				return result
 			},
 			JITInlineCost: 38,
+			jitUnboxed:    true,
 		},
 		Optimize: optimizeAssociative,
 	})
 	Declare(&Globalenv, &Declaration{
-		Name: "sql_sum_reduce",
+		Name:       "sql_sum_reduce",
+		VectorFold: JITFoldSum,
 
 		Fn: sqlSumReduce,
 		ReduceColumn: func(acc Scmer, values []Scmer) Scmer {
@@ -5853,6 +5923,15 @@ func init_alu() {
 			Const:  true,
 
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 2, 3, 4:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntAdd, args[0], args[1])
+						return v1
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations["sql_sum_reduce"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -6612,6 +6691,7 @@ func init_alu() {
 				return result
 			},
 			JITInlineCost: 40,
+			jitUnboxed:    true,
 		},
 	})
 	Declare(&Globalenv, &Declaration{
@@ -6656,6 +6736,26 @@ func init_alu() {
 			Const:  true,
 
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 2:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntSub, args[0], args[1])
+						return v1
+					case 3:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntSub, args[0], args[1])
+						v2 := ctx.EmitIntValue(JITIntSub, v1, args[2])
+						return v2
+					case 4:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntSub, args[0], args[1])
+						v2 := ctx.EmitIntValue(JITIntSub, v1, args[2])
+						v3 := ctx.EmitIntValue(JITIntSub, v2, args[3])
+						return v3
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations["-"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -8860,6 +8960,7 @@ func init_alu() {
 				return result
 			},
 			JITInlineCost: 72,
+			jitUnboxed:    true,
 		},
 	})
 	Declare(&Globalenv, &Declaration{
@@ -10955,6 +11056,33 @@ func init_alu() {
 			Const:  true,
 
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 1:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntMul, JITIntImmediate(1), args[0])
+						return v1
+					case 2:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntMul, JITIntImmediate(1), args[0])
+						v2 := ctx.EmitIntValue(JITIntMul, v1, args[1])
+						return v2
+					case 3:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntMul, JITIntImmediate(1), args[0])
+						v2 := ctx.EmitIntValue(JITIntMul, v1, args[1])
+						v3 := ctx.EmitIntValue(JITIntMul, v2, args[2])
+						return v3
+					case 4:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntMul, JITIntImmediate(1), args[0])
+						v2 := ctx.EmitIntValue(JITIntMul, v1, args[1])
+						v3 := ctx.EmitIntValue(JITIntMul, v2, args[2])
+						v4 := ctx.EmitIntValue(JITIntMul, v3, args[3])
+						return v4
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations["*"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -15841,6 +15969,7 @@ func init_alu() {
 				return result
 			},
 			JITInlineCost: 90,
+			jitUnboxed:    true,
 		},
 		Optimize: optimizeAssociative,
 	})
@@ -19536,6 +19665,22 @@ func init_alu() {
 			Const:  true,
 
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 2, 3, 4:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntEqual, args[1], JITIntImmediate(0))
+						if v1.Loc != LocImm || v1.Imm.Bool() {
+							panic(jitVectorUnsupported{})
+						}
+						if args[1].Loc != LocImm || args[1].Imm.Int() == 0 {
+							panic(jitVectorUnsupported{})
+						}
+						v2 := ctx.emitIntLaneCall(jitGoABI_ec82638356abc956, []JITValueDesc{args[0], args[1]}, ctx.activeLaneMask())
+						return v2
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations["mod"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -20456,7 +20601,10 @@ func init_alu() {
 				result.ReturnTypeMerged = returnTypeSeen
 				return result
 			},
-			JITInlineCost: 47,
+			JITInlineCost:  47,
+			jitUnboxed:     true,
+			jitNonzeroArgs: 2,
+			jitLaneRegions: 14,
 		},
 	})
 	Declare(&Globalenv, &Declaration{
@@ -20833,6 +20981,15 @@ func init_alu() {
 			Const:  true,
 
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 2, 3, 4:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntGreater, args[1], args[0])
+						return v1
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations["<"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -21140,6 +21297,7 @@ func init_alu() {
 				return result
 			},
 			JITInlineCost: 17,
+			jitUnboxed:    true,
 		},
 	})
 	Declare(&Globalenv, &Declaration{
@@ -21161,6 +21319,15 @@ func init_alu() {
 			Const:  true,
 
 			JITEmit: func(ctx *JITContext, sourceArgs []Scmer, args []JITValueDesc, result JITValueDesc) JITValueDesc {
+				if jitUnboxedOperands(args, result) {
+					switch len(args) {
+					case 2, 3, 4:
+						jitRequireInts(args)
+						v1 := ctx.EmitIntValue(JITIntGreater, args[0], args[1])
+						return v1
+					}
+					panic(jitVectorUnsupported{})
+				}
 				declaration := declarations[">"]
 				if !jitGeneratedEmitterInline(ctx, declaration, args) {
 					ctx.Coverage.NativeCalls++
@@ -21468,6 +21635,7 @@ func init_alu() {
 				return result
 			},
 			JITInlineCost: 17,
+			jitUnboxed:    true,
 		},
 	})
 	Declare(&Globalenv, &Declaration{

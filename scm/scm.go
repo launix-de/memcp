@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 Copyright (C) 2013  Pieter Kelchtermans (originally licensed unter WTFPL 2.0)
 
     This program is free software: you can redistribute it and/or modify
@@ -4594,6 +4594,7 @@ func init() {
 			},
 			Return:      &TypeDescriptor{Kind: "returntype"},
 			Const:       true,
+			jitUnboxed:  true,
 			JITEmitCond: jitEmitSpecialIfCond,
 		},
 		Optimize: optimizeIf,
@@ -4609,6 +4610,7 @@ func init() {
 			},
 			Return:      &TypeDescriptor{Kind: "bool"},
 			Const:       true,
+			jitUnboxed:  true,
 			JITEmitCond: jitEmitSpecialBoolFoldCond(false),
 		},
 		Optimize: optimizeAnd,
@@ -4624,6 +4626,7 @@ func init() {
 			},
 			Return:      &TypeDescriptor{Kind: "bool"},
 			Const:       true,
+			jitUnboxed:  true,
 			JITEmitCond: jitEmitSpecialBoolFoldCond(true),
 		},
 		Optimize: optimizeOr,

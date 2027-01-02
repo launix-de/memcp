@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2023-2026  Carl-Philip Hänsch
+Copyright (C) 2023-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -60,6 +60,9 @@ const storageFloatVersion = 0
 //	             Legacy detection: if version byte == '1' (49), treat as v0 legacy.
 
 func (s *StorageFloat) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result scm.JITValueDesc) scm.JITValueDesc {
+	if idx.Lanes != 0 {
+		return ctx.EmitGetterLanes(jitGoABI_da60b76024017875, unsafe.Pointer(s), idx, s.JITValueType())
+	}
 	var d0 scm.JITValueDesc
 	_ = d0
 	var d1 scm.JITValueDesc
@@ -402,3 +405,10 @@ func (s *StorageFloat) proposeCompression(i uint32) ColumnStorage {
 }
 
 func (s *StorageFloat) DistinctCount() uint { return uint(len(s.values)) }
+
+// BEGIN jitgen prepared Go ABI entries
+var jitGoABI_da60b76024017875 uint64
+
+func init() {
+	jitGoABI_da60b76024017875 = scm.GoFuncAddr((*StorageFloat).GetValue)
+}

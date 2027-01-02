@@ -1,7 +1,7 @@
 //go:build goexperiment.jit && (amd64 || arm64 || riscv64)
 
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -35,6 +35,8 @@ const (
 	jitStorageGetValueMultiABI
 	jitMapReduceBufferABI
 	jitFilterBufferABI
+	jitVectorLoopABI
+	jitStorageABICount
 )
 
 type jitStorageFuncValue struct {
@@ -468,7 +470,12 @@ func compileJITStorageBatch(requests []jitStorageCompileRequest) ([]*JITEntryPoi
 				// participates in publication and lifetime accounting.
 				functionReservation := &jitCodeReservation{offset: reservation.offset + cursor}
 				buf := &execBuf{ptr: functionPtr, n: codeCap, arena: arena, reservation: functionReservation}
-				codeLen, roots, overflow, needsStableInputs := emitJITStorageFunction(buf, request.abi, request.emit, registerInputs)
+				codeLen, roots, overflow, needsStableInputs, unexpected := emitJITStorageFunction(buf, request.abi, request.emit, registerInputs)
+				if unexpected != nil {
+					arena.complete(reservation, nil, nil)
+					globalJITPool.Free(arena)
+					panic(unexpected)
+				}
 				if needsStableInputs && registerInputs {
 					retryStable = true
 					break
@@ -554,6 +561,8 @@ func jitStorageABIName(abi jitStorageABI) string {
 		return "storage.GetValueMulti"
 	case jitMapReduceBufferABI:
 		return "storage.MapReduceBuffer"
+	case jitVectorLoopABI:
+		return "storage.VectorLoop"
 	case jitFilterBufferABI:
 		return "storage.FilterBuffer"
 	default:
@@ -561,11 +570,18 @@ func jitStorageABIName(abi jitStorageABI) string {
 	}
 }
 
-func emitJITStorageFunction(buf *execBuf, abi jitStorageABI, emit jitStorageEmitBody, registerInputs bool) (codeLen int, roots []unsafe.Pointer, overflow bool, needsStableInputs bool) {
+func emitJITStorageFunction(buf *execBuf, abi jitStorageABI, emit jitStorageEmitBody, registerInputs bool) (codeLen int, roots []unsafe.Pointer, overflow bool, needsStableInputs bool, unexpected any) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			overflow = jitIsCodeOverflow(recovered)
 			needsStableInputs = recovered == jitStorageNeedsStableInputs
+			// An unsupported vector operation is a normal compile-time refusal. Do
+			// not publish partial code or hide unrelated failures behind fallback.
+			if abi == jitVectorLoopABI && !overflow && !needsStableInputs {
+				if _, ok := recovered.(jitVectorUnsupported); !ok {
+					unexpected = recovered
+				}
+			}
 			if JITLog {
 				fmt.Println("storage JIT panic", recovered)
 			}
@@ -653,7 +669,7 @@ func emitJITStorageFunction(buf *execBuf, abi jitStorageABI, emit jitStorageEmit
 		copy(destination, source)
 		buf.stackFrameSize = 0
 		buf.stackMaps = nil
-		return bodyLength, ctx.ConstRoots, false, false
+		return bodyLength, ctx.ConstRoots, false, false, nil
 	}
 
 	frameSize := (ctx.MaxBPOffset + ctx.MaxSpillOffset + 15) &^ 15
@@ -690,15 +706,15 @@ func emitJITStorageFunction(buf *execBuf, abi jitStorageABI, emit jitStorageEmit
 	ctx.ResolveFixupsFinal()
 	codeLen = int(uintptr(ctx.Ptr) - uintptr(ctx.Start))
 	jitFlushInstructionCache(uintptr(ctx.Start), uintptr(ctx.Ptr))
-	return codeLen, ctx.ConstRoots, false, false
+	return codeLen, ctx.ConstRoots, false, false, nil
 }
 
-// Prepare the five entry conventions at initialization, including the type
+// Prepare the entry conventions at initialization, including the type
 // cache used by stack-growth emission. Compilation only reads register masks;
 // repeated scalar/range/multi readers must not rebuild allocating ABI layouts.
-var jitStorageInputRegisters = func() [5]uint64 {
-	var masks [5]uint64
-	for abi := jitStorageGetValueABI; abi <= jitFilterBufferABI; abi++ {
+var jitStorageInputRegisters = func() [jitStorageABICount]uint64 {
+	var masks [jitStorageABICount]uint64
+	for abi := jitStorageGetValueABI; abi < jitStorageABICount; abi++ {
 		c := jitConventionForType(jitStorageSignature(abi))
 		for _, input := range c.Inputs {
 			for _, part := range input.Parts {
@@ -775,6 +791,8 @@ func jitStorageSignature(abi jitStorageABI) reflect.Type {
 		return jitRuntimeSignature[JITStorageGetValueMultiFunc]()
 	case jitMapReduceBufferABI:
 		return jitRuntimeSignature[JITMapReduceBufferFunc]()
+	case jitVectorLoopABI:
+		return jitRuntimeSignature[jitVectorKernel]()
 	case jitFilterBufferABI:
 		return jitRuntimeSignature[JITFilterBufferFunc]()
 	default:
