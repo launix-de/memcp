@@ -1,0 +1,46 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SQL Server reference: https://dbfiddle.uk/kt0DVnH4
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Implicit assignments retain SQL source contracts independently of explicit casts
+setup:
+- sql: CREATE TABLE implicit_assignment_rows(id INT PRIMARY KEY,value INT,ended DATETIME)
+- sql: INSERT implicit_assignment_rows VALUES(1,7,'1900-01-03'),(2,NULL,NULL)
+cleanup:
+- sql: DROP TABLE IF EXISTS implicit_assignment_rows
+test_cases:
+- name: SET requires an explicit conversion from DATETIME to INT
+  tds:
+    statements:
+    - sql: DECLARE @value INT; SET @value=CAST('1900-01-03' AS DATETIME); SELECT @value AS value
+      expect: {error: true,contains: [unsupported implicit conversion]}
+- name: DECLARE initialization uses the same implicit conversion rule
+  tds:
+    statements:
+    - sql: DECLARE @value BIGINT=CAST('1900-01-03' AS DATETIME); SELECT @value AS value
+      expect: {error: true,contains: [unsupported implicit conversion]}
+- name: A NULL legacy date cannot bypass the assignment type check
+  tds:
+    statements:
+    - sql: DECLARE @value TINYINT; SET @value=CAST(NULL AS SMALLDATETIME); SELECT @value AS value
+      expect: {error: true,contains: [unsupported implicit conversion]}
+- name: VALUES applies the target column assignment contract
+  sql: INSERT implicit_assignment_rows(id,value) VALUES(3,CAST('1900-01-03' AS DATETIME))
+  expect: {error: true,contains: [unsupported implicit conversion]}
+- name: INSERT SELECT cannot assign a temporal source to an integer column
+  sql: INSERT implicit_assignment_rows(id,value) SELECT id+10,ended FROM implicit_assignment_rows
+  expect: {error: true,contains: [unsupported implicit conversion]}
+- name: UPDATE rejects an invalid assignment before changing any row
+  sql: UPDATE implicit_assignment_rows SET value=ended
+  expect: {error: true,contains: [unsupported implicit conversion]}
+- name: Failed assignments leave the original rows intact
+  sql: SELECT id,value FROM implicit_assignment_rows ORDER BY id
+  expect: {rows: 2,data: [{id: 1,value: 7},{id: 2,value: null}]}
+- name: Explicit conversions allow assignments while preserving typed NULL
+  sql: UPDATE implicit_assignment_rows SET value=CONVERT(INT,ended)
+- name: Integer destination receives signed day counts and NULL
+  sql: SELECT id,value FROM implicit_assignment_rows ORDER BY id
+  expect: {rows: 2,data: [{id: 1,value: 2},{id: 2,value: null}]}

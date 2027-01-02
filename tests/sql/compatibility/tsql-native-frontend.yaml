@@ -4974,7 +4974,6 @@ test_cases:
       - value: 中
   - name: Declared string slices RIGHT ordinary UTF8 BMP extent
     sql: SELECT RIGHT('a£中',2) AS value
-    noncritical: true
     expect:
       rows: 1
       data:
@@ -5085,7 +5084,6 @@ test_cases:
       - value: £
   - name: Declared string slices SUBSTRING ordinary UTF8 BMP extent
     sql: SELECT SUBSTRING('a£中',2,2) AS value
-    noncritical: true
     expect:
       rows: 1
       data:

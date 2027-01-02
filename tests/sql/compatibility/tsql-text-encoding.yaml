@@ -333,6 +333,15 @@ test_cases:
       CAST(N'漢' COLLATE Latin1_General_100_CI_AS_SC_UTF8 AS VARCHAR(3)) AS complete_value,
       CAST(N'漢' COLLATE Latin1_General_100_CI_AS_SC_UTF8 AS VARCHAR(2)) AS clipped
   expect: {rows: 1, data: [{first_byte: 230, complete_value: '漢', clipped: ''}]}
+- name: National and ordinary operands use their own code pages before concatenation and slicing
+  sql: >-
+    SELECT N'Grüße '+'🐘' AS mixed,N'Grüße '+N'🐘' AS national,
+      RIGHT('a£中',2) AS narrow_right,RIGHT(N'a£中',2) AS national_right,
+      SUBSTRING('a£中',2,2) AS narrow_slice,SUBSTRING(N'a£中',2,2) AS national_slice
+  expect:
+    rows: 1
+    data:
+    - {mixed: 'Grüße ??', national: 'Grüße 🐘', narrow_right: '£?', national_right: '£中', narrow_slice: '£?', national_slice: '£中'}
 - name: A decimal literal carries the precision needed by DATALENGTH
   sql: SELECT DATALENGTH(12.3) AS value
   expect:

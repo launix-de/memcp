@@ -8,6 +8,15 @@ existing native DDL/DML operations, as the other SQL frontends do. */
 /* Conversion closures capture the error constructor during module loading. */
 (define tsql_raise_error (lambda (number message state)
 	(error (list "tsql-error" number message state))))
+/* The native request owns the connection identity. Preserve that identity;
+never truncate or hash it into a different session's SMALLINT namespace.
+https://learn.microsoft.com/sql/t-sql/functions/spid-transact-sql */
+(define tsql_spid (close_procedure ((lambda (raise_error)
+	(lambda (identity)
+		(if (and (> identity 0) (<= identity 32767)) identity
+			(raise_error 8115 "connection identity exceeds the SMALLINT session domain" 1))))
+	tsql_raise_error)))
+(import "tsql-server-info.scm")
 (import "tsql-row-guid.scm")
 /* Integer tokens and integer text conversions use native int64 arithmetic.
 The negative accumulator also represents the minimum int64 without overflow. */
@@ -51,6 +60,10 @@ Consume it maximally: 12ELSE is not the integer 12 followed by ELSE. */
 	(if (nil? name) nil
 		(and (string? name) (<= (utf16_length name) 128)) name
 		(error "login name is outside the supported NVARCHAR(128) domain"))))
+/* An unavailable transport claim is not the server's host or application. */
+(define tsql_client_context_name (close_procedure ((lambda (validate)
+	(lambda (value) (if (nil? value) (error "client connection metadata is unavailable")
+		(validate value)))) tsql_security_context_name)))
 /* Regular identifiers use the Unicode identifier categories observed by
 SQL Server: letters/Nl initially, then decimal digits, Mn/Mc/Pc/Cf as well.
 The runtime's Unicode version supplies categories; this does not freeze its
@@ -261,7 +274,8 @@ escaping here. Consume it as one token so whitespace cannot split the name. */
 	(define value (regex "(?:''|[^'])*" false false)) (atom "'" false false))
 	(list (replace value "''" "'") national)))
 (define tsql_string (parser (define token tsql_string_token) (car token)))
-/* Narrowing from national text to the default non-SC CP1252 code page:
+/* Non-national literals first pass through the database's default code page,
+even when a later COLLATE selects UTF8. The current default is non-SC CP1252:
 unrepresentable UTF16 units become question marks. Keep that SQL policy here;
 the native charset codec remains strict. Derive its repertoire once from the
 codec rather than maintaining a second copy of its character mapping.
@@ -278,7 +292,11 @@ https://learn.microsoft.com/sql/t-sql/data-types/constants-transact-sql */
 		(map (produceN 128) (lambda (code) (single_byte_decode (byte_char (+ 128 code)) "windows-1252")))
 		string?)) "]"))))
 (define tsql_text_literal (parser (define token tsql_string_token)
-	(list (quote sql_type_expr) (car token) (if (cadr token) "NVARCHAR" "VARCHAR") nil)))
+	(begin
+		(define type (if (cadr token) "NVARCHAR" "VARCHAR"))
+		(define value (if (cadr token) (car token) (tsql_cp1252_text (car token) -1)))
+		(list 'sql_type_expr value
+			(list type (tsql_character_info_dimensions (sql_info value type nil))) nil))))
 (define tsql_qualified_column_ref (lambda (database namespace relation column)
 	(list 'sql_compile_column 'tsql_compile_column
 		(list 'get_column (list 'qualified-relation database (coalesceNil namespace "dbo") relation) true column true))))
@@ -340,7 +358,9 @@ Only the consuming compilation creates callbacks; SQL operands stay separate. */
 	(define padded (and (has? '("eq" "ne") op)
 		(tsql_character_type? left_type) (tsql_character_type? right_type)
 		(not (and (equal? left_type "NULL") (equal? right_type "NULL")))))
-	(define comparison (if padded
+	(define comparison (if (or (equal? left_type "SQL_VARIANT") (equal? right_type "SQL_VARIANT"))
+		(tsql_variant_comparison_info head left_info right_info)
+		padded
 		/* Expose ordinary pure operands to common scan/index lowering. Native
 		text replacement preserves NULL and removes only trailing U+0020. */
 		(begin
@@ -624,6 +644,11 @@ runtime and storage hot paths; do not substitute float64 for exact casts. */
 		(if (or (nil? integer) (< integer minimum) (> integer maximum))
 			(tsql_raise_error 8115 "integer conversion overflow" 1) integer)))))
 (define tsql_cast_float (lambda (value) (if (nil? value) nil (simplify (tsql_numeric_input value)))))
+/* Exact exclusive bounds for the native integer carrier. The next power
+of ten after 10^18 exceeds its range, so precision 19 and above need only
+the existing int64 check. Build the constants once outside row evaluation. */
+(define tsql_decimal_integer_bounds (map (produceN 19) (lambda (precision)
+	(tsql_parse_integer (concat "1" (string_repeat "0" precision))))))
 (define tsql_cast_decimal (lambda (value precision scale) (if (nil? value) nil (begin
 	(if (and (string? value) (equal? (sql_trim value) ""))
 		(tsql_raise_error 8114 "invalid numeric text" 1) true)
@@ -636,9 +661,14 @@ runtime and storage hot paths; do not substitute float64 for exact casts. */
 			(tsql_parse_integer "-9223372036854775808") (tsql_parse_integer "9223372036854775807"))
 		(if (<= scale 15) (sql_decimal_output number scale)
 			(error "decimal scale exceeds native numeric precision"))))
-	(define bound (simplify (concat "1e" (- precision scale))))
-	(if (and (> converted (- 0 bound)) (< converted bound)) converted
-		(tsql_raise_error 8115 "decimal conversion overflow" 1))))))
+	(define valid (if (equal? scale 0)
+		(if (>= precision 19) true (begin
+			(define bound (nth tsql_decimal_integer_bounds precision))
+			(and (> converted (- 0 bound)) (< converted bound))))
+		(begin
+			(define bound (simplify (concat "1e" (- precision scale))))
+			(and (> converted (- 0 bound)) (< converted bound)))))
+	(if valid converted (tsql_raise_error 8115 "decimal conversion overflow" 1))))))
 /* Currency declarations have fixed scale four. Values remain ordinary native
 numbers; only formatting and transport use an unscaled integer coefficient.
 The float carrier cannot preserve every coefficient at the 64-bit endpoints.
@@ -736,12 +766,35 @@ Complementing the nonnegative magnitude avoids negating the int64 minimum. */
 		(define digit (tsql_hex_digit_integer (substr hex index 1)))
 		(if (and signed (equal? count width) (equal? index 0) (>= digit 8))
 			(- digit 16) (+ (* acc 16) digit)))) 0)))))
+/* An integral variant carries its SQL subtype separately from the value.
+The target conversion still owns range checks and error reporting. */
+(define tsql_variant_integer_input (close_procedure (lambda (value)
+	(if (nil? value) nil
+		(has? '(38 48 50 52 56 104 127) ((value "variant") "kind")) (value "value")
+		(error "conversion from this SQL_VARIANT subtype to integer is not implemented")))))
+/* DATETIME-to-integer rounds the signed day count, including a half day
+before the epoch. Split by days so large calendar values never multiply an
+absolute seconds count by a nanosecond scale. */
+(define tsql_legacy_integer_days (close_procedure (lambda (value)
+	(if (nil? value) nil (begin
+		(define parts (date_parts value))
+		(define seconds (+ (car parts) 2208988800))
+		(define days (floor (/ seconds 86400)))
+		(define clock (- seconds (* days 86400)))
+		(define upward (if (< days 0)
+			(or (> clock 43200) (and (equal? clock 43200) (> (cadr parts) 0)))
+			(>= clock 43200)))
+		(+ days (if upward 1 0)))))))
 (define tsql_integer_compiler (lambda (type minimum maximum) (lambda (infos) (begin
 	(define input (car infos))
 	(sql_info (if (tsql_binary_type? (sql_info_type input))
 		(list (quote tsql_binary_to_integer) (sql_info_formula input) (tsql_integer_width type) (< minimum 0))
 		(list (quote tsql_cast_integer)
-			(if (has? '("MONEY" "SMALLMONEY") (sql_info_type input))
+			(if (equal? (sql_info_type input) "SQL_VARIANT")
+				(list tsql_variant_integer_input (sql_info_formula input))
+				(tsql_temporal_numeric_target? (sql_info_type input))
+				(list tsql_legacy_integer_days (tsql_calendar_formula input))
+				(has? '("MONEY" "SMALLMONEY") (sql_info_type input))
 				(list (quote tsql_money_integer) (sql_info_formula input)) (sql_info_formula input)) minimum maximum)) type nil)))))
 (define tsql_money_integer (lambda (value) (if (nil? value) nil (round value))))
 (define tsql_cast_integer_expr (lambda (value type minimum maximum)
@@ -785,9 +838,154 @@ fast path avoids splitting the ordinary short numeric/text conversions. */
 compiler consumes the (expr, type, collation) contract. Runtime values do not
 select that type, and no arithmetic operation is needed merely to mark it. */
 
+/* SQL_VARIANT owns its intrinsic subtype. The frontend chooses that subtype
+from declared virtual property metadata, never from a runtime value carrier. */
+(define tsql_variant_scalar (lambda (value) (if (nil? value) nil (value "value"))))
+(define tsql_variant_text (lambda (value) (if (nil? value) nil
+	(if (has? '(167 175 231 239) ((value "variant") "kind")) (value "value")
+		(error "conversion from this SQL_VARIANT subtype to text is not implemented")))))
+(define tsql_variant_bit (close_procedure ((lambda (cast_bit) (lambda (value) (if (nil? value) nil
+	(if (has? '(38 104) ((value "variant") "kind")) (cast_bit (value "value"))
+		(error "conversion from this SQL_VARIANT subtype to BIT is not implemented"))))) tsql_cast_bit)))
+/* Conversions and comparisons promote declared operands to intrinsic SQL_VARIANT values.
+These tags are SQL values, not leaked compiler type triples or SCM-type guesses.
+Different families compare by precedence; exact/approximate numeric families
+remain separate even when their payloads happen to contain equal numbers.
+https://learn.microsoft.com/sql/t-sql/data-types/sql-variant-transact-sql */
+(define tsql_variant_family (lambda (kind)
+	(if (has? '(40 41 42 43 58 61 111) kind) 7
+		(has? '(59 62 109) kind) 6
+		(has? '(38 48 50 52 56 60 104 106 108 110 122 127) kind) 5
+		(has? '(167 175 231 239) kind) 4
+		(has? '(37 45 165 173) kind) 3
+		(equal? kind 36) 2
+		(error "SQL_VARIANT comparison subtype is not implemented"))))
+(define tsql_variant_box (close_procedure ((lambda (raise_error)
+	(lambda (header value) (if (nil? value) nil (begin
+		(define kind (header "kind"))
+		(define bytes (if (has? '(231 239) kind) (* 2 (utf16_length value))
+			(has? '(167 175) kind)
+			(strlen (if (equal? (header "collation") (hex2bin "0904000400")) value
+				(single_byte_encode value "windows-1252" -1)))
+			(has? '(37 45 165 173) kind) (strlen value) 0))
+		(if (> bytes 8000) (raise_error 257 "value exceeds SQL_VARIANT payload size" 1) true)
+		(list "variant" header "value" value))))) tsql_raise_error)))
+(define tsql_variant_numeric_value (lambda (variant) (begin
+	(define value (variant "value"))
+	(if (has? '(50 104) ((variant "variant") "kind")) (if value 1 0) value))))
+(define tsql_variant_character_order (lambda (a b less) (begin
+	(define a (sql_rtrim a))
+	(define b (sql_rtrim b))
+	(if (less a b) -1 (less b a) 1 0))))
+/* TDS collation bytes declare the LCID, version, comparison flags and sort
+ID. Storage encoding flags are not comparison flags. This bounded scalar
+tuple is ordered before character payloads, as SQL Server specifies. */
+(define tsql_variant_collation_tuple (close_procedure ((lambda (digit)
+	(lambda (bytes) (begin
+		(define hex (bin2hex bytes))
+		(define byte (lambda (i) (+ (* 16 (digit (substr hex (* 2 i) 1)))
+			(digit (substr hex (+ (* 2 i) 1) 1)))))
+		(define word (reduce '(0 1 2 3) (lambda (word i)
+			(+ word (* (byte i) (nth '(1 256 65536 16777216) i)))) 0))
+		(list (mod word 1048576) (mod (intdiv word 268435456) 16)
+			(mod (intdiv word 1048576) 64) (byte 4))))) tsql_hex_digit_integer)))
+(define tsql_variant_order (close_procedure ((lambda (family numeric_value collation_tuple character_order text_less native_text_less)
+	(lambda (left right) (if (or (nil? left) (nil? right)) nil (begin
+		(define left_header (left "variant"))
+		(define right_header (right "variant"))
+		(define left_family (family (left_header "kind")))
+		(define right_family (family (right_header "kind")))
+		(if (not (equal? left_family right_family)) (if (< left_family right_family) -1 1)
+			(has? '(5 6) left_family) (begin
+				(define a (numeric_value left))
+				(define b (numeric_value right))
+				(if (equal?? a b) 0 (< a b) -1 1))
+			(equal? left_family 4) (begin
+				/* Native SQL collation names are intrinsic comparison data, kept
+				separate from the transport's character encoding descriptor. A
+				native UTF8 profile is never renamed to a Windows CP1 profile. */
+				(define a_profile (left_header "comparison_collation"))
+				(define b_profile (right_header "comparison_collation"))
+				(define a_collation (left_header "collation"))
+				(define b_collation (right_header "collation"))
+				(if (or a_profile b_profile)
+					(if (and a_profile b_profile (equal? a_profile b_profile))
+						(character_order (left "value") (right "value")
+							(if (equal? a_profile "utf8mb4_general_ci") native_text_less
+								(equal? a_profile "sql_latin1_general_cp1_ci_as") text_less
+								(error "SQL_VARIANT native character comparison profile is not implemented")))
+						(error "SQL_VARIANT comparison between native and other collation profiles is not implemented"))
+					(begin
+						(define a_tuple (collation_tuple a_collation))
+						(define b_tuple (collation_tuple b_collation))
+						(define order (reduce '(0 1 2 3) (lambda (order i)
+							(if (not (equal? order 0)) order
+								(equal? (nth a_tuple i) (nth b_tuple i)) 0
+								(< (nth a_tuple i) (nth b_tuple i)) -1 1)) 0))
+						(if (not (equal? order 0)) order
+							(not (equal? a_collation (hex2bin "0904d00034")))
+							(error "SQL_VARIANT character comparison collation is not implemented")
+							(character_order (left "value") (right "value") text_less)))))
+			(error "SQL_VARIANT same-family comparison is not implemented"))))))
+	tsql_variant_family tsql_variant_numeric_value tsql_variant_collation_tuple tsql_variant_character_order
+	(collate "sql_latin1_general_cp1_ci_as" false) (collate "utf8mb4_general_ci" false))))
+(define tsql_variant_operand (lambda (info) (begin
+	(define type (sql_info_type info))
+	(define dimensions (sql_info_dimensions info))
+	(if (equal? type "SQL_VARIANT") (sql_info_formula info)
+		(equal? type "NULL") nil
+		(begin
+			(if (or (not (has? '("TINYINT" "SMALLINT" "INT" "INTEGER" "BIGINT" "BIT" "BOOL" "BOOLEAN"
+				"DECIMAL" "NUMERIC" "MONEY" "SMALLMONEY" "REAL" "FLOAT" "DOUBLE"
+				"CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "BINARY" "VARBINARY" "UNIQUEIDENTIFIER"
+				"DATE" "TIME" "DATETIME" "SMALLDATETIME" "DATETIME2") type))
+				(has? dimensions -1)) (error "this SQL type cannot be promoted to SQL_VARIANT") true)
+			(define collation (sql_info_collation info))
+			(define header (tsql_wire_contract info
+				(if (has? '("DECIMAL" "NUMERIC") type) (tsql_decl_dimensions type dimensions) dimensions)))
+			(define header (if (and (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR") type) collation)
+				(merge (list header (list "comparison_collation" (toLower (car collation))))) header))
+			(list tsql_variant_box (list 'quote header) (sql_info_formula info)))))))
+(define tsql_variant_comparison_info (lambda (head left right)
+	(sql_info (list sql_compare (list tsql_variant_order
+		(tsql_variant_operand left) (tsql_variant_operand right))
+		0 < (string head)) "BOOLEAN" nil)))
+(register_queryplan_callables (list tsql_variant_box tsql_variant_order))
+(define tsql_variant_cast_compiler (lambda (infos)
+	(sql_info (tsql_variant_operand (car infos)) "SQL_VARIANT" nil)))
+(define tsql_bit_cast_compiler (lambda (infos) (begin
+	(define info (car infos))
+	(sql_info (list (if (equal? (sql_info_type info) "SQL_VARIANT") tsql_variant_bit (quote tsql_cast_bit))
+		(sql_info_formula info)) "BIT" nil))))
+(define tsql_serverproperty ((lambda (location profile) (lambda (property) (if (nil? property) nil (begin
+	(define property (toLower property))
+	(define selected (profile property))
+	(define type (if selected (selected "type") "NVARCHAR"))
+	(define value (if selected (selected "value") (match property
+		"edition" "MemCP"
+		"instancedefaultdatapath" (location "data")
+		"instancedefaultlogpath" (location "log")
+		_ nil)))
+	(if (nil? value) nil
+		(list "variant" (if (equal? type "INT")
+			(list "kind" 38 "size" 4 "precision" 0 "scale" 0)
+			(list "kind" 231 "size" 256 "precision" 0 "scale" 0 "collation" (hex2bin "0904d00034")
+				"comparison_collation" ((profile "collation") "value")))
+			"value" value)))))) tsql_filesystem_location tsql_server_profile_property))
+
+/* SQL Server normalizes an oversized single precision in CAST/CONVERT to
+NUMERIC(38,0). An explicit scale, column or parameter is a declaration and
+retains the strict range. Preserve empty dimensions for CAST's own defaults.
+Reference: https://dbfiddle.uk/DaaI192M (SQL Server 2022). */
+(define tsql_conversion_dimensions (lambda (type dimensions) (begin
+	(define normalized (if (and (has? '("NUMERIC" "DECIMAL") (toUpper type))
+		(equal? (count dimensions) 1) (> (car dimensions) 38)) '(38) dimensions))
+	(if (and (equal? (toUpper type) "SQL_VARIANT") (empty_list? normalized)) true
+		(tsql_decl_dimensions type normalized))
+	normalized)))
 (define tsql_cast_expr (lambda (value type dimensions) (begin
 	(define name (toUpper type))
-	(tsql_decl_dimensions name dimensions)
+	(define dimensions (tsql_conversion_dimensions name dimensions))
 	(define target (tsql_effective_parameter_contract (cons name dimensions)))
 	(define name (car target))
 	(define dimensions (cdr target))
@@ -803,7 +1001,8 @@ select that type, and no arithmetic operation is needed merely to mark it. */
 		"REAL" (list (quote tsql_cast_float) value)
 		"MONEY" (tsql_cast_money_expr value false)
 		"SMALLMONEY" (tsql_cast_money_expr value true)
-		"BIT" (list (quote tsql_cast_bit) value)
+		"SQL_VARIANT" (list (quote sql_compile_expr) (quote tsql_variant_cast_compiler) value)
+		"BIT" (list (quote sql_compile_expr) (quote tsql_bit_cast_compiler) value)
 		"UNIQUEIDENTIFIER" (list (quote tsql_uuid) value)
 		"DECIMAL" (tsql_cast_decimal_expr value name dimensions)
 		"NUMERIC" (tsql_cast_decimal_expr value name dimensions)
@@ -823,6 +1022,31 @@ select that type, and no arithmetic operation is needed merely to mark it. */
 	(if (or (tsql_temporal_type? name) (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "BINARY" "VARBINARY" "DECIMAL" "NUMERIC") name)) formula
 		(list (quote sql_type_expr) formula
 			(if (empty_list? dimensions) name (list name (tsql_decl_dimensions name dimensions))) nil)))))
+/* Assignment conversion is distinct from explicit CAST/CONVERT. Inspect the
+SQL source contract before using the ordinary width/scale conversion compiler;
+the native value carrier cannot establish whether a legacy date is an integer.
+Explicit day-number conversion is valid, but assigning that date to an integer
+requires the SQL user to request it explicitly. */
+(define tsql_implicit_cast_compiler (lambda (type dimensions) (lambda (infos) (begin
+	(define input (car infos))
+	(define target (car (tsql_effective_parameter_contract (cons (toUpper type) dimensions))))
+	(if (and (tsql_temporal_numeric_target? (sql_info_type input))
+		(has? '("INT" "INTEGER" "SMALLINT" "TINYINT" "BIGINT") target))
+		(tsql_raise_error 257 (concat "unsupported implicit conversion from " (sql_info_type input) " to " target) 3) true)
+	/* Modern calendar/clock domains have no implicit integral conversion,
+	including a declared temporal NULL. Legacy explicit day-number CASTs above
+	retain their independent contract. SQL Server reports type clash 206 here.
+	https://dbfiddle.uk/5GnppW_N */
+	(if (and (has? '("DATE" "TIME" "DATETIME2" "DATETIMEOFFSET") (sql_info_type input))
+		(has? '("INT" "INTEGER" "SMALLINT" "TINYINT" "BIGINT") target))
+		(tsql_raise_error 206 (concat "unsupported implicit conversion from " (sql_info_type input) " to " target) 2) true)
+	/* Integral expressions can still carry an out-of-range intermediate
+	until the assignment applies the declared width. */
+	(sql_expr_info '() (tsql_cast_expr
+		(list 'sql_type_expr (sql_info_formula input) (sql_info_datatype input) (sql_info_collation input))
+		type dimensions))))))
+(define tsql_implicit_cast_expr (lambda (value type dimensions)
+	(list 'sql_compile_expr (list 'tsql_implicit_cast_compiler type (list 'quote dimensions)) value)))
 (define tsql_decimal_compiler (lambda (type dims) (lambda (infos) (begin
 	(define input (car infos))
 	(define input_type (sql_info_type input))
@@ -889,9 +1113,9 @@ rounding, before native insertion. Full precision-limit emulation is deferred. *
 	(if (equal? type "ROWVERSION")
 		(error "generated version column cannot be assigned explicitly")
 		(has? '("BIT" "BOOL" "BOOLEAN") type) (tsql_cast_expr value "BIT" '())
-		(declaration "AliasId") (tsql_cast_expr value type (declaration "Dimensions"))
+		(declaration "AliasId") (tsql_implicit_cast_expr value type (declaration "Dimensions"))
 		(has? '("INT" "INTEGER" "BIGINT" "SMALLINT" "TINYINT") type)
-		(tsql_cast_expr value type '())
+		(tsql_implicit_cast_expr value type '())
 		/* Resolve temporal rounding and range checks before the native sink.
 		The same target declaration governs VALUES, SELECT and UPDATE. */
 		(or (tsql_temporal_type? type) (has? '("NVARCHAR" "NCHAR" "UNIQUEIDENTIFIER") type))
@@ -901,9 +1125,10 @@ rounding, before native insertion. Full precision-limit emulation is deferred. *
 			(define dimensions (declaration "Dimensions"))
 			(define precision (if (empty_list? dimensions) 18 (car dimensions)))
 			(define scale (if (< (count dimensions) 2) 0 (cadr dimensions)))
-			(define threshold (- (simplify (concat "1e" (- precision scale)))
-				(* 0.5 (simplify (concat "1e-" scale)))))
-			(list (quote sql_type_expr) (list (quote tsql_assignment_decimal) value threshold) type nil))
+			(if (equal? scale 0) (tsql_cast_expr value type (list precision scale)) (begin
+				(define threshold (- (simplify (concat "1e" (- precision scale)))
+					(* 0.5 (simplify (concat "1e-" scale)))))
+				(list (quote sql_type_expr) (list (quote tsql_assignment_decimal) value threshold) type nil))))
 		value))))
 /* T-SQL local clock functions return server-local civil fields. UTC clock
 functions retain the native UTC value; neither reads generic display settings.
@@ -1022,7 +1247,9 @@ national text retain their conversion error. Runtime carriers select no type. */
 (define tsql_text_compiler (lambda (length national fixed) (lambda (infos) (begin
 	(define info (car infos))
 	(define source (sql_info_type info))
-	(define formula (if (tsql_temporal_type? source)
+	(define formula (if (equal? source "SQL_VARIANT")
+		(list tsql_variant_text (sql_info_formula info))
+		(tsql_temporal_type? source)
 		(if (has? '("DATETIME" "SMALLDATETIME") source)
 			(list (quote tsql_calendar_month_output) (tsql_calendar_difference_formula info))
 			(tsql_temporal_style_expr info 121 false))
@@ -1040,9 +1267,15 @@ national text retain their conversion error. Runtime carriers select no type. */
 			(define encoding (if national "windows-1252" (tsql_character_encoding info)))
 			(list (if fixed (quote tsql_cast_fixed_text) (quote tsql_cast_text))
 				(if national formula (tsql_narrow_text_formula info formula encoding length)) length national encoding))))
-	(sql_info converted
+	((if (equal? source "SQL_VARIANT")
+		(lambda (formula datatype collation)
+			(sql_typed_operation_info formula (list info) datatype collation)) sql_info) converted
 		(list (if (and national fixed) "NCHAR" national "NVARCHAR" fixed "CHAR" "VARCHAR") (list length))
-		(sql_info_collation info))))))
+		/* A variant is not a declared character input. CAST supplies the
+		database default/coercible-default output collation, including after
+		relational lowering, where re-inferring it from a variant is invalid.
+		https://learn.microsoft.com/sql/t-sql/functions/cast-and-convert-transact-sql */
+		(if (equal? source "SQL_VARIANT") '("utf8mb4_general_ci" 4) (sql_info_collation info)))))))
 (define tsql_cast_text_expr (lambda (value dimensions national fixed) (begin
 	(define length (if (empty_list? dimensions) 30 (car dimensions)))
 	(list (quote sql_compile_expr) (list (quote tsql_text_compiler) length national fixed) value))))
@@ -1111,7 +1344,7 @@ syntax selects a source-dependent style through the separate factory below. */
 				length national "windows-1252") type nil))
 		((tsql_text_compiler length national fixed) infos))))))
 (define tsql_convert_expr (lambda (value type dimensions style) (begin
-	(tsql_decl_dimensions type dimensions)
+	(define dimensions (tsql_conversion_dimensions type dimensions))
 	(define target (tsql_effective_parameter_contract (cons type dimensions)))
 	(define type (car target))
 	(define dimensions (cdr target))
@@ -1180,7 +1413,7 @@ cancellation and unsupported operations are never successful NULL casts. */
 		(if (and text (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR") type))
 			(sql_info_collation input) (sql_info_collation converted)))))))
 (define tsql_try_convert_expr (lambda (value type dimensions style bounded_input) (begin
-	(tsql_decl_dimensions type dimensions)
+	(define dimensions (tsql_conversion_dimensions type dimensions))
 	(list (quote sql_compile_expr) (list (quote tsql_try_conversion_compiler)
 		type (list (quote quote) dimensions) (list (quote quote) style) bounded_input) value))))
 /* Aggregate contracts come from SQL syntax and the declared input type.
@@ -2251,6 +2484,17 @@ SQL Server 2022 reference: https://dbfiddle.uk/GmtTRq-M */
 		(define shifted (list tsql_shift_numeric_days (tsql_calendar_formula temporal) amount (if subtract -1 1)))
 		(sql_info (if (equal? type "SMALLDATETIME") (list tsql_calendar_small_datetime shifted)
 			(list tsql_temporal_quantize shifted 300 -6847804800)) (sql_info_datatype temporal) nil))))))
+/* Concatenation adds declared lengths rather than choosing the longer branch.
+A MAX operand keeps the result unbounded, using the variable-size counterpart
+when national-character precedence selected a fixed-size result. */
+(define tsql_text_addition_datatype (lambda (target infos) (begin
+	(define widths (map (filter infos (lambda (info)
+		(not (equal? (sql_info_type info) "NULL")))) tsql_character_info_dimensions))
+	(if (find widths (lambda (width) (equal? width '(-1))) nil)
+		(list (match target "NCHAR" "NVARCHAR" "CHAR" "VARCHAR" _ target) '(-1))
+		(reduce widths (lambda (known width) (and known (equal? (count width) 1))) true)
+		(list target (list (min (if (has? '("NCHAR" "NVARCHAR") target) 4000 8000)
+			(reduce widths (lambda (total width) (+ total (car width))) 0)))) target))))
 (define tsql_compile_addition (lambda (infos) (begin
 	(if (find infos tsql_arithmetic_temporal? nil) (tsql_compile_temporal_day_arithmetic infos false) (begin
 		(define types (map infos (lambda (info) (tsql_addition_type (sql_info_type info)))))
@@ -2271,9 +2515,16 @@ SQL Server 2022 reference: https://dbfiddle.uk/GmtTRq-M */
 				(sql_type_formula '() (tsql_cast_expr formula
 					(if (has? '("DECIMAL" "MONEY" "SMALLMONEY") target) "FLOAT" target) '()))
 				formula)))))
-		(sql_info (cons (if numeric (quote +) (quote concat)) formulas) target
-			(if numeric nil (reduce infos (lambda (collation info)
-				(sql_merge_collation collation (sql_info_collation info))) nil))))))))
+		(define datatype (if numeric target (tsql_text_addition_datatype target infos)))
+		(define collation (if numeric nil (reduce infos (lambda (collation info)
+			(sql_merge_collation collation (sql_info_collation info))) nil)))
+		(define formula (cons (if numeric '+ 'concat) formulas))
+		/* Each bounded + owns its truncation boundary. A later MAX operand
+		cannot recover characters discarded by an earlier bounded addition. */
+		(define formula (if (and (not numeric) (list? datatype) (> (car (cadr datatype)) 0))
+			(sql_type_formula '() (tsql_cast_expr
+				(list 'sql_type_expr formula datatype collation) (car datatype) (cadr datatype))) formula))
+		(sql_info formula datatype collation))))))
 (define tsql_add_expr (lambda (left right)
 	(list (quote sql_compile_expr) (quote tsql_compile_addition) left right)))
 /* Character/integer subtraction uses the INT operand's SQL precedence.
@@ -2425,6 +2676,7 @@ character dimensions retain the existing unbounded text conversion contract. */
 		(and (equal? source target)
 			(or (and (not (tsql_temporal_type? target)) (not (has? '("CHAR" "NCHAR") target)))
 				(expression_equal? dimensions (sql_info_dimensions info))))) formula
+		(equal? target "SQL_VARIANT") (tsql_variant_operand info)
 		(and (has? tsql_common_text_types target) (has? tsql_common_text_types source))
 		/* Fixed common contracts pad the shorter branch to their declared
 		width; ANSI inputs can also exceed a bounded national result domain. */
@@ -2488,7 +2740,7 @@ runtime values nor stores a second relational representation. */
 	(define active (filter types (lambda (type) (not (equal? type "NULL")))))
 	(define target (if (empty_list? active) (coalesceNil null_type (error "a declared non-NULL type is required"))
 		(coalesceNil
-			(find (merge (list tsql_temporal_types tsql_addition_numeric_types tsql_common_text_types))
+			(find (merge (list '("SQL_VARIANT") tsql_temporal_types tsql_addition_numeric_types tsql_common_text_types))
 				(lambda (type) (has? active type)) nil)
 			(if (reduce active (lambda (same type) (and same (equal? type (car active)))) true)
 				(car active) (error "unsupported common SQL type combination")))))
@@ -2835,7 +3087,7 @@ row or supplied parameter value exists. */
 	(define type (sql_info_type info))
 	(define numeric (and (has? '("DECIMAL" "NUMERIC") type) (>= (count dimensions) 2)))
 	(define money (has? '("MONEY" "SMALLMONEY") type))
-	(define kind (if (equal? type "UNIQUEIDENTIFIER") 36
+	(define kind (if (equal? type "SQL_VARIANT") 98 (equal? type "UNIQUEIDENTIFIER") 36
 		(has? '("INT" "INTEGER" "BIGINT" "SMALLINT" "TINYINT") type) 38
 		money 110 numeric 108 (tsql_binary_type? type) 165
 		(has? '("VARCHAR" "TEXT") type) 167 (equal? type "CHAR") 175
@@ -2847,6 +3099,7 @@ row or supplied parameter value exists. */
 	(define scale (if money 4 numeric (cadr dimensions)
 		(has? '("TIME" "DATETIME2") type) (if (empty_list? dimensions) 7 (car dimensions)) 0))
 	(define size (match kind
+		98 8016
 		36 16
 		40 3
 		41 (if (<= scale 2) 3 (<= scale 4) 4 5)
@@ -2912,7 +3165,7 @@ storage keep their Unix values. The declaration selects each formatter while
 compiling; the emitted row callback contains no SQL type tags or dispatch. */
 (define tsql_result_output_plan (lambda (plan descriptors)
 	(if (reduce descriptors (lambda (found column)
-		(or found (tsql_temporal_type? (column "sql_type")))) false)
+		(or found (equal? (column "sql_type") "SQL_VARIANT") (tsql_temporal_type? (column "sql_type")))) false)
 		(list (quote begin)
 			(list (quote define) (quote __tsql_raw_resultrow) (quote resultrow))
 			(list (quote define) (quote resultrow)
@@ -2924,7 +3177,8 @@ compiling; the emitted row callback contains no SQL type tags or dispatch. */
 								(define value (list (quote nth) (quote row) (+ 1 (* index 2))))
 								(define type (column "sql_type"))
 								(define dimensions (if (has? '("TIME" "DATETIME2") type) (list (column "scale")) '()))
-								(list (column "name") (if (tsql_temporal_type? type)
+								(list (column "name") (if (equal? type "SQL_VARIANT") (list tsql_variant_scalar value)
+									(tsql_temporal_type? type)
 									(tsql_temporal_style_expr (sql_info value (list type dimensions) nil) 121 true)
 									value)))))))))))
 			plan)
@@ -4095,6 +4349,17 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			"," (define value tsql_expression) (? "," (define style (or tsql_int
 				(parser tsql_keyword_null (quote sql_null_style))))) ")")
 			(tsql_convert_expr value type dimensions style))
+		(parser '(tsql_keyword_schema_id "(" (define args (* tsql_expression ",")) ")")
+			(begin
+				(if (<= (count args) 1) true (error "SCHEMA_ID requires zero or one argument"))
+				(list 'sql_type_expr (list tsql_schema_id_value
+					(if (empty_list? args) "dbo" (tsql_cast_expr (car args) "NVARCHAR" '(128)))) "INT" nil)))
+		(parser '(tsql_keyword_schema_name "(" (define args (* tsql_expression ",")) ")")
+			(begin
+				(if (<= (count args) 1) true (error "SCHEMA_NAME requires zero or one argument"))
+				(list 'sql_type_expr (list tsql_schema_name_value
+					(if (empty_list? args) 1 (tsql_cast_expr (car args) "INT" '())))
+					(list "NVARCHAR" '(128)) '("utf8mb4_general_ci" 4))))
 		(parser '(tsql_keyword_col_length "(" (define relation tsql_expression) ","
 			(define column tsql_expression) ")") (column_length_expr relation column))
 		/* Lexical alternatives retain the builtin's declared result contract. */
@@ -4109,6 +4374,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(list 'sql_type_expr (list 'if (list 'session "transaction")
 				(list 'if (list 'equal? (list 'session "__tsql_native_transaction_state") "active") 1 -1) 0)
 				"SMALLINT" nil))
+		(parser tsql_global_spid_token
+			(list 'sql_type_expr (list tsql_spid (list 'tx_connection_id 'tx)) "SMALLINT" nil))
 		(parser (atom "@@DBTS" true)
 			(list (quote sql_type_expr) (list (quote tsql_current_rowversion) database (quote tx)) (list "VARBINARY" (list 8)) nil))
 		(parser (atom "@@TRANCOUNT" true)
@@ -4116,6 +4383,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			visitor. The SQL expression never receives a connection capability. */
 			(list 'sql_type_expr (list 'if (list 'session "transaction")
 				(list 'coalesceNil (list 'session "__tsql_transaction_count") 1) 0) "INT" nil))
+		(parser (atom "@@MICROSOFTVERSION" true)
+			(list 'sql_type_expr tsql_server_microsoft_version "INT" nil))
 		(parser (atom "@@DATEFIRST" true) (tsql_datefirst_expr))
 		(parser '(tsql_keyword_dateadd "(" (define unit tsql_identifier) ","
 			(define amount tsql_expression) "," (define value tsql_expression) ")")
@@ -4205,9 +4474,17 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		Its SQL declaration is independent of the session value carrier. */
 		(parser '(tsql_keyword_db_name "(" ")")
 			(list (quote sql_type_expr) (list (quote session) "schema") "NVARCHAR" '("utf8mb4_general_ci" 4)))
+		(parser '((define name (or (parser tsql_keyword_host_name "hostname")
+			(parser tsql_keyword_app_name "appname"))) "(" ")")
+			(list (quote sql_type_expr) (list tsql_client_context_name
+				(list (quote session) (concat "__tsql_client_" name)))
+				(list "NVARCHAR" '(128)) '("utf8mb4_general_ci" 4)))
 		(parser '(tsql_keyword_suser_sname "(" ")")
 			(list 'sql_type_expr (list tsql_security_context_name (list 'session "username"))
 				(list "NVARCHAR" '(128)) '("utf8mb4_general_ci" 4)))
+		(parser '(tsql_keyword_serverproperty "(" (define property tsql_expression) ")")
+			(list (quote sql_type_expr) (list tsql_serverproperty
+				(tsql_cast_expr property "NVARCHAR" '(128))) "SQL_VARIANT" nil))
 		(parser '(tsql_keyword_has_dbaccess "(" (define name tsql_expression) ")")
 			(list (quote sql_type_expr)
 				(list (quote tsql_has_dbaccess) (tsql_cast_expr name "NVARCHAR" '(128))
@@ -5758,7 +6035,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(parser (define value tsql_expression) (lambda ()
 			(build_queryplan_term (tsql_prepare_projection
 				(tsql_values_row_query database (list "__tsql_value")
-					(list (tsql_cast_expr value (car assignment_target) (cdr assignment_target)))))
+					(list (tsql_implicit_cast_expr value (car assignment_target) (cdr assignment_target)))))
 				planning_session tx)))
 		analyze_parameters
 		(parser (define query tsql_root_select) (lambda () (tsql_build_select_plan query)))

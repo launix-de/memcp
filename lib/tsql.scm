@@ -458,6 +458,12 @@ its date and clock. SQL declarations select the descriptor before any rows. */
 		40 (tds_temporal_result_value descriptor value)
 		41 (tds_temporal_result_value descriptor value)
 		42 (tds_temporal_result_value descriptor value)
+		/* A variant carries the base declaration selected by the expression
+		compiler. Apply the same conversion as a standalone result without
+		changing the intrinsic SQL value used by comparisons and casts. */
+		98 (begin
+			(define base (value "variant"))
+			(list "variant" base "value" (tds_result_value base (value "value"))))
 		104 (tsql_cast_bit value)
 		111 (tds_temporal_result_value descriptor value)
 		165 (list "bytes" value)
@@ -517,7 +523,7 @@ value; the wire descriptor and SQL declaration own the type independently. */
 			(error "temporal parameter conversion is not implemented") true)
 		(define converted (if (nil? (parameter "value")) nil
 			(eval (sql_type_lower_annotations '()
-				(tsql_cast_expr (list (quote sql_type_expr) (list (quote quote) (tds_parameter_value parameter)) source_type nil)
+				(tsql_implicit_cast_expr (list (quote sql_type_expr) (list (quote quote) (tds_parameter_value parameter)) source_type nil)
 					(car contract) (cdr contract))))))
 		(list (concat "__tsql_parameter:" name) converted)))))
 	/* All declarations and values are validated before installing this request. */
@@ -732,7 +738,7 @@ and all row execution stay in the existing shared SQL compiler and planner. */
 				(list (if (has? '("NVARCHAR" "NCHAR" "NTEXT") (toUpper (sql_info_type info))) 4000 8000)))) expr))
 		(define conversion_target (if (nil? target) nil (tsql_effective_parameter_contract target)))
 		(define expr (if (has? '("assignment" "message-text" "message-integer") mode)
-			(sql_type_formula '() (tsql_cast_expr (list (quote sql_type_expr) expr (sql_info_datatype info) (sql_info_collation info))
+			(sql_type_formula '() (tsql_implicit_cast_expr (list (quote sql_type_expr) expr (sql_info_datatype info) (sql_info_collation info))
 				(car conversion_target) (cdr conversion_target))) expr))
 		(sql_queryplan_compile_formula tx
 			(sql_type_lower_annotations '() expr) (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_policy) (quote __sql_runtime_import_target)))))))))
@@ -1163,7 +1169,7 @@ can then retain the actual transaction without rolling back prior statements. */
 			(define contract (tsql_effective_parameter_contract (cadr declaration)))
 			/* The procedure frontend declares its return status INT. Conversion
 			uses that contract, never the dynamic carrier of the returned value. */
-			(define value (eval (sql_type_lower_annotations '() (tsql_cast_expr
+			(define value (eval (sql_type_lower_annotations '() (tsql_implicit_cast_expr
 				(list (quote sql_type_expr) (list (quote quote) status) "INT" nil) (car contract) (cdr contract)))))
 			(session (concat "__tsql_parameter:" target) value)
 			0)
@@ -1424,16 +1430,33 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 				(renametable handle replacement true (show handle "identity" tx) tx)))
 		0))))))
 
+(define tsql_server_info_columns (list
+	(list "name" "Index" "kind" 38 "size" 4 "flags" 1 "sql_type" "INT" "sql_datatype" "INT")
+	(list "name" "Name" "kind" 231 "size" 64 "flags" 1 "sql_type" "NVARCHAR" "sql_datatype" (list "NVARCHAR" '(32)) "collation" (hex2bin "0904d00034"))
+	(list "name" "Internal_Value" "kind" 38 "size" 4 "flags" 1 "sql_type" "INT" "sql_datatype" "INT")
+	(list "name" "Character_Value" "kind" 231 "size" 1024 "flags" 1 "sql_type" "NVARCHAR" "sql_datatype" (list "NVARCHAR" '(512)) "collation" (hex2bin "0904d00034"))))
+(define tsql_execute_msver (lambda (arguments statement caller resultrow resultfields) (begin
+	(define declarations (list (list "optname" (tsql_parameter_declaration (caller "schema") "NVARCHAR" '(128)) "NULL" false)))
+	(define binding (tsql_bind_call arguments declarations statement caller))
+	(define option (cadr (car (car binding))))
+	(if (and (not (empty_list? arguments)) (nil? option)) (error "virtual server information option cannot be NULL") true)
+	(define rows (tsql_server_info_rows option))
+	(resultfields '("Index" "Name" "Internal_Value" "Character_Value") tsql_server_info_columns)
+	(map rows (lambda (row) (resultrow (list "Index" (nth row 0) "Name" (nth row 1)
+		"Internal_Value" (nth row 2) "Character_Value" (nth row 3)))))
+	1)))
 (define tsql_invoke_procedure (lambda (schema name arguments statement caller resultrow resultfields) (begin
 	(define metadata_call (has? '("sp_describe_undeclared_parameters" "sp_tables" "sp_columns" "sp_pkeys" "sp_statistics" "sp_fkeys" "sp_datatype_info" "sp_datatype_info_100" "sp_special_columns") (toLower name)))
 	/* sys is a virtual owner only for supported system calls. Other owners
 	use the same import binding as ordinary SQL, before any invocation runs. */
 	(define schema (if (and (equal?? schema "sys")
-		(or metadata_call (has? '("sp_executesql" "sp_rename" "sp_refreshview") (toLower name)))) (caller "schema")
+		(or metadata_call (has? '("sp_executesql" "sp_rename" "sp_refreshview" "xp_msver") (toLower name)))) (caller "schema")
 		(tsql_qualifier_database schema (caller "schema") caller)))
 	(if (equal? (toLower name) "sp_executesql")
 		(tsql_execute_parameterized (if (equal?? schema "sys") (caller "schema") schema)
 			arguments statement caller resultrow resultfields)
+		(equal? (toLower name) "xp_msver")
+		(tsql_execute_msver arguments statement caller resultrow resultfields)
 		(equal? (toLower name) "sp_refreshview")
 		(tsql_execute_refreshview schema arguments statement caller)
 		(equal? (toLower name) "sp_rename")
@@ -1966,6 +1989,8 @@ path as the other frontends. Wire actions are interpreted here, never in scm/. *
 				((sql_policy user) database true false)
 				(define session (newsession))
 				(session "username" user)
+				(session "__tsql_client_hostname" (payload "hostname"))
+				(session "__tsql_client_appname" (payload "appname"))
 				(session "schema" database)
 				(session "syntax" "tsql")
 				(session "wire_metadata" true)
@@ -1975,6 +2000,8 @@ path as the other frontends. Wire actions are interpreted here, never in scm/. *
 		(tx_rollback session)
 		(define replacement (newsession))
 		(replacement "username" (session "username"))
+		(replacement "__tsql_client_hostname" (session "__tsql_client_hostname"))
+		(replacement "__tsql_client_appname" (session "__tsql_client_appname"))
 		(replacement "schema" (session "schema"))
 		(replacement "syntax" "tsql")
 		(replacement "wire_metadata" true)
