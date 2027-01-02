@@ -174,7 +174,6 @@ test_cases:
     data:
     - id: 2
       label: ELSE; CREATE 🐘
-  noncritical: true
 - name: Import GO clears scope while preserving session identity
   sql: SELECT stage, value FROM tsdump_identity_observation ORDER BY stage
   expect:
@@ -186,7 +185,6 @@ test_cases:
       value: null
     - stage: 3
       value: 3
-  noncritical: true
 - name: Imported strings and defaults survive retargeting
   sql: SELECT tenant, id, name, note, enabled FROM tsdump_items ORDER BY id
   expect:
@@ -206,20 +204,17 @@ test_cases:
 
         last'
       enabled: -1
-  noncritical: true
 - name: Imported identity resumes above explicit IDs
   syntax: tsql
   sql: INSERT dbo.tsdump_items (tenant, name) VALUES (1, N'next')
   expect:
     rows: 1
-  noncritical: true
 - name: Imported identity generated correct successor
   sql: SELECT id FROM tsdump_items WHERE name = 'next'
   expect:
     rows: 1
     data:
     - id: 16
-  noncritical: true
 - name: Imported compound primary key enforces uniqueness
   expect:
     error: true

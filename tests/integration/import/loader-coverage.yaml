@@ -213,8 +213,8 @@ test_cases:
       - kernel_load_add100
 
 cleanup:
-  - sql: "DROP TABLE IF EXISTS kernel_load_values"
   - sql: "DROP TABLE IF EXISTS loader_sql"
   - sql: "DROP TABLE IF EXISTS loader_psql"
   - sql: "DROP TABLE IF EXISTS loader_psql_file"
   - sql: "DROP TABLE IF EXISTS loader_psql_partial"
+  - sql: "DROP TABLE IF EXISTS kernel_load_values"

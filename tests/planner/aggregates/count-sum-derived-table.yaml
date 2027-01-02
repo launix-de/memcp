@@ -183,6 +183,8 @@ test_cases:
       SELECT m.name, COUNT(*) AS cnt FROM csd_main m
       LEFT JOIN csd_detail d ON d.parent = m.ID
     expect: {error: true}
+
+
   - name: Ordered complete producer retains its bound before aggregation mysql
     syntax: mysql
     sql: SELECT COUNT(*) AS cnt,SUM(t.hours) AS total FROM (SELECT ID,hours FROM csd_main ORDER BY ID DESC LIMIT
@@ -440,6 +442,25 @@ test_cases:
       data:
       - n: 0
         total: null
+  - name: Completed catalog DISTINCT feeds its outer scalar reduction tsql
+    syntax: tsql
+    sql: SELECT COUNT(*) AS n,SUM(selected.ordinal) AS total FROM (SELECT DISTINCT column_id AS ordinal FROM sys.columns
+      WHERE object_id=OBJECT_ID(N'csd_main',N'U')) selected
+    expect:
+      rows: 1
+      data:
+      - n: 3
+        total: 6
+  - name: Empty completed catalog DISTINCT preserves the global neutral row tsql
+    syntax: tsql
+    sql: SELECT COUNT(*) AS n,SUM(selected.ordinal) AS total FROM (SELECT DISTINCT column_id AS ordinal FROM sys.columns
+      WHERE object_id=OBJECT_ID(N'csd_main',N'U') AND name=N'absent') selected
+    expect:
+      rows: 1
+      data:
+      - n: 0
+        total: null
+
 cleanup:
   - sql: "DROP TABLE IF EXISTS csd_main"
   - sql: "DROP TABLE IF EXISTS csd_detail"

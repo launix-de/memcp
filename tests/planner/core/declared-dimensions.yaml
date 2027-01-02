@@ -20,7 +20,8 @@ test_cases:
     (begin
      (define actor (newsession)) (actor "username" "root")
      (with_autocommit actor nil nil "declared dimensions" (lambda (tx) (begin
-     (define source (sql_capture_source_declarations (list "d" "memcp-tests" "mcp_declared_dimensions" false nil nil) tx nil true nil))
+     (define source (sql_capture_source_declarations
+      (list "d" "memcp-tests" "mcp_declared_dimensions" false nil nil) tx nil true nil))
      (map '("fixed_char" "short_text" "national_char" "national_text" "fixed_bytes" "bytes_value" "scaled" "whole" "float_value" "clock_value" "datetime_value" "offset_value" "rank_value" "free_text" "display_integer") (lambda (column)
       (sql_info_datatype (sql_source_column_info (list source) source
        (list (quote get_column) "d" false column false) "d" column false))))))))
@@ -84,8 +85,8 @@ test_cases:
     (begin
      (define actor (newsession)) (actor "username" "root")
      (with_autocommit actor nil nil "declared dimensions" (lambda (tx) (begin
-     (map (tds_describe "memcp-tests"
-     "SELECT TOP(0) CAST(label AS NVARCHAR(3)) AS converted,CAST(amount AS NUMERIC(20,4)) AS decimal_value FROM mcp_declared_values" "" actor tx)
+     (map (tsql_describe_statement tx "memcp-tests"
+     "SELECT TOP(0) CAST(label AS NVARCHAR(3)) AS converted,CAST(amount AS NUMERIC(20,4)) AS decimal_value FROM mcp_declared_values" (tds_bind_declarations "memcp-tests" "") actor false)
      (lambda (field) (list (field "name") (field "sql_type") (field "size") (field "precision") (field "scale"))))))))
   expect:
     result:
@@ -104,8 +105,8 @@ test_cases:
     (begin
      (define actor (newsession)) (actor "username" "root")
      (with_autocommit actor nil nil "declared dimensions" (lambda (tx) (begin
-     (map (tds_describe "memcp-tests"
-     "SELECT TOP(0) fixed_bytes,bytes_value,scaled,whole,national_char,national_text,clock_value,datetime_value FROM mcp_declared_dimensions" "" actor tx)
+     (map (tsql_describe_statement tx "memcp-tests"
+     "SELECT TOP(0) fixed_bytes,bytes_value,scaled,whole,national_char,national_text,clock_value,datetime_value FROM mcp_declared_dimensions" (tds_bind_declarations "memcp-tests" "") actor false)
      (lambda (field) (list (field "name") (field "sql_type") (field "size") (field "precision") (field "scale"))))))))
   expect:
     result:
@@ -154,8 +155,8 @@ test_cases:
     (begin
      (define actor (newsession)) (actor "username" "root")
      (with_autocommit actor nil nil "declared dimensions" (lambda (tx) (begin
-     (map (tds_describe "memcp-tests"
-     "SELECT TOP(0) wide AS selected FROM mcp_declared_values ORDER BY wide COLLATE bin" "" actor tx)
+     (map (tsql_describe_statement tx "memcp-tests"
+     "SELECT TOP(0) wide AS selected FROM mcp_declared_values ORDER BY wide COLLATE bin" (tds_bind_declarations "memcp-tests" "") actor false)
      (lambda (field) (list (field "name") (field "sql_type") (field "size"))))))))
   expect:
     result:
@@ -217,6 +218,87 @@ test_cases:
       wide: null
       amount: null
       id_text: '2'
+
+- name: Numeric result and FMTONLY descriptors keep identical precision and scale across all width thresholds
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\")\n  (define out (newsession))\n  (define\
+    \ query \"SELECT TOP(0) CAST(NULL AS DECIMAL(9,2)) AS a,CAST(NULL AS NUMERIC(10,3)) AS b,CAST(NULL AS NUMERIC(19,0))\
+    \ AS c,CAST(NULL AS DECIMAL(20,4)) AS d,CAST(NULL AS NUMERIC(28,6)) AS e,CAST(NULL AS DECIMAL(29,7)) AS f,CAST(NULL\
+    \ AS NUMERIC(38,8)) AS g,CAST(NULL AS NVARCHAR(3)) AS h\")\n  (define describe (lambda (fields) (map fields\
+    \ (lambda (field)\n    (list (field \"name\") (field \"size\") (field \"precision\") (field \"scale\"))))))\n\
+    \  (define normal (describe (tds_describe \"memcp-tests\" query \"\" s)))\n  (with_autocommit s nil nil query\
+    \ (lambda (tx) (begin\n    (tsql_set_options s (list \"FMTONLY\") true)\n    (tsql_execute_statement tx \"\
+    memcp-tests\" query s\n      (lambda (row) (error \"metadata query emitted a row\"))\n      (lambda (names\
+    \ fields) (out \"bulk\" (describe fields))))\n    (tsql_set_options s (list \"FMTONLY\") false))))\n  (list\
+    \ normal (out \"bulk\") (describe (tds_describe \"memcp-tests\" query \"\" s))))\n"
+  expect:
+    result:
+    - &id001
+      - - a
+        - 5
+        - 9
+        - 2
+      - - b
+        - 9
+        - 10
+        - 3
+      - - c
+        - 9
+        - 19
+        - 0
+      - - d
+        - 13
+        - 20
+        - 4
+      - - e
+        - 13
+        - 28
+        - 6
+      - - f
+        - 17
+        - 29
+        - 7
+      - - g
+        - 17
+        - 38
+        - 8
+      - - h
+        - 6
+        - 0
+        - 0
+    - - - a
+        - 17
+        - 9
+        - 2
+      - - b
+        - 17
+        - 10
+        - 3
+      - - c
+        - 17
+        - 19
+        - 0
+      - - d
+        - 17
+        - 20
+        - 4
+      - - e
+        - 17
+        - 28
+        - 6
+      - - f
+        - 17
+        - 29
+        - 7
+      - - g
+        - 17
+        - 38
+        - 8
+      - - h
+        - 6
+        - 0
+        - 0
+    - *id001
+
 cleanup:
 - sql: DROP TABLE IF EXISTS mcp_declared_dimensions
 - sql: DROP TABLE IF EXISTS mcp_declared_values

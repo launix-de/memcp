@@ -1120,7 +1120,7 @@ test_cases:
     scm: |
       (begin
         (define independent_stage (make_group_stage
-          "independent" (sql_capture_source_declarations (list "item" "memcp-tests" "trace_wide_prop" false nil nil) nil nil false nil)
+          "independent" (list "item" "memcp-tests" "trace_wide_prop" false nil (sql_relation_declarations "memcp-tests" "trace_wide_prop" nil))
           '() '(1) '() nil '() '() nil nil '()))
         (define shared_stage (group_stage_with_facts independent_stage
           (qassoc_set (gs_facts independent_stage) (quote shared_prepare) true)))
@@ -1135,6 +1135,24 @@ test_cases:
           (error "shared-carrier consolidation predicate lost stage ownership")))
     expect:
       data: ["ok"]
+  - name: "Correlated lookups keep separate member filters and the parent restriction"
+    sql: |
+      SELECT p.id,
+        (SELECT EXISTS (SELECT 1 FROM trace_wide_assignment a
+                         WHERE a.team_id = x.team_id AND a.member_id = 7)
+           FROM trace_wide_parent x WHERE x.id = p.id LIMIT 1) AS member_seven,
+        (SELECT EXISTS (SELECT 1 FROM trace_wide_assignment b
+                         WHERE b.team_id = y.team_id AND b.member_id = 9)
+           FROM trace_wide_parent y WHERE y.id = p.id LIMIT 1) AS member_nine,
+        (SELECT z.owner_id FROM trace_wide_parent z
+           WHERE z.id = p.id AND z.is_public = TRUE LIMIT 1) AS public_owner
+      FROM trace_page p ORDER BY p.id
+    expect:
+      rows: 3
+      data:
+        - {id: 1, member_seven: true, member_nine: false, public_owner: null}
+        - {id: 2, member_seven: false, member_nine: true, public_owner: 8}
+        - {id: 3, member_seven: null, member_nine: null, public_owner: null}
 
 cleanup:
   - sql: "DROP TABLE IF EXISTS trace_case_item"

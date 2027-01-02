@@ -1,7 +1,5 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
-# New noncritical cases are executable success specifications for observed gaps.
-# Their result assertions must remain intact when the implementation is added.
 metadata:
   version: '1.0'
   syntax: tsql
@@ -670,7 +668,6 @@ test_cases:
      INNER JOIN hist_locations l ON l.tenant=b.tenant AND l.id=b.location
      LEFT JOIN hist_weights w ON i.tenant=w.tenant AND i.weight_id=w.id
      )
-  noncritical: true
 - name: Inline table function invocation retains the composed report values
   sql: SELECT article,location,weighted_value FROM dbo.hist_inventory('20250110') WHERE tenant=1 AND article='A'
     ORDER BY location
@@ -683,7 +680,6 @@ test_cases:
     - article: A
       location: 20
       weighted_value: 7.5
-  noncritical: true
 - name: Receipt branch keeps the declared sign and tenant partition before the cutoff
   sql: SELECT tenant,article,SUM(effect*quantity) AS quantity FROM hist_movements WHERE source_location=0 AND target_location<>0
     AND internal=0 AND booked<=CONVERT(DATETIME,'20250110',112) GROUP BY tenant,article ORDER BY tenant,article

@@ -1,0 +1,105 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: Ordered unit-domain scalar probes retain CASE, empty values and invocation visibility
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+setup:
+- sql: DROP TABLE IF EXISTS unit_ordered_scalar
+- sql: CREATE TABLE unit_ordered_scalar (seq INT PRIMARY KEY,payload NVARCHAR(40) NULL)
+- sql: INSERT INTO unit_ordered_scalar VALUES (1,N'first'),(2,NULL),(3,N'last')
+cleanup:
+- sql: DROP TABLE IF EXISTS unit_ordered_scalar
+test_cases:
+- name: Dynamic ordered assignment and ordered scalar CASE share one parent invocation
+  sql: >-
+    DECLARE @mode INT=NULL;
+    DECLARE @statement NVARCHAR(MAX)=N'SELECT TOP(1) @picked=seq FROM unit_ordered_scalar ORDER BY seq DESC';
+    EXEC sp_executesql @statement,N'@picked INT OUTPUT',@mode OUTPUT;
+    SELECT CASE @mode WHEN 0 THEN N'bypass'
+      ELSE (SELECT TOP(1) payload FROM unit_ordered_scalar ORDER BY seq DESC) END AS chosen
+  expect: {rows: 1,data: [{chosen: last}]}
+- name: Declared CASE selects an ordered scalar without an outer FROM
+  sql: >-
+    DECLARE @mode INT=1;
+    SELECT CASE @mode WHEN 0 THEN N'bypass'
+      ELSE (SELECT TOP(1) payload FROM unit_ordered_scalar ORDER BY seq DESC) END AS chosen
+  expect: {rows: 1,data: [{chosen: last}]}
+- name: Plain ordered scalar separates CASE lowering from the scalar producer
+  sql: SELECT (SELECT TOP(1) payload FROM unit_ordered_scalar ORDER BY seq DESC) AS chosen
+  expect: {rows: 1,data: [{chosen: last}]}
+- name: Ordered assignment separates result-stream folding from scalar projection
+  sql: >-
+    DECLARE @answer NVARCHAR(40)=N'initial';
+    SELECT TOP(1) @answer=payload FROM unit_ordered_scalar ORDER BY seq DESC;
+    SELECT @answer AS chosen
+  expect: {rows: 1,data: [{chosen: last}]}
+- name: Dynamic ordered assignment uses the same original public parameter boundary
+  sql: >-
+    DECLARE @answer NVARCHAR(40)=N'initial';
+    EXEC sp_executesql N'SELECT TOP(1) @picked=payload FROM unit_ordered_scalar ORDER BY seq DESC',
+      N'@picked NVARCHAR(40) OUTPUT',@answer OUTPUT;
+    SELECT @answer AS chosen
+  expect: {rows: 1,data: [{chosen: last}]}
+- name: A selected NULL row stays SQL NULL instead of choosing another candidate
+  sql: >-
+    DECLARE @mode INT=1;
+    SELECT CASE @mode WHEN 0 THEN N'bypass'
+      ELSE (SELECT TOP(1) payload FROM unit_ordered_scalar WHERE seq<=2 ORDER BY seq DESC) END AS chosen
+  expect: {rows: 1,data: [{chosen: null}]}
+- name: An empty unit-domain producer has the same scalar NULL result
+  sql: >-
+    DECLARE @mode INT=1;
+    SELECT CASE @mode WHEN 0 THEN N'bypass'
+      ELSE (SELECT TOP(1) payload FROM unit_ordered_scalar WHERE seq<0 ORDER BY seq DESC) END AS chosen
+  expect: {rows: 1,data: [{chosen: null}]}
+- name: An unchosen scalar CASE arm is not evaluated
+  sql: >-
+    DECLARE @mode INT=0;
+    SELECT CASE @mode WHEN 0 THEN 7
+      ELSE (SELECT TOP(1) 1/(seq-seq) FROM unit_ordered_scalar ORDER BY seq DESC) END AS chosen
+  expect: {rows: 1,data: [{chosen: 7}]}
+- name: Repeated caller rows preserve multiplicity around an invariant scalar
+  sql: >-
+    SELECT caller.id,(SELECT TOP(1) payload FROM unit_ordered_scalar ORDER BY seq DESC) AS chosen
+    FROM (VALUES(1),(1),(2),(NULL)) caller(id) ORDER BY caller.id
+  expect: {rows: 4,data: [{id: null,chosen: last},{id: 1,chosen: last},{id: 1,chosen: last},{id: 2,chosen: last}]}
+- name: Reusing an exact ordered CASE query sees newly committed source values
+  setup:
+  - sql: UPDATE unit_ordered_scalar SET payload=N'fresh' WHERE seq=3
+  sql: >-
+    DECLARE @mode INT=1;
+    SELECT CASE @mode WHEN 0 THEN N'bypass'
+      ELSE (SELECT TOP(1) payload FROM unit_ordered_scalar ORDER BY seq DESC) END AS chosen
+  expect: {rows: 1,data: [{chosen: fresh}]}
+- name: MySQL CASE uses the same bounded ordered scalar contract
+  syntax: mysql
+  sql: SELECT CASE WHEN 1=0 THEN 'bypass' ELSE (SELECT payload FROM unit_ordered_scalar ORDER BY seq DESC LIMIT 1) END AS chosen
+  expect: {rows: 1,data: [{chosen: fresh}]}
+- name: PostgreSQL CASE uses the same bounded ordered scalar contract
+  syntax: postgresql
+  sql: SELECT CASE WHEN 1=0 THEN 'bypass' ELSE (SELECT payload FROM unit_ordered_scalar ORDER BY seq DESC LIMIT 1) END AS chosen
+  expect: {rows: 1,data: [{chosen: fresh}]}
+- name: Actual TDS retains private visibility, rollback and the identical query text
+  tds:
+    statements:
+    - sql: >-
+        DECLARE @mode INT=1;
+        SELECT CASE @mode WHEN 0 THEN N'bypass'
+          ELSE (SELECT TOP(1) payload FROM unit_ordered_scalar ORDER BY seq DESC) END AS chosen
+      expect: {rows: 1,data: [{chosen: fresh}]}
+    - sql: BEGIN TRANSACTION
+    - sql: UPDATE unit_ordered_scalar SET payload=N'private' WHERE seq=3
+      expect: {affected_rows: 1}
+    - sql: >-
+        DECLARE @mode INT=1;
+        SELECT CASE @mode WHEN 0 THEN N'bypass'
+          ELSE (SELECT TOP(1) payload FROM unit_ordered_scalar ORDER BY seq DESC) END AS chosen
+      expect: {rows: 1,data: [{chosen: private}]}
+    - sql: ROLLBACK TRANSACTION
+    - sql: >-
+        DECLARE @mode INT=1;
+        SELECT CASE @mode WHEN 0 THEN N'bypass'
+          ELSE (SELECT TOP(1) payload FROM unit_ordered_scalar ORDER BY seq DESC) END AS chosen
+      expect: {rows: 1,data: [{chosen: fresh}]}

@@ -250,6 +250,22 @@ test_cases:
     rows: 1
     data:
     - *id009
+- name: Local table groups retain their completed cardinality
+  syntax: tsql
+  sql: DECLARE @items TABLE(id INT); INSERT @items VALUES(1),(1),(2),(NULL); SELECT
+    (SELECT COUNT(*) FROM (SELECT id FROM @items GROUP BY id) grouped) AS n
+  expect:
+    rows: 1
+    data:
+    - n: 3
+- name: An empty local group source retains an outer zero count
+  syntax: tsql
+  sql: DECLARE @items TABLE(id INT); SELECT (SELECT COUNT(*) FROM (SELECT id FROM
+    @items GROUP BY id) grouped) AS n
+  expect:
+    rows: 1
+    data:
+    - n: 0
 - name: sql residual OR filters completed groups
   syntax: sql
   sql: SELECT (SELECT COUNT(*) FROM (SELECT id FROM derived_count_inputs GROUP BY

@@ -489,6 +489,19 @@ test_cases:
       - id: 6
         actual: 7
         n: 1
+  - name: TSQL retained property conversion consumes the current computed caller coordinate
+    syntax: tsql
+    sql: |-
+      SELECT p.id,(SELECT TOP(1) CONVERT(NVARCHAR(50),DATABASEPROPERTYEX(CASE WHEN p.id=1 THEN DB_NAME() WHEN p.id=2 THEN N'__vss_missing_database__' ELSE NULL END,'Collation'))) AS profile FROM vss_callers p WHERE p.id<=3 ORDER BY p.id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        profile: utf8mb4_general_ci
+      - id: 2
+        profile: null
+      - id: 3
+        profile: null
   - name: Ordered LIMIT one still selects one native input row
     sql: |-
       SELECT p.id,(SELECT d.value FROM (SELECT n AS value FROM vss_choices v WHERE v.owner_id=p.id) d ORDER BY d.value DESC LIMIT 1) AS actual FROM vss_callers p ORDER BY p.id
