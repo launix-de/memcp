@@ -947,3 +947,60 @@ func TestClusterValueNativeLambdaRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestClusterValuePreparedCaptureRevival(t *testing.T) {
+	// Decode the retained source again deterministically, without waiting for
+	// GC or testing the fast path through a still-live weak pointer.
+	for _, prepare := range []bool{false, true} {
+		_, peer, _ := valuePeerPair(t)
+		calls := 0
+		if prepare {
+			peer.Prepare = func(expr Scmer) (Scmer, error) {
+				calls++
+				factory := append([]Scmer(nil), expr.Slice()...)
+				fn := append([]Scmer(nil), factory[2].Slice()...)
+				body := append([]Scmer(nil), fn[2].Slice()...)
+				body[3] = NewFloat(7.0)
+				fn[2] = NewSlice(body)
+				factory[2] = NewSlice(fn)
+				return NewSlice(factory), nil
+			}
+		}
+		record := &receivedClusterValue{peer: weak.Make(peer), lambda: true, source: []byte(
+			"(lambda (scope) (lambda () (list (serialized_value 1 (quote item)) (serialized_value 1 nil) 1.0)))")}
+		want, wantCalls := 1.0, 0
+		if prepare {
+			want, wantCalls = 7.0, 1
+		}
+		for pass := 0; pass < 2; pass++ {
+			record.mu.Lock()
+			template, err := record.decode()
+			record.mu.Unlock()
+			if err != nil {
+				t.Fatalf("prepare=%t pass=%d: %v", prepare, pass, err)
+			}
+			got := Apply(LambdaRebind(template)).Slice()
+			if len(got) != 3 || !got[0].SymbolEquals("item") || !got[1].SymbolEquals("item") ||
+				!got[2].IsFloat() || got[2].Float() != want || calls != wantCalls {
+				t.Fatalf("prepare=%t pass=%d: got %v after %d preparations", prepare, pass, got, calls)
+			}
+			runtime.KeepAlive(template)
+		}
+	}
+}
+
+func TestClusterValueQuotedListRevival(t *testing.T) {
+	record := &receivedClusterValue{source: []byte("(serialized_value 1 (list (serialized_value 2 (quote item)) (serialized_value 2 nil)))")}
+	for pass := 0; pass < 2; pass++ {
+		record.mu.Lock()
+		value, err := record.decode()
+		record.mu.Unlock()
+		if err != nil {
+			t.Fatalf("pass=%d: %v", pass, err)
+		}
+		items := value.Slice()
+		if len(items) != 2 || !items[0].SymbolEquals("item") || !items[1].SymbolEquals("item") {
+			t.Fatalf("pass=%d: got %v", pass, items)
+		}
+	}
+}
