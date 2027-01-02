@@ -75,6 +75,9 @@ test_cases:
 - name: Rollback retires the private declaration
   session_id: refresh-private
   sql: ROLLBACK TRANSACTION
+- name: Rolled back declarations are absent from the public catalog
+  sql: SELECT OBJECT_ID(N'dbo.refresh_private',N'V') AS id
+  expect: {rows: 1,data: [{id: null}]}
 - name: A table cannot be refreshed as a view
   sql: EXEC sp_refreshview N'refresh_input'
   expect: {error: true}
@@ -93,6 +96,9 @@ test_cases:
 - name: A refresh cannot address a view in a different database
   sql: EXEC sp_refreshview N'other_database.dbo.refresh_result'
   expect: {error: true}
+- name: The shared system declaration exposes the implemented procedure
+  sql: SELECT CASE WHEN OBJECT_ID(N'sys.sp_refreshview',N'P') IS NOT NULL THEN 1 ELSE 0 END AS found
+  expect: {rows: 1,data: [{found: 1}]}
 - name: Bind a view that explicitly depends on the added column
   sql: CREATE VIEW refresh_explicit AS SELECT id,extra FROM refresh_input
 - name: Retire the selected input declaration
@@ -116,7 +122,7 @@ test_cases:
       (s "username" "root") (s "schema" "memcp-tests")
       (define status (sql_with_statement s nil 0 "refresh declaration bytes" (lambda (tx)
         (refresh_sql_view tx "memcp-tests" "refresh_result"
-          (sql_policy (s "username")) s))))
+          (tsql_policy (tsql_session_actor s)) s))))
       (and (equal? status 0)
         (expression_equal? before (sql_find_view nil "memcp-tests" "refresh_result"))))
   expect: {result: true}

@@ -90,6 +90,49 @@ test_cases:
     rows: 1
     data:
     - {labels: betagammagamma}
+- name: An idempotent ordered JOIN assignment retains its value and actual row count
+  sql: DECLARE @sum INT=7; SELECT @sum=@sum+0 FROM ordered_assignment_source a JOIN ordered_assignment_source b ON b.id=a.id
+    ORDER BY a.id; SELECT @sum AS total,@@ROWCOUNT AS assigned_rows
+  expect:
+    rows: 1
+    data:
+    - total: 7
+      assigned_rows: 3
+- name: TOP bounds the ordered join output before recursive assignment
+  sql: |
+    DECLARE @pairs NVARCHAR(MAX)=N'';
+    SELECT TOP (3) @pairs=@pairs+a.label+N'/'+b.label+N';'
+    FROM ordered_assignment_source a JOIN ordered_assignment_source b ON b.id>=a.id
+    ORDER BY a.id DESC,b.id;
+    SELECT @pairs AS pairs,@@ROWCOUNT AS assigned_rows
+  expect:
+    rows: 1
+    data:
+    - pairs: 'gamma/gamma;beta/beta;beta/gamma;'
+      assigned_rows: 3
+- name: A null-extended join row contributes through its typed right input
+  sql: |
+    DECLARE @sum INT=0;
+    SELECT @sum=@sum+a.id+COALESCE(b.id,10)
+    FROM ordered_assignment_source a LEFT JOIN ordered_assignment_source b ON b.id=a.id+1
+    ORDER BY a.id;
+    SELECT @sum AS total,@@ROWCOUNT AS assigned_rows
+  expect:
+    rows: 1
+    data:
+    - total: 21
+      assigned_rows: 3
+- name: An empty ordered join leaves the previous value intact
+  sql: |
+    DECLARE @sum INT=42;
+    SELECT @sum=@sum+b.id FROM ordered_assignment_source a
+    JOIN ordered_assignment_source b ON b.id=a.id WHERE a.id>100 ORDER BY b.id;
+    SELECT @sum AS total,@@ROWCOUNT AS assigned_rows
+  expect:
+    rows: 1
+    data:
+    - total: 42
+      assigned_rows: 0
 - name: A derived UNION retains an unconsumed ordering column for the scalar fold
   tds:
     statements:

@@ -1,0 +1,156 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Actual target roundtrip and byte width reject before effects while
+    ASCII cross encoding succeeds
+setup:
+- sql: DROP TABLE IF EXISTS comparison_roundtrip
+- sql: CREATE TABLE comparison_roundtrip(id INT PRIMARY KEY,v VARCHAR(4) COLLATE Latin1_General_100_CI_AS_UTF8
+    NULL,stamp INT)
+- sql: INSERT comparison_roundtrip VALUES(1,N'漢',0),(2,NULL,0)
+- sql: DROP TABLE IF EXISTS comparison_bytewidth
+- sql: CREATE TABLE comparison_bytewidth(id INT PRIMARY KEY,v VARCHAR(4) COLLATE Latin1_General_CI_AS
+    NULL,stamp INT)
+- sql: INSERT comparison_bytewidth VALUES(1,N'éééé',0),(2,NULL,0)
+- sql: DROP TABLE IF EXISTS comparison_ascii
+- sql: CREATE TABLE comparison_ascii(id INT PRIMARY KEY,v VARCHAR(4) COLLATE Latin1_General_CI_AS
+    NULL,stamp INT)
+- sql: INSERT comparison_ascii VALUES(1,N'AbC',0),(2,NULL,0)
+test_cases:
+- name: Target codepage roundtrip refuses a real lossy value
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_roundtrip SET stamp=17 WHERE id=1
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE comparison_roundtrip ALTER COLUMN v VARCHAR(4) COLLATE
+        Latin1_General_CI_AS NULL; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS number,ERROR_MESSAGE()
+        AS message,@@TRANCOUNT AS depth; END CATCH
+      expect:
+        rows: 1
+        data:
+        - number: 245
+          message: Comparison declaration would change its encoded value.
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name,max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_roundtrip')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: Latin1_General_100_CI_AS_UTF8
+          max_length: 4
+          is_nullable: true
+    - connection: owner
+      sql: SELECT id,CAST(v AS NVARCHAR(4)) AS v,stamp,@@TRANCOUNT AS depth FROM comparison_roundtrip
+        ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: 漢
+          stamp: 17
+          depth: 1
+        - id: 2
+          v: null
+          stamp: 0
+          depth: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,CAST(v AS NVARCHAR(4)) AS v,stamp FROM comparison_roundtrip ORDER
+        BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: 漢
+          stamp: 0
+        - id: 2
+          v: null
+          stamp: 0
+- name: Target encoded byte width refuses real widening without casting the carrier
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; UPDATE comparison_bytewidth SET stamp=17 WHERE id=1
+    - connection: owner
+      sql: BEGIN TRY ALTER TABLE comparison_bytewidth ALTER COLUMN v VARCHAR(4) COLLATE
+        Latin1_General_100_CI_AS_UTF8 NULL; END TRY BEGIN CATCH SELECT ERROR_NUMBER()
+        AS number,ERROR_MESSAGE() AS message,@@TRANCOUNT AS depth; END CATCH
+      expect:
+        rows: 1
+        data:
+        - number: 8152
+          message: String or binary data would be truncated.
+          depth: 1
+    - connection: owner
+      sql: SELECT collation_name,max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_bytewidth')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: Latin1_General_CI_AS
+          max_length: 4
+          is_nullable: true
+    - connection: owner
+      sql: SELECT id,v,stamp,@@TRANCOUNT AS depth FROM comparison_bytewidth ORDER
+        BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: éééé
+          stamp: 17
+          depth: 1
+        - id: 2
+          v: null
+          stamp: 0
+          depth: 1
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+    - connection: observer
+      sql: SELECT id,v,stamp FROM comparison_bytewidth ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: éééé
+          stamp: 0
+        - id: 2
+          v: null
+          stamp: 0
+- name: Cross encoding ASCII is accepted by the same closed per value proof
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRANSACTION; ALTER TABLE comparison_ascii ALTER COLUMN v VARCHAR(4)
+        COLLATE Latin1_General_100_CI_AS_UTF8 NULL
+    - connection: owner
+      sql: SELECT collation_name,max_length,is_nullable FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_ascii')
+        AND name=N'v'
+      expect:
+        rows: 1
+        data:
+        - collation_name: Latin1_General_100_CI_AS_UTF8
+          max_length: 4
+          is_nullable: true
+    - connection: owner
+      sql: SELECT id,v,stamp FROM comparison_ascii ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          v: AbC
+          stamp: 0
+        - id: 2
+          v: null
+          stamp: 0
+    - connection: owner
+      sql: ROLLBACK TRANSACTION
+cleanup:
+- sql: DROP TABLE IF EXISTS comparison_roundtrip
+- sql: DROP TABLE IF EXISTS comparison_bytewidth
+- sql: DROP TABLE IF EXISTS comparison_ascii

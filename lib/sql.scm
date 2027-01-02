@@ -71,43 +71,65 @@ and authorize each readable table once, then keep using show's immutable table
 snapshot through the stable handle for the rest of this compile only. */
 (define sql_compile_table_policy (lambda (policy tx access readonly planning_session)
 	(begin
+		/* Parallel policy callbacks publish one fact per database. A shared
+		read/append/write list could lose a concurrent target. */
+		(access "write_databases" (newsession))
 		(define catalog (newsession))
 		(lambda (schema tbl write)
-			(begin
-				(schema_read tx schema)
-				(define schema_key (concat "schema:" schema))
-				(if (access schema_key) true (begin
-					(access schema_key true)
-					/* Resolve membership with the executing request before any
-					table-dependent work. All aliases share this database grant. */
-					(if (access "builtin_membership")
+			/* Creation has a server-level admission result, not a table handle.
+			Retain its immutable actor and syntax so execution can revalidate an
+			existing-member no-op or forward an actual creation on a replica. */
+			(if (and write (sql_database_create_request? tbl))
+				(begin
+					(define authorization (sql_database_create_policy_result
+						(if policy (policy schema tbl true) nil)))
+					(access "write" true)
+					(access "database-create" (append (coalesce (access "database-create") '())
+						(list schema (cadr tbl) authorization)))
+					authorization)
+				/* Virtual catalog names require the actor's ordinary authorization.
+				Their physical inputs own the actual schema dependencies. A user
+				table with the same spelling is not an input to this query. */
+				(and (not write) (list? tbl) (equal? (count tbl) 2)
+					(equal? (car tbl) 'catalog-read) (string? (cadr tbl)))
+				(if policy (policy schema (cadr tbl) false) true)
+				(begin
+					(schema_read tx schema)
+					(define schema_key (concat "schema:" schema))
+					(if (access schema_key) true (begin
+						(access schema_key true)
+						/* A cached SQL plan retains its database requirement, never the
+						outcome of the membership check. The executing policy resolves
+						the current account before any dependent preparation. */
+						(if (access "builtin_membership")
+							(planner_record_guard_condition
+								(list '__sql_runtime_policy schema nil false)
+								planning_session "semantic") true)
 						(planner_record_guard_condition
-							(list '__sql_runtime_policy schema tbl write)
-							planning_session "semantic") true)
-					(planner_record_guard_condition
-						(list (quote !begin) (list (quote schema_read) (quote tx) schema)
-							(list (quote equal?) (list (quote schema_version) schema) (schema_version schema)))
-						planning_session "semantic")))
-				(if write
-					(begin
-						(if policy (policy schema tbl true) true)
-						(access "write" true)
-						(if (and (equal? schema "system") (equal? tbl true)) (access "admin" true) true)
-						/* Native schema/shard access acquires ownership. Keep write
-						intent on cached plans; admin commands route to the master. */
-						(if (or readonly (equal? schema "system")) true (replication_write tx)))
-					(begin
-						(define handle (table schema false tbl false tx))
-						(if (and handle (catalog handle))
-							true
-							(begin
-								(if policy (policy schema tbl false) true)
-								(if handle
-									(begin
-										(show handle "columns" tx)
-										(catalog handle true))
-									true)
-								true)))))))))
+							(list (quote !begin) (list (quote schema_read) (quote tx) schema)
+								(list (quote equal?) (list (quote schema_version) schema) (schema_version schema)))
+							planning_session "semantic")))
+					(if write
+						(begin
+							(if policy (policy schema tbl true) true)
+							(access "write" true)
+							((access "write_databases") schema true)
+							(if (and (equal? schema "system") (equal? tbl true)) (access "admin" true) true)
+							/* Native schema/shard access acquires ownership. Keep write
+							intent on cached plans; admin commands route to the master. */
+							(if (or readonly (equal? schema "system")) true (replication_write tx schema)))
+						(begin
+							(define handle (table schema false tbl false tx))
+							(if (and handle (catalog handle))
+								true
+								(begin
+									(if policy (policy schema tbl false) true)
+									(if handle
+										(begin
+											(show handle "columns" tx)
+											(catalog handle true))
+										true)
+									true))))))))))
 
 /* Copy request bindings and catalog context into an isolated planning session.
 The request transaction is deliberately excluded: cached plans must obtain
@@ -626,19 +648,32 @@ request and makes the complete dispatcher eligible for native compilation.
 The Proc retains its optimized Scheme body, so cachemap memory accounting and
 serialization still see the complete plan. */
 (define sql_queryplan_write_guard (lambda (formula access readonly schema parse_query parse_fn)
-	(if (and (not readonly) (access "write")
-		(not (match formula
-			(cons head tail) (and (empty_list? tail)
-				(or (expression_equal? head shutdown) (expression_equal? head (quote shutdown))))
-			_ false)))
-		(if (access "admin")
-			(list (quote if) (list (quote replication_slave))
-				(list (quote replication_admin) (quote session) schema parse_query
-					(if (list? parse_fn) (equal? (car parse_fn) parse_psql) false)
-					(quote resultrow) (quote resultfields))
-				formula)
-			(list (quote !begin) (list (quote replication_write) (quote tx)) formula))
-		formula)))
+	(if (and (not readonly) (not (nil? (access "database-create"))))
+		(list (quote if) (list (quote replication_slave))
+			(list (quote sql_database_create_replica) (quote tx)
+				(list (quote quote) (access "database-create"))
+				(quote session) schema parse_query
+				(if (list? parse_fn) (equal? (car parse_fn) parse_psql) false)
+				(quote resultrow) (quote resultfields))
+			formula)
+		(if (and (not readonly) (access "write")
+			(not (match formula
+				(cons head tail) (and (empty_list? tail)
+					(or (expression_equal? head shutdown) (expression_equal? head (quote shutdown))))
+				_ false)))
+			(if (access "admin")
+				(list (quote if) (list (quote replication_slave))
+					(list (quote replication_admin) (quote session) schema parse_query
+						(if (list? parse_fn) (equal? (car parse_fn) parse_psql) false)
+						(quote resultrow) (quote resultfields))
+					formula)
+				(if (nil? (access "write_databases"))
+					(error "write plan is missing its actual database targets")
+					(cons (quote !begin) (merge
+						(map ((access "write_databases")) (lambda (database)
+							(list (quote replication_write) (quote tx) database)))
+						(list formula)))))
+			formula))))
 
 /* Search programs depend on statement inputs, never on the scanned row. Bind
 identical programs once outside row closures, including parameterized plans. */
@@ -729,7 +764,7 @@ SQL value type or captured request object enters the resulting plan. */
 	(begin
 		(tx_check tx)
 		(define compile_started (nanotime))
-		(define compile_account_policy (sql_policy_spec_resolve policy))
+		(define compile_account_policy (sql_policy_spec_resolve policy source_session tx))
 		(define planning_session (sql_queryplan_compile_session source_session tx))
 		(planning_session "__memcp_queryplan_runtime_policy" (quote __sql_runtime_policy))
 		(planning_session "__memcp_queryplan_parameter_mode" parameter_mode)
@@ -880,6 +915,9 @@ otherwise side-effect-free guard. */
 			schema parse_query (quote __sql_runtime_policy)
 			(quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs))))))
 
+/* Reuse the frontend's existing native map placement rule. The returned
+bounded tuple keeps the map and its compile-owner decision from ONE native
+predicate read; no private Tx is captured in shared routing metadata. */
 (define sql_queryplan_cache_selection (lambda (owner_context tx)
 	(begin
 		(define query_local (tx_requires_query_local_cache tx))
@@ -887,6 +925,10 @@ otherwise side-effect-free guard. */
 			(tx_get_or_compute_resource tx (concat "sql-query-plans:" (nth owner_context 2))
 				(lambda () (newcachemap)))
 			(cadr owner_context)) query_local))))
+
+/* Called only after the actual invocation selects a different existing map.
+No old-entry guards, preparers, locks or metadata have run at this boundary. */
+
 
 (define sql_queryplan_execute_owned_cache (lambda (owner_context cache_key parse_fn schema parse_query policy session tx resultrow resultfields runtime_inputs)
 	(begin
@@ -1005,7 +1047,7 @@ the common guard-dispatch path. */
 /* cached_parse: wraps SELECT planning with a lazy polymorphic Scheme plan
 cache. DDL, DML and transaction-control formulas retain the original exact
 cache path because their AST may intentionally operate on session state.
-cache_key = username:schema:view-generation:hash(query-shape), retaining policy
+cache_key = principal:schema:view-generation:hash(query-shape), retaining policy
 isolation while sharing safe SELECT plans across literal variants. Each entry
 is a compiled callable whose dispatcher contains guarded specialized plans and
 one compile-miss arm.
@@ -1013,30 +1055,30 @@ On parse error the result is not cached. */
 /* Frontends defer the system.user lookup until a cache producer actually
 runs. A warm plan already owns its compiled policy and must not rescan the
 user table merely to discard a newly constructed policy closure. */
-(define sql_policy_spec_resolve (lambda (policy_spec)
+/* Deferred policies are compile inputs, not cached account/session decisions.
+Resolve them from the executing facts only at an actual compile, before the
+existing access collector. Entries retain the unresolved immutable producer. */
+(define sql_policy_spec_resolve (lambda (policy_spec source_session tx)
 	(if (list? policy_spec)
 		(match policy_spec
-			'((symbol sql-policy-for) username)
-			(if (string? username) (sql_policy username) (error "invalid SQL policy account"))
-			_ (error "invalid SQL policy specification"))
-		policy_spec)))
+			((symbol sql-policy-for) username) (if (string? username) (sql_policy username) (error "invalid SQL policy account"))
+			((symbol sql-policy-for) username principal) (sql_policy (list username principal))
+			((symbol sql-compile-policy) constructor) (constructor source_session tx)
+			_ (error "invalid SQL policy specification")) policy_spec)))
 
 (define sql_queryplan_cache_key (lambda (username schema query shape_hash literal_contracts)
 	(concat username ":" schema ":" shape_hash
 		(if (nil? literal_contracts) ""
 			(concat ":sql-literal-contracts:" (json_encode literal_contracts))))))
 
-(define sql_runtime_policy (lambda (policy_spec)
-	(begin
-		(define current (once (lambda () (sql_policy_spec_resolve policy_spec))))
-		(lambda (database name write)
-			(begin
-				(define policy (current))
-				(if policy (policy database name write) true))))))
+(define sql_runtime_policy (lambda (policy_spec source_session tx)
+	(begin (define current (once (lambda () (sql_policy_spec_resolve policy_spec source_session tx))))
+		(lambda (database name write) (begin (define policy (current))
+			(if policy (policy database name write) true))))))
 
 (define sql_queryplan_bind_policy (lambda (formula policy)
 	(lambda (session tx resultrow resultfields runtime_inputs)
-		(formula session tx resultrow resultfields (sql_runtime_policy policy) runtime_inputs))))
+		(formula session tx resultrow resultfields (sql_runtime_policy policy session tx) runtime_inputs))))
 
 (define cached_parse (lambda (queryplan_cache cache_domain parse_fn schema query policy username session parameterize_literals tx)
 	(begin
@@ -1051,6 +1093,15 @@ user table merely to discard a newly constructed policy closure. */
 		(define explain_query (match (toUpper query)
 			(regex "^\\s*EXPLAIN\\b" _) true
 			_ false))
+		/* The immutable authenticated principal is a declared identity contract.
+		It is never the executing request or a callback in the reusable entry. */
+		(define builtin_policy (and (list? policy) (equal? (car policy) (quote sql-policy-for))))
+		(define actor (if builtin_policy (sql_session_actor session (cadr policy)
+			(if (equal? (count policy) 3) (nth policy 2) nil)) nil))
+		(if (and (not (nil? actor)) (not (equal? username (car actor))))
+			(error "access denied: authenticated login identity changed") true)
+		(define policy (if builtin_policy (list (quote sql-policy-for) (car actor) (cadr actor)) policy))
+		(define cache_principal (if actor (json_encode actor) username))
 		(define cached_shape (if (and parameterize_literals (not explain_query)) (sql_literal_shape_cache query) nil))
 		(define parameterized (if cached_shape (sql_parameterized_shape_result cached_shape)
 			(begin
@@ -1059,10 +1110,10 @@ user table merely to discard a newly constructed policy closure. */
 				Reuse that lexical decision without retaining a second cache entry or
 				repeating SQL tokenization. Normal policy and plan guards still run. */
 				(if (or explain_query (not parameterize_literals)
-					(queryplan_cache (sql_queryplan_cache_key username schema query (nth exact_shape 2) nil)))
+					(queryplan_cache (sql_queryplan_cache_key cache_principal schema query (nth exact_shape 2) nil)))
 					exact_shape (sql_parameterize_select_literals query true)))))
 		(match parameterized '(parse_query bindings shape_hash literal_contracts) (begin
-			(define cache_key (sql_queryplan_cache_key username schema parse_query shape_hash literal_contracts))
+			(define cache_key (sql_queryplan_cache_key cache_principal schema parse_query shape_hash literal_contracts))
 			(define compile_diagnostic (and explain_query (match (toUpper parse_query)
 				(regex "^\\s*EXPLAIN\\s+COMPILE\\b" _) true
 				_ false)))
@@ -1084,7 +1135,7 @@ user table merely to discard a newly constructed policy closure. */
 					recompilation. The miss path receives an executing callable. */
 					(define parse_fn (if (list? parse_fn) (begin
 						(define options (if (> (count parse_fn) 1) (cadr parse_fn) '()))
-						(list (car parse_fn) (set_assoc (set_assoc options "builtin_membership" (and (list? policy) (equal? (car policy) 'sql-policy-for)))
+						(list (car parse_fn) (set_assoc (set_assoc options "builtin_membership" builtin_policy)
 							"literal_parameters" (if (nil? literal_contracts) nil (list parse_query literal_contracts))))) parse_fn))
 					/* Only SELECT owns adaptive read-plan guards. Ordinary exact
 					misses do not need another lexical pass. Classify the statement
@@ -1187,36 +1238,8 @@ Only translate it at the reporting boundary, after statement recovery. */
 (define sql_execute_formula (lambda (session tx formula resultrow resultfields runtime_inputs)
 	(formula session tx resultrow resultfields runtime_inputs)))
 
-/* helper: build a policy function for table-level access checks
-usage: create a policy by (set policy (sql_policy "username")),
-then you can query the policy by
-(policy "database" "tablename" false) for read
-(policy "database" "tablename" true) for write
-(policy "system" true true) to check for admin access like CREATE DATABASE, CREATE USER, DROP DATABASE, SHUTDOWN and so on
-if everything is fine, the function call will do nothing.
-if the user is not allowed to access this property, the function will throw an error and the query is aborted before it has run
-*/
-(define sql_policy (lambda (username)
-	(begin
-		(define is_admin (scan_lookup nil (table "system" false "user" false nil)
-			(list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "admin") (list username)))
-		(if is_admin (lambda (schema tblname write) true) /* admin -> allow all */
-			/* else: complicated policy */
-			(lambda (schema tblname write)
-				(begin
-					/* Allow virtual INFORMATION_SCHEMA for all users */
-					(if (equal?? schema "information_schema") true (begin
-						/* Database-level check via system.access */
-						(define has_access (scan_lookup nil (table "system" false "access" false nil)
-							(list 371635467059200
-								(scan_boundary "equal" "username" 0 0 true true "" false)
-								(scan_boundary "equal" "database" 1 1 true true "" false)) (list username schema)))
-						(if has_access true (error (concat "access denied: user '" username "' may not " (if write "write" "read") " " schema "." tblname)))
-					))
-			))
-		)
-	)
-))
+(define sql_private_relation? (lambda (name)
+	(and (string? name) (regexp_test name "^\\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}#|^\\.##"))))
 
 /* create user tables */
 (print "Initializing SQL frontend")
@@ -1322,11 +1345,49 @@ the latter is expanded before logical planning and never materialized. */
 
 /* Bootstrap owns these fixed catalog constraints. Do not suppress failures:
 without them repeated grants create duplicate accounts and ambiguous authentication. */
+(sql_initialize_display_registry)
+
+(sql_initialize_view_definition_columns)
+
+(sql_adopt_view_definition_ids)
+
 (init_sql_catalog_keys)
 
 (import "sql-accounts.scm")
 
 /* http hook for handling SQL */
+(import "sql-permissions.scm")
+
+/* Close the portable policy code once, after its authority helpers load.
+Only the immutable actor is bound per request. Each invocation still reads
+the current account and database membership through sql_require_authority. */
+(define sql_check_access (close_procedure ((lambda (sql_database_create_request? sql_database_create_actor sql_private_relation? sql_require_authority)
+	(lambda (actor schema tblname write)
+		(if (sql_database_create_request? tblname)
+			(sql_database_create_actor actor schema (cadr tblname))
+			(sql_private_relation? tblname) (error "access denied to private SQL relation")
+			(equal?? schema "information_schema") true
+			(string? tblname) (sql_require_authority actor schema tblname (if write "write" "read") nil)
+			(sql_require_authority actor schema nil "DATABASE ACCESS" nil))))
+	sql_database_create_request? sql_database_create_actor sql_private_relation? sql_require_authority)))
+
+/* helper: build a policy function for table-level access checks
+usage: create a policy by (set policy (sql_policy "username")),
+then you can query the policy by
+(policy "database" "tablename" false) for read
+(policy "database" "tablename" true) for write
+(policy "system" true true) to check for admin access like CREATE DATABASE, CREATE USER, DROP DATABASE, SHUTDOWN and so on
+if everything is fine, the function call will do nothing.
+if the user is not allowed to access this property, the function will throw an error and the query is aborted before it has run
+*/
+(define sql_policy (lambda (username) (begin
+	(define actor (sql_authority_actor username))
+	(close_procedure ((lambda (check)
+		(lambda (schema tblname write) (check actor schema tblname write)))
+		sql_check_access)))))
+
+(sql_initialize_permission_declarations)
+
 (define http_handler (begin
 	(set old_handler http_handler)
 	(define handle_query (lambda (req res schema query) (begin
@@ -1341,8 +1402,6 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 					(define query_seq (req "__query_seq"))
 					(session "username" (account "username"))
 					(session "schema" schema)
-					/* Bind URL query params (v1=, v2=, ...) as prepared-statement args into the session
-					before parse/build so session-sensitive planner rewrites see the right values. */
 					(sql_http_query_parameters req session)
 					(set resultrow_called false)
 					(set original_resultrow resultrow)
@@ -1353,26 +1412,18 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 						(lambda (tx) (begin
 							(define formula (cached_parse sql_queryplan_cache "sql" (list parse_sql) schema query
 								(list (quote sql-policy-for) (req "username")) (req "username") session true tx))
-							(sql_execute_formula session tx formula resultrow (lambda (_fields) true) '())))))
-					/* If no resultrow was called and we got a number, return it as affected_rows */
+							(sql_execute_formula session tx formula resultrow (lambda (_fields) true) (list))))))
 					(if (and (not resultrow_called) (number? query_result)) (begin
-						(original_resultrow '("affected_rows" query_result))
-					))
-				) query)) (lambda(e) (begin
+						(original_resultrow (list "affected_rows" query_result))))) query)) (lambda (e) (begin
 						(error_log (concat e) schema (req "username") query)
 						((res "header") "Content-Type" "text/plain")
 						((res "status") 500)
-						((res "print") "SQL Error: " e)
-				)))
-			)
+						((res "print") "SQL Error: " e)))))
 			(begin
 				((res "header") "Content-Type" "text/plain")
 				((res "header") "WWW-Authenticate" "Basic realm=\"authorization required\"")
 				((res "status") 401)
-				((res "print") "Unauthorized")
-			)
-		)
-	)))
+				((res "print") "Unauthorized"))))))
 	(define handle_query_postgres (lambda (req res schema query) (begin
 		(define account (sql_authenticate_account (req "username") (req "password")))
 		(if account
@@ -1396,8 +1447,7 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 							(map (show schema) (lambda (tbl) (resultrow (list "tblname" tbl))))
 							true)
 						(regex "FROM\\s+pg_attribute" _)
-						(match query
-							(regex "c\\.relname\\s*=\\s*'([^']+)'" _ tbl)
+						(match query (regex "c\\.relname\\s*=\\s*'([^']+)'" _ tbl)
 							(begin
 								(map (show schema tbl) (lambda (line) (resultrow line)))
 								true)
@@ -1407,8 +1457,6 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 						false))
 					(define query_result (sql_with_statement session session_state query_seq query
 						(lambda (tx) (if handled nil (begin
-							/* Bind URL query params (v1=, v2=, ...) as prepared-statement args into the session
-							before parse/build so session-sensitive planner rewrites see the right values. */
 							(sql_http_query_parameters req session)
 							(define formula (cached_parse psql_queryplan_cache "psql" (list parse_psql) schema query
 								(list (quote sql-policy-for) (req "username")) (req "username") session false tx))
@@ -1416,25 +1464,18 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 					(define command_tag (psql_command_tag query_result))
 					(if command_tag (original_resultrow (list "command_tag" command_tag))
 						(and (not resultrow_called) (number? query_result))
-						(original_resultrow (list "affected_rows" query_result)))
-				) query)) (lambda(e) (begin
+						(original_resultrow (list "affected_rows" query_result)))) query)) (lambda (e) (begin
 						(error_log (concat e) schema (req "username") query)
 						((res "header") "Content-Type" "text/plain; charset=utf-8")
 						((res "status") 500)
-						((res "print") "SQL Error: " (psql_reported_failure e))
-				)))
-			)
+						((res "print") "SQL Error: " (psql_reported_failure e))))))
 			(begin
 				((res "header") "Content-Type" "text/plain; charset=utf-8")
 				((res "header") "WWW-Authenticate" "Basic realm=\"authorization required\"")
 				((res "status") 401)
-				((res "print") "Unauthorized")
-			)
-		)
-	)))
+				((res "print") "Unauthorized"))))))
 	/* handler for raw Scheme code execution (global, no schema) */
 	(define handle_scm (lambda (req res code) (begin
-		/* check for password - must be admin */
 		(define account (sql_authenticate_account (req "username") (req "password")))
 		(if (if account (account "admin") false)
 			(begin
@@ -1444,22 +1485,16 @@ without them repeated grants create duplicate accounts and ambiguous authenticat
 					(session "username" (account "username"))
 					(session "schema" "")
 					(set result (eval (scheme code)))
-					((res "print") (json_encode result))
-				)) (lambda(e) (begin
+					((res "print") (json_encode result)))) (lambda (e) (begin
 						(error_log (concat e) "" (req "username") code)
 						((res "header") "Content-Type" "text/plain")
 						((res "status") 500)
-						((res "print") "SCM Error: " e)
-				)))
-			)
+						((res "print") "SCM Error: " e)))))
 			(begin
 				((res "header") "Content-Type" "text/plain")
 				((res "header") "WWW-Authenticate" "Basic realm=\"authorization required\"")
 				((res "status") 401)
-				((res "print") "Unauthorized (admin required)")
-			)
-		)
-	)))
+				((res "print") "Unauthorized (admin required)"))))))
 	old_handler old_handler /* workaround for optimizer bug */
 	(lambda (req res) (begin
 		/* hooked our additional paths to it */

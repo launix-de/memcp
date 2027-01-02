@@ -277,6 +277,7 @@ class ClusterSQLTestRunner(SQLTestRunner):
         self.report_lock = threading.Lock()
         self.parallel_group = False
         self.observations = []
+        self.stack_capture_requested = False
 
     @property
     def base_url(self):
@@ -341,6 +342,62 @@ class ClusterSQLTestRunner(SQLTestRunner):
             current["rows"] = results
         return super().validate_expectation(case, response, results)
 
+    def capture_failure_stacks(self):
+        # A stalled request can outlive every subsequent cleanup request.
+        # Take one snapshot while the original wait is still observable.
+        with self.report_lock:
+            if self.stack_capture_requested:
+                return
+            self.stack_capture_requested = True
+        for node in self.nodes:
+            if not isinstance(node, Node) or node.executor or node.process is None:
+                continue
+            if "-heap-profile" not in node.node_args[:-1]:
+                continue
+            try:
+                if node.process.poll() is None:
+                    node.process.send_signal(signal.SIGUSR1)
+            except OSError as error:
+                print(f"  {node.name}: stack capture failed: {error}", flush=True)
+
+    def capture_failure_plans(self, case, database):
+        """Retain post-failure compilations of an explicitly reviewed SELECT."""
+        # The opt-in author supplies one SELECT, as in other diagnostic hooks.
+        # This conservative filter is not a T-SQL statement parser.
+        query = case.get("sql")
+        if not isinstance(query, str) or not query.lstrip().upper().startswith("SELECT") or ";" in query:
+            return [{"omitted": "diagnostics require one SELECT statement"}]
+        user = case.get("username") or self.suite_metadata.get("username") or self.username
+        password = case.get("password") or self.suite_metadata.get("password") or self.password
+        headers = {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()}
+        headers.update(case.get("headers") or {})
+        remaining = 1024 * 1024
+        results = []
+        for phase in ("IR", "PHYSICAL"):
+            record = {"phase": phase, "source": "post-failure compilation"}
+            try:
+                response = self.execute_sql(database, f"EXPLAIN {phase} " + query, headers,
+                    syntax=self._operation_syntax(case, self.suite_syntax),
+                    session_id=case.get("session_id"), params=case.get("params"), timeout=5,
+                    retry_on_connection_failure=False)
+                if response is None:
+                    record["error"] = "no response"
+                else:
+                    record["status"] = response.status_code
+                    body = response.text
+                    size = len(json.dumps({**record, "body": body}).encode())
+                    if size > remaining - 1024:
+                        record.update(omitted="diagnostic response budget", response_bytes=len(body.encode()))
+                    else:
+                        record["body"] = body
+            except Exception as error:
+                # Neither credentials nor arbitrary exception/request objects
+                # belong in uploaded diagnostics.
+                record["error"] = type(error).__name__
+            remaining -= len(json.dumps(record).encode())
+            results.append(record)
+        return results
+
     def run_test_case(self, case, database):
         current = {"name": case.get("name"), "sql": case.get("sql"), "scm": case.get("scm"),
                    "phase": "cluster" if self.status else "standalone"}
@@ -366,6 +423,8 @@ class ClusterSQLTestRunner(SQLTestRunner):
                 raise DrillFailure("cluster restart/atomic-schema actions require a dedicated recovery scenario")
             ok = super().run_test_case(case, database)
             if not ok:
+                if self.status and "rows" not in current:
+                    self.capture_failure_stacks()
                 raise DrillFailure("ordinary testcase assertions failed")
             if self.status and not self.parallel_group:
                 if "cluster" in current:
@@ -398,6 +457,10 @@ class ClusterSQLTestRunner(SQLTestRunner):
                         sample = exhausted_scan_resource(node, identity, evidence["exhausted_scans"][identity])
                         evidence.setdefault("last_exhausted_scan", {})[identity] = sample
                         print("Last exhausted scan", identity, json.dumps(sample))
+            # The standalone oracle can fail before placement is admitted.
+            # Its explicitly requested diagnostics use the same bounded owner.
+            if case.get("capture_failure_plans") is True:
+                current["failure_plans"] = self.capture_failure_plans(case, database)
             # Keep suite failure accounting in the ordinary runner, including
             # cluster evidence failures after a successful SQL result.
             if not self.failed_tests or self.failed_tests[-1][0] != case.get("name"):
@@ -2484,11 +2547,21 @@ def run_cluster_placement(args, artifacts, journal):
         source.sql("INSERT INTO operator_keys VALUES(42000),(90000),(175000),(245000)")
         source.scm(f'(rebuild (table "{DATABASE}" false "operator_keys" false nil) true false)')
         if args.cluster_operators_only:
+            if (suite or OPERATOR_SUITE).resolve() == OPERATOR_SUITE.resolve():
+                # Load the nonunique source before copying the shared generations.
+                # A heap populated on the live coordinator stays in its local delta.
+                source.sql("CREATE TABLE operator_outer_heap(id INT,value INT,marker INT)")
+                source.sql("INSERT INTO operator_outer_heap SELECT id,id+10,id+100 FROM big_items")
+                source.sql("INSERT INTO operator_outer_heap VALUES(245000,245020,245200)")
+                heap = f'(table "{DATABASE}" false "operator_outer_heap" false nil)'
+                source.scm(f'(partitiontable {heap} (list (list "id" (list 80000 160000 240000))))')
+                source.scm(f'(rebuild {heap} true false)')
             # Both executions must start from the same committed fixture.
             # Rollback restores visibility, but not physical delta generations;
             # copying after the oracle would also propagate committed changes.
             builder.kill()
             operator_shared = directory / "shared-operator-fixture" / DATABASE
+            operator_shared.parent.mkdir()
             shutil.copytree(builder.data_dir / DATABASE, operator_shared)
             operator_system = directory / "system-operator-fixture"
             shutil.copytree(builder.data_dir / "system", operator_system)
@@ -2545,6 +2618,8 @@ def run_cluster_placement(args, artifacts, journal):
                               f"--cluster-join={seed}", f"--cluster-databases={DATABASE}"]
             if node is nodes[0]:
                 node.node_args.append("--cluster-bootstrap")
+            if args.cluster_operators_only and node is not wrong and not node.executor:
+                node.node_args.extend(["-heap-profile", str(node.artifact_dir / "operator-failure.pprof")])
             configure_cluster_io(node, config, shared)
         def status(node):
             value = node.client.scm("(cluster_status)").strip()

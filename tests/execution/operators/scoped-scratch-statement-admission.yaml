@@ -215,6 +215,56 @@ test_cases:
     \ (close_relation_scope scope)\n  (expression_equal? result (list true 0 5)))\n"
   expect:
     result: true
+- name: Transactional SQL temporary data retains whole-statement atomicity on a real duplicate
+  syntax: tsql
+  sql: 'DECLARE @caught INT=0;
+
+    CREATE TABLE #scratch_atomic(id INT NOT NULL PRIMARY KEY);
+
+    INSERT #scratch_atomic VALUES(5);
+
+    BEGIN TRY INSERT #scratch_atomic VALUES(7),(5); END TRY
+
+    BEGIN CATCH SET @caught=1; END CATCH;
+
+    SELECT @caught AS caught,COUNT(*) AS total,SUM(id) AS sum FROM #scratch_atomic;
+
+    DROP TABLE #scratch_atomic;
+
+    '
+  expect:
+    rows: 1
+    data:
+    - caught: 1
+      total: 1
+      sum: 5
+- name: Transactional SQL temporary data retains explicit parent rollback
+  syntax: tsql
+  sql: 'DECLARE @before INT;
+
+    CREATE TABLE #scratch_rollback(id INT);
+
+    INSERT #scratch_rollback VALUES(5);
+
+    BEGIN TRANSACTION;
+
+    INSERT #scratch_rollback VALUES(7);
+
+    SELECT @before=COUNT(*) FROM #scratch_rollback;
+
+    ROLLBACK TRANSACTION;
+
+    SELECT @before AS before_count,COUNT(*) AS after_count,SUM(id) AS sum FROM #scratch_rollback;
+
+    DROP TABLE #scratch_rollback;
+
+    '
+  expect:
+    rows: 1
+    data:
+    - before_count: 2
+      after_count: 1
+      sum: 5
 - name: Nested pure caller producer retains its own scope and exact target directory
   scm: ((globalvars "__test_nested_pure_scratch") false)
   expect:

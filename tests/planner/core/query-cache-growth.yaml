@@ -729,27 +729,30 @@ test_cases:
   - name: Exact dependency guards recompile typed native DML after width alteration
     scm: |
       (begin
-        ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_tsql "memcp-tests" "CREATE TABLE cg_decl_contract (id INT PRIMARY KEY, value NVARCHAR(2))" nil (newsession) nil)))) nil)
-        ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_tsql "memcp-tests" "INSERT INTO cg_decl_contract VALUES (1,N'old')" nil (newsession) nil)))) nil)
-        (define cache (newcachemap)) (define sess (newsession))
+        (define session (newsession)) (session "__tsql_ansi_warnings" false)
+        ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_tsql "memcp-tests" "CREATE TABLE cg_decl_contract (id INT PRIMARY KEY, value NVARCHAR(2))" nil session nil)))) nil)
+        ((lambda (tx) (eval (sql_queryplan_bind_tx_calls (parse_tsql "memcp-tests" "INSERT INTO cg_decl_contract VALUES (1,N'old')" nil session nil)))) nil)
+        (define cache (newcachemap)) (define sess session)
         (define parser (lambda (schema text policy planning tx) (begin
-          (define dimensions ((nth (show (table schema false "cg_decl_contract" false nil)) 1) "Dimensions"))
+          (define dimensions ((nth (show (table schema false "cg_decl_contract" false tx)) 1) "Dimensions"))
           (planner_record_guard_condition
             (list (quote expression_equal?)
-              (list (quote get_assoc) (list (quote nth) (list (quote show) (list (quote table) schema false "cg_decl_contract" false)) 1) "Dimensions")
+              (list (quote get_assoc) (list (quote nth) (list (quote show) (list (quote table) schema false "cg_decl_contract" false nil)) 1) "Dimensions")
               (list (quote quote) dimensions)) planning "semantic")
           (parse_tsql schema text policy planning tx))))
         (define execute (lambda () (sql_execute_formula sess nil
           (cached_parse cache "sql" (list parser (list "exact_guards" true)) "memcp-tests"
             "UPDATE cg_decl_contract SET value=N'longer' WHERE id=1" nil "root" sess false nil)
-          (lambda (_row) nil) (lambda (_fields) nil) '())))
+          (lambda (_row) nil) (lambda (_fields) nil) (list))))
         (execute)
+        (define narrow (scan_lookup nil (table "memcp-tests" false "cg_decl_contract" false nil)
+          (list 372734710317056 (scan_boundary "equal" "id" 0 0 true true "" false) "value") '(1)))
         (altercolumn (table "memcp-tests" false "cg_decl_contract" false nil) "value" "dimensions" '(8))
         (execute)
         (define value (scan_lookup nil (table "memcp-tests" false "cg_decl_contract" false nil)
           (list 372734710317056 (scan_boundary "equal" "id" 0 0 true true "" false) "value") '(1)))
         (droptable "memcp-tests" "cg_decl_contract" true)
-        (equal? value "longer"))
+        (and (equal? narrow "lo") (equal? value "longer")))
     expect: {result: true}
 
   - name: Cached wildcard tracks ADD and DROP without changing the query text

@@ -1,4 +1,5 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
 # DDL Operations Test Suite
 # Data Definition Language: CREATE, DROP, ALTER operations with affected_rows
 
@@ -32,7 +33,6 @@ test_cases:
       result_contains: '"affected_rows"'
       rows: 1
       data: [{affected_rows: 0}]
-
   - name: "Completed MySQL declaration is present: CREATE TABLE basic structure"
     syntax: mysql
     sql: "SHOW CREATE TABLE users"
@@ -44,7 +44,6 @@ test_cases:
       result_contains: '"affected_rows"'
       rows: 1
       data: [{affected_rows: 0}]
-
   - name: "Completed MySQL declaration is present: CREATE TABLE with multiple columns"
     syntax: mysql
     sql: "SHOW CREATE TABLE products"
@@ -56,7 +55,6 @@ test_cases:
       result_contains: '"affected_rows"'
       rows: 1
       data: [{affected_rows: 0}]
-
   - name: "Completed MySQL declaration is present: CREATE TABLE with constraints"
     syntax: mysql
     sql: "SHOW CREATE TABLE orders"
@@ -68,7 +66,6 @@ test_cases:
       result_contains: '"affected_rows"'
       rows: 1
       data: [{affected_rows: 0}]
-
   - name: "Completed MySQL declaration is present: CREATE TABLE with IF NOT EXISTS"
     syntax: mysql
     sql: "SHOW CREATE TABLE customers"
@@ -80,7 +77,6 @@ test_cases:
       result_contains: '"affected_rows"'
       rows: 1
       data: [{affected_rows: 0}]
-
   - name: "Completed MySQL declaration is present: CREATE TABLE with IF NOT EXISTS (already exists)"
     syntax: mysql
     sql: "SHOW CREATE TABLE users"
@@ -100,7 +96,6 @@ test_cases:
       result_contains: '"affected_rows"'
       rows: 1
       data: [{affected_rows: 0}]
-
   - name: "Completed MySQL declaration is present: CREATE TABLE with various data types"
     syntax: mysql
     sql: "SHOW CREATE TABLE test_types"
@@ -112,13 +107,11 @@ test_cases:
       result_contains: '"affected_rows"'
       rows: 1
       data: [{affected_rows: 0}]
-
   - name: "Completed MySQL declaration is present: CREATE TABLE with ENGINE specification"
     syntax: mysql
     sql: "SHOW CREATE TABLE memory_table"
     expect: {rows: 1,data: [{Table: "memory_table"}]}
 
-  # === SHOW OPERATIONS ===
   - name: "SHOW DATABASES"
     sql: "SHOW DATABASES"
     expect: {}  # Environment dependent, just check it runs
@@ -277,18 +270,17 @@ test_cases:
     sql: "DROP INDEX name_prefix_unique ON users"
     expect: {}
 
-  - name: "ALTER TABLE ADD FOREIGN KEY"
-    sql: "ALTER TABLE users ADD FOREIGN KEY (id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE RESTRICT"
+  - name: ALTER TABLE ADD FOREIGN KEY
+    sql: ALTER TABLE users ADD FOREIGN KEY (id) REFERENCES users(id) ON UPDATE CASCADE ON DELETE RESTRICT
     expect:
       error: true
+      contains: foreign
     noncritical: true
-
-  - name: "ALTER TABLE DROP FOREIGN KEY noop"
-    sql: "ALTER TABLE users DROP FOREIGN KEY fk_dummy"
+  - name: ALTER TABLE DROP FOREIGN KEY noop
+    sql: ALTER TABLE users DROP FOREIGN KEY fk_dummy
     expect:
       error: true
 
-  # === LOGICAL VIEW OPERATIONS ===
   - name: "CREATE VIEW stores and expands a logical SELECT"
     sql: |
       CREATE VIEW ddl_view_base (key_id, category, doubled)
@@ -535,6 +527,7 @@ test_cases:
         - true
     cleanup:
     - sql: DROP TABLE IF EXISTS ddl_policy_probe
+
   - name: SET completion retains numeric value
     session_id: set-completion-probe
     sql: SET @completion_value = 10
@@ -618,7 +611,8 @@ test_cases:
       - value: 10
   - name: SET completion retains ordered assignments
     session_id: set-completion-probe
-    sql: SET @completion_value = @completion_value + 1, @completion_copy := @completion_value + 2
+    sql: SET @completion_value = @completion_value + 1, @completion_copy := @completion_value
+      + 2
     expect:
       affected_rows: 0
   - name: SET readback retains ordered assignments
@@ -670,6 +664,7 @@ test_cases:
     sql: SET @completion_value = (SELECT value FROM completion_missing_relation)
     expect:
       error: true
+
 
 cleanup:
   # Clean up created users to keep suite idempotent

@@ -83,7 +83,6 @@ test_cases:
   expect:
     error: true
     contains: 'Conflicting locking hints'
-  noncritical: true
 - name: Hints survive qualified joined source parsing
   sql: SELECT h.id,h.value FROM [dbo].[tsql_hint_rows] AS h WITH (INDEX(0)) INNER JOIN tsql_hint_rows AS r WITH
     (FORCESEEK) ON h.id=r.id WHERE h.id=1

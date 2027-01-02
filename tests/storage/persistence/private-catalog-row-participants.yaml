@@ -1,0 +1,318 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Private tables, views and writes in two databases survive log and checkpoint recovery together.
+setup:
+- scm: (createdatabase "memcp-tests-private-row-peer" false)
+- sql: DROP VIEW IF EXISTS private_row_view
+- sql: DROP TABLE IF EXISTS private_row_commit
+- sql: DROP TABLE IF EXISTS private_row_rollback
+- sql: DROP TABLE IF EXISTS private_row_cancel
+- sql: DROP TABLE IF EXISTS private_row_after_save
+- sql: DROP TABLE IF EXISTS private_row_unaccepted
+- sql: DROP TABLE IF EXISTS private_row_local_suffix
+- sql: DROP TABLE IF EXISTS [memcp-tests-private-row-peer].dbo.private_row_peer_suffix
+- sql: DROP TABLE IF EXISTS private_row_hold
+- sql: DROP TABLE IF EXISTS private_row_seed
+- sql: DROP TABLE IF EXISTS [memcp-tests-private-row-peer].dbo.private_row_peer
+- sql: CREATE TABLE private_row_seed(id INT PRIMARY KEY,value INT)
+- sql: INSERT private_row_seed VALUES(0,10)
+- sql: CREATE TABLE [memcp-tests-private-row-peer].dbo.private_row_peer(id INT PRIMARY KEY,value INT)
+- sql: INSERT [memcp-tests-private-row-peer].dbo.private_row_peer VALUES(0,20)
+- sql: CREATE VIEW private_row_view AS SELECT id,value FROM private_row_seed
+- scm: (createtable "memcp-tests" "private_row_hold" (list (list "column" "owner" "any" (list) (list))) (list "engine"
+    "memory") false nil)
+test_cases:
+- name: Observer reads the original row and view before schema changes
+  sql: SELECT id,value FROM private_row_seed; SELECT id,value FROM private_row_view;
+  expect:
+    data:
+    - id: 0
+      value: 10
+    - id: 0
+      value: 10
+  session_id: private-row-observer
+- name: One original T owns private raw PK and rows in two existing local databases
+  sql: 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+
+    BEGIN TRANSACTION;
+
+    INSERT [memcp-tests-private-row-peer].dbo.private_row_peer VALUES(1,21);
+
+    CREATE TABLE private_row_commit(id INT NOT NULL,value INT NULL);
+
+    ALTER TABLE private_row_commit ADD CONSTRAINT PK_private_row_commit PRIMARY KEY(id);
+
+    INSERT private_row_commit VALUES(7,70);
+
+    UPDATE private_row_seed SET value=11 WHERE id=0;
+
+    ALTER VIEW private_row_view AS SELECT id,value+100 AS value FROM private_row_seed;
+
+    SELECT id,value FROM private_row_commit;
+
+    SELECT id,value FROM private_row_view;
+
+    SELECT @@TRANCOUNT AS depth;'
+  expect:
+    data:
+    - id: 7
+      value: 70
+    - id: 0
+      value: 111
+    - depth: 1
+  session_id: private-row-commit
+- name: One commit publishes private generation and both row journals
+  steps:
+  - session_id: private-row-observer
+    sql: SELECT OBJECT_ID(N'private_row_commit',N'U') AS pending_table
+    expect: {rows: 1, data: [{pending_table: null}]}
+  - session_id: private-row-observer
+    sql: SELECT id,value FROM private_row_seed; SELECT id,value FROM private_row_view;
+    background: true
+    expect: {data: [{id: 0,value: 11},{id: 0,value: 111}]}
+  - scm: |
+      (begin
+        (define wait (lambda (n)
+          (if (not (empty_list? (filter (show_processlist true) (lambda (row)
+            (and (equal? (get_assoc row "Command") "Query")
+              (equal? (get_assoc row "Info") "SELECT id,value FROM private_row_seed")))))) true
+            (<= n 0) false (begin (sleep 0.01) (wait (- n 1))))))
+        (wait 500))
+    expect: {result: true}
+  - session_id: private-row-commit
+    sql: COMMIT TRANSACTION; SELECT id,value FROM private_row_commit; SELECT id,value FROM private_row_view; SELECT
+      @@TRANCOUNT AS depth;
+    expect:
+      data:
+      - id: 7
+        value: 70
+      - id: 0
+        value: 111
+      - depth: 0
+  - wait_for_background: true
+- name: Other database retains seed and exact committed peer row
+  sql: SELECT id,value FROM [memcp-tests-private-row-peer].dbo.private_row_peer ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 0
+      value: 20
+    - id: 1
+      value: 21
+- name: Real crash after joint private and row acknowledgement
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: Restart through the existing runner owner
+  action: restart
+- name: Accepted private generation and VIEW recover together
+  sql: SELECT id,value FROM private_row_commit; SELECT id,value FROM private_row_view;
+  expect:
+    data:
+    - id: 7
+      value: 70
+    - id: 0
+      value: 111
+- name: Accepted other-database rows replay through the same decision
+  sql: SELECT id,value FROM [memcp-tests-private-row-peer].dbo.private_row_peer ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 0
+      value: 20
+    - id: 1
+      value: 21
+- name: Full rollback removes pure private table VIEW row edit and peer suffix
+  sql: 'BEGIN TRANSACTION;
+
+    INSERT [memcp-tests-private-row-peer].dbo.private_row_peer VALUES(2,22);
+
+    CREATE TABLE private_row_rollback(id INT,value INT);
+
+    INSERT private_row_rollback VALUES(8,NULL);
+
+    ALTER VIEW private_row_view AS SELECT id,value+200 AS value FROM private_row_seed;
+
+    SELECT id,value FROM private_row_rollback;
+
+    SELECT id,value FROM private_row_view;
+
+    ROLLBACK TRANSACTION;
+
+    SELECT id,value FROM private_row_view;
+
+    SELECT COUNT(*) AS rejected_peer FROM [memcp-tests-private-row-peer].dbo.private_row_peer WHERE id=2;
+
+    SELECT CASE WHEN OBJECT_ID(N''private_row_rollback'',N''U'') IS NULL THEN 1 ELSE 0 END AS absent;'
+  expect:
+    data:
+    - id: 8
+      value: null
+    - id: 0
+      value: 211
+    - id: 0
+      value: 111
+    - rejected_peer: 0
+    - absent: 1
+  session_id: private-row-rollback
+- name: Savepoint retires only canceled private and peer suffix then retains original T
+  sql: 'BEGIN TRANSACTION;
+
+    INSERT [memcp-tests-private-row-peer].dbo.private_row_peer VALUES(3,33);
+
+    SAVE TRANSACTION before_private;
+
+    CREATE TABLE private_row_cancel(id INT,value INT);
+
+    INSERT private_row_cancel VALUES(9,90);
+
+    ALTER VIEW private_row_view AS SELECT id,value+300 AS value FROM private_row_seed;
+
+    INSERT [memcp-tests-private-row-peer].dbo.private_row_peer VALUES(4,44);
+
+    ROLLBACK TRANSACTION before_private;
+
+    SELECT @@TRANCOUNT AS depth;
+
+    SELECT id,value FROM private_row_view;
+
+    CREATE TABLE private_row_after_save(id INT,value INT);
+
+    INSERT private_row_after_save VALUES(10,NULL);
+
+    COMMIT TRANSACTION;
+
+    SELECT id,value FROM private_row_after_save;
+
+    SELECT COUNT(*) AS canceled_peer FROM [memcp-tests-private-row-peer].dbo.private_row_peer WHERE id=4;
+
+    SELECT CASE WHEN OBJECT_ID(N''private_row_cancel'',N''U'') IS NULL THEN 1 ELSE 0 END AS canceled_table;'
+  expect:
+    data:
+    - depth: 1
+    - id: 0
+      value: 111
+    - id: 10
+      value: null
+    - canceled_peer: 0
+    - canceled_table: 1
+  session_id: private-row-save
+- name: One transaction reads its own private declarations in both local databases
+  sql: |
+    BEGIN TRANSACTION;
+    INSERT [memcp-tests-private-row-peer].dbo.private_row_peer VALUES(5,55);
+    CREATE TABLE private_row_local_suffix(id INT);
+    CREATE TABLE [memcp-tests-private-row-peer].dbo.private_row_peer_suffix(id INT);
+    INSERT private_row_local_suffix VALUES(41);
+    INSERT [memcp-tests-private-row-peer].dbo.private_row_peer_suffix VALUES(42);
+    SELECT id FROM private_row_local_suffix;
+    SELECT id FROM [memcp-tests-private-row-peer].dbo.private_row_peer_suffix;
+    SELECT id,value FROM [memcp-tests-private-row-peer].dbo.private_row_peer WHERE id=5;
+    SELECT @@TRANCOUNT AS depth;
+    SELECT CASE WHEN OBJECT_ID(N'private_row_local_suffix',N'U') IS NULL THEN 1 ELSE 0 END AS absent;
+    SELECT CASE WHEN OBJECT_ID(N'[memcp-tests-private-row-peer].dbo.private_row_peer_suffix',N'U') IS NULL THEN 1 ELSE 0 END AS absent_peer;
+  expect:
+    data:
+    - id: 41
+    - id: 42
+    - id: 5
+      value: 55
+    - depth: 1
+    - absent: 0
+    - absent_peer: 0
+  session_id: private-row-pair
+- name: One rollback removes both private tables and the peer row while retaining the committed view
+  sql: |
+    ROLLBACK TRANSACTION;
+    SELECT @@TRANCOUNT AS depth;
+    SELECT COUNT(*) AS canceled_peer FROM [memcp-tests-private-row-peer].dbo.private_row_peer WHERE id=5;
+    SELECT CASE WHEN OBJECT_ID(N'private_row_local_suffix',N'U') IS NULL THEN 1 ELSE 0 END AS absent;
+    SELECT CASE WHEN OBJECT_ID(N'[memcp-tests-private-row-peer].dbo.private_row_peer_suffix',N'U') IS NULL THEN 1 ELSE 0 END AS absent_peer;
+    SELECT id,value FROM private_row_view;
+  expect:
+    data:
+    - depth: 0
+    - canceled_peer: 0
+    - absent: 1
+    - absent_peer: 1
+    - id: 0
+      value: 111
+  session_id: private-row-pair
+- name: Rebuild/checkpoint every accepted physical row owner
+  scm: "(begin\n (rebuild (table \"memcp-tests\" false \"private_row_seed\" false nil))\n (rebuild (table \"memcp-tests\"\
+    \ false \"private_row_commit\" false nil))\n (rebuild (table \"memcp-tests\" false \"private_row_after_save\"\
+    \ false nil))\n (rebuild (table \"memcp-tests-private-row-peer\" false \"private_row_peer\" false nil)) true)"
+  expect:
+    result: true
+- name: Crash after real checkpoint/rebuild
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: Restart checkpointed owners
+  action: restart
+- name: Checkpoint retains NULL private value and exact public/view state
+  sql: SELECT id,value FROM private_row_after_save; SELECT id,value FROM private_row_commit; SELECT id,value FROM
+    private_row_view;
+  expect:
+    data:
+    - id: 10
+      value: null
+    - id: 7
+      value: 70
+    - id: 0
+      value: 111
+- name: Checkpoint retains only accepted peer values
+  sql: SELECT id,value FROM [memcp-tests-private-row-peer].dbo.private_row_peer ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 0
+      value: 20
+    - id: 1
+      value: 21
+    - id: 3
+      value: 33
+- name: Retain an actual unaccepted private owner until crash
+  scm: "(begin\n (define owner (newsession)) (owner \"username\" \"root\") (tx_begin_acid owner)\n (define tx (owner\
+    \ \"__memcp_tx\"))\n (insert (table \"memcp-tests-private-row-peer\" false \"private_row_peer\" false tx) (list\
+    \ \"id\" \"value\") (list (list 9 99)) (list) nil false nil tx)\n (createtable \"memcp-tests\" \"private_row_unaccepted\"\
+    \ (list (list \"column\" \"id\" \"INT\" (list) (list))) (list \"engine\" \"safe\") false tx)\n (insert (table\
+    \ \"memcp-tests\" false \"private_row_unaccepted\" false tx) (list \"id\") (list (list 90)) (list) nil false\
+    \ nil tx)\n (insert (table \"memcp-tests\" false \"private_row_hold\" false nil) (list \"owner\") (list (list\
+    \ owner))) true)"
+  expect:
+    result: true
+- name: Real crash without accepting private declaration or peer suffix
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: Restart without an invented private decision
+  action: restart
+- name: Unaccepted private and peer rows cannot become committed after restart
+  sql: 'SELECT COUNT(*) AS unaccepted_peer FROM [memcp-tests-private-row-peer].dbo.private_row_peer WHERE id=9;
+
+    SELECT CASE WHEN OBJECT_ID(N''private_row_unaccepted'',N''U'') IS NULL THEN 1 ELSE 0 END AS absent;
+
+    SELECT id,value FROM private_row_view;'
+  expect:
+    data:
+    - unaccepted_peer: 0
+    - absent: 1
+    - id: 0
+      value: 111
+cleanup:
+- sql: DROP VIEW IF EXISTS private_row_view
+- sql: DROP TABLE IF EXISTS private_row_commit
+- sql: DROP TABLE IF EXISTS private_row_rollback
+- sql: DROP TABLE IF EXISTS private_row_cancel
+- sql: DROP TABLE IF EXISTS private_row_after_save
+- sql: DROP TABLE IF EXISTS private_row_unaccepted
+- sql: DROP TABLE IF EXISTS private_row_local_suffix
+- sql: DROP TABLE IF EXISTS [memcp-tests-private-row-peer].dbo.private_row_peer_suffix
+- sql: DROP TABLE IF EXISTS private_row_hold
+- sql: DROP TABLE IF EXISTS private_row_seed
+- scm: (dropdatabase "memcp-tests-private-row-peer" true)

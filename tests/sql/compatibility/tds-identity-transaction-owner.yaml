@@ -7,6 +7,7 @@ metadata:
   isolated: true
 setup:
 - sql: DROP TABLE IF EXISTS tds_identity_owner
+- sql: DROP TABLE IF EXISTS tds_identity_owner_savepoint
 test_cases:
 - name: TDS identity reservations follow replacement original transactions
   tds:
@@ -52,5 +53,48 @@ test_cases:
           label: fresh original
           amount: 7
     - sql: DROP TABLE tds_identity_owner
+- name: TDS identity reservations retain the original savepoint owner
+  tds:
+    statements:
+    - sql: CREATE TABLE tds_identity_owner_savepoint (id INT IDENTITY(1,1) PRIMARY KEY, label NVARCHAR(30),
+        amount INT DEFAULT 7)
+    - sql: BEGIN TRANSACTION
+    - sql: INSERT INTO tds_identity_owner_savepoint (label) VALUES (N'first')
+    - sql: SAVE TRANSACTION identity_point
+    - sql: INSERT INTO tds_identity_owner_savepoint (label) VALUES (N'discarded')
+    - sql: ROLLBACK TRANSACTION identity_point
+    - sql: INSERT INTO tds_identity_owner_savepoint (label) VALUES (N'last')
+    - sql: COMMIT TRANSACTION
+    - sql: SELECT id,label,amount FROM tds_identity_owner_savepoint ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          label: first
+          amount: 7
+        - id: 3
+          label: last
+          amount: 7
+    - sql: BEGIN TRANSACTION
+    - sql: INSERT INTO tds_identity_owner_savepoint (label) VALUES (N'whole rollback')
+    - sql: ROLLBACK TRANSACTION
+    - sql: BEGIN TRANSACTION
+    - sql: INSERT INTO tds_identity_owner_savepoint (label) VALUES (N'fresh original')
+    - sql: COMMIT TRANSACTION
+    - sql: SELECT id,label,amount FROM tds_identity_owner_savepoint ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          label: first
+          amount: 7
+        - id: 3
+          label: last
+          amount: 7
+        - id: 5
+          label: fresh original
+          amount: 7
+    - sql: DROP TABLE tds_identity_owner_savepoint
 cleanup:
 - sql: DROP TABLE IF EXISTS tds_identity_owner
+- sql: DROP TABLE IF EXISTS tds_identity_owner_savepoint

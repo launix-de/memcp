@@ -6,8 +6,10 @@ metadata:
   description: Native account incarnations survive password rotation and cannot be
     inherited by replacement accounts
   version: '1.0'
-setup: []
+setup:
+- sql: DROP TABLE IF EXISTS historical_account_rows
 cleanup:
+- sql: DROP TABLE IF EXISTS historical_account_rows
 - scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS permission_identity_probe"
     nil))
 - scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS permission_identity_history"
@@ -30,6 +32,32 @@ test_cases:
     \ (sql_account_incarnation \"permission_identity_probe\"))\n  (and (regexp_test\
     \ first \"^[0-9a-f-]{36}$\") (equal? first rotated)\n    (regexp_test replacement\
     \ \"^[0-9a-f-]{36}$\") (not (equal? first replacement))))\n"
+  expect:
+    result: true
+# A predecessor has no incarnation column. Dropping an existing column would
+# retire its storage name and exercise a different schema transition.
+- name: Create the historical three-column account layout
+  sql: CREATE TABLE historical_account_rows(username text, password text, admin boolean DEFAULT FALSE) ENGINE=SAFE
+- name: Seed accounts before identity adoption
+  sql: INSERT INTO historical_account_rows VALUES ('root','a',TRUE),('first','b',FALSE),('second','c',FALSE)
+  expect:
+    affected_rows: 3
+- name: Historical native accounts receive distinct incarnations during migration
+  scm: |
+    (begin
+      (define accounts (table "memcp-tests" false "historical_account_rows" false nil))
+      (define lookup (lambda (name)
+        (scan_lookup nil accounts
+          (list 372734710317056 (scan_boundary "equal" "username" 0 0 true true "" false) "sql_principal_id") (list name))))
+      (define ids (lambda () (map (list "root" "first" "second") lookup)))
+      (define adopted (sql_adopt_account_ids accounts))
+      (define before (ids))
+      (define repeated (sql_adopt_account_ids accounts))
+      (and (equal? adopted 3) (equal? repeated 0) (equal? before (ids))
+        (equal? (map before uuid_version) (list 4 4 4))
+        (not (equal? (car before) (cadr before)))
+        (not (equal? (car before) (nth before 2)))
+        (not (equal? (cadr before) (nth before 2)))))
   expect:
     result: true
 - name: Authentication snapshots return the exact current incarnation and reject invalid
@@ -58,3 +86,12 @@ test_cases:
     permission_identity_probe\" \"pw\") id)))"
   expect:
     result: true
+
+- name: Recovered historical accounts retain their data and three distinct identities
+  sql: SELECT username, password, admin, (SELECT COUNT(DISTINCT sql_principal_id) FROM historical_account_rows) AS ids FROM historical_account_rows ORDER BY username
+  expect:
+    rows: 3
+    data:
+    - {username: first, password: b, admin: 0, ids: 3}
+    - {username: root, password: a, admin: 1, ids: 3}
+    - {username: second, password: c, admin: 0, ids: 3}

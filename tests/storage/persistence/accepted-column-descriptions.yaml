@@ -95,6 +95,49 @@ test_cases:
         - id: 2
           label: beta
           width: 70
+- name: Pending initialized identity is described only by its actual original writer
+  max_time: 5
+  critical: true
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: ALTER TABLE meta_identity ADD generated INT NOT NULL IDENTITY(40,1)
+    - connection: owner
+      sql: SELECT id,value,generated,COL_LENGTH(N'meta_identity',N'generated') AS width FROM meta_identity ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 11
+          generated: 40
+          width: 4
+        - id: 2
+          value: 22
+          generated: 41
+          width: 4
+    - connection: observer
+      sql: SELECT COL_LENGTH(N'meta_identity',N'generated') AS width
+      expect:
+        rows: 1
+        data:
+        - width: null
+    - connection: owner
+      sql: COMMIT TRAN
+    - connection: observer
+      sql: SELECT id,value,generated,COL_LENGTH(N'meta_identity',N'generated') AS width FROM meta_identity ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          value: 11
+          generated: 40
+          width: 4
+        - id: 2
+          value: 22
+          generated: 41
+          width: 4
 - name: Pending ordinary CREATE remains missing to foreign description without a table fallback
   max_time: 5
   critical: true
@@ -159,6 +202,41 @@ test_cases:
         - id: 1
           label: kept
           width: 23
+- name: Pending RENAME pairs old accepted name with its old immutable header
+  max_time: 5
+  critical: true
+  tds:
+    statements:
+    - connection: owner
+      sql: BEGIN TRAN
+    - connection: owner
+      sql: EXEC sp_rename N'dbo.meta_before',N'meta_after',N'OBJECT'
+    - connection: owner
+      sql: SELECT COL_LENGTH(N'meta_before',N'label') AS old_width,COL_LENGTH(N'meta_after',N'label') AS new_width
+      expect:
+        rows: 1
+        data:
+        - old_width: null
+          new_width: 31
+    - connection: observer
+      sql: SELECT COL_LENGTH(N'meta_before',N'label') AS old_width,COL_LENGTH(N'meta_after',N'label') AS new_width
+      expect:
+        rows: 1
+        data:
+        - old_width: 31
+          new_width: null
+    - connection: owner
+      sql: COMMIT TRAN
+    - connection: observer
+      sql: SELECT id,label,COL_LENGTH(N'meta_before',N'label') AS old_width,COL_LENGTH(N'META_AFTER',N'LABEL') AS new_width
+        FROM meta_after
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          label: renamed
+          old_width: null
+          new_width: 31
 - name: Nested savepoint amendments do not replace the outer accepted metadata predecessor
   max_time: 5
   critical: true
@@ -228,6 +306,126 @@ test_cases:
     - true
     - meta_width
     - 70
+- name: Accepted column declarations recover through the ordinary native restart owner
+  syntax: mysql
+  sql: SHUTDOWN
+  max_time: 5
+  critical: true
+- name: Recovered metadata and complete stored rows retain the accepted declaration
+  max_time: 5
+  critical: true
+  sql: SELECT id,label,COL_LENGTH(N'meta_width',N'label') AS width FROM meta_width ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      label: alpha
+      width: 70
+    - id: 2
+      label: beta
+      width: 70
+- name: Actual unaccepted CREATE DROP RENAME and ADD keep separate owner and accepted descriptions until crash
+  max_time: 5
+  critical: true
+  steps:
+  - sql: BEGIN TRANSACTION
+    session_id: description_unaccepted_crash
+  - sql: CREATE TABLE meta_unaccepted(id INT,label VARCHAR(33))
+    session_id: description_unaccepted_crash
+  - sql: INSERT meta_unaccepted VALUES(3,'never accepted')
+    session_id: description_unaccepted_crash
+  - sql: ALTER TABLE meta_width ALTER COLUMN label VARCHAR(119) NULL
+    session_id: description_unaccepted_crash
+  - sql: ALTER TABLE meta_width ADD extra INT NULL
+    session_id: description_unaccepted_crash
+  - sql: DROP TABLE meta_drop
+    session_id: description_unaccepted_crash
+  - sql: EXEC sp_rename N'dbo.meta_save',N'meta_crash_after',N'OBJECT'
+    session_id: description_unaccepted_crash
+  - sql: SELECT COL_LENGTH(N'meta_width',N'label') AS width,COL_LENGTH(N'meta_width',N'extra') AS extra,COL_LENGTH(N'meta_drop',N'label')
+      AS dropped,COL_LENGTH(N'meta_save',N'label') AS old_name,COL_LENGTH(N'meta_crash_after',N'label') AS new_name,COL_LENGTH(N'meta_unaccepted',N'label')
+      AS created
+    session_id: description_unaccepted_crash
+    expect:
+      rows: 1
+      data:
+      - width: 119
+        extra: 4
+        dropped: null
+        old_name: null
+        new_name: 17
+        created: 33
+  - sql: SELECT COL_LENGTH(N'meta_width',N'label') AS width,COL_LENGTH(N'meta_width',N'extra') AS extra,COL_LENGTH(N'meta_drop',N'label')
+      AS dropped,COL_LENGTH(N'meta_save',N'label') AS old_name,COL_LENGTH(N'meta_crash_after',N'label') AS new_name,COL_LENGTH(N'meta_unaccepted',N'label')
+      AS created
+    session_id: description_crash_observer
+    expect:
+      rows: 1
+      data:
+      - width: 70
+        extra: null
+        dropped: 23
+        old_name: 17
+        new_name: null
+        created: null
+  - scm: (crash)
+    expect:
+      interrupted_ok: true
+- name: A real crash retires the unaccepted original owner before native recovery
+  action: restart
+  max_time: 5
+  critical: true
+- name: Recovered metadata selects accepted generations and excludes every unaccepted namespace change
+  sql: SELECT COL_LENGTH(N'meta_width',N'label') AS width,COL_LENGTH(N'meta_width',N'extra') AS extra,COL_LENGTH(N'meta_drop',N'label')
+    AS dropped,COL_LENGTH(N'meta_save',N'label') AS old_name,COL_LENGTH(N'meta_crash_after',N'label') AS new_name,COL_LENGTH(N'meta_unaccepted',N'label')
+    AS created
+  max_time: 5
+  critical: true
+  expect:
+    rows: 1
+    data:
+    - width: 70
+      extra: null
+      dropped: 23
+      old_name: 17
+      new_name: null
+      created: null
+- name: Recovered pending DROP preserves its complete original row
+  max_time: 5
+  critical: true
+  sql: SELECT id,label,COL_LENGTH(N'meta_drop',N'label') AS width FROM meta_drop
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      label: kept
+      width: 23
+- name: Recovered pending RENAME restores its complete original row
+  max_time: 5
+  critical: true
+  sql: SELECT id,label,COL_LENGTH(N'meta_save',N'label') AS width FROM meta_save
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      label: saved
+      width: 17
+- name: Recovered abandoned ADD and widening retain complete accepted rows and dimensions
+  max_time: 5
+  critical: true
+  sql: SELECT id,label,COL_LENGTH(N'meta_width',N'label') AS width,COL_LENGTH(N'meta_width',N'extra') AS extra FROM meta_width
+    ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+      label: alpha
+      width: 70
+      extra: null
+    - id: 2
+      label: beta
+      width: 70
+      extra: null
 - name: A case variant reaches policy under the catalog name before any width is returned
   scm: |
     (begin

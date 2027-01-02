@@ -11,11 +11,32 @@ setup:
 - sql: CREATE TABLE numeric_samples (id INT PRIMARY KEY, amount INT, spelling NVARCHAR(50))
 - sql: INSERT INTO numeric_samples VALUES (1,-3,N'12.5'),(2,0,N'invalid'),(3,4,NULL)
 cleanup:
+- sql: DROP PROCEDURE IF EXISTS numeric_precision_temporary
 - sql: DROP PROCEDURE IF EXISTS numeric_precision_invalid_parameter
 - sql: DROP PROCEDURE IF EXISTS numeric_precision_invalid_variable
 - sql: DROP TABLE IF EXISTS numeric_precision_invalid_column
 - sql: DROP TABLE numeric_samples
 test_cases:
+- name: Numeric calls retain argument types through comments and qualified columns
+  sql: |
+    SELECT n.id, aBs /* operand */ (n.amount) AS magnitude,
+           FLOOR(n.amount) AS low_value, ceiling(n.amount) AS high_value,
+           SQUARE(n.amount) AS squared, SqRt(ABS(n.amount)*ABS(n.amount)) AS root_value
+    FROM numeric_samples AS n ORDER BY n.id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, magnitude: 3, low_value: -3, high_value: -3, squared: 9, root_value: 3}
+    - {id: 2, magnitude: 0, low_value: 0, high_value: 0, squared: 0, root_value: 0}
+    - {id: 3, magnitude: 4, low_value: 4, high_value: 4, squared: 16, root_value: 4}
+- name: Scalar identifiers and longer names remain ordinary column references
+  sql: |
+    SELECT d.[ABS], d.square_value, d.flooring, d.[CEILING], d.sqrt2
+    FROM (SELECT 1 AS [ABS], 2 AS square_value, 3 AS flooring, 4 AS [CEILING], 5 AS sqrt2) AS d
+  expect:
+    rows: 1
+    data:
+    - {ABS: 1, square_value: 2, flooring: 3, CEILING: 4, sqrt2: 5}
 - name: Single precision CONVERT follows the SQL Server maximum result contract
   sql: SELECT CONVERT(NUMERIC(50),'123') AS numeric_value,CONVERT(DECIMAL(50),'456') AS decimal_value
   expect: {data: [{numeric_value: 123,decimal_value: 456}]}
@@ -35,6 +56,17 @@ test_cases:
       expect:
         data: [{numeric_value: '123',decimal_value: '456'}]
         column_types: [{name: numeric_value,type: DECIMAL,precision: 38,scale: 0},{name: decimal_value,type: DECIMAL,precision: 38,scale: 0}]
+- name: Stored conversion syntax retains its original precision spelling
+  sql: |
+    CREATE PROCEDURE numeric_precision_temporary AS BEGIN
+      CREATE TABLE #precision_input(value VARCHAR(30));
+      INSERT #precision_input VALUES('12'),('30');
+      SELECT SUM(CONVERT(NUMERIC(50),value)) AS total FROM #precision_input;
+    END
+  expect: {rows: 0}
+- name: Stored conversions execute over actual temporary source rows
+  sql: EXEC numeric_precision_temporary
+  expect: {data: [{total: 42}]}
 - name: Explicit zero scale does not use single precision normalization
   sql: SELECT CONVERT(NUMERIC(50,0),'123')
   expect: {error: true}
@@ -172,6 +204,17 @@ test_cases:
 - name: Monetary product narrowing uses the existing four decimal place cast
   sql: SELECT CAST(0.3333 AS MONEY)*CAST(0.3333 AS MONEY) AS rounded,CAST(-0.3333 AS MONEY)*CAST(0.3333 AS MONEY) AS negative
   expect: {rows: 1,data: [{rounded: 0.1111,negative: -0.1111}]}
+- name: Stored numeric formulas compose currency POWER multiplication and CEILING
+  tds:
+    statements:
+    - sql: |
+        CREATE FUNCTION dbo.ceiling_currency(@amount MONEY,@digits SMALLINT=2) RETURNS FLOAT AS BEGIN
+          DECLARE @value FLOAT;
+          SET @value=CEILING(@amount*POWER(CAST(10 AS SMALLMONEY),@digits))*POWER(CAST(10 AS SMALLMONEY),-1*@digits);
+          RETURN @value;
+        END
+    - sql: SELECT dbo.ceiling_currency(1.2345,DEFAULT) AS amount,dbo.ceiling_currency(-1.2345,DEFAULT) AS negative,dbo.ceiling_currency(NULL,DEFAULT) AS missing
+      expect: {rows: 1,data: [{amount: 1.24,negative: -1.23,missing: null}]}
 - name: Resolved integer columns use the higher currency declaration on either side
   sql: |
     SELECT id, amount * CAST(1.25 AS SMALLMONEY) AS product,

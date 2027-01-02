@@ -1,0 +1,221 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Actual crash WAL and checkpoint recovery preserve accepted and aborted
+    comparison policy
+setup:
+- sql: DROP TABLE IF EXISTS comparison_wal_commit
+- sql: DROP TABLE IF EXISTS comparison_wal_abort
+- sql: DROP TABLE IF EXISTS comparison_wal_pending
+- sql: CREATE TABLE comparison_wal_commit(id INT PRIMARY KEY,v VARCHAR(8) COLLATE
+    utf8mb4_bin NULL)
+- sql: INSERT comparison_wal_commit VALUES(1,'a'),(2,'A'),(3,NULL)
+- sql: CREATE TABLE comparison_wal_abort(id INT PRIMARY KEY,v VARCHAR(8) COLLATE utf8mb4_bin
+    NULL)
+- sql: INSERT comparison_wal_abort VALUES(1,'a'),(2,'A'),(3,NULL)
+- sql: CREATE TABLE comparison_wal_pending(id INT PRIMARY KEY,v VARCHAR(8) COLLATE
+    utf8mb4_bin NULL)
+- sql: INSERT comparison_wal_pending VALUES(1,'a'),(2,'A'),(3,NULL)
+test_cases:
+- name: Accepted metadata only comparison and rolled back comparison use distinct
+    original decisions
+  sql: BEGIN TRANSACTION; ALTER TABLE comparison_wal_commit ALTER COLUMN v VARCHAR(8)
+    COLLATE utf8mb4_general_ci NULL; COMMIT TRANSACTION; BEGIN TRANSACTION; ALTER
+    TABLE comparison_wal_abort ALTER COLUMN v VARCHAR(8) COLLATE utf8mb4_general_ci
+    NULL; ROLLBACK TRANSACTION
+- name: Keep an unaccepted comparison in its actual original transaction until interruption
+  steps:
+  - sql: BEGIN TRANSACTION; ALTER TABLE comparison_wal_pending ALTER COLUMN v VARCHAR(8)
+      COLLATE utf8mb4_general_ci NULL
+    session_id: comparison_unaccepted_wal
+  - sql: SELECT collation_name,@@TRANCOUNT AS depth FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_wal_pending')
+      AND name=N'v'
+    session_id: comparison_unaccepted_wal
+    expect:
+      rows: 1
+      data:
+      - collation_name: utf8mb4_general_ci
+        depth: 1
+  - sql: SELECT id FROM comparison_wal_pending WHERE v='a' ORDER BY id
+    session_id: comparison_unaccepted_wal
+    expect:
+      rows: 2
+      data:
+      - id: 1
+      - id: 2
+  - sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_wal_pending')
+      AND name=N'v'
+    session_id: comparison_unaccepted_observer
+    expect:
+      rows: 1
+      data:
+      - collation_name: utf8mb4_bin
+- name: Crash before shutdown can checkpoint new comparison decisions
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: Runner restarts selected V33 WAL authority
+  action: restart
+- name: WAL recovery 5 SELECT id,v
+  sql: SELECT id,v FROM comparison_wal_commit ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: a
+    - id: 2
+      v: A
+    - id: 3
+      v: null
+- name: WAL recovery 6 SELECT collation_name
+  sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_wal_commit')
+    AND name=N'v'
+  expect:
+    rows: 1
+    data:
+    - collation_name: utf8mb4_general_ci
+- name: WAL recovery 7 SELECT id
+  sql: SELECT id FROM comparison_wal_commit WHERE v='a' ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 2
+- name: WAL recovery 8 SELECT id,v
+  sql: SELECT id,v FROM comparison_wal_abort ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: a
+    - id: 2
+      v: A
+    - id: 3
+      v: null
+- name: WAL recovery 9 SELECT collation_name
+  sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_wal_abort')
+    AND name=N'v'
+  expect:
+    rows: 1
+    data:
+    - collation_name: utf8mb4_bin
+- name: WAL recovery 10 SELECT id
+  sql: SELECT id FROM comparison_wal_abort WHERE v='a' ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+- name: WAL recovery 11 SELECT id,v
+  sql: SELECT id,v FROM comparison_wal_pending ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: a
+    - id: 2
+      v: A
+    - id: 3
+      v: null
+- name: WAL recovery 12 SELECT collation_name
+  sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_wal_pending')
+    AND name=N'v'
+  expect:
+    rows: 1
+    data:
+    - collation_name: utf8mb4_bin
+- name: WAL recovery 13 SELECT id
+  sql: SELECT id FROM comparison_wal_pending WHERE v='a' ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+- name: Checkpoint accepted and restored physical comparison inputs
+  scm: (begin (rebuild (table "memcp-tests" false "comparison_wal_commit" false nil)
+    true false nil true) (rebuild (table "memcp-tests" false "comparison_wal_abort"
+    false nil) true false nil true) true)
+  expect:
+    result: true
+- name: Crash after actual comparison checkpoint
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: Runner restarts checkpointed comparison headers
+  action: restart
+- name: Checkpoint recovery 17 SELECT id,v
+  sql: SELECT id,v FROM comparison_wal_commit ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: a
+    - id: 2
+      v: A
+    - id: 3
+      v: null
+- name: Checkpoint recovery 18 SELECT collation_name
+  sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_wal_commit')
+    AND name=N'v'
+  expect:
+    rows: 1
+    data:
+    - collation_name: utf8mb4_general_ci
+- name: Checkpoint recovery 19 SELECT id
+  sql: SELECT id FROM comparison_wal_commit WHERE v='a' ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - id: 1
+    - id: 2
+- name: Checkpoint recovery 20 SELECT id,v
+  sql: SELECT id,v FROM comparison_wal_abort ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: a
+    - id: 2
+      v: A
+    - id: 3
+      v: null
+- name: Checkpoint recovery 21 SELECT collation_name
+  sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_wal_abort')
+    AND name=N'v'
+  expect:
+    rows: 1
+    data:
+    - collation_name: utf8mb4_bin
+- name: Checkpoint recovery 22 SELECT id
+  sql: SELECT id FROM comparison_wal_abort WHERE v='a' ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+- name: Checkpoint recovery 23 SELECT id,v
+  sql: SELECT id,v FROM comparison_wal_pending ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      v: a
+    - id: 2
+      v: A
+    - id: 3
+      v: null
+- name: Checkpoint recovery 24 SELECT collation_name
+  sql: SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'comparison_wal_pending')
+    AND name=N'v'
+  expect:
+    rows: 1
+    data:
+    - collation_name: utf8mb4_bin
+- name: Checkpoint recovery 25 SELECT id
+  sql: SELECT id FROM comparison_wal_pending WHERE v='a' ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+cleanup:
+- sql: DROP TABLE IF EXISTS comparison_wal_pending
+- sql: DROP TABLE IF EXISTS comparison_wal_abort
+- sql: DROP TABLE IF EXISTS comparison_wal_commit

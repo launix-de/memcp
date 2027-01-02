@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import importlib.util
 import io
-import sys
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -749,6 +749,126 @@ class ClusterSuiteTests(unittest.TestCase):
 						mock.patch("builtins.print"):
 					self.assertEqual(runner.run_test_case(case, "memcp-tests"), passed)
 
+
+class ClusterFailurePlanTests(unittest.TestCase):
+	def runner(self, directory, status=True):
+		from types import SimpleNamespace
+		nodes = [SimpleNamespace(index=i, port=i+1, password="admin", database="memcp-tests")
+			for i in range(2)]
+		snapshot = lambda node: {"state": {"self": {"id": f"node-{node.index}"}, "received": 0, "delegated": 0},
+			"budget": {"MemoryBudget": 100}}
+		return replication.ClusterSQLTestRunner(nodes[0], nodes, directory, [],
+			directory / "report.json", snapshot if status else None)
+
+	def test_missing_cluster_response_captures_only_live_profiled_children_once(self):
+		with tempfile.TemporaryDirectory() as temp:
+			runner = self.runner(Path(temp))
+			def child(profile=True, wrapper=False, exited=False):
+				node = mock.Mock(spec=replication.Node)
+				node.node_args = ["-heap-profile", "failure.pprof"] if profile else []
+				node.executor = ["wrapper"] if wrapper else []
+				node.process = mock.Mock()
+				node.process.poll.return_value = 0 if exited else None
+				return node
+			live, exited, wrapper, unarmed = child(), child(exited=True), child(wrapper=True), child(False)
+			scheme_flag = child()
+			scheme_flag.node_args = ["--heap-profile=failure.pprof"]
+			runner.nodes = [live, exited, wrapper, unarmed, scheme_flag]
+			with mock.patch.object(replication.SQLTestRunner, "run_test_case", return_value=False), mock.patch("builtins.print"):
+				for name in ("timeout", "cascade"):
+					self.assertFalse(runner.run_test_case({"name": name, "scm": "(+ 1 1)"}, "memcp-tests"))
+			self.assertEqual([r["status"] for r in runner.results], ["failed", "failed"])
+			live.process.send_signal.assert_called_once_with(replication.signal.SIGUSR1)
+			for other in (exited, wrapper, unarmed, scheme_flag):
+				other.process.send_signal.assert_not_called()
+
+	def test_only_failed_cluster_cases_capture_bounded_same_context_plans(self):
+		from types import SimpleNamespace
+		for syntax in (None, "mysql", "psql"):
+			for passed, cluster in ((True, True), (False, True), (False, False)):
+				with self.subTest(syntax=syntax, passed=passed, cluster=cluster), tempfile.TemporaryDirectory() as temp:
+					runner = self.runner(Path(temp), cluster)
+					runner.suite_syntax = "tsql"
+					calls = []
+					def execute(database, query, *args, **kwargs):
+						calls.append((query, args, kwargs))
+						if query.startswith("EXPLAIN"):
+							return SimpleNamespace(status_code=200, text='{"code":"retained"}', headers={})
+						return SimpleNamespace(status_code=200, text='{"n":1}' if passed else '{"n":0}', headers={})
+					case = {"name": "original result", "syntax": syntax, "username": "member",
+						"password": "fixture-only", "headers": {"X-Probe": "retained"},
+						"session_id": "same-session", "params": [7], "sql": "SELECT 1 AS n",
+						"capture_failure_plans": True, "expect": {"data": [{"n": 1}]}}
+					with mock.patch.object(replication, "io_stats", return_value={}), \
+							mock.patch.object(runner, "ensure_database"), \
+							mock.patch.object(runner, "execute_sql", side_effect=execute), mock.patch("builtins.print"):
+						self.assertEqual(runner.run_test_case(case, "memcp-tests"), passed)
+					result = json.loads((Path(temp) / "report.json").read_text())[-1]
+					self.assertEqual(result["status"], "passed" if passed else "failed")
+					self.assertEqual(result["phase"], "cluster" if cluster else "standalone")
+					self.assertEqual(result["rows"], [{"n": int(passed)}])
+					diagnostics = [call for call in calls if call[0].startswith(("EXPLAIN IR ", "EXPLAIN PHYSICAL "))]
+					self.assertEqual(len(diagnostics), 0 if passed else 2)
+					if diagnostics:
+						self.assertEqual([item["phase"] for item in result["failure_plans"]], ["IR", "PHYSICAL"])
+						self.assertTrue(all(item["body"] == '{"code":"retained"}' for item in result["failure_plans"]))
+						for _query, args, kwargs in diagnostics:
+							self.assertEqual(args[0]["X-Probe"], "retained")
+							self.assertEqual(args[0]["Authorization"], "Basic bWVtYmVyOmZpeHR1cmUtb25seQ==")
+							self.assertEqual(kwargs, {"syntax": syntax or "tsql", "session_id": "same-session",
+								"params": [7], "timeout": 5, "retry_on_connection_failure": False})
+					else:
+						self.assertNotIn("failure_plans", result)
+
+
+	def test_diagnostic_remote_activity_cannot_satisfy_the_original_case(self):
+		from types import SimpleNamespace
+		with tempfile.TemporaryDirectory() as temp:
+			runner = self.runner(Path(temp))
+			counter = [0]
+			runner.status = lambda node: {"state": {"self": {"id": f"node-{node.index}"},
+				"received": counter[0] if node.index else 0,
+				"delegated": counter[0] if node.index == 0 else 0}, "budget": {"MemoryBudget": 100}}
+			def execute(_database, query, *args, **kwargs):
+				if query.startswith(("EXPLAIN IR ", "EXPLAIN PHYSICAL ")):
+					counter[0] += 1
+				return SimpleNamespace(status_code=200,
+					text='{"code":"retained"}' if query.startswith("EXPLAIN") else '{"n":1}', headers={})
+			case = {"name": "correct local rows are insufficient", "sql": "SELECT 1 AS n",
+				"capture_failure_plans": True,
+				"expect": {"data": [{"n": 1}], "cluster": {"min_remote_shards": 1}}}
+			with mock.patch.object(replication, "io_stats", return_value={}), \
+					mock.patch.object(runner, "ensure_database"), \
+					mock.patch.object(runner, "execute_sql", side_effect=execute), mock.patch("builtins.print"):
+				self.assertFalse(runner.run_test_case(case, "memcp-tests"))
+			self.assertEqual(counter[0], 2)
+			self.assertEqual(runner.results[-1]["cluster"]["remote_shards"], 0)
+			self.assertEqual(runner.results[-1]["rows"], [{"n": 1}])
+			self.assertEqual(runner.results[-1]["status"], "failed")
+
+	def test_large_or_failed_diagnostics_do_not_publish_unbounded_or_secret_details(self):
+		from types import SimpleNamespace
+		with tempfile.TemporaryDirectory() as temp:
+			runner = self.runner(Path(temp))
+			response = SimpleNamespace(status_code=200, text="é" * (1024 * 1024))
+			with mock.patch.object(runner, "execute_sql", return_value=response):
+				plans = runner.capture_failure_plans({"sql": "SELECT 1"}, "memcp-tests")
+			self.assertTrue(all(item["omitted"] == "diagnostic response budget" for item in plans))
+			self.assertTrue(all("body" not in item for item in plans))
+			self.assertLess(len(json.dumps(plans).encode()), 4096)
+			with mock.patch.object(runner, "execute_sql", side_effect=RuntimeError("fixture-secret")):
+				plans = runner.capture_failure_plans({"sql": "SELECT 1"}, "memcp-tests")
+			self.assertEqual([item["error"] for item in plans], ["RuntimeError", "RuntimeError"])
+			self.assertNotIn("fixture-secret", json.dumps(plans))
+
+	def test_nonselect_and_explicit_batch_inputs_are_declined(self):
+		with tempfile.TemporaryDirectory() as temp:
+			runner = self.runner(Path(temp))
+			for query in ("SELECT 1; DELETE FROM items", "UPDATE items SET n=1", "-- comment\nSELECT 1", None):
+				with self.subTest(query=query), mock.patch.object(runner, "execute_sql") as execute:
+					result = runner.capture_failure_plans({"sql": query}, "memcp-tests")
+					execute.assert_not_called()
+					self.assertIn("omitted", result[0])
 
 
 class SharedFilesystemFixtureTests(unittest.TestCase):

@@ -349,6 +349,22 @@ test_cases:
   scm: (begin (define column (show (table "memcp-tests" false "row_guid_drop_property" false nil) "column" "guid" false)) (and ((column "Properties") "tsql.rowguidcol") (equal? ((column "Properties") "client.marker") 7)))
   expect:
     result: true
+- name: Declared DEFAULT policy refuses DROP without retiring the row marker
+  setup:
+  - sql: DROP TABLE IF EXISTS row_guid_drop_default
+  - sql: CREATE TABLE row_guid_drop_default(id INT PRIMARY KEY,guid UNIQUEIDENTIFIER ROWGUIDCOL NOT NULL DEFAULT('00000000-0000-0000-0000-000000000001'))
+  - sql: INSERT row_guid_drop_default(id) VALUES(1)
+  sql: ALTER TABLE row_guid_drop_default DROP COLUMN guid
+  expect:
+    error: true
+    contains: DROP COLUMN requires its DEFAULT constraint to be removed first
+- name: Default refusal preserves its scalar and complete marker declaration
+  sql: SELECT id,guid FROM row_guid_drop_default
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      guid: 00000000-0000-0000-0000-000000000001
 - name: Foreign dependency refuses marked column retirement atomically
   setup:
   - sql: DROP TABLE IF EXISTS row_guid_drop_foreign
@@ -371,6 +387,8 @@ test_cases:
     error: true
 - name: Marked dependency fixture cleanup row_guid_drop_property
   sql: DROP TABLE row_guid_drop_property
+- name: Marked dependency fixture cleanup row_guid_drop_default
+  sql: DROP TABLE row_guid_drop_default
 - name: Marked dependency fixture cleanup row_guid_drop_foreign
   sql: DROP TABLE row_guid_drop_foreign
 - name: Marked dependency fixture cleanup row_guid_drop_parent

@@ -1,0 +1,347 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SOURCE ONLY: prior10 cases retained exactly; appended completeprogramme case
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Complete temporary pipeline results and selected/absent/recreated native generation guard controls
+setup:
+- sql: DROP TABLE IF EXISTS pipeline_pay
+- sql: DROP TABLE IF EXISTS pipeline_history
+- sql: CREATE TABLE pipeline_pay(mandate INT,employee INT,y INT,m INT,d INT,kind INT,basis INT,amount INT)
+- sql: CREATE TABLE pipeline_history(mandate INT,employee INT,period INT,health INT,care INT,kind INT)
+- sql: INSERT pipeline_pay VALUES(1,10,2026,1,1,0,0,0),(1,11,2026,2,1,20,0,0),(1,12,2026,2,1,0,0,0),(1,13,2025,1,1,0,0,0)
+- sql: INSERT pipeline_history VALUES(1,10,20250101,5,2,0),(1,10,20260101,7,3,0),(1,10,20260201,90,9,0),(1,11,20260101,NULL,3,20),(1,12,20260101,0,0,0)
+test_cases:
+- name: Three temporary grouped copies with explicit execution boundaries
+  tds:
+    statements:
+    - sql: 'SELECT mandate,employee,y,m,d,y*10000+m*100+d AS period INTO #filter FROM pipeline_pay WHERE y=2026
+        AND (kind=0 OR kind=20) AND (basis=0 OR amount=0) GROUP BY mandate,employee,y,m,d,y*10000+m*100+d'
+    - sql: 'SELECT #filter.mandate,#filter.employee,#filter.y,#filter.m,#filter.d,#filter.period,MAX(h.period)
+        AS max_period INTO #latest FROM #filter INNER JOIN pipeline_history h ON #filter.mandate=h.mandate
+        AND #filter.employee=h.employee AND #filter.period>=h.period GROUP BY #filter.mandate,#filter.employee,#filter.period,#filter.y,#filter.m,#filter.d'
+    - sql: 'SELECT #latest.*,health+care AS amount INTO #updates FROM #latest INNER JOIN pipeline_history h
+        ON #latest.mandate=h.mandate AND #latest.employee=h.employee AND #latest.max_period=h.period WHERE
+        health+care<>0 AND (kind=0 OR kind=20)'
+    - sql: 'SELECT * FROM #updates ORDER BY employee'
+      expect: &id001
+        rows: 1
+        data:
+        - mandate: 1
+          employee: 10
+          y: 2026
+          m: 1
+          d: 1
+          period: 20260101
+          max_period: 20260101
+          amount: 10
+- name: Three temporary grouped copies in one original-style batch
+  tds:
+    statements:
+    - sql: 'SELECT mandate,employee,y,m,d,y*10000+m*100+d AS period INTO #filter FROM pipeline_pay WHERE y=2026
+        AND (kind=0 OR kind=20) AND (basis=0 OR amount=0) GROUP BY mandate,employee,y,m,d,y*10000+m*100+d;
+
+        SELECT #filter.mandate,#filter.employee,#filter.y,#filter.m,#filter.d,#filter.period,MAX(h.period)
+        AS max_period INTO #latest FROM #filter INNER JOIN pipeline_history h ON #filter.mandate=h.mandate
+        AND #filter.employee=h.employee AND #filter.period>=h.period GROUP BY #filter.mandate,#filter.employee,#filter.period,#filter.y,#filter.m,#filter.d;
+
+        SELECT #latest.*,health+care AS amount INTO #updates FROM #latest INNER JOIN pipeline_history h ON
+        #latest.mandate=h.mandate AND #latest.employee=h.employee AND #latest.max_period=h.period WHERE health+care<>0
+        AND (kind=0 OR kind=20)'
+    - sql: 'SELECT * FROM #updates ORDER BY employee'
+      expect: *id001
+- name: Warm temporary reads observe actual inserted rows and NULL payloads
+  tds:
+    statements:
+    - sql: 'CREATE TABLE #guard_rows(id INT,value INT)'
+    - sql: 'INSERT #guard_rows VALUES(1,10)'
+    - sql: 'SELECT id,value FROM #guard_rows ORDER BY id'
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 10
+    - sql: 'INSERT #guard_rows VALUES(2,NULL),(3,30)'
+    - sql: 'SELECT id,value FROM #guard_rows ORDER BY id'
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 10
+        - id: 2
+          value: null
+        - id: 3
+          value: 30
+- name: DROP absence and recreated generation cannot reuse stale temporary rows
+  tds:
+    statements:
+    - sql: 'CREATE TABLE #guard_generation(id INT,value INT)'
+    - sql: 'INSERT #guard_generation VALUES(1,11)'
+    - sql: 'SELECT id,value FROM #guard_generation ORDER BY id'
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 11
+    - sql: 'DROP TABLE #guard_generation'
+    - sql: 'SELECT id,value FROM #guard_generation ORDER BY id'
+      expect:
+        error: true
+        contains:
+        - local temporary table does not exist
+    - sql: 'CREATE TABLE #guard_generation(id INT,value INT)'
+    - sql: 'INSERT #guard_generation VALUES(2,22),(3,NULL)'
+    - sql: 'SELECT id,value FROM #guard_generation ORDER BY id'
+      expect:
+        rows: 2
+        data:
+        - id: 2
+          value: 22
+        - id: 3
+          value: null
+- name: Incompatible recreated declaration keeps the missing-column guard
+  tds:
+    statements:
+    - sql: 'CREATE TABLE #guard_schema(id INT,value INT)'
+    - sql: 'INSERT #guard_schema VALUES(1,10)'
+    - sql: 'SELECT id,value FROM #guard_schema'
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 10
+    - sql: 'DROP TABLE #guard_schema'
+    - sql: 'CREATE TABLE #guard_schema(id INT,label NVARCHAR(8))'
+    - sql: 'INSERT #guard_schema VALUES(2,N''fresh''),(3,NULL)'
+    - sql: 'SELECT id,value FROM #guard_schema'
+      expect:
+        error: true
+    - sql: 'SELECT id,label FROM #guard_schema ORDER BY id'
+      expect:
+        rows: 2
+        data:
+        - id: 2
+          label: fresh
+        - id: 3
+          label: null
+- name: Selected temporary namespace belongs to its real connection
+  session_id: guard_namespace_owner
+  sql: 'DROP TABLE IF EXISTS #guard_private; CREATE TABLE #guard_private(id INT); INSERT #guard_private VALUES(17);
+    SELECT id FROM #guard_private'
+  expect:
+    rows: 1
+    data:
+    - id: 17
+- name: Another connection cannot borrow a private temporary namespace
+  session_id: guard_namespace_observer
+  sql: 'SELECT id FROM #guard_private'
+  expect:
+    error: true
+    contains: local temporary table does not exist
+- name: Absent SELECT INTO source cannot create a declaration-only fake success
+  tds:
+    statements:
+    - sql: 'SELECT id INTO #must_not_exist FROM #missing_guard_source'
+      expect:
+        error: true
+        contains:
+        - local temporary table does not exist
+    - sql: 'SELECT id FROM #must_not_exist'
+      expect:
+        error: true
+        contains:
+        - local temporary table does not exist
+- name: Original transaction and savepoint restore the prior temporary generation
+  tds:
+    statements:
+    - sql: 'CREATE TABLE #guard_save(id INT,value INT)'
+    - sql: 'INSERT #guard_save VALUES(1,11)'
+    - sql: BEGIN TRANSACTION
+    - sql: SAVE TRANSACTION guard_before_replace
+    - sql: 'DROP TABLE #guard_save'
+    - sql: 'CREATE TABLE #guard_save(id INT,value INT)'
+    - sql: 'INSERT #guard_save VALUES(2,22)'
+    - sql: 'SELECT id,value FROM #guard_save'
+      expect:
+        rows: 1
+        data:
+        - id: 2
+          value: 22
+    - sql: ROLLBACK TRANSACTION guard_before_replace
+    - sql: 'SELECT id,value FROM #guard_save'
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 11
+    - sql: COMMIT TRANSACTION
+    - sql: 'SELECT id,value FROM #guard_save'
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 11
+- name: Selected namespace cleanup leaves no name in the original connection
+  session_id: guard_namespace_owner
+  sql: 'DROP TABLE #guard_private; SELECT id FROM #guard_private'
+  expect:
+    error: true
+    contains: local temporary table does not exist
+- name: Complete temporary-copy programme disables the trigger only for its reversed update and retains original
+    rollback
+  setup:
+  - sql: DROP TRIGGER IF EXISTS pipeline_update_probe
+  - sql: DROP TABLE IF EXISTS pipeline_trigger_events
+  - sql: UPDATE pipeline_pay SET amount=NULL WHERE employee=11
+  - sql: CREATE TABLE pipeline_trigger_events(employee INT,amount INT)
+  - sql: CREATE TRIGGER pipeline_update_probe ON pipeline_pay AFTER UPDATE AS INSERT pipeline_trigger_events(employee,amount)
+      SELECT employee,amount FROM inserted
+  tds:
+    statements:
+    - sql: "BEGIN TRANSACTION;\nSELECT mandate,employee,y,m,d,y*10000+m*100+d AS period INTO #filter FROM pipeline_pay\
+        \ WHERE y=2026 AND (kind=0 OR kind=20) AND (basis=0 OR amount=0) GROUP BY mandate,employee,y,m,d,y*10000+m*100+d;\n\
+        SELECT #filter.mandate,#filter.employee,#filter.y,#filter.m,#filter.d,#filter.period,MAX(h.period)\
+        \ AS max_period INTO #latest FROM #filter INNER JOIN pipeline_history h ON #filter.mandate=h.mandate\
+        \ AND #filter.employee=h.employee AND #filter.period>=h.period GROUP BY #filter.mandate,#filter.employee,#filter.period,#filter.y,#filter.m,#filter.d;\n\
+        SELECT #latest.*,health+care AS amount INTO #updates FROM #latest INNER JOIN pipeline_history h ON\
+        \ #latest.mandate=h.mandate AND #latest.employee=h.employee AND #latest.max_period=h.period WHERE health+care<>0\
+        \ AND (kind=0 OR kind=20);\nALTER TABLE pipeline_pay DISABLE TRIGGER pipeline_update_probe;\nUPDATE\
+        \ pipeline_pay SET amount=#updates.amount FROM #updates\n INNER JOIN pipeline_pay ON #updates.mandate=pipeline_pay.mandate\n\
+        \ AND #updates.employee=pipeline_pay.employee AND #updates.y=pipeline_pay.y\n AND #updates.m=pipeline_pay.m\
+        \ AND #updates.d=pipeline_pay.d;\nALTER TABLE pipeline_pay ENABLE TRIGGER pipeline_update_probe;"
+    - sql: SELECT mandate,employee,y,m,d,kind,basis,amount FROM pipeline_pay ORDER BY employee
+      expect:
+        rows: 4
+        data:
+        - mandate: 1
+          employee: 10
+          y: 2026
+          m: 1
+          d: 1
+          kind: 0
+          basis: 0
+          amount: 10
+        - mandate: 1
+          employee: 11
+          y: 2026
+          m: 2
+          d: 1
+          kind: 20
+          basis: 0
+          amount: null
+        - mandate: 1
+          employee: 12
+          y: 2026
+          m: 2
+          d: 1
+          kind: 0
+          basis: 0
+          amount: 0
+        - mandate: 1
+          employee: 13
+          y: 2025
+          m: 1
+          d: 1
+          kind: 0
+          basis: 0
+          amount: 0
+    - sql: SELECT COUNT(*) AS events,@@TRANCOUNT AS depth FROM pipeline_trigger_events
+      expect:
+        rows: 1
+        data:
+        - events: 0
+          depth: 1
+    - sql: UPDATE pipeline_pay SET amount=amount+1 WHERE employee=12
+    - sql: SELECT mandate,employee,y,m,d,kind,basis,amount FROM pipeline_pay ORDER BY employee
+      expect:
+        rows: 4
+        data:
+        - mandate: 1
+          employee: 10
+          y: 2026
+          m: 1
+          d: 1
+          kind: 0
+          basis: 0
+          amount: 10
+        - mandate: 1
+          employee: 11
+          y: 2026
+          m: 2
+          d: 1
+          kind: 20
+          basis: 0
+          amount: null
+        - mandate: 1
+          employee: 12
+          y: 2026
+          m: 2
+          d: 1
+          kind: 0
+          basis: 0
+          amount: 1
+        - mandate: 1
+          employee: 13
+          y: 2025
+          m: 1
+          d: 1
+          kind: 0
+          basis: 0
+          amount: 0
+    - sql: SELECT employee,amount FROM pipeline_trigger_events
+      expect:
+        rows: 1
+        data:
+        - employee: 12
+          amount: 1
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT mandate,employee,y,m,d,kind,basis,amount FROM pipeline_pay ORDER BY employee
+      expect:
+        rows: 4
+        data:
+        - mandate: 1
+          employee: 10
+          y: 2026
+          m: 1
+          d: 1
+          kind: 0
+          basis: 0
+          amount: 0
+        - mandate: 1
+          employee: 11
+          y: 2026
+          m: 2
+          d: 1
+          kind: 20
+          basis: 0
+          amount: null
+        - mandate: 1
+          employee: 12
+          y: 2026
+          m: 2
+          d: 1
+          kind: 0
+          basis: 0
+          amount: 0
+        - mandate: 1
+          employee: 13
+          y: 2025
+          m: 1
+          d: 1
+          kind: 0
+          basis: 0
+          amount: 0
+    - sql: SELECT COUNT(*) AS events,@@TRANCOUNT AS depth FROM pipeline_trigger_events
+      expect:
+        rows: 1
+        data:
+        - events: 0
+          depth: 0
+  cleanup:
+  - sql: DROP TRIGGER IF EXISTS pipeline_update_probe
+  - sql: DROP TABLE IF EXISTS pipeline_trigger_events
+  - sql: UPDATE pipeline_pay SET amount=0 WHERE employee=11
+cleanup:
+- sql: DROP TABLE IF EXISTS pipeline_pay
+- sql: DROP TABLE IF EXISTS pipeline_history

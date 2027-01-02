@@ -305,3 +305,79 @@ test_cases:
 - name: Restart retains committed data and starts with no SQL transaction nesting
   sql: SELECT value,@@TRANCOUNT AS active_count FROM transaction_name_values WHERE id=90
   expect: {data: [{value: 900,active_count: 0}]}
+
+- name: An unnamed commit leaves the following regular label to the script owner
+  sql: 'DECLARE @visited INT=0;
+
+    BEGIN TRANSACTION;
+
+    COMMIT TRANSACTION
+
+    commit_exit:
+
+    SET @visited=7;
+
+    SELECT @visited AS visited,@@TRANCOUNT AS active_count;'
+  expect:
+    rows: 1
+    data:
+    - visited: 7
+      active_count: 0
+- name: An unnamed rollback never consumes the next label as a savepoint
+  sql: 'BEGIN TRANSACTION;
+
+    ROLLBACK TRANSACTION
+
+    rollback_exit:
+
+    SELECT @@TRANCOUNT AS active_count;'
+  expect:
+    rows: 1
+    data:
+    - active_count: 0
+- name: An unnamed begin leaves the following label outside its transaction name
+  sql: 'BEGIN TRANSACTION
+
+    begin_entry:
+
+    DECLARE @observed INT=@@TRANCOUNT;
+
+    ROLLBACK TRANSACTION;
+
+    SELECT @observed AS observed,@@TRANCOUNT AS active_count;'
+  expect:
+    rows: 1
+    data:
+    - observed: 1
+      active_count: 0
+- name: A real documentary commit name remains distinct from the following label
+  sql: 'BEGIN TRANSACTION OuterWork;
+
+    COMMIT TRANSACTION commit_exit
+
+    commit_exit:
+
+    SELECT @@TRANCOUNT AS active_count;'
+  expect:
+    rows: 1
+    data:
+    - active_count: 0
+- name: GOTO can still reach a label immediately after an unnamed commit
+  sql: 'DECLARE @visited INT=0;
+
+    BEGIN TRANSACTION;
+
+    COMMIT TRANSACTION
+
+    finished:
+
+    SET @visited=@visited+1;
+
+    IF @visited<2 GOTO finished;
+
+    SELECT @visited AS visited,@@TRANCOUNT AS active_count;'
+  expect:
+    rows: 1
+    data:
+    - visited: 2
+      active_count: 0

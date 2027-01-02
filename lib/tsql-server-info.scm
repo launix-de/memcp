@@ -44,15 +44,22 @@ SQL Server 2022 names/padding/type reference: https://dbfiddle.uk/SmQdMKPu */
 		(define schema (find schemas (lambda (schema) (equal?? (car schema) (sql_rtrim name))) nil))
 		(if (nil? schema) nil (cadr schema)))))) tsql_schema_names)))
 
-/* Virtual instance locations are labels only. */
-(define tsql_filesystem_location (lambda (kind) (match kind
-	"root" "C:\\MemCP\\"
-	"data" "C:\\MemCP\\Data\\"
-	"log" "C:\\MemCP\\Log\\"
-	_ (error "unknown virtual storage location"))))
-
 (define tsql_server_profile_property (lambda (property) (match property
 	"productversion" (list "type" "NVARCHAR" "value" tsql_server_compatibility_version)
 	"collation" (list "type" "NVARCHAR" "value" "utf8mb4_general_ci")
 	"isclustered" (list "type" "INT" "value" 0)
 	_ nil)))
+
+/* Registry-shaped reads are an exact virtual allowlist. No OS registry, path
+resolution, environment expansion, network lookup or arbitrary key traversal is
+available, even to a SQL administrator. Mutating registry calls have no route. */
+(define tsql_virtual_registry_read ((lambda (location) (lambda (root key name)
+	(if (or (nil? root) (nil? key) (nil? name)) (error "virtual registry arguments cannot be NULL")
+		(not (equal?? root "HKEY_LOCAL_MACHINE")) (error "virtual registry root is unavailable")
+		(begin
+			(define key (toLower key))
+			(define name (toLower name))
+			(if (and (equal? key "software\\microsoft\\mssqlserver\\setup") (equal? name "sqlpath")) (location "root")
+				(and (equal? key "software\\microsoft\\mssqlserver\\mssqlserver") (equal? name "defaultdata")) (location "data")
+				(and (equal? key "software\\microsoft\\mssqlserver\\mssqlserver") (equal? name "defaultlog")) (location "log")
+				(error "virtual registry key or value is unavailable")))))) tsql_filesystem_location))

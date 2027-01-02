@@ -11,6 +11,8 @@ setup:
 - sql: INSERT pad_eq_rows VALUES(1,N'P'),(2,N'P '),(3,N'P  '),(4,N'FN'),(5,N'P'+CHAR(9)),(6,N''),(7,N' '),(8,NULL),(9,N'Q')
 cleanup:
 - sql: DROP TABLE IF EXISTS pad_language_rows
+- sql: DROP TABLE IF EXISTS pad_eq_check
+- sql: DROP TABLE IF EXISTS pad_in_check
 - sql: DROP TABLE IF EXISTS pad_eq_rows
 test_cases:
 - name: Character equality pads only trailing U+0020 and preserves SQL UNKNOWN
@@ -128,6 +130,13 @@ test_cases:
     data:
     - id: 1
     - id: 3
+- name: Metadata object type list matches its real U declaration through padding
+  sql: SELECT name,type FROM sys.objects WHERE name=N'pad_eq_rows' AND type IN(N'U ',N'FN')
+  expect:
+    rows: 1
+    data:
+    - name: pad_eq_rows
+      type: 'U '
 - name: Prepared character probes use each actual invocation value
   tds:
     statements:
@@ -207,6 +216,31 @@ test_cases:
       (sort (eval plan) <))
   expect:
     result: [1, 2, 3]
+- name: CHECK equality and IN reuse only the admitted pure character owners
+  tds:
+    statements:
+    - sql: CREATE TABLE pad_eq_check(label NVARCHAR(8))
+    - sql: ALTER TABLE pad_eq_check ADD CONSTRAINT pad_equal_rule CHECK(label=N'P ')
+    - sql: INSERT pad_eq_check VALUES(N'P'),(N'P  '),(NULL)
+    - sql: INSERT pad_eq_check VALUES(N'Q')
+      expect:
+        error: true
+    - sql: SELECT COUNT(*) AS n FROM pad_eq_check
+      expect:
+        rows: 1
+        data:
+        - n: 3
+    - sql: CREATE TABLE pad_in_check(label NVARCHAR(8))
+    - sql: ALTER TABLE pad_in_check ADD CONSTRAINT pad_in_rule CHECK(label IN(N'P ',N'FN'))
+    - sql: INSERT pad_in_check VALUES(N'P'),(N'FN'),(NULL)
+    - sql: INSERT pad_in_check VALUES(N'Q')
+      expect:
+        error: true
+    - sql: SELECT COUNT(*) AS n FROM pad_in_check
+      expect:
+        rows: 1
+        data:
+        - n: 3
 - name: MySQL default utf8mb4_general_ci pads character equality
   sql: SELECT CASE WHEN 'P'='P ' THEN 1 ELSE 0 END AS matched
   expect:
@@ -242,6 +276,18 @@ test_cases:
     - id: 2
     - id: 3
     - id: 4
+- name: Reloaded CHECK enforcement retains the same character policy
+  tds:
+    statements:
+    - sql: INSERT pad_eq_check VALUES(N'P ')
+    - sql: INSERT pad_in_check VALUES(N'Q')
+      expect:
+        error: true
+    - sql: SELECT COUNT(*) AS n FROM pad_eq_check
+      expect:
+        rows: 1
+        data:
+        - n: 4
 - name: Native language ordering compares numeric runs after trimming only trailing spaces
   setup:
   - sql: CREATE TABLE pad_language_rows(id INT PRIMARY KEY, label NVARCHAR(12) COLLATE en_ci)

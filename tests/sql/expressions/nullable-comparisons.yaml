@@ -81,6 +81,14 @@ test_cases:
     SELECT CASE WHEN CAST('2024-01-03' AS DATE) IS NOT DISTINCT FROM CAST('2024-01-03' AS DATETIME2) THEN 1 ELSE 0 END AS dates_equal,
       CASE WHEN N'a' COLLATE Latin1_General_BIN2 IS DISTINCT FROM N'A' THEN 1 ELSE 0 END AS binary_difference
   expect: {rows: 1, data: [{dates_equal: 1, binary_difference: 1}]}
+- name: TSQL explicit predicates retain their meaning under ANSI_NULLS OFF
+  syntax: tsql
+  session_id: null_comparison_off
+  sql: |
+    SET ANSI_NULLS OFF;
+    SELECT CASE WHEN NULL IS DISTINCT FROM NULL THEN 1 ELSE 0 END AS both_missing,
+      CASE WHEN 0 IS DISTINCT FROM NULL THEN 1 ELSE 0 END AS one_missing
+  expect: {rows: 1, data: [{both_missing: 0, one_missing: 1}]}
 - name: Typed callbacks run once per operand even when the first operand is NULL
   scm: |
     (begin

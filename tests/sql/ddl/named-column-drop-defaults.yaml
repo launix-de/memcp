@@ -1,0 +1,100 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  isolated: true
+  syntax: tsql
+  description: Feature-specific DEFAULT policy stays frontend-owned with leased named DROP
+setup:
+- sql: DROP TABLE IF EXISTS named_drop_feature
+  syntax: tsql
+- sql: CREATE TABLE named_drop_feature(id INT,keep_text NVARCHAR(20),baseline INT)
+  syntax: tsql
+- sql: INSERT INTO named_drop_feature VALUES(1,N'A',10),(2,NULL,NULL),(3,N'A',30)
+  syntax: tsql
+test_cases:
+- name: A declaration absent at compile time can be added and retired in one statement
+  sql: ALTER TABLE named_drop_feature ADD scratch INT, DROP COLUMN scratch
+  syntax: tsql
+- name: Absent-at-compile positive path retains all original values
+  sql: SELECT id,keep_text,baseline FROM named_drop_feature ORDER BY id
+  syntax: tsql
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      keep_text: A
+      baseline: 10
+    - id: 2
+      keep_text: null
+      baseline: null
+    - id: 3
+      keep_text: A
+      baseline: 30
+- name: The same-statement scratch declaration is actually gone
+  sql: SELECT scratch FROM named_drop_feature
+  syntax: tsql
+  expect:
+    error: true
+# Nullable ADD without WITH VALUES leaves existing rows NULL in TSQL.
+- name: A cold-present default remains a frontend policy refusal setup
+  sql: ALTER TABLE named_drop_feature ADD guarded INT DEFAULT 7
+  syntax: tsql
+- name: Existing DEFAULT policy is preserved before named retirement
+  sql: ALTER TABLE named_drop_feature DROP COLUMN guarded
+  syntax: tsql
+  expect:
+    error: true
+    contains: DEFAULT constraint
+- name: Rejected cold-present default retirement preserves complete values
+  sql: SELECT id,keep_text,baseline,guarded FROM named_drop_feature ORDER BY id
+  syntax: tsql
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      keep_text: A
+      baseline: 10
+      guarded: null
+    - id: 2
+      keep_text: null
+      baseline: null
+      guarded: null
+    - id: 3
+      keep_text: A
+      baseline: 30
+      guarded: null
+- name: An absent-at-compile later default is refused by the actual input witness
+  sql: ALTER TABLE named_drop_feature ADD later_default INT DEFAULT 9, DROP COLUMN later_default
+  syntax: tsql
+  expect:
+    error: true
+- name: Failure rewinds the earlier same-statement ADD
+  sql: SELECT later_default FROM named_drop_feature
+  syntax: tsql
+  expect:
+    error: true
+- name: Failed prefix and named retirement preserve all existing columns and values
+  sql: SELECT id,keep_text,baseline,guarded FROM named_drop_feature ORDER BY id
+  syntax: tsql
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      keep_text: A
+      baseline: 10
+      guarded: null
+    - id: 2
+      keep_text: null
+      baseline: null
+      guarded: null
+    - id: 3
+      keep_text: A
+      baseline: 30
+      guarded: null
+- name: A missing named IF EXISTS remains an actual owner no-op
+  sql: ALTER TABLE named_drop_feature DROP COLUMN IF EXISTS absent
+  syntax: tsql
+cleanup:
+- sql: DROP TABLE IF EXISTS named_drop_feature
+  syntax: tsql

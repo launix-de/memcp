@@ -136,6 +136,9 @@ test_cases:
 - name: A nested view alias hides its original qualified name
   sql: SELECT dbo.qcb_outer_view.id FROM dbo.qcb_outer_view AS qcb_outer_view
   expect: {error: true,contains: unknown relation alias}
+- name: Virtual catalogs retain their logical multipart name after expansion
+  sql: SELECT sys.objects.name FROM sys.objects WHERE sys.objects.name=N'qcb_parent'
+  expect: {rows: 1,data: [{name: qcb_parent}]}
 - name: Anonymous derived output does not inherit a physical schema address
   sql: SELECT dbo.qcb_parent.id FROM (SELECT id FROM dbo.qcb_parent) qcb_parent
   expect: {error: true,contains: unknown relation alias}
@@ -208,6 +211,9 @@ test_cases:
       (and (equal? (found "id") 1)
         (not (regexp_test (pretty_print code 100000) "qualified-relation|binding_name"))))
   expect: {result: true}
+- name: Multipart information schema references retain the selected logical catalog name
+  sql: SELECT [memcp-tests].[information_schema].[tables].[table_name] AS name FROM [memcp-tests].[information_schema].[tables] WHERE [memcp-tests].[information_schema].[tables].[table_catalog]=N'memcp-tests' AND [memcp-tests].[information_schema].[tables].[table_name]=N'qcb_parent'
+  expect: {rows: 1,data: [{name: qcb_parent}]}
 - name: Explicit column database qualifiers use the existing import source alias mapping
   scm: |
     (begin
