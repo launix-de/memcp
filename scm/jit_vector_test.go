@@ -197,7 +197,7 @@ func TestJITVectorMapReduce(t *testing.T) {
 			p = f.Proc()
 			cols = input
 		}
-		for _, body := range []string{"(+ acc (* x y))", "(sql_sum_reduce acc x)", "(+ acc (mod x 7))", "(+ acc 1)", "(+ acc (bit_and y 255))"} {
+		for _, body := range []string{"(+ acc (* x y))", "(sql_sum_reduce acc x)", "(+ acc (mod x 7))", "(+ acc 1)", "(+ acc (bit_and y 255))", "(+ acc (if (> x y) x y))"} {
 			fn := lambda("(lambda (acc x y) " + body + ")")
 			start := NewInt(13)
 			if body == "(sql_sum_reduce acc x)" {
@@ -224,7 +224,7 @@ func TestJITVectorMapReduce(t *testing.T) {
 			}
 		}
 	}
-	for _, body := range []string{"(- acc x)", "(+ acc (+ acc x))", "(+ x y)", "(+ acc (mod x y))", "(+ acc (if (> x y) x y))"} {
+	for _, body := range []string{"(- acc x)", "(+ acc (+ acc x))", "(+ x y)", "(+ acc (mod x y))", "(+ acc (if (> x y) (mod x y) y))"} {
 		fn := lambda("(lambda (acc x y) " + body + ")")
 		if CompileJITVectorReducer(nil, nil, fn, fn.Proc(), input, NewInt(0)) != nil {
 			t.Fatal(body)

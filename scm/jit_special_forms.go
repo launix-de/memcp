@@ -1,5 +1,5 @@
 /*
-Copyright (C) 2026  Carl-Philip Hänsch
+Copyright (C) 2026-2027  Carl-Philip Hänsch
 
 	This program is free software: you can redistribute it and/or modify
 	it under the terms of the GNU General Public License as published by
@@ -363,7 +363,18 @@ func jitEmitSpecialMatch(name string) func(*JITContext, []Scmer, []JITValueDesc,
 // IF arms have independent temporary ownership. Spill outer values before
 // branching, retain only the common result, and restore the same allocator
 // state on every sibling edge and at the join.
-func jitEmitSpecialIf(ctx *JITContext, args []Scmer, _ []JITValueDesc, result JITValueDesc) JITValueDesc {
+func jitEmitSpecialIf(ctx *JITContext, args []Scmer, values []JITValueDesc, result JITValueDesc) JITValueDesc {
+	if result.Loc == LocUnboxed {
+		if len(values) != 3 || values[0].Type != tagBool || values[1].Type != values[2].Type {
+			return JITVectorUnsupported()
+		}
+		b := JITBatch{ctx: ctx, width: values[0].Lanes}
+		if b.width == 0 {
+			b.width = max(values[1].Lanes, values[2].Lanes)
+		}
+		v := b.Select(batchPayload(values[0]), batchPayload(values[1]), batchPayload(values[2]))
+		return batchTyped(v, values[1].Type)
+	}
 	if len(args) < 2 {
 		return jitPlaceScmerIntoTarget(ctx, JITValueDesc{Loc: LocImm, Type: tagNil, Imm: NewNil()}, result)
 	}
@@ -451,7 +462,22 @@ func jitEmitSpecialBoolFoldCond(takeWhen bool) JITCondEmitter {
 }
 
 func jitEmitSpecialBoolFold(takeWhen bool) func(*JITContext, []Scmer, []JITValueDesc, JITValueDesc) JITValueDesc {
-	return func(ctx *JITContext, args []Scmer, _ []JITValueDesc, result JITValueDesc) JITValueDesc {
+	return func(ctx *JITContext, args []Scmer, values []JITValueDesc, result JITValueDesc) JITValueDesc {
+		if result.Loc == LocUnboxed {
+			b := JITBatch{ctx: ctx}
+			op, val := JITIntAnd, JITIntImmediate(-1)
+			if takeWhen {
+				op, val = JITIntOr, JITIntImmediate(0)
+			}
+			for _, x := range values {
+				if x.Type != tagBool {
+					return JITVectorUnsupported()
+				}
+				b.width = max(b.width, x.Lanes)
+				val = b.Op(op, val, batchPayload(x))
+			}
+			return batchTyped(val, tagBool)
+		}
 		return jitEmitBoolFold(ctx, args, result, takeWhen, nil)
 	}
 }

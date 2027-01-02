@@ -25,6 +25,18 @@ func (jitNativeVector) broadcast(c *JITContext, r uint8) {
 	emitRISCV64(c, 0x5e074057|uint32(r)<<7)
 }
 func (jitNativeVector) binary(c *JITContext, op JITIntOp, d, a, b uint8) {
+	if op == JITUintShr || op == JITUintShl {
+		opcode := uint32(0xa2000057)
+		if op == JITUintShl {
+			opcode = 0x96000057
+		}
+		emitRISCV64(c, opcode|uint32(a)<<20|uint32(b)<<15|uint32(d)<<7)
+		// RVV masks counts modulo 64. Go yields zero for a shift of 64 or more.
+		emitRISCV64(c, 0xa2033057|uint32(b)<<20)
+		emitRISCV64(c, 0x66003057)
+		emitRISCV64(c, 0x5c003057|uint32(d)<<20|uint32(d)<<7)
+		return
+	}
 	opcode := [...]uint32{JITIntMul: 0x96002057, JITIntAdd: 0x02000057, JITIntSub: 0x0a000057, JITIntAnd: 0x26000057, JITIntOr: 0x2a000057, JITIntXor: 0x2e000057, JITIntGreater: 0x6e000057, JITIntEqual: 0x62000057}
 	if op == JITIntGreater {
 		a, b = b, a
@@ -38,4 +50,10 @@ func (jitNativeVector) binary(c *JITContext, op JITIntOp, d, a, b uint8) {
 		return
 	}
 	emitRISCV64(c, ins|dest)
+}
+
+func (jitNativeVector) storeTemp(c *JITContext, r uint8) { emitRISCV64(c, 0x02077027|uint32(r)<<7) }
+func (jitNativeVector) gather(c *JITContext, d, index uint8) {
+	emitRISCV64(c, 0x9601b057|uint32(index)<<20) // vsll.vi v0,index,3
+	emitRISCV64(c, 0x06077007|uint32(d)<<7)      // vluxei64.v vd,(a4),v0
 }

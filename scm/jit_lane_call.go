@@ -12,7 +12,7 @@ import "unsafe"
 // lane calls the ordinary Go ABI in row order, with zero for disabled lanes.
 func (ctx *JITContext) emitIntLaneCall(address uint64, args []JITValueDesc, mask JITValueDesc) JITValueDesc {
 	width := uint8(jitVectorLanes())
-	if width == 0 || len(args) == 0 || len(args) > len(GoABIIntRegs) || ctx.ProtectedRegs != 0 || ctx.DynamicSP != 0 {
+	if ctx.vectorLazy != 0 || width == 0 || len(args) == 0 || len(args) > len(GoABIIntRegs) || ctx.ProtectedRegs != 0 || ctx.DynamicSP != 0 {
 		panic(jitVectorUnsupported{})
 	}
 	if mask.Loc != LocNone && (mask.Type != tagBool || mask.Loc != LocVector || mask.Lanes != width) {

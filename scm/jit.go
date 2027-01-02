@@ -649,6 +649,7 @@ const (
 	LocFPReg       // Native FP value, or a pointer-free scalar payload in an FP overflow home
 	LocUnboxed     // Result request: leave scalar or SIMD payloads unboxed
 	LocLanePairs   // Boxed consecutive Scmers in SP-relative stack slots
+	LocVectorStack // SP-relative unboxed vector, all lanes of the same type
 	LocSeries      // Consecutive row indices transformed by Imm (stride) and MemPtr (base index)
 	LocVectorMem   // Contiguous load at MemPtr plus the byte offset in Reg
 	LocVector      // One register of Lanes payloads, with a uniform Type
@@ -987,6 +988,7 @@ type JITContext struct {
 	// retries with rooted stack homes; a call-free getter keeps its incoming ABI
 	// values resident throughout the generated loop.
 	StorageInputsInRegisters bool
+	vectorLazy               int // depth of unboxed conditional expressions
 	vectorLimit              int // common bound of all generated vector loads
 	vectorMask               Reg // active lanes for scalar helpers inside a filtered map, zero outside
 	StackPhiTargets          bool

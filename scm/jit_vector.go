@@ -48,7 +48,7 @@ func jitRequireRawStrings(args []JITValueDesc) {
 func jitRequireInts(args []JITValueDesc) {
 	for i := range args {
 		a := &args[i]
-		if a.Type != tagInt || (a.Loc != LocImm && a.Loc != LocReg && a.Loc != LocVector) || (a.Loc == LocVector) != (a.Lanes != 0) {
+		if a.Type != tagInt || (a.Loc != LocImm && a.Loc != LocReg && a.Loc != LocVector && a.Loc != LocVectorStack) || (a.Loc == LocVector || a.Loc == LocVectorStack) != (a.Lanes != 0) {
 			panic(jitVectorUnsupported{})
 		}
 	}

@@ -79,3 +79,10 @@ func (*JITContext) emitStringLength(JITValueDesc) JITValueDesc { return JITVecto
 func (*JITContext) emitPredicateLanes(*Declaration, []JITValueDesc) JITValueDesc {
 	return JITVectorUnsupported()
 }
+
+type jitNativeVector struct{}
+
+func (jitNativeVector) storeTemp(*JITContext, uint8)      { panic(jitVectorUnsupported{}) }
+func (jitNativeVector) gather(*JITContext, uint8, uint8)  { panic(jitVectorUnsupported{}) }
+func (*JITContext) broadcastInt(JITValueDesc, uint8) Reg  { panic(jitVectorUnsupported{}) }
+func (*JITContext) vectorValue(uint8, uint8) JITValueDesc { return JITVectorUnsupported() }

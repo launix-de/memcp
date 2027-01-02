@@ -29,6 +29,34 @@ func (ctx *JITContext) vectorValue(typ, lanes uint8) JITValueDesc {
 }
 
 func (ctx *JITContext) broadcastInt(x JITValueDesc, lanes uint8) Reg {
+	if x.Loc == LocSeries && x.Lanes == lanes {
+		tmp := GoABIIntRegs[4]
+		off := ctx.AllocStack(int32(lanes) * 8)
+		ctx.EmitMovRegReg(tmp, x.Reg)
+		ctx.EmitShrRegImm8(tmp, 3)
+		if x.Imm.Int() != 1 {
+			step := JITIntImmediate(x.Imm.Int())
+			ctx.EmitIntBinary(JITIntMul, 64, tmp, &step)
+		}
+		if x.MemPtr != 0 {
+			ctx.EmitAddRegImm32(tmp, int32(x.MemPtr))
+		}
+		for i := uint8(0); i < lanes; i++ {
+			if i != 0 {
+				ctx.EmitAddRegImm32(tmp, int32(x.Imm.Int()))
+			}
+			ctx.EmitStoreRegMem(tmp, RegRSP, off+int32(i)*8)
+		}
+		x.Loc = LocVectorStack
+		x.StackOff = off
+		ctx.FreeStack(int32(lanes) * 8)
+	}
+	if x.Loc == LocVectorStack && x.Lanes == lanes {
+		ctx.EmitLeaRegMem(GoABIIntRegs[4], RegRSP, x.StackOff)
+		d := ctx.vectorValue(x.Type, lanes)
+		jitNativeVector{}.load(ctx, uint8(d.Reg-RegX0))
+		return d.Reg
+	}
 	if x.Loc == LocVectorMem && x.Lanes == lanes {
 		tmp := GoABIIntRegs[4]
 		ctx.EmitMovRegImm64(tmp, uint64(x.MemPtr))
@@ -63,9 +91,18 @@ func (ctx *JITContext) emitVectorBinary(op JITIntOp, typ uint8, a, b JITValueDes
 	if int(lanes) != jitVectorLanes() {
 		panic(jitVectorUnsupported{})
 	}
+	free := ctx.FreeFPRegs
 	x, y := ctx.broadcastInt(a, lanes), ctx.broadcastInt(b, lanes)
-	dst := ctx.vectorValue(typ, lanes)
+	// A freshly loaded left operand has no other owner. Multiplication
+	// needs a separate destination for its cross-products.
+	var dst JITValueDesc
+	if a.Loc != LocVector && op != JITIntMul {
+		dst = JITValueDesc{Loc: LocVector, Lanes: lanes, Type: typ, Reg: x, RegClass: JITRegisterClassFP, NoHeapPointer: true}
+	} else {
+		dst = ctx.vectorValue(typ, lanes)
+	}
 	jitNativeVector{}.binary(ctx, op, uint8(dst.Reg-RegX0), uint8(x-RegX0), uint8(y-RegX0))
+	ctx.FreeFPRegs = free &^ (1 << dst.Reg)
 	return dst
 }
 
@@ -91,6 +128,31 @@ func (c *JITContext) emitUnboxedExpression(proc *Proc, x Scmer, inputs []JITValu
 	call := x.Slice()
 	if _, shadowed := serialProcArgumentIndex(proc, call[0]); shadowed {
 		panic(jitVectorUnsupported{})
+	}
+	if call[0].GetTag() == tagSpecialForm {
+		d := DeclarationForValue(call[0])
+		if d == nil || d.Type == nil || !d.Type.jitUnboxed || !d.Type.Const || d.Type.HasSideEffects || len(call) > maxVectorInputs+1 {
+			return JITVectorUnsupported()
+		}
+		var args [maxVectorInputs]JITValueDesc
+		free, regs := c.FreeFPRegs, c.FreeRegs
+		b := JITBatch{ctx: c, width: uint8(jitVectorLanes())}
+		c.vectorLazy++
+		for i, arg := range call[1:] {
+			v := c.emitUnboxedExpression(proc, arg, inputs, false)
+			if v.Loc == LocVector {
+				saved := b.save(v)
+				saved.Type = v.Type
+				v = saved
+			}
+			if v.Loc != LocVectorStack && v.Loc != LocImm {
+				return JITVectorUnsupported()
+			}
+			args[i] = v
+			c.FreeFPRegs, c.FreeRegs = free, regs
+		}
+		c.vectorLazy--
+		return d.Type.emitUnboxed(c, call[1:], args[:len(call)-1])
 	}
 	native, ok := serialProcResolveNative(proc, call[0])
 	if !ok {
@@ -187,16 +249,18 @@ func CompileJITVectorFilter(proc *Proc, columns []JITVectorColumn) *JITVectorFil
 
 // All three modes use the same four ABI words. Loads of the same bound
 // column in the predicate and map share a register, including its decode.
+const maxVectorInputs = 16
+
 func compileVectorLoop(filter *Proc, predicates, values []JITVectorColumn, m jitVectorMap) *jitVectorLoop {
 	lanes := jitVectorLanes()
-	if lanes == 0 || len(predicates) > 7 || len(values) > 7 || (filter == nil) != (len(predicates) == 0) {
+	if lanes == 0 || len(predicates) > maxVectorInputs || len(values) > 7 || (filter == nil) != (len(predicates) == 0) {
 		return nil
 	}
 	if filter != nil && (!filter.Params.IsSlice() || len(filter.Params.Slice()) != len(predicates)) {
 		return nil
 	}
 	columns := make([]JITVectorColumn, 0, len(predicates)+len(values))
-	var slots [14]int
+	var slots [2 * maxVectorInputs]int
 	for group, cols := range [][]JITVectorColumn{predicates, values} {
 		for i, col := range cols {
 			if col == nil || !reflect.ValueOf(col).Comparable() {
@@ -209,10 +273,10 @@ func compileVectorLoop(filter *Proc, predicates, values []JITVectorColumn, m jit
 			if j == len(columns) {
 				columns = append(columns, col)
 			}
-			slots[group*7+i] = j
+			slots[group*maxVectorInputs+i] = j
 		}
 	}
-	if len(columns) == 0 || len(columns) > 7 {
+	if len(columns) == 0 || len(columns) > maxVectorInputs {
 		return nil
 	}
 	rows := int(^uint32(0))
@@ -239,7 +303,7 @@ func compileVectorLoop(filter *Proc, predicates, values []JITVectorColumn, m jit
 			ctx.emitVectorPredicate(filter, &loaded, slots[:len(predicates)], count, width)
 		}
 		if sum != 0 {
-			ctx.emitVectorSum(m, &loaded, slots[7:7+len(values)], sum, width)
+			ctx.emitVectorSum(m, &loaded, slots[maxVectorInputs:maxVectorInputs+len(values)], sum, width)
 		}
 		ctx.EmitAddRegImm32(RegRAX, int32(8*lanes))
 		ctx.EmitCmpInt64(RegRAX, RegRBX)
@@ -260,8 +324,8 @@ func compileVectorLoop(filter *Proc, predicates, values []JITVectorColumn, m jit
 	return &jitVectorLoop{kernel: jitRuntimeFunction[jitVectorKernel](unsafe.Pointer(holders[0])), columns: columns, rows: rows, lanes: lanes}
 }
 
-func (ctx *JITContext) loadVectorColumns(columns []JITVectorColumn, width uint8) [7]JITValueDesc {
-	var loaded [7]JITValueDesc
+func (ctx *JITContext) loadVectorColumns(columns []JITVectorColumn, width uint8) [maxVectorInputs]JITValueDesc {
+	var loaded [maxVectorInputs]JITValueDesc
 	index := JITValueDesc{Loc: LocSeries, Reg: RegRAX, Type: tagInt, Imm: NewInt(1), Lanes: width}
 	for i, source := range columns {
 		free := ctx.FreeFPRegs
@@ -277,7 +341,13 @@ func (ctx *JITContext) loadVectorColumns(columns []JITVectorColumn, width uint8)
 			v.MemPtr = 0
 		}
 		if v.Loc == LocVector && v.Lanes == width {
-			free &^= 1 << v.Reg
+			if len(columns) > 3 {
+				// Keep enough registers for the expression even on a wide input.
+				b := JITBatch{ctx: ctx, width: width}
+				v = b.save(v)
+			} else {
+				free &^= 1 << v.Reg
+			}
 		} else if v.Loc != LocImm && !(v.Loc == LocLanePairs && v.Lanes == width) {
 			panic(jitVectorUnsupported{})
 		}
@@ -287,15 +357,19 @@ func (ctx *JITContext) loadVectorColumns(columns []JITVectorColumn, width uint8)
 	return loaded
 }
 
-func (ctx *JITContext) emitVectorPredicate(filter *Proc, loaded *[7]JITValueDesc, slots []int, count Reg, width uint8) {
+func (ctx *JITContext) emitVectorPredicate(filter *Proc, loaded *[maxVectorInputs]JITValueDesc, slots []int, count Reg, width uint8) {
 	arch := jitNativeVector{}
-	var args [8]JITValueDesc
+	var args [maxVectorInputs + 1]JITValueDesc
 
 	for i := range slots {
 		args[i] = loaded[slots[i]]
 	}
 	free := ctx.FreeFPRegs
 	mask := ctx.emitUnboxedExpression(filter, filter.Body, args[:len(slots)], true)
+	if mask.Type == tagBool && mask.Loc == LocVectorStack {
+		mask.Reg = ctx.broadcastInt(mask, width)
+		mask.Loc = LocVector
+	}
 	if mask.Type != tagBool || mask.Loc != LocVector || mask.Lanes != width {
 		panic(jitVectorUnsupported{})
 	}
@@ -310,9 +384,9 @@ func (ctx *JITContext) emitVectorPredicate(filter *Proc, loaded *[7]JITValueDesc
 	}
 }
 
-func (ctx *JITContext) emitVectorSum(m jitVectorMap, loaded *[7]JITValueDesc, slots []int, sum Reg, width uint8) {
+func (ctx *JITContext) emitVectorSum(m jitVectorMap, loaded *[maxVectorInputs]JITValueDesc, slots []int, sum Reg, width uint8) {
 	arch := jitNativeVector{}
-	var args [8]JITValueDesc
+	var args [maxVectorInputs + 1]JITValueDesc
 
 	for i := range slots {
 		args[i+1] = loaded[slots[i]]

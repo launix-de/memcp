@@ -41,7 +41,7 @@ func TestVectorScanVisibleIDs(t *testing.T) {
 	if scm.CompileJITVectorFilter(proc.Proc(), vectorColumns(cols, []ColumnReader{readers[1], readers[0]})) != nil {
 		t.Fatal("bypassed bound readers")
 	}
-	for _, input := range [][]scm.Scmer{{scm.NewInt(0), scm.NewInt(1)}, {a[0], a[1], scm.NewNil()}} {
+	for _, input := range [][]scm.Scmer{{scm.NewInt(0)}, {a[0], a[1], scm.NewNil(), a[0], a[1]}} {
 		other := buildStorageInt(input)
 		if k := scm.CompileJITVectorFilter(proc.Proc(), vectorColumns([]ColumnStorage{other, right}, []ColumnReader{other, readers[1]})); k != nil {
 			t.Fatal("unrepresentable input admitted")
@@ -152,5 +152,106 @@ func TestVectorScanText(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestVectorScanPackedAndSequence(t *testing.T) {
+	if !scm.JITEnabled() {
+		t.Skip("requires JIT")
+	}
+	const n = 257
+	vals := make([]scm.Scmer, n)
+	seq := make([]scm.Scmer, n)
+	for i := range seq {
+		seq[i] = scm.NewInt(int64((i%7)*(-11) + (i/7)*97 - 1500))
+	}
+	p := optimizedScanProc(t, "(lambda (x y) (> x y))")
+	check := func(a, b ColumnStorage) {
+		t.Helper()
+		k := scm.CompileJITVectorFilter(p.Proc(), []scm.JITVectorColumn{a, b})
+		if k == nil {
+			t.Fatalf("missing kernel for %T and %T", a, b)
+		}
+		var mask [32]uint64
+		for _, start := range []uint32{0, 1, 7, 225, 182, 32, 12, 100, 2} {
+			if k.Filter(start, mask[:]) != 32 {
+				t.Fatal("short kernel")
+			}
+			for i, m := range mask {
+				id := start + uint32(i)
+				x, y := a.GetValue(id).Int(), b.GetValue(id).Int()
+				if (m != 0) != (x > y) {
+					t.Fatalf("%T %T at %d: %d > %d mask %x", a, b, id, x, y, m)
+				}
+			}
+		}
+	}
+	for _, w := range []uint{1, 2, 3, 7, 8, 11, 16, 17, 31, 32, 33, 48, 57, 63, 64} {
+		mask := uint64(1)<<w - 1
+		for i := range vals {
+			vals[i] = scm.NewInt(int64(uint64(i)*0x9e3779b97f4a7c15&mask) - int64(mask>>1))
+		}
+		vals[0] = scm.NewInt(-int64(mask >> 1))
+		vals[1] = scm.NewInt(int64(mask) - int64(mask>>1))
+		a := buildStorageInt(vals)
+		if uint(a.bitsize) != w {
+			t.Fatalf("got %d want %d", a.bitsize, w)
+		}
+		check(a, buildStorageInt(append(append([]scm.Scmer{}, vals[1:]...), vals[0])))
+	}
+	a := buildStorageSeq(seq)
+	for i := range vals {
+		vals[i] = scm.NewInt(int64(i*15 - 1700))
+	}
+	check(a, buildStorageInt(vals))
+	check(buildStorageSeq(vals), a)
+}
+
+func TestVectorScanConditionalAndWide(t *testing.T) {
+	if !scm.JITEnabled() {
+		t.Skip("requires JIT")
+	}
+	var cols []scm.JITVectorColumn
+	const n = 96
+	for j := 0; j < 16; j++ {
+		data := make([]scm.Scmer, n)
+		for i := range data {
+			x := i*641 + j
+			if i%10 == j/2 && j%2 == 1 {
+				x -= 2
+			}
+			data[i] = scm.NewInt(int64(x))
+		}
+		cols = append(cols, buildStorageInt(data))
+	}
+	p := optimizedScanProc(t, "(lambda (a b c d e f g h i j k l m n o p) (and (< a b) (< c d) (< e f) (< g h) (< i j) (< k l) (< m n) (< o p)))")
+	m := optimizedScanProc(t, "(lambda (acc a b c) (sql_sum_reduce acc (+ a (* b c))))")
+	k := scm.CompileJITVectorReducer(p.Proc(), cols, m, m.Proc(), cols[:3], scm.NewNil())
+	if k == nil {
+		t.Fatalf("missing wide kernel: %s", scm.String(p.Proc().Body))
+	}
+	var want int64
+	for i := 0; i < n; i++ {
+		if i%10 >= 8 {
+			x := int64(i * 641)
+			want += x + (x+1)*(x+2)
+		}
+	}
+	v, consumed, hits := k.Reduce(scm.NewNil(), 0, n)
+	if v.Int() != want || consumed != n || hits != 18 {
+		t.Fatalf("wide result %v %d %d want %d", v, consumed, hits, want)
+	}
+	seq := make([]scm.Scmer, n)
+	for i := range seq {
+		seq[i] = scm.NewInt(int64(i))
+	}
+	m = optimizedScanProc(t, "(lambda (acc a b c) (sql_sum_reduce acc (if (< a 37) b c)))")
+	k = scm.CompileJITVectorReducer(nil, nil, m, m.Proc(), []scm.JITVectorColumn{buildStorageSeq(seq), &StorageConst{value: scm.NewInt(2)}, &StorageConst{value: scm.NewInt(3)}}, scm.NewNil())
+	if k == nil {
+		t.Fatalf("missing CASE kernel: %s", scm.String(m.Proc().Body))
+	}
+	v, consumed, _ = k.Reduce(scm.NewNil(), 0, n)
+	if v.Int() != n*3-37 || consumed != n {
+		t.Fatalf("CASE = %v consumed %d", v, consumed)
 	}
 }

@@ -24,6 +24,18 @@ func (jitNativeVector) broadcast(c *JITContext, r uint8) {
 	emitARM64(c, 0x4e080c80|uint32(r)) // DUP Vd.2D,X4
 }
 func (jitNativeVector) binary(c *JITContext, op JITIntOp, d, a, b uint8) {
+	if op == JITUintShr || op == JITUintShl {
+		// USHL consults only the low byte. Clear lanes whose full count is >=64.
+		emitARM64(c, 0x6f7a0410|uint32(b)<<5)
+		emitARM64(c, 0x4ee09a10)
+		if op == JITUintShr {
+			emitARM64(c, 0x6ee0b800|uint32(b)<<5)
+			b = 0
+		}
+		emitARM64(c, 0x6ee04400|uint32(b)<<16|uint32(a)<<5|uint32(d))
+		emitARM64(c, 0x4e301c00|uint32(d)<<5|uint32(d))
+		return
+	}
 
 	if op == JITIntMul {
 		// Sum cross products in the upper half, then add low*low.
@@ -39,4 +51,15 @@ func (jitNativeVector) binary(c *JITContext, op JITIntOp, d, a, b uint8) {
 	}
 	opcode := [...]uint32{JITIntAdd: 0x4ee08400, JITIntSub: 0x6ee08400, JITIntAnd: 0x4e201c00, JITIntOr: 0x4ea01c00, JITIntXor: 0x6e201c00, JITIntGreater: 0x4ee03400, JITIntEqual: 0x6ee08c00}
 	emitARM64(c, opcode[op]|uint32(b)<<16|uint32(a)<<5|uint32(d))
+}
+
+func (jitNativeVector) storeTemp(c *JITContext, r uint8) { emitARM64(c, 0x3d800080|uint32(r)) }
+func (jitNativeVector) gather(c *JITContext, d, index uint8) {
+	// NEON has no gather. X16 and X17 are intra-procedure scratch registers.
+	emitARM64(c, 0x4e083c10|uint32(index)<<5)
+	emitARM64(c, 0x4e183c11|uint32(index)<<5)
+	emitARM64(c, 0xf8707890)
+	emitARM64(c, 0xf8717891)
+	emitARM64(c, 0x4e081e00|uint32(d))
+	emitARM64(c, 0x4e181e20|uint32(d))
 }

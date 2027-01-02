@@ -26,6 +26,14 @@ func (jitNativeVector) broadcast(c *JITContext, r uint8) {
 	c.emitBytes(0xc4, 0xe2, 0x7d, 0x59, 0xc0|r<<3|r) // VPBROADCASTQ
 }
 func (jitNativeVector) binary(c *JITContext, op JITIntOp, d, a, b uint8) {
+	if op == JITUintShr || op == JITUintShl {
+		opcode := byte(0x45)
+		if op == JITUintShl {
+			opcode = 0x47
+		}
+		c.emitBytes(0xc4, 0xe2, 0xfd^(a<<3), opcode, 0xc0|d<<3|b) // VPSRLVQ / VPSLLVQ
+		return
+	}
 
 	// Low 64 bits = low*low + ((high*low + low*high) << 32).
 	if op == JITIntMul {
@@ -46,4 +54,10 @@ func (jitNativeVector) binary(c *JITContext, op JITIntOp, d, a, b uint8) {
 		c.emitBytes(0xc5, 0xfd^(a<<3))
 	}
 	c.emitBytes(opcode[op], 0xc0|d<<3|b)
+}
+
+func (jitNativeVector) storeTemp(c *JITContext, r uint8) { c.emitBytes(0xc5, 0xfe, 0x7f, r<<3|6) }
+func (jitNativeVector) gather(c *JITContext, d, index uint8) {
+	c.emitBytes(0xc4, 0xe2, 0x7d, 0x29, 0xc0)                  // VPCMPEQQ Y0,Y0,Y0
+	c.emitBytes(0xc4, 0xe2, 0xfd, 0x91, 4|d<<3, 0xc6|index<<3) // VPGATHERQQ [SI+index*8]
 }

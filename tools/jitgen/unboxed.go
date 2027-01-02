@@ -19,6 +19,7 @@ import (
 // This runs in jitgen, never in the query compiler.
 type unboxedValue struct {
 	text      bool
+	hint      bool
 	field     string // immutable receiver path, evaluated at specialization
 	argBit    uint8  // direct argument provenance for admission guards
 	uniform   *ssa.Const
@@ -121,6 +122,8 @@ func (g *unboxedRenderer) render(fn *ssa.Function) (result string) {
 type unboxedFrame struct {
 	*unboxedRenderer
 	values    map[ssa.Value]unboxedValue
+	masked    bool
+	condition string
 	successor int
 	result    unboxedValue
 	returned  bool
@@ -200,6 +203,10 @@ func (f *unboxedFrame) EmitIf(v *ssa.If) {
 		f.branch++
 		return
 	}
+	if f.masked && cond.expr != "" {
+		f.condition = cond.expr
+		return
+	}
 	c := cond.uniform
 	if c == nil {
 		// A nullable guard may fold only once actual operand descriptors are
@@ -243,7 +250,7 @@ func (f *unboxedFrame) EmitIndexAddr(v *ssa.IndexAddr) {
 			unboxedReject()
 		}
 		index := f.read(v.Index)
-		f.values[v] = unboxedValue{expr: f.tempExpr("ctx.VectorLoadUint64(" + base.field + "," + storageOperand(index) + ")"), address: true}
+		f.values[v] = unboxedValue{expr: f.tempExpr("batch.Load(" + base.field + "," + storageOperand(index) + ")"), address: true}
 		return
 	}
 	index := f.read(v.Index).uniform
@@ -299,6 +306,16 @@ func (g *unboxedRenderer) emitCall(v *ssa.Call, args []unboxedValue) unboxedValu
 		return unboxedValue{expr: g.tempExpr("ctx.emitStringLength(" + args[0].expr + ")")}
 	}
 	fn := v.Call.StaticCallee()
+	if g.storageMode && fn != nil && fn.Pkg != nil && fn.Pkg.Pkg.Path() == "sync/atomic" && len(args) > 0 && args[0].hint {
+		ptr := "unsafe.Pointer(&" + args[0].field + ")"
+		switch fn.Name() {
+		case "Load":
+			return unboxedValue{expr: g.tempExpr("batch.LoadHint(" + ptr + ")")}
+		case "Store":
+			fmt.Fprintf(&g.body, "batch.StoreHint(%s,%s)\n", ptr, storageOperand(args[1]))
+			return unboxedValue{}
+		}
+	}
 	if g.storageMode && fn != nil && fn.Pkg != nil && fn.Pkg.Pkg.Path() == "github.com/launix-de/memcp/scm" && fn.Name() == "NewInt" && len(args) == 1 {
 		return unboxedValue{expr: storageOperand(args[0]), boxed: true}
 	}
@@ -462,8 +479,20 @@ func storageVectorEmitter(fn *ssa.Function, receiver string) string {
 			return reject
 		}
 		g := unboxedRenderer{codeGen: &codeGen{storageMode: true}, budget: 256, pkg: fn.Pkg.Pkg, choices: path}
-		out := g.call(fn, []unboxedValue{{field: "s"}, {expr: "idx"}})
+		rowField := batchRowField(fn)
+		var out unboxedValue
+		if rowField != "" && hasBatchLoop(fn) {
+			out = g.maskedCall(fn)
+		} else {
+			out = g.call(fn, []unboxedValue{{field: "s"}, {expr: "idx"}})
+		}
 		if !out.boxed || out.expr == "" {
+			return reject
+		}
+		if rowField != "" {
+			return "batch:=ctx.BeginBatch(idx,uint64(" + rowField + "))\n" + g.body.String() + "return batch.Result(" + out.expr + ")\n"
+		}
+		if g.temp != 0 {
 			return reject
 		}
 		return g.body.String() + "return " + out.expr + "\n"
@@ -481,6 +510,10 @@ func (f *unboxedFrame) EmitFieldAddr(v *ssa.FieldAddr) {
 		unboxedReject()
 	}
 	t, ok := st.Elem().Underlying().(*types.Struct)
+	if ok && strings.Contains(t.Tag(v.Field), `jit:"atomic-hint"`) && t.Field(v.Field).Type().String() == "sync/atomic.Int64" {
+		f.values[v] = unboxedValue{field: base.field + "." + t.Field(v.Field).Name(), hint: true}
+		return
+	}
 	if !ok || !strings.Contains(t.Tag(v.Field), `jit:"immutable-after-finish"`) {
 		unboxedReject()
 	}
@@ -492,12 +525,19 @@ func (f *unboxedFrame) EmitConvert(v *ssa.Convert) {
 		f.values[v] = f.read(v.X)
 		return
 	}
+	if f.storageMode && integerType(v.X.Type()) && types.Identical(v.Type(), types.Typ[types.Uint32]) {
+		f.values[v] = f.narrow32(f.read(v.X))
+		return
+	}
 	if !f.storageMode || !integerType(v.X.Type()) || !integerType(v.Type()) || targetSizes.Sizeof(v.Type()) != 8 {
 		unboxedReject()
 	}
 	f.values[v] = f.read(v.X)
 }
 
+func (g *unboxedRenderer) narrow32(a unboxedValue) unboxedValue {
+	return unboxedValue{expr: g.tempExpr("batch.Op(scm.JITIntAnd," + storageOperand(a) + ",scm.JITIntImmediate(4294967295))")}
+}
 func integerType(t types.Type) bool {
 	b, ok := t.Underlying().(*types.Basic)
 	return ok && b.Info()&types.IsInteger != 0
@@ -519,12 +559,21 @@ func storageOperand(v unboxedValue) string {
 	return unboxedOperand(v)
 }
 func (g *unboxedRenderer) storageBinary(v *ssa.BinOp, a, b unboxedValue) unboxedValue {
-	if !integerType(v.X.Type()) || !integerType(v.Y.Type()) || targetSizes.Sizeof(v.X.Type()) != 8 {
+	u32 := types.Identical(v.X.Type(), types.Typ[types.Uint32])
+	if !integerType(v.X.Type()) || !integerType(v.Y.Type()) || (!u32 && targetSizes.Sizeof(v.X.Type()) != 8) {
 		unboxedReject()
 	}
 	var op string
 	switch v.Op {
-	case token.ADD, token.SUB, token.MUL, token.OR, token.AND, token.XOR:
+	case token.GTR, token.LSS:
+		if !u32 && v.X.Type().Underlying().(*types.Basic).Info()&types.IsUnsigned != 0 {
+			unboxedReject()
+		}
+		if v.Op == token.LSS {
+			a, b = b, a
+		}
+		op = "scm.JITIntGreater"
+	case token.ADD, token.SUB, token.MUL, token.OR, token.AND, token.XOR, token.EQL:
 		op = g.intAluEnum(v.Op)
 	case token.QUO, token.REM, token.SHL, token.SHR:
 		if v.X.Type().Underlying().(*types.Basic).Info()&types.IsUnsigned == 0 {
@@ -534,5 +583,185 @@ func (g *unboxedRenderer) storageBinary(v *ssa.BinOp, a, b unboxedValue) unboxed
 	default:
 		unboxedReject()
 	}
-	return unboxedValue{expr: g.tempExpr(fmt.Sprintf("ctx.EmitIntValue(%s,%s,%s)", op, storageOperand(a), storageOperand(b)))}
+	val := unboxedValue{expr: g.tempExpr(fmt.Sprintf("batch.Op(%s,%s,%s)", op, storageOperand(a), storageOperand(b)))}
+	if u32 && types.Identical(v.Type(), types.Typ[types.Uint32]) {
+		return g.narrow32(val)
+	}
+	return val
+}
+
+// A row domain is required before replacing Go bounds-checked indexing
+// with native gathers. Only finished immutable receivers may provide one.
+func batchRowField(fn *ssa.Function) string {
+	p, ok := fn.Params[0].Type().Underlying().(*types.Pointer)
+	if !ok {
+		return ""
+	}
+	t, ok := p.Elem().Underlying().(*types.Struct)
+	if !ok {
+		return ""
+	}
+	for i := 0; i < t.NumFields(); i++ {
+		if strings.Contains(t.Tag(i), `jitrows:"true"`) && strings.Contains(t.Tag(i), `jit:"immutable-after-finish"`) && integerType(t.Field(i).Type()) {
+			return "s." + t.Field(i).Name()
+		}
+	}
+	return ""
+}
+
+func hasBatchLoop(fn *ssa.Function) bool {
+	for _, b := range fn.Blocks {
+		for _, p := range b.Preds {
+			if b.Dominates(p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// The SSA graph already contains the loop and all join operands. Schedule
+// the acyclic edges in reverse postorder at generator time. A single natural
+// backedge carries lanes that did not exit, while exit phis accumulate
+// completed lanes. No graph, worklist or per-row dispatch at query time.
+func (g *unboxedRenderer) maskedCall(fn *ssa.Function) unboxedValue {
+	if len(fn.Blocks) > 32 || len(fn.FreeVars) != 0 || functionHasJITGenAnnotation(fn, "jitgen:noinline") {
+		unboxedReject()
+	}
+	f := unboxedFrame{unboxedRenderer: g, masked: true, values: map[ssa.Value]unboxedValue{fn.Params[0]: {field: "s"}, fn.Params[1]: {expr: "idx"}}}
+	var order []*ssa.BasicBlock
+	seen := map[*ssa.BasicBlock]bool{}
+	var header, latch *ssa.BasicBlock
+	var visit func(*ssa.BasicBlock)
+	visit = func(b *ssa.BasicBlock) {
+		if seen[b] {
+			return
+		}
+		seen[b] = true
+		for _, s := range b.Succs {
+			if s.Dominates(b) {
+				if latch != nil || len(b.Succs) != 1 {
+					unboxedReject()
+				}
+				header, latch = s, b
+				continue
+			}
+			visit(s)
+		}
+		order = append(order, b)
+	}
+	visit(fn.Blocks[0])
+	slices.Reverse(order)
+	if header == nil || header == fn.Blocks[0] {
+		unboxedReject()
+	}
+	positions := map[*ssa.BasicBlock]int{}
+	for i, b := range order {
+		positions[b] = i
+	}
+	for _, b := range order {
+		for _, s := range b.Succs {
+			if b != latch && positions[s] <= positions[b] {
+				unboxedReject()
+			}
+		}
+		// A path that already exited must not be re-executed on a backedge.
+		if positions[b] >= positions[header] && positions[b] <= positions[latch] && !b.Dominates(latch) && !header.Dominates(b) {
+			unboxedReject()
+		}
+	}
+	var result unboxedValue
+	masks := map[*ssa.BasicBlock]string{fn.Blocks[0]: "scm.JITIntImmediate(-1)"}
+	emit := func(format string, args ...any) { fmt.Fprintf(&g.body, format+"\n", args...) }
+	var init strings.Builder
+	slotForJoin := func() string {
+		g.temp++
+		name := fmt.Sprintf("v%d", g.temp)
+		fmt.Fprintf(&init, "%s:=batch.Slot(scm.JITIntImmediate(0))\n", name)
+		return name
+	}
+	emit("loop:=ctx.ReserveLabel()")
+	for _, b := range order {
+		mask := masks[b]
+		if mask == "" {
+			continue
+		}
+		if b == header {
+			emit("ctx.MarkLabel(loop)")
+		}
+		if b == header || (positions[b] > positions[header] && positions[b] <= positions[latch]) {
+			// Snapshot and consume the current iteration's incoming mask.
+			slot := mask
+			mask = g.tempExpr("batch.Slot(" + slot + ")")
+			emit("batch.Clear(%s)", slot)
+		}
+		emit("batch.Active(%s)", mask)
+		f.successor = 0
+		f.condition = ""
+		f.returned = false
+		for _, ins := range b.Instrs {
+			g.budget--
+			if g.budget < 0 {
+				unboxedReject()
+			}
+			emitSSAInstruction(&f, ins)
+		}
+		if f.returned {
+			if result.boxed || positions[b] <= positions[latch] {
+				unboxedReject()
+			}
+			result = f.result
+			continue
+		}
+		for i, s := range b.Succs {
+			edge := mask
+			if f.condition != "" {
+				cond := f.condition
+				if i == 1 {
+					cond = g.tempExpr("batch.Op(scm.JITIntXor," + cond + ",scm.JITIntImmediate(-1))")
+				}
+				edge = g.tempExpr("batch.Op(scm.JITIntAnd," + mask + "," + cond + ")")
+			} else if i != f.successor {
+				continue
+			}
+			if masks[s] == "" {
+				masks[s] = slotForJoin()
+			}
+			if b == latch && s != header {
+				unboxedReject()
+			}
+			emit("batch.Join(%s,%s)", masks[s], edge)
+			pred := slices.Index(s.Preds, b)
+			var stores []string
+			for _, ins := range s.Instrs {
+				phi, ok := ins.(*ssa.Phi)
+				if !ok {
+					break
+				}
+				if !integerType(phi.Type()) {
+					unboxedReject()
+				}
+				if _, ok := f.values[phi]; !ok {
+					f.values[phi] = unboxedValue{expr: slotForJoin()}
+				}
+				v := phi.Edges[pred]
+				src := storageOperand(f.read(v))
+				if p, ok := v.(*ssa.Phi); ok && p.Block() == s {
+					src = g.tempExpr("batch.Slot(" + src + ")")
+				}
+				stores = append(stores, fmt.Sprintf("batch.Merge(%s,%s,%s)", f.values[phi].expr, src, edge))
+			}
+			for _, line := range stores {
+				emit("%s", line)
+			}
+			if b == latch {
+				emit("batch.Any(%s,loop)", edge)
+			}
+		}
+	}
+	code := g.body.String()
+	g.body.Reset()
+	g.body.WriteString(init.String())
+	g.body.WriteString(code)
+	return result
 }

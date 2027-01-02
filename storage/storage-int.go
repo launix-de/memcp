@@ -29,7 +29,7 @@ type StorageInt struct {
 	bitsize uint8    `jit:"immutable-after-finish"`
 	offset  int64    `jit:"immutable-after-finish"`
 	max     int64    // only of statistic use
-	count   uint64   `jit:"immutable-after-finish"` // only stored for serialization purposes
+	count   uint64   `jit:"immutable-after-finish" jitrows:"true"` // only stored for serialization purposes
 	hasNull bool     `jit:"immutable-after-finish"`
 	null    uint64   `jit:"immutable-after-finish"` // which value is null
 }
@@ -61,20 +61,21 @@ func (s *StorageInt) JITEmit(ctx *scm.JITContext, idx scm.JITValueDesc, result s
 		if s.hasNull {
 			return ctx.EmitGetterLanes(jitGoABI_827b93dbd9d44970, unsafe.Pointer(s), idx, s.JITValueType())
 		}
-		v1 := ctx.EmitIntValue(scm.JITIntMul, idx, scm.JITIntImmediate(int64(s.bitsize)))
-		v2 := ctx.EmitIntValue(scm.JITUintQuo, v1, scm.JITIntImmediate(64))
-		v3 := ctx.EmitIntValue(scm.JITUintRem, v1, scm.JITIntImmediate(64))
-		v4 := ctx.VectorLoadUint64(s.chunk, v2)
-		v5 := ctx.EmitIntValue(scm.JITUintShl, v4, v3)
-		v6 := ctx.EmitIntValue(scm.JITIntAdd, v2, scm.JITIntImmediate(1))
-		v7 := ctx.VectorLoadUint64(s.chunk, v6)
-		v8 := ctx.EmitIntValue(scm.JITIntSub, scm.JITIntImmediate(64), v3)
-		v9 := ctx.EmitIntValue(scm.JITUintShr, v7, v8)
-		v10 := ctx.EmitIntValue(scm.JITIntOr, v5, v9)
-		v11 := ctx.EmitIntValue(scm.JITIntSub, scm.JITIntImmediate(64), scm.JITIntImmediate(int64(s.bitsize)))
-		v12 := ctx.EmitIntValue(scm.JITUintShr, v10, v11)
-		v13 := ctx.EmitIntValue(scm.JITIntAdd, v12, scm.JITIntImmediate(int64(s.offset)))
-		return v13
+		batch := ctx.BeginBatch(idx, uint64(s.count))
+		v1 := batch.Op(scm.JITIntMul, idx, scm.JITIntImmediate(int64(s.bitsize)))
+		v2 := batch.Op(scm.JITUintQuo, v1, scm.JITIntImmediate(64))
+		v3 := batch.Op(scm.JITUintRem, v1, scm.JITIntImmediate(64))
+		v4 := batch.Load(s.chunk, v2)
+		v5 := batch.Op(scm.JITUintShl, v4, v3)
+		v6 := batch.Op(scm.JITIntAdd, v2, scm.JITIntImmediate(1))
+		v7 := batch.Load(s.chunk, v6)
+		v8 := batch.Op(scm.JITIntSub, scm.JITIntImmediate(64), v3)
+		v9 := batch.Op(scm.JITUintShr, v7, v8)
+		v10 := batch.Op(scm.JITIntOr, v5, v9)
+		v11 := batch.Op(scm.JITIntSub, scm.JITIntImmediate(64), scm.JITIntImmediate(int64(s.bitsize)))
+		v12 := batch.Op(scm.JITUintShr, v10, v11)
+		v13 := batch.Op(scm.JITIntAdd, v12, scm.JITIntImmediate(int64(s.offset)))
+		return batch.Result(v13)
 	}
 	var d0 scm.JITValueDesc
 	_ = d0

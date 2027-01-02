@@ -3191,6 +3191,11 @@ func (m *ShardMapReducer) prepareJITBufferReducer() {
 	expressionCost, eligible := scm.JITVectorExpressionCost(proc.Body)
 	if vector && eligible {
 		m.vectorMinRows = costs.VectorReducerBreakEven(kind, expressionCost)
+		// A native one-column callback already has a direct reader. Only
+		// compete for a batch when the direct path can amortize compilation.
+		if kind == scm.SerialProcNative && m.nativeColumnReducer != nil && len(m.mainCols) == 1 {
+			m.vectorMinRows = max(m.vectorMinRows, costs.DirectReducerBreakEven(kind))
+		}
 		if m.vectorMinRows <= int(m.mainCount) {
 			m.vectorProc = proc
 		}
