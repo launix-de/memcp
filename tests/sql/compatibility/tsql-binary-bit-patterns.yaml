@@ -19,6 +19,7 @@ setup:
       (2,NULL,NULL,NULL,NULL,NULL,NULL,NULL)
 - sql: CREATE TABLE binary_bit_image(value IMAGE)
 cleanup:
+- sql: DROP VIEW IF EXISTS binary_bit_view
 - sql: DROP TABLE IF EXISTS binary_bit_image
 - sql: DROP TABLE IF EXISTS binary_bit_inputs
 test_cases:
@@ -118,6 +119,18 @@ test_cases:
     SELECT i,flag FROM binary_bit_inputs WHERE id=1; ROLLBACK;
     SELECT i,flag FROM binary_bit_inputs WHERE id=1;
   expect: {rows: 2, data: [{i: 196736, flag: false}, {i: -2, flag: true}]}
+- name: Stored view preserves the typed bit expressions
+  sql: CREATE VIEW binary_bit_view AS SELECT id,i&raw AS masked,flag^raw AS flipped FROM binary_bit_inputs
+  expect: {rows: 0}
+- name: Stored view reads exact integer and BIT values
+  sql: SELECT id,masked,flipped FROM binary_bit_view ORDER BY id
+  expect: {rows: 2, data: [{id: 1, masked: 196736, flipped: false}, {id: 2, masked: null, flipped: null}]}
+- name: Stored source recipes survive restart
+  syntax: mysql
+  sql: SHUTDOWN
+- name: Restored view retains its declared operands and result values
+  sql: SELECT id,masked,flipped FROM binary_bit_view ORDER BY id
+  expect: {rows: 2, data: [{id: 1, masked: 196736, flipped: false}, {id: 2, masked: null, flipped: null}]}
 - name: TDS result widths come from integer declarations even for typed NULL
   tds:
     statements:

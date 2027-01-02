@@ -1,0 +1,144 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: View projection declarations in current and legacy column catalogs
+setup:
+- sql: DROP VIEW IF EXISTS vcols_union
+- sql: DROP VIEW IF EXISTS vcols_choice
+- sql: DROP VIEW IF EXISTS vcols_dangling
+- sql: DROP TABLE IF EXISTS vcols_transient
+- sql: DROP VIEW IF EXISTS vcols_test
+- sql: DROP TABLE IF EXISTS vcols_base
+- sql: CREATE TABLE vcols_base(id INT NOT NULL PRIMARY KEY,label NVARCHAR(12) NULL,qty INT NOT NULL DEFAULT 7)
+- sql: CREATE VIEW vcols_test AS SELECT label AS caption,qty AS units,id FROM vcols_base
+cleanup:
+- sql: DROP VIEW IF EXISTS vcols_union
+- sql: DROP VIEW IF EXISTS vcols_choice
+- sql: DROP VIEW IF EXISTS vcols_dangling
+- sql: DROP TABLE IF EXISTS vcols_transient
+- sql: DROP VIEW IF EXISTS vcols_test
+- sql: DROP TABLE IF EXISTS vcols_base
+test_cases:
+- name: Projection has its own ordinals and inherits source types without a table default
+  sql: &columns |
+    SELECT c.name,c.column_id,c.max_length,c.default_object_id FROM sys.columns c
+    JOIN sys.objects o ON o.object_id=c.object_id WHERE o.name=N'vcols_test' ORDER BY c.column_id
+  expect: &initial
+    rows: 3
+    data:
+    - {name: caption,column_id: 1,max_length: 24,default_object_id: 0}
+    - {name: units,column_id: 2,max_length: 4,default_object_id: 0}
+    - {name: id,column_id: 3,max_length: 4,default_object_id: 0}
+- name: Legacy names and positions refer to the same view
+  sql: |
+    SELECT c.name,c.colid,c.cdefault FROM syscolumns c INNER JOIN sysobjects o ON o.id=c.id
+    WHERE o.name=N'vcols_test' ORDER BY c.colid
+  expect:
+    rows: 3
+    data:
+    - {name: caption,colid: 1,cdefault: 0}
+    - {name: units,colid: 2,cdefault: 0}
+    - {name: id,colid: 3,cdefault: 0}
+- name: The current transaction sees a replacement and rollback restores the original declaration
+  steps:
+  - {session_id: vcols, sql: BEGIN TRANSACTION}
+  - {session_id: vcols, sql: CREATE OR ALTER VIEW vcols_test AS SELECT qty AS changed FROM vcols_base}
+  - session_id: vcols
+    sql: *columns
+    expect: {rows: 1,data: [{name: changed,column_id: 1,max_length: 4,default_object_id: 0}]}
+  - {session_id: vcols, sql: ROLLBACK TRANSACTION}
+  - session_id: vcols
+    sql: *columns
+    expect: *initial
+- name: A committed wildcard projection follows the declared source order
+  setup:
+  - sql: CREATE OR ALTER VIEW vcols_test AS SELECT * FROM vcols_base
+  sql: *columns
+  expect:
+    rows: 3
+    data:
+    - {name: id,column_id: 1,max_length: 4,default_object_id: 0}
+    - {name: label,column_id: 2,max_length: 24,default_object_id: 0}
+    - {name: qty,column_id: 3,max_length: 4,default_object_id: 0}
+- name: Repeating the same query after DROP returns no stale columns
+  setup:
+  - sql: DROP VIEW vcols_test
+  sql: *columns
+  expect: {rows: 0}
+- name: A padded case variant binds the view and a second literal sees the table
+  setup:
+  - sql: CREATE VIEW vcols_choice AS SELECT qty AS chosen FROM vcols_base
+  steps:
+  - session_id: names
+    sql: |
+      SELECT c.name FROM sys.columns c JOIN sys.objects o ON c.object_id=o.object_id
+      WHERE N'VCOLS_CHOICE  '=o.name ORDER BY c.column_id
+    expect: {rows: 1,data: [{name: chosen}]}
+  - session_id: names
+    sql: |
+      SELECT c.name FROM sys.columns c JOIN sys.objects o ON c.object_id=o.object_id
+      WHERE N'vcols_base'=o.name ORDER BY c.column_id
+    expect: {rows: 3,data: [{name: id},{name: label},{name: qty}]}
+- name: Disjunction admits columns of both a table and a view
+  sql: |
+    SELECT o.name AS owner_name,c.name FROM sys.columns c JOIN sys.objects o ON c.object_id=o.object_id
+    WHERE o.name=N'vcols_choice' OR o.name=N'vcols_base' ORDER BY o.name,c.column_id
+  expect:
+    rows: 4
+    data:
+    - {owner_name: vcols_base,name: id}
+    - {owner_name: vcols_base,name: label}
+    - {owner_name: vcols_base,name: qty}
+    - {owner_name: vcols_choice,name: chosen}
+- name: Left join retains a view with no column matching the extra condition
+  sql: |
+    SELECT o.name AS owner_name,c.name FROM sys.objects o LEFT JOIN sys.columns c
+    ON c.object_id=o.object_id AND c.name=N'missing' WHERE o.name=N'vcols_choice'
+  expect: {rows: 1,data: [{owner_name: vcols_choice,name: null}]}
+- name: Explicit case sensitive comparison still rejects a different case
+  sql: |
+    SELECT c.name FROM sys.columns c JOIN sys.objects o ON c.object_id=o.object_id
+    WHERE o.name COLLATE Latin1_General_CS_AS=N'VCOLS_CHOICE'
+  expect: {rows: 0}
+- name: An address belonging to another alias cannot restrict the column source
+  sql: |
+    SELECT o.name AS owner_name,c.name FROM sys.columns c CROSS JOIN sys.objects o
+    WHERE o.object_id=OBJECT_ID(N'dbo.vcols_base') AND c.name=N'chosen'
+  expect: {rows: 1,data: [{owner_name: vcols_base,name: chosen}]}
+- name: Either address under OR can provide the first column
+  sql: |
+    SELECT c.name FROM sys.columns c
+    WHERE (c.object_id=OBJECT_ID(N'dbo.vcols_base') OR c.object_id=OBJECT_ID(N'dbo.vcols_choice'))
+      AND c.column_id=1 ORDER BY c.name
+  expect: {rows: 2,data: [{name: chosen},{name: id}]}
+- name: A dangling view cannot invalidate column lookup of an unrelated view
+  setup:
+  - sql: CREATE TABLE vcols_transient(i INT)
+  - sql: CREATE VIEW vcols_dangling AS SELECT i FROM vcols_transient
+  - sql: DROP TABLE vcols_transient
+  sql: |
+    SELECT c.name FROM sys.columns c JOIN sys.objects o ON o.object_id=c.object_id
+    WHERE o.name=N'vcols_choice'
+  expect: {rows: 1,data: [{name: chosen}]}
+- name: Direct object address reads only its view after an unrelated dependency disappears
+  sql: |
+    SELECT c.name,c.max_length FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'[dbo].[vcols_choice]',N'V')
+  expect: {rows: 1,data: [{name: chosen,max_length: 4}]}
+- name: Text widths follow the declared set output
+  setup:
+  - sql: CREATE VIEW vcols_union AS SELECT label AS caption FROM vcols_base UNION ALL SELECT label FROM vcols_base
+  sql: |
+    SELECT c.name,c.max_length FROM sys.columns c JOIN sys.objects o ON o.object_id=c.object_id
+    WHERE o.name=N'vcols_union'
+  expect: {rows: 1,data: [{name: caption,max_length: 24}]}
+- name: A legacy object address still resolves beside an invalid unrelated definition
+  sql: |
+    SELECT c.name,c.colid FROM syscolumns c WHERE OBJECT_ID(N'dbo.vcols_choice')=c.id
+  expect: {rows: 1,data: [{name: chosen,colid: 1}]}
+- name: A required column address restricts the declaration even with another joined source
+  sql: |
+    SELECT c.name,c.column_id FROM sys.columns c JOIN sys.objects o ON o.object_id=c.object_id
+    WHERE c.object_id=OBJECT_ID(N'dbo.vcols_base') AND c.column_id=2
+  expect: {rows: 1,data: [{name: label,column_id: 2}]}

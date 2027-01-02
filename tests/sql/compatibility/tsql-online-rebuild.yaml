@@ -1,0 +1,61 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  description: Bounded online rebuilds preserve key data and reject unsupported wait policies
+setup:
+- sql: DROP TABLE IF EXISTS wait_rows
+- sql: CREATE TABLE wait_rows(id INT PRIMARY KEY, payload INT NOT NULL)
+- sql: CREATE UNIQUE INDEX ix_payload ON wait_rows(payload)
+- sql: INSERT INTO wait_rows VALUES (1,9),(2,8)
+cleanup:
+- sql: DROP TABLE IF EXISTS wait_rows
+test_cases:
+- name: Online rebuild accepts a serial upper bound after the wait clause
+  sql: ALTER INDEX ix_payload ON wait_rows REBUILD WITH (ONLINE=ON (WAIT_AT_LOW_PRIORITY(MAX_DURATION=1 MINUTES,ABORT_AFTER_WAIT=SELF)),MAXDOP=2)
+  expect: {affected_rows: 0}
+- name: Online rebuild works without an explicit upper bound
+  sql: ALTER INDEX ix_payload ON wait_rows REBUILD WITH (ONLINE=ON (WAIT_AT_LOW_PRIORITY(MAX_DURATION=1 MINUTES,ABORT_AFTER_WAIT=SELF)))
+  expect: {affected_rows: 0}
+- name: All declared keys support a wait in minutes in reversed option order
+  sql: ALTER INDEX ALL ON wait_rows REBUILD WITH (MAXDOP=1, ONLINE=ON (WAIT_AT_LOW_PRIORITY(MAX_DURATION=1,ABORT_AFTER_WAIT=SELF)))
+  expect: {affected_rows: 0}
+- name: Self cancellation requires positive wait time even on an uncontended table
+  sql: ALTER INDEX ALL ON wait_rows REBUILD WITH (MAXDOP=1, ONLINE=ON (WAIT_AT_LOW_PRIORITY(MAX_DURATION=0,ABORT_AFTER_WAIT=SELF)))
+  expect: {error: true, contains: 'unsupported ALTER INDEX options'}
+- name: Blocker termination is unsupported
+  sql: ALTER INDEX ix_payload ON wait_rows REBUILD WITH (ONLINE=ON (WAIT_AT_LOW_PRIORITY(MAX_DURATION=1 MINUTES,ABORT_AFTER_WAIT=BLOCKERS)))
+  expect: {error: true, contains: 'unsupported ALTER INDEX options'}
+- name: Duplicate worker bound cannot mask a conflicting bound
+  sql: ALTER INDEX ix_payload ON wait_rows REBUILD WITH (MAXDOP=1, ONLINE=ON (WAIT_AT_LOW_PRIORITY(MAX_DURATION=1,ABORT_AFTER_WAIT=SELF)),MAXDOP=2)
+  expect: {error: true, contains: 'unsupported ALTER INDEX options'}
+- name: A layout preference must still resolve the requested index
+  sql: ALTER INDEX absent_idx ON wait_rows REBUILD WITH (FILLFACTOR=60)
+  expect: {error: true, contains: 'unknown or ambiguous index: absent_idx'}
+- name: Rebuild accepts layout preferences alongside a real low priority wait
+  sql: ALTER INDEX ix_payload ON wait_rows REBUILD WITH (FILLFACTOR=60,ONLINE=ON (WAIT_AT_LOW_PRIORITY(MAX_DURATION=1,ABORT_AFTER_WAIT=SELF)),SORT_IN_TEMPDB=ON,PAD_INDEX=OFF,MAXDOP=2)
+  expect: {affected_rows: 0}
+- name: An explicit full page percentage does not change the key
+  sql: ALTER INDEX ix_payload ON wait_rows REBUILD WITH (FILLFACTOR=100)
+  expect: {affected_rows: 0}
+- name: An excessive fill percentage is rejected
+  sql: ALTER INDEX ix_payload ON wait_rows REBUILD WITH (FILLFACTOR=101)
+  expect: {error: true, contains: FILLFACTOR}
+- name: Creation rejects negative fill percentages as well
+  sql: CREATE INDEX ix_invalid ON wait_rows(payload) WITH (FILLFACTOR=-1)
+  expect: {error: true, contains: FILLFACTOR}
+- name: Conflicting fill percentages are invalid
+  sql: ALTER INDEX ix_payload ON wait_rows REBUILD WITH (fillfactor=75,FILLFACTOR=85)
+  expect: {error: true, contains: 'unsupported ALTER INDEX options'}
+- name: Layout preferences cannot hide a request to stop another session
+  sql: ALTER INDEX ix_payload ON wait_rows REBUILD WITH (FILLFACTOR=60,ONLINE=ON (WAIT_AT_LOW_PRIORITY(MAX_DURATION=1,ABORT_AFTER_WAIT=BLOCKERS)))
+  expect: {error: true, contains: 'unsupported ALTER INDEX options'}
+- name: Layout preferences do not apply to reorganization
+  sql: ALTER INDEX ix_payload ON wait_rows REORGANIZE WITH (FILLFACTOR=60)
+  expect: {error: true, contains: 'unsupported ALTER INDEX options'}
+- name: A unique payload still cannot be inserted twice
+  sql: INSERT INTO wait_rows VALUES (3,8)
+  expect: {error: true}
+- name: The published access path returns the complete original keys
+  sql: SELECT id,payload FROM wait_rows ORDER BY payload
+  expect: {rows: 2, data: [{id: 2, payload: 8}, {id: 1, payload: 9}]}

@@ -9,11 +9,13 @@ setup:
   - sql: CREATE TABLE generated_versions(id INT PRIMARY KEY,value INT,rv ROWVERSION NOT NULL)
   - sql: CREATE TABLE generated_version_alias(id INT PRIMARY KEY,rv TIMESTAMP NOT NULL)
   - sql: CREATE TABLE generated_version_defaults(id INT IDENTITY PRIMARY KEY,rv ROWVERSION NOT NULL)
+  - sql: CREATE PROCEDURE generated_version_source AS SELECT 21 AS id,210 AS value UNION ALL SELECT 22,220
   - sql: CREATE TABLE generated_version_witness(id INT PRIMARY KEY,token VARBINARY(8))
 cleanup:
   - sql: DROP TABLE IF EXISTS generated_versions
   - sql: DROP TABLE IF EXISTS generated_version_alias
   - sql: DROP TABLE IF EXISTS generated_version_defaults
+  - sql: DROP PROCEDURE IF EXISTS generated_version_source
   - sql: DROP TABLE IF EXISTS generated_version_witness
 test_cases:
   - name: A database starts without a consumed version
@@ -50,6 +52,11 @@ test_cases:
   - name: Every updated row retains its own generated value
     sql: SELECT COUNT(DISTINCT rv) AS n FROM generated_versions
     expect: {rows: 1, data: [{n: 4}]}
+  - name: INSERT EXEC generates a fresh value for each emitted result row
+    sql: INSERT generated_versions(id,value) EXEC generated_version_source
+  - name: Procedure result rows participate in the same version domain
+    sql: SELECT COUNT(DISTINCT rv) AS n FROM generated_versions
+    expect: {rows: 1, data: [{n: 6}]}
   - name: DEFAULT VALUES supplies both the identity and the generated version
     sql: INSERT generated_version_defaults DEFAULT VALUES
   - name: Default insertion has a real nonzero generated value
@@ -60,6 +67,30 @@ test_cases:
   - name: Versions remain unique across tables
     sql: SELECT COUNT(*) AS n FROM generated_versions v JOIN generated_version_alias a ON v.rv=a.rv
     expect: {rows: 1, data: [{n: 0}]}
+  - name: Metadata-only insertion does not consume a version
+    tds:
+      statements:
+        - sql: |
+            DECLARE @before VARBINARY(8)=@@DBTS;
+            SET FMTONLY ON;
+            INSERT generated_versions(id,value) VALUES(99,99);
+            SET FMTONLY OFF;
+            SELECT CASE WHEN @@DBTS=@before THEN 1 ELSE 0 END AS unchanged;
+          expect: {rows: 1, data: [{unchanged: 1}]}
+  - name: Rollback restores rows without reusing consumed version numbers
+    tds:
+      statements:
+        - sql: |
+            DECLARE @before VARBINARY(8),@consumed VARBINARY(8),@restored INT;
+            SELECT @before=rv FROM generated_versions WHERE id=2;
+            BEGIN TRANSACTION;
+            UPDATE generated_versions SET value=21 WHERE id=2;
+            SELECT @consumed=rv FROM generated_versions WHERE id=2;
+            ROLLBACK TRANSACTION;
+            SELECT @restored=CASE WHEN rv=@before AND value=20 THEN 1 ELSE 0 END FROM generated_versions WHERE id=2;
+            UPDATE generated_versions SET value=22 WHERE id=2;
+            SELECT CASE WHEN @restored=1 AND rv>@consumed THEN 1 ELSE 0 END AS verified FROM generated_versions WHERE id=2;
+          expect: {rows: 1, data: [{verified: 1}]}
   - name: Empty insert and update producers do not consume a version
     tds:
       statements:
@@ -72,6 +103,17 @@ test_cases:
   - name: Explicit generated assignment remains forbidden
     sql: UPDATE generated_versions SET rv=rv WHERE id=-1
     expect: {error: true, contains: [generated version]}
+  - name: A computed projection of the generated value is not a second write target
+    setup:
+      - sql: CREATE TABLE generated_version_computed(id INT PRIMARY KEY,rv ROWVERSION NOT NULL,mirror AS rv)
+    cleanup:
+      - sql: DROP TABLE generated_version_computed
+    tds:
+      statements:
+        - sql: INSERT generated_version_computed(id) VALUES(1)
+        - sql: UPDATE generated_version_computed SET id=id
+        - sql: SELECT COUNT(*) AS n FROM generated_version_computed WHERE mirror=rv AND DATALENGTH(rv)=8
+          expect: {rows: 1, data: [{n: 1}]}
   - name: Save the database highwater before restart
     sql: INSERT generated_version_witness VALUES(99,@@DBTS)
   - name: Restart recovers the consumed database sequence
@@ -89,17 +131,17 @@ test_cases:
     tds:
       statements:
         - sql: |
-            INSERT generated_version_witness SELECT id,rv FROM generated_versions WHERE id=2;
+            INSERT generated_version_witness SELECT id,rv FROM generated_versions WHERE id=12;
             BEGIN TRANSACTION;
-            UPDATE generated_versions SET value=21 WHERE id=2;
+            UPDATE generated_versions SET value=21 WHERE id=12;
             DECLARE @consumed VARBINARY(8)=@@DBTS;
             ROLLBACK TRANSACTION;
             SELECT v.id,v.value,CASE WHEN v.rv=w.token AND w.token<@consumed THEN 1 ELSE 0 END AS restored
-              FROM generated_versions v JOIN generated_version_witness w ON v.id=w.id WHERE v.id=2;
-            UPDATE generated_versions SET value=22 WHERE id=2;
-            SELECT id,value,CASE WHEN rv>@consumed THEN 1 ELSE 0 END AS advanced FROM generated_versions WHERE id=2;
+              FROM generated_versions v JOIN generated_version_witness w ON v.id=w.id WHERE v.id=12;
+            UPDATE generated_versions SET value=22 WHERE id=12;
+            SELECT id,value,CASE WHEN rv>@consumed THEN 1 ELSE 0 END AS advanced FROM generated_versions WHERE id=12;
           expect:
             rows: 2
             data:
-            - {id: 2, value: 20, restored: 1}
-            - {id: 2, value: 22, advanced: 1}
+            - {id: 12, value: 20, restored: 1}
+            - {id: 12, value: 22, advanced: 1}

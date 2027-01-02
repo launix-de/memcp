@@ -1,0 +1,285 @@
+# Copyright (C) 2026 Carl-Philip Haensch
+# SOURCE ONLY: prior7 cases unchanged, completeNULLaggregate cases appended
+metadata:
+  syntax: tsql
+  requires_tds: true
+  isolated: true
+  description: Raw runtime option guards agree with effective SQL defaults without changing connection state
+setup:
+- sql: DROP TABLE IF EXISTS option_guard_rows
+- sql: CREATE TABLE option_guard_rows(id INT PRIMARY KEY,value INT,label NVARCHAR(3))
+- sql: INSERT option_guard_rows VALUES(1,2,N'a'),(2,NULL,NULL),(3,0,N'z')
+test_cases:
+- name: Unset runtime options retain default metadata and full nullable aggregate results
+  tds:
+    statements:
+    - sql: SELECT SUM(value+0) AS total,COUNT(value) AS present,SESSIONPROPERTY('ANSI_WARNINGS') AS warnings,SESSIONPROPERTY('ARITHABORT')
+        AS abort_setting,SESSIONPROPERTY('CONCAT_NULL_YIELDS_NULL') AS concat_null FROM option_guard_rows WHERE
+        value+0>=0
+      expect:
+        rows: 1
+        data:
+        - total: 2
+          present: 2
+          warnings: 1
+          abort_setting: 0
+          concat_null: 1
+    - sql: SELECT SUM(value+0) AS total,COUNT(value) AS present,SESSIONPROPERTY('ANSI_WARNINGS') AS warnings,SESSIONPROPERTY('ARITHABORT')
+        AS abort_setting,SESSIONPROPERTY('CONCAT_NULL_YIELDS_NULL') AS concat_null FROM option_guard_rows WHERE
+        value+0>=0
+      expect:
+        rows: 1
+        data:
+        - total: 2
+          present: 2
+          warnings: 1
+          abort_setting: 0
+          concat_null: 1
+- name: Explicit ANSI warning OFF ON OFF profiles retain the same NULL aggregate result
+  tds:
+    statements:
+    - sql: SET ANSI_WARNINGS OFF
+    - sql: SELECT SUM(value+0) AS total,COUNT(value) AS present,SESSIONPROPERTY('ANSI_WARNINGS') AS warnings,SESSIONPROPERTY('ARITHABORT')
+        AS abort_setting,SESSIONPROPERTY('CONCAT_NULL_YIELDS_NULL') AS concat_null FROM option_guard_rows WHERE
+        value+0>=0
+      expect:
+        rows: 1
+        data:
+        - total: 2
+          present: 2
+          warnings: 0
+          abort_setting: 0
+          concat_null: 1
+        messages: []
+    - sql: SET ANSI_WARNINGS ON
+    - sql: SELECT SUM(value+0) AS total,COUNT(value) AS present,SESSIONPROPERTY('ANSI_WARNINGS') AS warnings,SESSIONPROPERTY('ARITHABORT')
+        AS abort_setting,SESSIONPROPERTY('CONCAT_NULL_YIELDS_NULL') AS concat_null FROM option_guard_rows WHERE
+        value+0>=0
+      expect:
+        rows: 1
+        data:
+        - total: 2
+          present: 2
+          warnings: 1
+          abort_setting: 0
+          concat_null: 1
+    - sql: SET ANSI_WARNINGS OFF
+    - sql: SELECT SUM(value+0) AS total,COUNT(value) AS present,SESSIONPROPERTY('ANSI_WARNINGS') AS warnings,SESSIONPROPERTY('ARITHABORT')
+        AS abort_setting,SESSIONPROPERTY('CONCAT_NULL_YIELDS_NULL') AS concat_null FROM option_guard_rows WHERE
+        value+0>=0
+      expect:
+        rows: 1
+        data:
+        - total: 2
+          present: 2
+          warnings: 0
+          abort_setting: 0
+          concat_null: 1
+        messages: []
+- name: A warm disabled arithmetic request cannot suppress the next enabled error
+  tds:
+    statements:
+    - sql: SET ANSI_WARNINGS,ARITHABORT OFF
+    - sql: SELECT SUM(10/value) AS total FROM option_guard_rows
+      expect:
+        rows: 1
+        data:
+        - total: 5
+        messages: []
+    - sql: SET ANSI_WARNINGS ON
+    - sql: SELECT SUM(10/value) AS total FROM option_guard_rows
+      expect:
+        error: true
+        contains:
+        - division by zero
+    - sql: SET ANSI_WARNINGS OFF
+    - sql: SELECT SUM(10/value) AS total FROM option_guard_rows
+      expect:
+        rows: 1
+        data:
+        - total: 5
+        messages: []
+- name: Runtime CONCAT NULL mode refreshes after warm opposite-mode execution
+  tds:
+    statements:
+    - sql: SET CONCAT_NULL_YIELDS_NULL OFF
+    - sql: SELECT id,label+N'!' AS decorated FROM option_guard_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          decorated: a!
+        - id: 2
+          decorated: '!'
+        - id: 3
+          decorated: z!
+    - sql: SET CONCAT_NULL_YIELDS_NULL ON
+    - sql: SELECT id,label+N'!' AS decorated FROM option_guard_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          decorated: a!
+        - id: 2
+          decorated: null
+        - id: 3
+          decorated: z!
+    - sql: SET CONCAT_NULL_YIELDS_NULL OFF
+    - sql: SELECT id,label+N'!' AS decorated FROM option_guard_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          decorated: a!
+        - id: 2
+          decorated: '!'
+        - id: 3
+          decorated: z!
+- name: Direct executing compilation preserves absence of all raw runtime option keys
+  scm: "(begin\n  (define runtime (newsession))\n  (runtime \"username\" \"root\") (runtime \"schema\" \"memcp-tests\"\
+    )\n  (define output (newsession))\n  (define absent (lambda () (list (nil? (runtime \"__tsql_ansi_warnings\"\
+    ))\n    (nil? (runtime \"__tsql_arithabort\")) (nil? (runtime \"__tsql_concat_null_yields_null\")))))\n\
+    \  (define before (absent))\n  (define query \"SELECT SUM(value+0) AS total FROM option_guard_rows WHERE\
+    \ value+0>=0\")\n  (sql_with_statement runtime nil 0 query (lambda (tx)\n    (tsql_execute_statement tx\
+    \ \"memcp-tests\" query runtime\n      (lambda (row) (output \"row\" row)) (lambda (_names _descriptors)\
+    \ true))))\n  (list before (absent) (output \"row\")))"
+  expect:
+    result:
+    - - true
+      - true
+      - true
+    - - true
+      - true
+      - true
+    - - total
+      - 2
+- name: Explicit ARITHABORT remains authoritative with ANSI warnings disabled
+  tds:
+    statements:
+    - sql: SET ANSI_WARNINGS,ARITHABORT OFF
+    - sql: SELECT SUM(10/value) AS total FROM option_guard_rows
+      expect:
+        rows: 1
+        data:
+        - total: 5
+        messages: []
+    - sql: SET ARITHABORT ON
+    - sql: SELECT SUM(10/value) AS total FROM option_guard_rows
+      expect:
+        error: true
+        contains:
+        - division by zero
+    - sql: SET ARITHABORT OFF
+    - sql: SELECT SUM(10/value) AS total FROM option_guard_rows
+      expect:
+        rows: 1
+        data:
+        - total: 5
+        messages: []
+- name: Runtime option changes leave complete source rows untouched
+  tds:
+    statements:
+    - sql: SELECT id,value,label FROM option_guard_rows ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          value: 2
+          label: a
+        - id: 2
+          value: null
+          label: null
+        - id: 3
+          value: 0
+          label: z
+- name: Default ON and explicit OFF ON preserve complete mixed NULL-only and empty aggregate results
+  tds:
+    statements:
+    - sql: SELECT COUNT(*) AS n,COUNT(value) AS present,SUM(value) AS total,SESSIONPROPERTY('ANSI_WARNINGS')
+        AS warnings FROM option_guard_rows
+      expect:
+        rows: 1
+        data:
+        - n: 3
+          present: 2
+          total: 2
+          warnings: 1
+    - sql: SELECT COUNT(*) AS n,COUNT(value) AS present,SUM(value) AS total,SESSIONPROPERTY('ANSI_WARNINGS')
+        AS warnings FROM option_guard_rows WHERE id=2
+      expect:
+        rows: 1
+        data:
+        - n: 1
+          present: 0
+          total: null
+          warnings: 1
+    - sql: SELECT COUNT(*) AS n,COUNT(value) AS present,SUM(value) AS total,SESSIONPROPERTY('ANSI_WARNINGS')
+        AS warnings FROM option_guard_rows WHERE id<0
+      expect:
+        rows: 1
+        data:
+        - n: 0
+          present: 0
+          total: null
+          warnings: 1
+    - sql: SET ANSI_WARNINGS OFF
+    - sql: SELECT COUNT(*) AS n,COUNT(value) AS present,SUM(value) AS total,SESSIONPROPERTY('ANSI_WARNINGS')
+        AS warnings FROM option_guard_rows
+      expect:
+        rows: 1
+        data:
+        - n: 3
+          present: 2
+          total: 2
+          warnings: 0
+        messages: []
+    - sql: SELECT COUNT(*) AS n,COUNT(value) AS present,SUM(value) AS total,SESSIONPROPERTY('ANSI_WARNINGS')
+        AS warnings FROM option_guard_rows WHERE id=2
+      expect:
+        rows: 1
+        data:
+        - n: 1
+          present: 0
+          total: null
+          warnings: 0
+        messages: []
+    - sql: SELECT COUNT(*) AS n,COUNT(value) AS present,SUM(value) AS total,SESSIONPROPERTY('ANSI_WARNINGS')
+        AS warnings FROM option_guard_rows WHERE id<0
+      expect:
+        rows: 1
+        data:
+        - n: 0
+          present: 0
+          total: null
+          warnings: 0
+        messages: []
+    - sql: SET ANSI_WARNINGS ON
+    - sql: SELECT COUNT(*) AS n,COUNT(value) AS present,SUM(value) AS total,SESSIONPROPERTY('ANSI_WARNINGS')
+        AS warnings FROM option_guard_rows
+      expect:
+        rows: 1
+        data:
+        - n: 3
+          present: 2
+          total: 2
+          warnings: 1
+    - sql: SELECT COUNT(*) AS n,COUNT(value) AS present,SUM(value) AS total,SESSIONPROPERTY('ANSI_WARNINGS')
+        AS warnings FROM option_guard_rows WHERE id=2
+      expect:
+        rows: 1
+        data:
+        - n: 1
+          present: 0
+          total: null
+          warnings: 1
+    - sql: SELECT COUNT(*) AS n,COUNT(value) AS present,SUM(value) AS total,SESSIONPROPERTY('ANSI_WARNINGS')
+        AS warnings FROM option_guard_rows WHERE id<0
+      expect:
+        rows: 1
+        data:
+        - n: 0
+          present: 0
+          total: null
+          warnings: 1
+cleanup:
+- sql: DROP TABLE IF EXISTS option_guard_rows

@@ -1,5 +1,6 @@
 # Copyright (C) 2026 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Fixture preparation and cleanup are explicit cases so unsupported DDL stays visible.
 metadata:
   version: '1.0'
   description: T-SQL temporal conversions and calendar boundary arithmetic
@@ -995,12 +996,42 @@ test_cases:
       following: 2
       iso: 53
 - name: First weekday is an explicit session input with integer metadata
-  scm: "(begin\n  (define sess (newsession))\n  (define output (newsession))\n  (define execute (lambda (text) (with_autocommit sess nil nil text (lambda (tx)\n    (tsql_execute_statement tx \"memcp-tests\" text sess\n      (lambda (row) (output \"row\" row)) (lambda fields nil))))))\n  (define query \"SELECT @@DATEFIRST AS first,DATEPART(weekday,N'2026-03-15') AS weekday,DATEPART(week,N'2026-01-04') AS week,DATEPART(iso_week,N'2021-01-01') AS iso,DATEDIFF(week,N'2026-03-14',N'2026-03-15') AS difference\")\n  (execute query)\n  (define initial (output \"row\"))\n  (execute \"SET DATEFIRST 1\") (execute query)\n  (define changed (output \"row\"))\n  (execute \"SET DATEFIRST 7\") (execute query)\n  (define restored (output \"row\"))\n  (and (equal? (initial \"first\") 7) (equal? (initial \"weekday\") 1) (equal? (initial \"week\") 2)\n    (equal? (changed \"first\") 1) (equal? (changed \"weekday\") 7) (equal? (changed \"week\") 1)\n    (equal? (changed \"iso\") 53) (equal? (changed \"difference\"\
-    ) 1)\n    (equal? (restored \"weekday\") 1) (equal? (restored \"week\") 2)))\n"
+  scm: |
+    (begin
+      (define sess (newsession))
+      (sess "username" "root")
+      (define output (newsession))
+      (define execute (lambda (text) (with_autocommit sess nil nil text (lambda (tx)
+        (tsql_execute_statement tx "memcp-tests" text sess
+          (lambda (row) (output "row" row)) (lambda fields nil))))))
+      (define query "SELECT @@DATEFIRST AS first,DATEPART(weekday,N'2026-03-15') AS weekday,DATEPART(week,N'2026-01-04') AS week,DATEPART(iso_week,N'2021-01-01') AS iso,DATEDIFF(week,N'2026-03-14',N'2026-03-15') AS difference")
+      (execute query)
+      (define initial (output "row"))
+      (execute "SET DATEFIRST 1") (execute query)
+      (define changed (output "row"))
+      (execute "SET DATEFIRST 7") (execute query)
+      (define restored (output "row"))
+      (and (equal? (initial "first") 7) (equal? (initial "weekday") 1) (equal? (initial "week") 2)
+        (equal? (changed "first") 1) (equal? (changed "weekday") 7) (equal? (changed "week") 1)
+        (equal? (changed "iso") 53) (equal? (changed "difference") 1)
+        (equal? (restored "weekday") 1) (equal? (restored "week") 2)))
   expect:
     result: true
 - name: All seven first weekday settings retain calendar contracts
-  scm: "(begin\n  (define sess (newsession))\n  (define output (newsession))\n  (define execute (lambda (text) (with_autocommit sess nil nil text (lambda (tx)\n    (tsql_execute_statement tx \"memcp-tests\" text sess\n      (lambda (row) (output \"row\" row)) (lambda fields nil))))))\n  (reduce '(1 2 3 4 5 6 7) (lambda (correct first) (begin\n    (execute (concat \"SET DATEFIRST \" first))\n    (execute \"SELECT DATEPART(week,N'2007-04-21') AS week,DATEPART(dw,N'2007-04-21') AS day\")\n    (define row (output \"row\"))\n    (and correct (equal? (row \"week\") (nth '(16 17 17 17 17 17 16) (- first 1)))\n      (equal? (row \"day\") (nth '(6 5 4 3 2 1 7) (- first 1)))))) true))\n"
+  scm: |
+    (begin
+      (define sess (newsession))
+      (sess "username" "root")
+      (define output (newsession))
+      (define execute (lambda (text) (with_autocommit sess nil nil text (lambda (tx)
+        (tsql_execute_statement tx "memcp-tests" text sess
+          (lambda (row) (output "row" row)) (lambda fields nil))))))
+      (reduce '(1 2 3 4 5 6 7) (lambda (correct first) (begin
+        (execute (concat "SET DATEFIRST " first))
+        (execute "SELECT DATEPART(week,N'2007-04-21') AS week,DATEPART(dw,N'2007-04-21') AS day")
+        (define row (output "row"))
+        (and correct (equal? (row "week") (nth '(16 17 17 17 17 17 16) (- first 1)))
+          (equal? (row "day") (nth '(6 5 4 3 2 1 7) (- first 1)))))) true))
   expect:
     result: true
 - name: First weekday setting rejects values below its range
@@ -1074,18 +1105,14 @@ test_cases:
   expect:
     error: true
 - name: Fractional temporal conversions fail rather than silently lose precision
-  sql: 'SELECT CAST(N''2026-03-15 12:13:14.123'' AS DATETIME2(3))
-
-    '
+  sql: SELECT CAST(N'2026-03-15 12:13:14.123' AS DATETIME2(3))
   expect:
     rows: 1
     data:
     - CAST(N'2026-03-15 12:13:14.123' AS DATETIME2(3)): '2026-03-15 12:13:14.123'
   noncritical: true
 - name: Fractional time conversions fail rather than silently lose precision
-  sql: 'SELECT CAST(N''12:13:14.123'' AS TIME(3))
-
-    '
+  sql: SELECT CAST(N'12:13:14.123' AS TIME(3))
   expect:
     rows: 1
     data:
@@ -1098,7 +1125,16 @@ test_cases:
     data:
     - clock: '12:13:14'
 - name: Temporal result formatting preserves duplicate projection aliases
-  scm: "(begin\n  (define sess (newsession))\n  (define output (newsession))\n  (with_autocommit sess nil nil \"temporal projection\" (lambda (tx)\n    (tsql_execute_statement tx \"memcp-tests\"\n      \"SELECT CAST(N'2026-03-15' AS DATE) AS value,CAST(N'12:13:14' AS TIME) AS value,3 AS value\"\n      sess (lambda (row) (output \"row\" row)) (lambda fields nil))))\n  (equal? (output \"row\") '(\"value\" \"2026-03-15\" \"value\" \"12:13:14\" \"value\" 3)))\n"
+  scm: |
+    (begin
+      (define sess (newsession))
+      (sess "username" "root")
+      (define output (newsession))
+      (with_autocommit sess nil nil "temporal projection" (lambda (tx)
+        (tsql_execute_statement tx "memcp-tests"
+          "SELECT CAST(N'2026-03-15' AS DATE) AS value,CAST(N'12:13:14' AS TIME) AS value,3 AS value"
+          sess (lambda (row) (output "row" row)) (lambda fields nil))))
+      (equal? (output "row") '("value" "2026-03-15" "value" "12:13:14" "value" 3)))
   expect:
     result: true
 - name: Temporal clocks expose their declared result contracts
@@ -1256,7 +1292,25 @@ test_cases:
   - sql: DROP TABLE IF EXISTS tsql_week_domain
   - sql: CREATE TABLE tsql_week_domain (id INT,d DATE)
   - sql: INSERT INTO tsql_week_domain VALUES(1,N'2026-03-15'),(2,N'2026-03-16')
-  scm: "(begin\n  (define sess (newsession))\n  (define output (newsession))\n  (define execute (lambda (text) (begin\n    (map '(1 2 7) (lambda (day) (output (concat \"day:\" day) nil)))\n    (with_autocommit sess nil nil text (lambda (tx)\n      (tsql_execute_statement tx \"memcp-tests\" text sess\n        (lambda (row) (output (concat \"day:\" (row \"day\")) row)) (lambda fields nil))))\n    (list (output \"day:1\") (output \"day:2\") (output \"day:7\")))))\n  (define query \"SELECT DATEPART(weekday,d) AS day,COUNT(*) AS n FROM tsql_week_domain GROUP BY DATEPART(weekday,d) ORDER BY DATEPART(weekday,d)\")\n  (define sunday (execute query))\n  (execute \"SET DATEFIRST 1\")\n  (define monday (execute query))\n  (execute \"SET DATEFIRST 7\")\n  (define restored (execute query))\n  (and (equal? sunday (list '(\"day\" 1 \"n\" 1) '(\"day\" 2 \"n\" 1) nil))\n    (equal? monday (list '(\"day\" 1 \"n\" 1) nil '(\"day\" 7 \"n\" 1))) (equal? restored sunday)))\n"
+  scm: |
+    (begin
+      (define sess (newsession))
+      (sess "username" "root")
+      (define output (newsession))
+      (define execute (lambda (text) (begin
+        (map '(1 2 7) (lambda (day) (output (concat "day:" day) nil)))
+        (with_autocommit sess nil nil text (lambda (tx)
+          (tsql_execute_statement tx "memcp-tests" text sess
+            (lambda (row) (output (concat "day:" (row "day")) row)) (lambda fields nil))))
+        (list (output "day:1") (output "day:2") (output "day:7")))))
+      (define query "SELECT DATEPART(weekday,d) AS day,COUNT(*) AS n FROM tsql_week_domain GROUP BY DATEPART(weekday,d) ORDER BY DATEPART(weekday,d)")
+      (define sunday (execute query))
+      (execute "SET DATEFIRST 1")
+      (define monday (execute query))
+      (execute "SET DATEFIRST 7")
+      (define restored (execute query))
+      (and (equal? sunday (list '("day" 1 "n" 1) '("day" 2 "n" 1) nil))
+        (equal? monday (list '("day" 1 "n" 1) nil '("day" 7 "n" 1))) (equal? restored sunday)))
   expect:
     result: true
   cleanup:
@@ -1297,7 +1351,16 @@ test_cases:
     - hour: 12
       text: '12:13:14'
 - name: Stored TIME output retains ordinal values for duplicate aliases
-  scm: "(begin\n  (define sess (newsession))\n  (define output (newsession))\n  (with_autocommit sess nil nil \"stored time projection\" (lambda (tx)\n    (tsql_execute_statement tx \"memcp-tests\"\n      \"SELECT tm AS value,d AS value,dt AS value FROM tsql_temporal_output WHERE id=1\"\n      sess (lambda (row) (output \"row\" row)) (lambda fields nil))))\n  (equal? (output \"row\") '(\"value\" \"12:13:14\" \"value\" \"2026-03-15\" \"value\" \"2026-03-15 12:13:14\")))\n"
+  scm: |
+    (begin
+      (define sess (newsession))
+      (sess "username" "root")
+      (define output (newsession))
+      (with_autocommit sess nil nil "stored time projection" (lambda (tx)
+        (tsql_execute_statement tx "memcp-tests"
+          "SELECT tm AS value,d AS value,dt AS value FROM tsql_temporal_output WHERE id=1"
+          sess (lambda (row) (output "row" row)) (lambda fields nil))))
+      (equal? (output "row") '("value" "12:13:14" "value" "2026-03-15" "value" "2026-03-15 12:13:14")))
   expect:
     result: true
 - name: Fixture cleanup for declared temporal result output
@@ -1927,19 +1990,17 @@ test_cases:
     data:
     - value: '20260315'
 - name: TRY_CAST refuses unsupported fractional temporal carriers
-  sql: 'SELECT TRY_CAST(N''2026-03-15 12:13:14.123'' AS DATETIME2(3)) AS value
-
-    '
+  sql: SELECT TRY_CAST(N'2026-03-15 12:13:14.123' AS DATETIME2(3)) AS value
   expect:
+    contains: '.123'
     rows: 1
     data:
     - value: '2026-03-15 12:13:14.123'
   noncritical: true
 - name: TRY_CONVERT refuses unsupported fractional temporal carriers
-  sql: 'SELECT TRY_CONVERT(DATETIME2(3),N''2026-03-15 12:13:14.123'',121) AS value
-
-    '
+  sql: SELECT TRY_CONVERT(DATETIME2(3),N'2026-03-15 12:13:14.123',121) AS value
   expect:
+    contains: '.123'
     rows: 1
     data:
     - value: '2026-03-15 12:13:14.123'
@@ -1970,19 +2031,17 @@ test_cases:
       c: null
       d: null
 - name: TRY clock-only TIME refuses unsupported fractional carriers
-  sql: 'SELECT TRY_CAST(N''12:13:14.123'' AS TIME(3)) AS value
-
-    '
+  sql: SELECT TRY_CAST(N'12:13:14.123' AS TIME(3)) AS value
   expect:
+    contains: '.123'
     rows: 1
     data:
     - value: '12:13:14.123'
   noncritical: true
 - name: TRY clock-only datetime refuses unsupported fractional carriers
-  sql: 'SELECT TRY_CAST(N''12:13:14.123'' AS DATETIME2(3)) AS value
-
-    '
+  sql: SELECT TRY_CAST(N'12:13:14.123' AS DATETIME2(3)) AS value
   expect:
+    contains: '.123'
     rows: 1
     data:
     - value: '1900-01-01 12:13:14.123'
@@ -1999,4 +2058,164 @@ test_cases:
     rows: 1
     data:
     - value: '2026-03-15 12:13:14'
+- name: Millisecond differences count crossed boundaries rather than elapsed intervals
+  sql: SELECT DATEDIFF(ms,N'2026-03-15 12:00:00.0009999',N'2026-03-15 12:00:00.0010000') AS crossed,DATEDIFF(millisecond,N'2026-03-15
+    12:00:00.0010000',N'2026-03-15 12:00:00.0009999') AS reverse,DATEDIFF(ms,N'2026-03-15 12:00:00.0001000',N'2026-03-15 12:00:00.0009999')
+    AS same_bucket
+  expect:
+    rows: 1
+    data:
+    - crossed: 1
+      reverse: -1
+      same_bucket: 0
+- name: Millisecond indices use floor seconds before the Unix epoch
+  sql: SELECT DATEDIFF(ms,N'1969-12-31 23:59:59.9999999',N'1970-01-01 00:00:00.0000000') AS crossed,DATEDIFF_BIG(MILLISECOND,N'1970-01-01
+    00:00:00.0000000',N'1969-12-31 23:59:59.9999999') AS reverse
+  expect:
+    rows: 1
+    data:
+    - crossed: 1
+      reverse: -1
+- name: Millisecond differences preserve declared DATETIME rounding
+  sql: SELECT DATEDIFF(ms,CAST(N'2026-03-15 12:00:00.000' AS DATETIME),CAST(N'2026-03-15 12:00:00.002' AS DATETIME)) AS legacy,DATEDIFF(ms,CAST(N'2026-03-15
+    12:00:00.000' AS DATETIME2(7)),CAST(N'2026-03-15 12:00:00.002' AS DATETIME2(7))) AS precise
+  expect:
+    rows: 1
+    data:
+    - legacy: 3
+      precise: 2
+- name: Millisecond differences retain TIME and DATE declaration anchoring
+  sql: SELECT DATEDIFF(ms,CAST(N'12:00:00.0009999' AS TIME(7)),CAST(N'12:00:00.0010000' AS TIME(7))) AS clock,DATEDIFF(ms,CAST(N'2026-03-15'
+    AS DATE),CAST(N'2026-03-16' AS DATE)) AS calendar
+  expect:
+    rows: 1
+    data:
+    - clock: 1
+      calendar: 86400000
+- name: Millisecond differences keep NULL operands nullable
+  sql: SELECT DATEDIFF(ms,CAST(NULL AS DATETIME2(7)),N'2026-03-15') AS missing_start,DATEDIFF_BIG(ms,N'2026-03-15',CAST(NULL
+    AS DATETIME2(7))) AS missing_finish
+  expect:
+    rows: 1
+    data:
+    - missing_start: null
+      missing_finish: null
+- name: Millisecond INT differences include both exact signed limits
+  sql: SELECT DATEDIFF(ms,N'2024-01-01',N'2024-01-25 20:31:23.647') AS maximum,DATEDIFF(ms,N'2024-01-25 20:31:23.648',N'2024-01-01')
+    AS minimum
+  expect:
+    rows: 1
+    data:
+    - maximum: 2147483647
+      minimum: -2147483648
+- name: Millisecond positive INT overflow is rejected
+  sql: SELECT DATEDIFF(ms,N'2024-01-01',N'2024-01-25 20:31:23.648') AS value
+  expect:
+    error: true
+    contains: overflow
+- name: Millisecond negative INT overflow is rejected
+  sql: SELECT DATEDIFF(ms,N'2024-01-25 20:31:23.649',N'2024-01-01') AS value
+  expect:
+    error: true
+    contains: overflow
+- name: DATEDIFF_BIG retains a millisecond result wider than INT
+  sql: SELECT DATEDIFF_BIG(ms,N'2024-01-01',N'2024-01-31') AS value
+  expect:
+    rows: 1
+    data:
+    - value: 2592000000
+- name: DATEDIFF_BIG millisecond indices remain exact across the SQL calendar range
+  sql: SELECT DATEDIFF_BIG(ms,CAST(N'0001-01-01' AS DATETIME2(7)),CAST(N'9999-12-31 23:59:59.9999999' AS DATETIME2(7))) AS
+    value
+  expect:
+    rows: 1
+    data:
+    - value: 315537897599999
+- name: Millisecond character inputs obey datetime2 fractional precision
+  sql: SELECT DATEDIFF(ms,N'2026-03-15 12:00:00.00000001',N'2026-03-15 12:00:00.001') AS value
+  expect:
+    error: true
+    contains: seven fractional digits
+- name: DATEADD adds one millisecond at DATETIME2 precision
+  sql: SELECT DATEADD(ms,1,CAST(N'2026-03-15' AS DATETIME2(7))) AS value
+  expect:
+    rows: 1
+    data:
+    - value: '2026-03-15 00:00:00.0010000'
+- name: DATEPART extracts zero milliseconds at midnight
+  sql: SELECT DATEPART(ms,CAST(N'2026-03-15' AS DATETIME2(7))) AS value
+  expect:
+    rows: 1
+    data:
+    - value: 0
+- name: Millisecond differences execute on stored nullable date columns
+  setup:
+  - sql: CREATE TABLE tsql_ms_boundary_rows(id INT PRIMARY KEY,started DATETIME2(7),finished DATETIME2(7))
+  - sql: INSERT tsql_ms_boundary_rows VALUES(1,N'1969-12-31 23:59:59.9999999',N'1970-01-01 00:00:00'),(2,N'2026-03-15 12:00:00.0001',N'2026-03-15
+      12:00:00.0009'),(3,NULL,N'2026-03-15')
+  sql: SELECT id,DATEDIFF(ms,started,finished) AS elapsed FROM tsql_ms_boundary_rows ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - id: 1
+      elapsed: 1
+    - id: 2
+      elapsed: 0
+    - id: 3
+      elapsed: null
+  cleanup:
+  - sql: DROP TABLE IF EXISTS tsql_ms_boundary_rows
+- name: Millisecond differences filter stored nullable date columns
+  setup:
+  - sql: CREATE TABLE tsql_ms_boundary_rows(id INT PRIMARY KEY,started DATETIME2(7),finished DATETIME2(7))
+  - sql: INSERT tsql_ms_boundary_rows VALUES(1,N'1969-12-31 23:59:59.9999999',N'1970-01-01 00:00:00'),(2,N'2026-03-15 12:00:00.0001',N'2026-03-15
+      12:00:00.0009'),(3,NULL,N'2026-03-15')
+  sql: SELECT id FROM tsql_ms_boundary_rows WHERE DATEDIFF(ms,started,finished)=1
+  expect:
+    rows: 1
+    data:
+    - id: 1
+  cleanup:
+  - sql: DROP TABLE IF EXISTS tsql_ms_boundary_rows
+- name: Millisecond procedure guards preserve their early RETURN
+  setup:
+  - sql: CREATE PROCEDURE tsql_ms_boundary_guard @started DATETIME2(7),@finished DATETIME2(7) AS BEGIN IF DATEDIFF(ms,@started,@finished)<1
+      RETURN; SELECT DATEDIFF_BIG(millisecond,@started,@finished) AS elapsed; END
+  sql: EXEC tsql_ms_boundary_guard N'2026-03-15 12:00:00.0001',N'2026-03-15 12:00:00.0009'
+  expect:
+    affected_rows: 0
+  cleanup:
+  - sql: DROP PROCEDURE IF EXISTS tsql_ms_boundary_guard
+- name: Millisecond guards parse when a procedure is defined and execute through its source owner
+  setup:
+  - sql: CREATE PROCEDURE tsql_ms_boundary_guard @started DATETIME2(7),@finished DATETIME2(7) AS BEGIN IF DATEDIFF(ms,@started,@finished)<1
+      RETURN; SELECT DATEDIFF_BIG(millisecond,@started,@finished) AS elapsed; END
+  sql: EXEC tsql_ms_boundary_guard N'1969-12-31 23:59:59.9999999',N'1970-01-01 00:00:00'
+  expect:
+    rows: 1
+    data:
+    - elapsed: 1
+  cleanup:
+  - sql: DROP PROCEDURE IF EXISTS tsql_ms_boundary_guard
+- name: Canonical temporal text retains declared scale independently of ISO zero omission
+  sql: SELECT CONVERT(VARCHAR(30),CAST(N'2026-03-15 12:13:14' AS DATETIME2(7)),121) AS canonical,CONVERT(VARCHAR(30),CAST(N'2026-03-15
+    12:13:14' AS DATETIME2(7)),126) AS iso,CONVERT(VARCHAR(30),CAST(N'2026-03-15 12:13:14' AS DATETIME2(0)),121) AS seconds
+  expect:
+    rows: 1
+    data:
+    - canonical: '2026-03-15 12:13:14.0000000'
+      iso: '2026-03-15T12:13:14'
+      seconds: '2026-03-15 12:13:14'
+- name: A DATETIMEOFFSET initializer retains its declared offset and millisecond components
+  noncritical: true
+  sql: |
+    DECLARE @source DATETIMEOFFSET(3)='2000-01-02T12:34:56.123+01:00';
+    SELECT DATEPART(TZOFFSET,@source) AS timezone_minutes,
+      DATEPART(YEAR,@source) AS year_value,DATEPART(MILLISECOND,@source) AS milliseconds_value;
+  expect:
+    rows: 1
+    data:
+    - timezone_minutes: 60
+      year_value: 2000
+      milliseconds_value: 123
 cleanup: []

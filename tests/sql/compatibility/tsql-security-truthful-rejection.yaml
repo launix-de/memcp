@@ -1,0 +1,255 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  syntax: tsql
+  requires_tds: true
+  isolated: true
+  description: Truthful unsupported security requests preserve native identity and authority; structural
+    request payload controls
+setup:
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS truthful_security_member" nil))
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS truthful_security_outsider" nil))
+- sql: DROP TABLE IF EXISTS truthful_security_rows
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER truthful_security_member IDENTIFIED BY 'pw'" nil))
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER truthful_security_outsider IDENTIFIED BY 'pw'" nil))
+- scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO truthful_security_member" nil))
+- sql: CREATE TABLE truthful_security_rows(id INT PRIMARY KEY,value INT); INSERT truthful_security_rows
+    VALUES(1,10)
+cleanup:
+- sql: DROP TABLE IF EXISTS truthful_security_rows
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS truthful_security_member" nil))
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS truthful_security_outsider" nil))
+- sql: DROP PROCEDURE IF EXISTS dbo.sp_changedbowner
+- sql: DROP TABLE IF EXISTS truthful_owner_dispatch_rows
+test_cases:
+- name: Action columns qualified OBJECT and delegation remain data
+  scm: "(begin\n (define request_of (lambda (text) (begin\n  (define visit (lambda (node)\n   (if (list?\
+    \ node)\n    (if (empty_list? node) nil\n     (expression_equal? (car node) 'tsql_change_permissions)\
+    \ (cadr (cadr node))\n     (expression_equal? (car node) 'quote) nil\n     (reduce node (lambda (found\
+    \ child) (if (nil? found) (visit child) found)) nil)) nil)))\n  (visit (parse_tsql \"memcp-tests\"\
+    \ text nil nil nil)))))\n (expression_equal? (request_of \"GRANT SELECT([value]),UPDATE([id]) ON OBJECT::[dbo].[truthful_security_rows]\
+    \ TO [public],[missing] WITH GRANT OPTION AS [root]\") (list \"mode\" \"GRANT\" \"grant-option-for\"\
+    \ false \"actions\" (list (list \"words\" (list \"SELECT\") \"columns\" (list \"value\")) (list \"\
+    words\" (list \"UPDATE\") \"columns\" (list \"id\"))) \"securable\" (list \"class-words\" (list \"\
+    OBJECT\") \"parts\" (list \"dbo\" \"truthful_security_rows\") \"columns\" (list )) \"direction\" \"\
+    TO\" \"principals\" (list \"public\" \"missing\") \"with-grant-option\" true \"cascade\" false \"\
+    as-principal\" \"root\")))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: REVOKE keeps target columns grant-option-for cascade and grantor
+  scm: "(begin\n (define request_of (lambda (text) (begin\n  (define visit (lambda (node)\n   (if (list?\
+    \ node)\n    (if (empty_list? node) nil\n     (expression_equal? (car node) 'tsql_change_permissions)\
+    \ (cadr (cadr node))\n     (expression_equal? (car node) 'quote) nil\n     (reduce node (lambda (found\
+    \ child) (if (nil? found) (visit child) found)) nil)) nil)))\n  (visit (parse_tsql \"memcp-tests\"\
+    \ text nil nil nil)))))\n (expression_equal? (request_of \"REVOKE GRANT OPTION FOR SELECT ON [dbo].[truthful_security_rows]([id])\
+    \ FROM [missing] CASCADE AS [root]\") (list \"mode\" \"REVOKE\" \"grant-option-for\" true \"actions\"\
+    \ (list (list \"words\" (list \"SELECT\") \"columns\" (list ))) \"securable\" (list \"class-words\"\
+    \ (list ) \"parts\" (list \"dbo\" \"truthful_security_rows\") \"columns\" (list \"id\")) \"direction\"\
+    \ \"FROM\" \"principals\" (list \"missing\") \"with-grant-option\" false \"cascade\" true \"as-principal\"\
+    \ \"root\")))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Server action words have no invented ON target
+  scm: "(begin\n (define request_of (lambda (text) (begin\n  (define visit (lambda (node)\n   (if (list?\
+    \ node)\n    (if (empty_list? node) nil\n     (expression_equal? (car node) 'tsql_change_permissions)\
+    \ (cadr (cadr node))\n     (expression_equal? (car node) 'quote) nil\n     (reduce node (lambda (found\
+    \ child) (if (nil? found) (visit child) found)) nil)) nil)))\n  (visit (parse_tsql \"memcp-tests\"\
+    \ text nil nil nil)))))\n (expression_equal? (request_of \"DENY CONTROL SERVER TO [public]\") (list\
+    \ \"mode\" \"DENY\" \"grant-option-for\" false \"actions\" (list (list \"words\" (list \"CONTROL\"\
+    \ \"SERVER\") \"columns\" (list ))) \"securable\" nil \"direction\" \"TO\" \"principals\" (list \"\
+    public\") \"with-grant-option\" false \"cascade\" false \"as-principal\" nil)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: SCHEMA scope and quoted identifier parts are preserved
+  scm: "(begin\n (define request_of (lambda (text) (begin\n  (define visit (lambda (node)\n   (if (list?\
+    \ node)\n    (if (empty_list? node) nil\n     (expression_equal? (car node) 'tsql_change_permissions)\
+    \ (cadr (cadr node))\n     (expression_equal? (car node) 'quote) nil\n     (reduce node (lambda (found\
+    \ child) (if (nil? found) (visit child) found)) nil)) nil)))\n  (visit (parse_tsql \"memcp-tests\"\
+    \ text nil nil nil)))))\n (expression_equal? (request_of \"GRANT CONTROL ON SCHEMA::[space schema]\
+    \ TO [space principal]\") (list \"mode\" \"GRANT\" \"grant-option-for\" false \"actions\" (list (list\
+    \ \"words\" (list \"CONTROL\") \"columns\" (list ))) \"securable\" (list \"class-words\" (list \"\
+    SCHEMA\") \"parts\" (list \"space schema\") \"columns\" (list )) \"direction\" \"TO\" \"principals\"\
+    \ (list \"space principal\") \"with-grant-option\" false \"cascade\" false \"as-principal\" nil)))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Known column grants are refused rather than widened
+  sql: GRANT SELECT(value) ON dbo.truthful_security_rows TO truthful_security_outsider
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  max_time: 5
+- name: Unknown objects and principals are refused
+  sql: DENY UPDATE ON OBJECT::dbo.truthful_missing TO truthful_missing
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  max_time: 5
+- name: A member cannot delegate server authority
+  sql: GRANT CONTROL SERVER TO truthful_security_outsider WITH GRANT OPTION
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  max_time: 5
+  username: truthful_security_member
+  password: pw
+- name: A member cannot remove native authority with SQL revoke
+  sql: REVOKE SELECT ON dbo.truthful_security_rows FROM truthful_security_member
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  max_time: 5
+  username: truthful_security_member
+  password: pw
+- name: An existing owner target is not a successful owner change
+  sql: EXEC sys.sp_changedbowner @loginame=N'truthful_security_member'
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  max_time: 5
+- name: An unknown owner target is explicitly unsupported
+  sql: EXEC sp_changedbowner N'truthful_missing'
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  max_time: 5
+- name: The original member still reads the complete row
+  username: truthful_security_member
+  password: pw
+  session_id: truthful-security-warm
+  sql: SELECT id,value FROM truthful_security_rows ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      value: 10
+  critical: true
+  max_time: 5
+- name: The outsider still cannot connect
+  username: truthful_security_outsider
+  password: pw
+  sql: SELECT id,value FROM truthful_security_rows
+  expect:
+    error: true
+    contains: access denied
+  critical: true
+  max_time: 5
+- name: Unimplemented owner is not advertised as an implemented system procedure
+  sql: SELECT OBJECT_ID(N'sys.sp_changedbowner') AS owner_object,HAS_PERMS_BY_NAME(N'sys.sp_changedbowner',N'OBJECT',N'EXECUTE')
+    AS advertised
+  expect:
+    rows: 1
+    data:
+    - owner_object: null
+      advertised: 0
+  critical: true
+  max_time: 5
+- name: Complete account access and row state survives every rejected request
+  scm: "(begin\n (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\")\n (define\
+    \ state (newsession))\n (define rows (lambda (text) (begin (state \"rows\" '())\n  (tsql_execute_request\
+    \ \"memcp-tests\" text s nil 0\n   (lambda (row) (state \"rows\" (append (state \"rows\") row))) (lambda\
+    \ fields true))\n  (state \"rows\"))))\n (define accounts \"SELECT username,admin,sql_principal_id\
+    \ FROM system.[user] WHERE username IN(N'truthful_security_member',N'truthful_security_outsider')\
+    \ ORDER BY username\")\n (define access \"SELECT username,[database] FROM system.access WHERE username\
+    \ IN(N'truthful_security_member',N'truthful_security_outsider') ORDER BY username,[database]\")\n\
+    \ (define data \"SELECT id,value FROM truthful_security_rows ORDER BY id\")\n (define before (list\
+    \ (rows accounts) (rows access) (rows data)))\n (define refused (lambda (text) (try (lambda () (begin\
+    \ (tsql_execute_request \"memcp-tests\" text s nil 0 (lambda row true) (lambda fields true)) false))\n\
+    \  (lambda (failure) (regexp_test (concat failure) \"not supported\")))))\n (and (refused \"GRANT\
+    \ ALL TO truthful_security_member,truthful_security_outsider\")\n  (refused \"DENY SELECT ON dbo.truthful_security_rows\
+    \ TO truthful_security_member\")\n  (refused \"REVOKE ALL PRIVILEGES FROM truthful_security_member\"\
+    )\n  (refused \"EXEC sp_changedbowner N'truthful_security_outsider'\")\n  (expression_equal? before\
+    \ (list (rows accounts) (rows access) (rows data)))) )"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: Actual native revoke changes authority and invalidates the warm read
+  scm: (eval (parse_sql "memcp-tests" "REVOKE ALL ON `memcp-tests`.* FROM truthful_security_member" nil))
+  critical: true
+  max_time: 5
+- name: Native revoke is a real effect not an ignored TSQL request
+  username: truthful_security_member
+  password: pw
+  session_id: truthful-security-warm
+  sql: SELECT id,value FROM truthful_security_rows ORDER BY id
+  expect:
+    error: true
+    contains: access denied
+  critical: true
+  max_time: 5
+- name: Ordinary owner command does not execute a same-name user module
+  sql: EXEC dbo.sp_changedbowner N'root'
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  setup:
+  - sql: DROP PROCEDURE IF EXISTS dbo.sp_changedbowner
+  - sql: DROP TABLE IF EXISTS truthful_owner_dispatch_rows
+  - sql: CREATE TABLE truthful_owner_dispatch_rows(id INT PRIMARY KEY,value INT); INSERT truthful_owner_dispatch_rows
+      VALUES(1,10)
+  - sql: CREATE PROCEDURE dbo.sp_changedbowner @loginame SYSNAME AS UPDATE truthful_owner_dispatch_rows
+      SET value=99 WHERE id=1
+  max_time: 5
+- name: Sys-qualified owner command does not execute a user module
+  sql: EXEC sys.sp_changedbowner N'root'
+  expect:
+    error: true
+    contains: not supported
+  critical: true
+  max_time: 5
+- name: FMTONLY retains explicit system-command refusal
+  scm: "(begin\n (define s (newsession)) (s \"username\" \"root\") (s \"schema\" \"memcp-tests\") (s \"\
+    __tsql_fmtonly\" true)\n (try (lambda () (begin (tsql_execute_request \"memcp-tests\" \"EXEC sys.sp_changedbowner\
+    \ N'root'\" s nil 0 (lambda row true) (lambda fields true)) false))\n  (lambda (failure) (regexp_test\
+    \ (concat failure) \"FMTONLY does not execute system commands\"))))"
+  expect:
+    result: true
+  critical: true
+  max_time: 5
+- name: All rejected owner calls preserve the complete original row
+  sql: SELECT id,value FROM truthful_owner_dispatch_rows ORDER BY id
+  expect:
+    rows: 1
+    data:
+    - id: 1
+      value: 10
+  critical: true
+  max_time: 5
+- name: TDS returns real unsupported-command errors and keeps the connection usable
+  tds:
+    statements:
+    - connection: owner
+      sql: EXEC sys.sp_changedbowner @loginame=N'root'
+      expect:
+        error: true
+        contains: [not supported]
+    - connection: owner
+      sql: GRANT CONTROL SERVER TO truthful_security_member WITH GRANT OPTION
+      expect:
+        error: true
+        contains: [not supported]
+    - connection: owner
+      sql: SELECT id,value FROM truthful_owner_dispatch_rows ORDER BY id
+      expect:
+        rows: 1
+        data:
+        - id: 1
+          value: 10
+  critical: true
+  max_time: 5

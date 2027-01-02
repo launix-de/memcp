@@ -80,7 +80,7 @@ test_cases:
         - name: value
           type: UNIQUEIDENTIFIER
 - name: Frontend GUID boundary uses existing canonical UUID carriers
-  scm: "(begin\n  (define declaration (tsql_wire_contract (sql_info nil \"UNIQUEIDENTIFIER\" nil) '()))\n  (define parameter (list\
+  scm: "(begin\n  (define declaration (tsql_wire_contract \"UNIQUEIDENTIFIER\" '()))\n  (define parameter (list\
     \ \"type\" declaration \"value\" (hex2bin \"00112233445566778899aabbccddeeff\")))\n  (and (equal? (declaration\
     \ \"kind\") 36) (equal? (declaration \"size\") 16)\n    (equal? (string (tds_parameter_value parameter)) \"\
     00112233-4455-6677-8899-aabbccddeeff\")\n    (equal? (bin2hex ((tds_result_value declaration (tds_parameter_value\

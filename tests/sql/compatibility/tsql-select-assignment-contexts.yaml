@@ -1,0 +1,130 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: SELECT assignments in catalog, function and cursor contexts
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+setup:
+- sql: DROP TABLE IF EXISTS assignment_items
+- sql: CREATE TABLE assignment_items (id INT PRIMARY KEY, amount INT, label NVARCHAR(20))
+- sql: INSERT INTO assignment_items VALUES (1, 10, N'alpha'), (2, 20, N'beta'), (3, NULL, N'gamma')
+- scm: (eval (parse_sql "memcp-tests" "CREATE USER assignment_metadata_reader IDENTIFIED BY 'pw'" nil))
+- sql: GRANT CONNECT TO assignment_metadata_reader
+  expect:
+    error: true
+    contains: not supported
+cleanup:
+- sql: DROP TABLE IF EXISTS assignment_items
+- sql: DROP TABLE IF EXISTS assignment_private
+- scm: (eval (parse_sql "memcp-tests" "DROP USER IF EXISTS assignment_metadata_reader" nil))
+test_cases:
+- name: CONNECT alone cannot expose table names through metadata assignment
+  username: assignment_metadata_reader
+  password: pw
+  session_id: assignment-metadata-authority
+  sql: DECLARE @value BIGINT; SELECT @value=COUNT(*) FROM sys.objects WHERE name=N'assignment_items'; SELECT @value AS value
+  # CONNECT is ignored, so the nonmember is rejected at database admission.
+  expect: {error: true, contains: access denied}
+- name: Grant declaration visibility to the existing assignment caller
+  scm: (eval (parse_sql "memcp-tests" "GRANT ALL ON `memcp-tests`.* TO assignment_metadata_reader" nil))
+- name: Metadata assignment preserves an authorized actor incarnation
+  username: assignment_metadata_reader
+  password: pw
+  session_id: assignment-metadata-authority
+  sql: DECLARE @value BIGINT; SELECT @value=COUNT(*) FROM sys.objects WHERE name=N'assignment_items'; SELECT @value AS value
+  expect: {rows: 1,data: [{value: 1}]}
+- name: Revoke declaration visibility from the warm assignment caller
+  scm: (eval (parse_sql "memcp-tests" "REVOKE ALL ON `memcp-tests`.* FROM assignment_metadata_reader" nil))
+- name: Warm metadata assignment rechecks current authority after revocation
+  username: assignment_metadata_reader
+  password: pw
+  session_id: assignment-metadata-authority
+  sql: DECLARE @value BIGINT; SELECT @value=COUNT(*) FROM sys.objects WHERE name=N'assignment_items'; SELECT @value AS value
+  expect: {error: true, contains: access denied}
+- name: Metadata assignment preserves private catalog visibility and rollback
+  tds:
+    statements:
+    - connection: private_owner
+      sql: BEGIN TRANSACTION; CREATE TABLE assignment_private(id INT)
+    - connection: private_owner
+      sql: DECLARE @value BIGINT; SELECT @value=COUNT(*) FROM sys.objects WHERE name=N'assignment_private'; SELECT @value AS value
+      expect: {rows: 1,data: [{value: 1}]}
+    - connection: private_observer
+      sql: DECLARE @value BIGINT; SELECT @value=COUNT(*) FROM sys.objects WHERE name=N'assignment_private'; SELECT @value AS value
+      expect: {rows: 1,data: [{value: 0}]}
+    - connection: private_owner
+      sql: ROLLBACK TRANSACTION
+    - connection: private_observer
+      sql: DECLARE @value BIGINT; SELECT @value=COUNT(*) FROM sys.objects WHERE name=N'assignment_private'; SELECT @value AS value
+      expect: {rows: 1,data: [{value: 0}]}
+
+# Repeated targets are valid SQL. Multiple-assignment expression order is not
+# guaranteed; equal-value RHSs and permitted-outcome predicates avoid fixing it.
+# https://learn.microsoft.com/sql/t-sql/language-elements/variables-transact-sql
+# SQL Server 2022 result controls: https://dbfiddle.uk/Y5qYBYa3
+# Procedure/function scope controls: https://dbfiddle.uk/TC3esTlM
+- name: Scalar-function packets retain repeated assignments and zero versus NULL rows
+  setup:
+  - sql: |
+      CREATE FUNCTION dbo.assignment_repeated_function(@id INT) RETURNS INT AS
+      BEGIN
+        DECLARE @value INT=99;
+        SELECT @value=amount,@value=amount+0 FROM assignment_items WHERE id=@id;
+        RETURN @value;
+      END
+  cleanup:
+  - sql: DROP FUNCTION IF EXISTS dbo.assignment_repeated_function
+  sql: |
+    SELECT id,dbo.assignment_repeated_function(id) AS value FROM assignment_items
+    UNION ALL SELECT 9,dbo.assignment_repeated_function(9) ORDER BY id;
+  expect: {rows: 4,data: [{id: 1,value: 10},{id: 2,value: 20},{id: 3,value: null},{id: 9,value: 99}]}
+
+- name: DECLARE and cached SET read the current cursor status through the ordinary input adapter
+  sql: 'DECLARE c CURSOR LOCAL STATIC READ_ONLY FOR SELECT 7 AS value;
+
+    DECLARE @initial SMALLINT=CURSOR_STATUS(''local'',''c''),@status SMALLINT,@closed SMALLINT;
+
+    SET @status=CURSOR_STATUS(''local'',''c'');
+
+    DECLARE @before SMALLINT=@status;
+
+    OPEN c;
+
+    SET @status=CURSOR_STATUS(''local'',''c'');
+
+    DECLARE @opened SMALLINT=@status;
+
+    CLOSE c;
+
+    SET @status=CURSOR_STATUS(''local'',''c'');
+
+    SET @closed=@status;
+
+    DEALLOCATE c;
+
+    SELECT @initial AS initial_status,@before AS before_open,@opened AS after_open,@closed AS after_close;'
+  expect:
+    rows: 1
+    data:
+    - initial_status: -1
+      before_open: -1
+      after_open: 1
+      after_close: -1
+
+- name: A variable initializer reads the native cursor row count as a plain scalar input
+  sql: 'DECLARE c CURSOR LOCAL STATIC READ_ONLY FOR SELECT 1 AS value UNION ALL SELECT 2;
+
+    OPEN c;
+
+    DECLARE @rows INT=@@CURSOR_ROWS;
+
+    SELECT @rows AS n;
+
+    CLOSE c;
+
+    DEALLOCATE c;'
+  expect:
+    rows: 1
+    data:
+    - n: 2

@@ -1,8 +1,8 @@
-# Copyright (C) 2026-2027 Carl-Philip Hänsch
+# Copyright (C) 2026 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
 metadata:
   version: '1.0'
-  description: Bounded virtual server profile
+  description: Bounded virtual server profile and read only registry compatibility
   syntax: tsql
   requires_tds: true
   isolated: true
@@ -65,6 +65,128 @@ test_cases:
   sql: EXEC xp_msver NULL
   expect:
     error: true
+- name: Virtual registry root uses the same opaque filesystem namespace
+  sql: DECLARE @path NVARCHAR(512); EXEC master.dbo.xp_instance_regread N'HKEY_LOCAL_MACHINE',
+    N'SOFTWARE\Microsoft\MSSQLServer\Setup', N'SQLPath', @path OUTPUT; SELECT @path
+    AS path
+  expect:
+    rows: 1
+    data:
+    - path: C:\MemCP\
+- name: Read only registry calls expose the declared value and data
+  sql: EXEC xp_regread N'HKEY_LOCAL_MACHINE', N'SOFTWARE\Microsoft\MSSQLServer\Setup',
+    N'SQLPath'
+  expect:
+    rows: 1
+    data:
+    - Value: SQLPath
+      Data: C:\MemCP\
+- name: Registry Data shares the server property location
+  sql: DECLARE @path NVARCHAR(512); EXEC xp_regread N'HKEY_LOCAL_MACHINE', N'SOFTWARE\Microsoft\MSSQLServer\MSSQLServer',
+    N'DefaultData', @path OUTPUT; SELECT @path AS path
+  expect:
+    rows: 1
+    data:
+    - path: C:\MemCP\Data\
+- name: Registry Log shares the server property location
+  sql: DECLARE @path NVARCHAR(512); EXEC xp_regread N'HKEY_LOCAL_MACHINE', N'SOFTWARE\Microsoft\MSSQLServer\MSSQLServer',
+    N'DefaultLog', @path OUTPUT; SELECT @path AS path
+  expect:
+    rows: 1
+    data:
+    - path: C:\MemCP\Log\
+- name: Missing required registry arguments
+  sql: EXEC xp_regread N'HKEY_LOCAL_MACHINE'
+  expect:
+    error: true
+- name: Unknown registry root
+  sql: EXEC xp_regread N'HKEY_CURRENT_USER',N'SOFTWARE\Microsoft\MSSQLServer\Setup',N'SQLPath'
+  expect:
+    error: true
+- name: Unlisted registry value
+  sql: EXEC xp_regread N'HKEY_LOCAL_MACHINE',N'SOFTWARE\Microsoft\MSSQLServer\Setup',N'HostName'
+  expect:
+    error: true
+- name: Registry traversal
+  sql: EXEC xp_regread N'HKEY_LOCAL_MACHINE',N'SOFTWARE\Microsoft\MSSQLServer\Setup\..',N'SQLPath'
+  expect:
+    error: true
+- name: Registry literal cannot replace OUTPUT
+  sql: EXEC xp_regread N'HKEY_LOCAL_MACHINE', N'SOFTWARE\Microsoft\MSSQLServer\Setup',
+    N'SQLPath', N'other'
+  expect:
+    error: true
+- name: Extra registry argument
+  sql: DECLARE @path NVARCHAR(512); EXEC xp_regread N'HKEY_LOCAL_MACHINE', N'SOFTWARE\Microsoft\MSSQLServer\Setup',
+    N'SQLPath', @path OUTPUT, 1
+  expect:
+    error: true
+- name: Registry writes are unavailable
+  sql: EXEC xp_regwrite N'HKEY_LOCAL_MACHINE', N'SOFTWARE\Microsoft\MSSQLServer\Setup',
+    N'SQLPath'
+  expect:
+    error: true
+- name: Typed variant conversion supports integer cluster status and built in name
+    aliases
+  sql: SELECT CAST(SERVERPROPERTY(N'IsClustered') AS BIT) AS clustered, CAST(SERVERPROPERTY(N'Edition')
+    AS SYSNAME) AS edition, CONVERT(SYSNAME,SERVERPROPERTY(N'Collation')) AS collation
+  expect:
+    rows: 1
+    data:
+    - clustered: false
+      edition: MemCP
+      collation: utf8mb4_general_ci
+- name: TDS retains variant subtypes and declared name alias widths
+  tds:
+    statements:
+    - sql: SELECT SERVERPROPERTY(N'ProductVersion') AS version,SERVERPROPERTY(N'IsClustered')
+        AS clustered,SERVERPROPERTY(N'Collation') AS collation
+      expect:
+        rows: 1
+        data:
+        - version: 16.0.0.1
+          clustered: 0
+          collation: utf8mb4_general_ci
+        column_types:
+        - name: version
+          type: SQL_VARIANT
+        - name: clustered
+          type: SQL_VARIANT
+        - name: collation
+          type: SQL_VARIANT
+    - sql: SELECT CAST(SERVERPROPERTY(@property) AS BIT) AS clustered, CAST(N'virtual'
+        AS SYSNAME) AS name
+      prepare: true
+      parameters:
+      - name: property
+        value: IsClustered
+      expect:
+        rows: 1
+        data:
+        - clustered: false
+          name: virtual
+        column_types:
+        - name: clustered
+          type: BIT
+        - name: name
+          type: NVARCHAR
+          size: 256
+- name: TDS returns virtual path labels with declared national text widths
+  tds:
+    statements:
+    - sql: EXEC sys.xp_instance_regread N'HKEY_LOCAL_MACHINE', N'SOFTWARE\Microsoft\MSSQLServer\Setup', N'SQLPath'
+      expect:
+        rows: 1
+        data:
+        - Value: SQLPath
+          Data: C:\MemCP\
+        column_types:
+        - name: Value
+          type: NVARCHAR
+          size: 256
+        - name: Data
+          type: NVARCHAR
+          size: 1024
 - name: Profile procedure preserves return status and typed nullable result descriptors
   scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\") (s \"schema\"\
     \ \"memcp-tests\")\n  (define out (newsession))\n  (define status (tsql_execute_request\
@@ -104,6 +226,17 @@ test_cases:
   expect:
     rows: 1
     data: [{packed: 268435456}]
+- name: Packed version fields agree with ProductVersion and exclude its revision
+  sql: >-
+    SELECT CASE WHEN
+      ((@@MICROSOFTVERSION / 16777216) & 255) = CONVERT(INT,PARSENAME(CONVERT(VARCHAR(32),SERVERPROPERTY(N'ProductVersion')),4))
+      AND ((@@MICROSOFTVERSION / 65536) & 255) = CONVERT(INT,PARSENAME(CONVERT(VARCHAR(32),SERVERPROPERTY(N'ProductVersion')),3))
+      AND (@@MICROSOFTVERSION & 65535) = CONVERT(INT,PARSENAME(CONVERT(VARCHAR(32),SERVERPROPERTY(N'ProductVersion')),2))
+      AND CONVERT(INT,PARSENAME(CONVERT(VARCHAR(32),SERVERPROPERTY(N'ProductVersion')),1)) = 1
+      THEN 1 ELSE 0 END AS consistent
+  expect:
+    rows: 1
+    data: [{consistent: 1}]
 - name: Capability batches can branch on packed major and build fields
   sql: >-
     DECLARE @supported INT = 0;

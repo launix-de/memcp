@@ -1,0 +1,465 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  description: SELECT INTO preserves derived identity declarations and independent destination allocation
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+setup:
+- sql: DROP VIEW IF EXISTS derived_identity_view
+- sql: DROP VIEW IF EXISTS derived_identity_join_view
+- sql: DROP TABLE IF EXISTS derived_identity_source
+- sql: DROP TABLE IF EXISTS derived_identity_other
+- sql: CREATE TABLE derived_identity_source(id INT IDENTITY(7,1) NOT NULL,value INT
+    NULL)
+- sql: INSERT derived_identity_source(value) VALUES(10),(NULL),(30)
+- sql: CREATE TABLE derived_identity_other(id INT NOT NULL,marker INT NULL)
+- sql: INSERT derived_identity_other VALUES(7,70),(7,71),(8,NULL)
+- sql: CREATE VIEW derived_identity_view AS SELECT id AS exported_id,value FROM derived_identity_source
+- sql: CREATE VIEW derived_identity_join_view AS SELECT s.id,s.value,o.marker FROM
+    derived_identity_source s LEFT JOIN derived_identity_other o ON o.id=s.id
+test_cases:
+- name: A populated derived direct export preserves native IDs NULL values and independent
+    next value
+  tds:
+    statements:
+    - sql: 'SELECT * INTO #copy FROM (SELECT id,value FROM derived_identity_source)
+        d'
+    - sql: 'INSERT #copy(value) VALUES(40)'
+    - sql: 'SELECT id,value FROM #copy ORDER BY id'
+      expect:
+        rows: 4
+        data:
+        - id: 7
+          value: 10
+        - id: 8
+          value: null
+        - id: 9
+          value: 30
+        - id: 10
+          value: 40
+    - sql: SELECT id,value FROM derived_identity_source ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 7
+          value: 10
+        - id: 8
+          value: null
+        - id: 9
+          value: 30
+- name: Multiple renamed derived boundaries retain the original seed even when empty
+  tds:
+    statements:
+    - sql: 'SELECT d.last_id,d.value INTO #copy FROM (SELECT m.mid AS last_id,m.value
+        FROM (SELECT id AS mid,value FROM derived_identity_source) m) d WHERE 1=0'
+    - sql: 'INSERT #copy(value) VALUES(50)'
+    - sql: 'SELECT last_id,value FROM #copy'
+      expect:
+        rows: 1
+        data:
+        - last_id: 7
+          value: 50
+- name: A populated view wildcard uses its actual native generation
+  tds:
+    statements:
+    - sql: 'SELECT * INTO #copy FROM derived_identity_view WHERE exported_id>=8'
+    - sql: 'INSERT #copy(value) VALUES(40)'
+    - sql: 'SELECT exported_id,value FROM #copy ORDER BY exported_id'
+      expect:
+        rows: 3
+        data:
+        - exported_id: 8
+          value: null
+        - exported_id: 9
+          value: 30
+        - exported_id: 10
+          value: 40
+- name: A JOIN hidden behind a derived export discards identity
+  tds:
+    statements:
+    - sql: 'SELECT id,value INTO #copy FROM (SELECT s.id,s.value FROM derived_identity_source
+        s LEFT JOIN derived_identity_other o ON o.id=s.id) d WHERE 1=0'
+    - sql: 'INSERT #copy(id,value) VALUES(101,NULL)'
+    - sql: 'SELECT id,value FROM #copy'
+      expect:
+        rows: 1
+        data:
+        - id: 101
+          value: null
+- name: A JOIN hidden behind a view discards identity
+  tds:
+    statements:
+    - sql: 'SELECT id,value INTO #copy FROM derived_identity_join_view WHERE 1=0'
+    - sql: 'INSERT #copy(id,value) VALUES(101,NULL)'
+    - sql: 'SELECT id,value FROM #copy'
+      expect:
+        rows: 1
+        data:
+        - id: 101
+          value: null
+- name: A UNION hidden behind a derived export discards identity
+  tds:
+    statements:
+    - sql: 'SELECT id,value INTO #copy FROM (SELECT id,value FROM derived_identity_source
+        UNION ALL SELECT id,value FROM derived_identity_source) d WHERE 1=0'
+    - sql: 'INSERT #copy(id,value) VALUES(101,NULL)'
+    - sql: 'SELECT id,value FROM #copy'
+      expect:
+        rows: 1
+        data:
+        - id: 101
+          value: null
+- name: Duplicated renamed exports remain ordinary columns
+  tds:
+    statements:
+    - sql: 'SELECT id AS a,id AS b INTO #copy FROM (SELECT id FROM derived_identity_source)
+        d WHERE 1=0'
+    - sql: 'INSERT #copy(a,b) VALUES(101,102)'
+    - sql: 'SELECT a,b FROM #copy'
+      expect:
+        rows: 1
+        data:
+        - a: 101
+          b: 102
+- name: A computed identity expression at a retained derived boundary remains ordinary
+  tds:
+    statements:
+    - sql: 'SELECT id,value INTO #copy FROM (SELECT id+0 AS id,value FROM derived_identity_source)
+        d WHERE 1=0'
+    - sql: 'INSERT #copy(id,value) VALUES(101,20)'
+    - sql: 'SELECT id,value FROM #copy'
+      expect:
+        rows: 1
+        data:
+        - id: 101
+          value: 20
+- name: An IN filter is selection rather than a multiplying JOIN and retains identity
+  tds:
+    statements:
+    - sql: 'SELECT * INTO #copy FROM (SELECT id,value FROM derived_identity_source
+        WHERE id IN(SELECT id FROM derived_identity_other)) d'
+    - sql: 'INSERT #copy(value) VALUES(40)'
+    - sql: 'SELECT id,value FROM #copy ORDER BY id'
+      expect:
+        rows: 3
+        data:
+        - id: 7
+          value: 10
+        - id: 8
+          value: null
+        - id: 9
+          value: 40
+- name: Derived identity population retains savepoint and original transaction ownership
+  tds:
+    statements:
+    - sql: BEGIN TRAN
+    - sql: SAVE TRAN before_copy
+    - sql: 'SELECT * INTO #copy FROM (SELECT id,value FROM derived_identity_source)
+        d'
+    - sql: 'INSERT #copy(value) VALUES(40)'
+    - sql: 'SELECT COUNT(*) AS n,MAX(id) AS high FROM #copy'
+      expect:
+        rows: 1
+        data:
+        - n: 4
+          high: 10
+    - sql: ROLLBACK TRAN before_copy
+    - sql: 'SELECT id FROM #copy'
+      expect:
+        error: true
+    - sql: 'SELECT * INTO #copy FROM (SELECT id,value FROM derived_identity_source)
+        d WHERE 1=0'
+    - sql: 'INSERT #copy(value) VALUES(50)'
+    - sql: 'SELECT id,value,@@TRANCOUNT AS depth FROM #copy'
+      expect:
+        rows: 1
+        data:
+        - id: 7
+          value: 50
+          depth: 1
+    - sql: ROLLBACK TRAN
+- name: Failed derived population does not leak hidden copy authority
+  tds:
+    statements:
+    - sql: 'SELECT id,10/(id-7) AS value INTO #copy FROM (SELECT id FROM derived_identity_source)
+        d WHERE id=7'
+      expect:
+        error: true
+    - sql: 'INSERT #copy(value) VALUES(50)'
+    - sql: 'INSERT #copy(id,value) VALUES(101,20)'
+      expect:
+        error: true
+    - sql: 'SELECT id,value FROM #copy'
+      expect:
+        rows: 1
+        data:
+        - id: 7
+          value: 50
+- name: Folded qualified derived ID retains identity and exact source rows
+  tds:
+    statements:
+    - sql: 'SELECT d.ID AS id,d.VALUE AS value INTO #copy FROM (SELECT id,value FROM
+        derived_identity_source) d'
+    - sql: 'INSERT #copy(value) VALUES(40)'
+    - sql: 'SELECT [id],value FROM #copy ORDER BY [id]'
+      expect:
+        rows: 4
+        data:
+        - id: 7
+          value: 10
+        - id: 8
+          value: null
+        - id: 9
+          value: 30
+        - id: 10
+          value: 40
+    - sql: SELECT id,value FROM derived_identity_source ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 7
+          value: 10
+        - id: 8
+          value: null
+        - id: 9
+          value: 30
+- name: Folded unqualified derived names retain identity
+  tds:
+    statements:
+    - sql: 'SELECT ID AS id,VALUE AS value INTO #copy FROM (SELECT id,value FROM derived_identity_source)
+        d'
+    - sql: 'INSERT #copy(value) VALUES(40)'
+    - sql: 'SELECT [id],value FROM #copy ORDER BY [id]'
+      expect:
+        rows: 4
+        data:
+        - id: 7
+          value: 10
+        - id: 8
+          value: null
+        - id: 9
+          value: 30
+        - id: 10
+          value: 40
+    - sql: SELECT id,value FROM derived_identity_source ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 7
+          value: 10
+        - id: 8
+          value: null
+        - id: 9
+          value: 30
+- name: Folded renamed stored view export retains native identity
+  tds:
+    statements:
+    - sql: 'SELECT EXPORTED_ID AS copied_id,VALUE AS value INTO #copy FROM derived_identity_view'
+    - sql: 'INSERT #copy(value) VALUES(40)'
+    - sql: 'SELECT [copied_id],value FROM #copy ORDER BY [copied_id]'
+      expect:
+        rows: 4
+        data:
+        - copied_id: 7
+          value: 10
+        - copied_id: 8
+          value: null
+        - copied_id: 9
+          value: 30
+        - copied_id: 10
+          value: 40
+    - sql: SELECT id,value FROM derived_identity_source ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 7
+          value: 10
+        - id: 8
+          value: null
+        - id: 9
+          value: 30
+- name: Nested renamed and shadowed source aliases resolve their own actual export
+  tds:
+    statements:
+    - sql: 'SELECT d.FINAL_ID AS copied_id,d.VALUE AS value INTO #copy FROM (SELECT
+        d.MID AS final_id,d.value FROM (SELECT id AS mid,value FROM derived_identity_source)
+        d) d'
+    - sql: 'INSERT #copy(value) VALUES(40)'
+    - sql: 'SELECT [copied_id],value FROM #copy ORDER BY [copied_id]'
+      expect:
+        rows: 4
+        data:
+        - copied_id: 7
+          value: 10
+        - copied_id: 8
+          value: null
+        - copied_id: 9
+          value: 30
+        - copied_id: 10
+          value: 40
+    - sql: SELECT id,value FROM derived_identity_source ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 7
+          value: 10
+        - id: 8
+          value: null
+        - id: 9
+          value: 30
+- name: The shared Unicode simple-fold relation resolves Kelvin-sign spelling
+  tds:
+    statements:
+    - sql: 'SELECT d.[K] AS copied_id,d.value INTO #copy FROM (SELECT id AS [K],value
+        FROM derived_identity_source) d'
+    - sql: 'INSERT #copy(value) VALUES(40)'
+    - sql: 'SELECT [copied_id],value FROM #copy ORDER BY [copied_id]'
+      expect:
+        rows: 4
+        data:
+        - copied_id: 7
+          value: 10
+        - copied_id: 8
+          value: null
+        - copied_id: 9
+          value: 30
+        - copied_id: 10
+          value: 40
+    - sql: SELECT id,value FROM derived_identity_source ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 7
+          value: 10
+        - id: 8
+          value: null
+        - id: 9
+          value: 30
+- name: A folded computed export remains ordinary and does not acquire a copy capability
+  tds:
+    statements:
+    - sql: 'SELECT d.ID AS id,d.VALUE AS value INTO #copy FROM (SELECT id+0 AS id,value
+        FROM derived_identity_source) d WHERE 1=0'
+    - sql: 'INSERT #copy(id,value) VALUES(101,NULL)'
+    - sql: 'SELECT id,value FROM #copy'
+      expect:
+        rows: 1
+        data:
+        - id: 101
+          value: null
+- name: Folded ambiguous derived exports cannot be merged into a fabricated identity
+  tds:
+    statements:
+    - sql: 'SELECT d.duplicate INTO #copy FROM (SELECT id AS duplicate,value AS DUPLICATE
+        FROM derived_identity_source) d WHERE 1=0'
+      expect:
+        error: true
+        contains:
+        - ambiguous
+    - sql: 'SELECT id FROM #copy'
+      expect:
+        error: true
+    - sql: SELECT id,value FROM derived_identity_source ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 7
+          value: 10
+        - id: 8
+          value: null
+        - id: 9
+          value: 30
+- name: Identical duplicate export titles cannot select an arbitrary lineage
+  tds:
+    statements:
+    - sql: 'SELECT d.duplicate INTO #copy FROM (SELECT id AS duplicate,value AS duplicate
+        FROM derived_identity_source) d WHERE 1=0'
+      expect:
+        error: true
+        contains:
+        - ambiguous
+    - sql: 'SELECT id FROM #copy'
+      expect:
+        error: true
+    - sql: SELECT id,value FROM derived_identity_source ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 7
+          value: 10
+        - id: 8
+          value: null
+        - id: 9
+          value: 30
+- name: A NULL-extended identity export loses generation while preserving nullable
+    values and duplicate multiplicity
+  tds:
+    statements:
+    - sql: 'SELECT d.id INTO #nullable_copy FROM (SELECT i.id FROM derived_identity_other
+        o LEFT JOIN derived_identity_source i ON i.id=o.id WHERE o.id IN(7,101)) d'
+    - sql: 'SELECT id FROM #nullable_copy ORDER BY id'
+      expect:
+        rows: 3
+        data:
+        - id: null
+        - id: 7
+        - id: 7
+    - sql: 'INSERT #nullable_copy(id) VALUES(NULL)'
+    - sql: 'SELECT id FROM #nullable_copy ORDER BY id'
+      expect:
+        rows: 4
+        data:
+        - id: null
+        - id: null
+        - id: 7
+        - id: 7
+  setup:
+  - sql: INSERT derived_identity_other VALUES(101,1010)
+- name: All UNION branches attest nonnull identity-discarded output
+  tds:
+    statements:
+    - sql: 'SELECT id INTO #branch_copy FROM derived_identity_source UNION ALL SELECT
+        id FROM derived_identity_source'
+    - sql: 'SELECT id FROM #branch_copy ORDER BY id'
+      expect:
+        rows: 6
+        data:
+        - id: 7
+        - id: 7
+        - id: 8
+        - id: 8
+        - id: 9
+        - id: 9
+    - sql: 'SELECT TOP 0 id FROM #branch_copy'
+      expect:
+        rows: 0
+        column_types:
+        - name: id
+          type: INT
+          nullable: false
+- name: All UNION branches attest nullable identity-discarded output
+  tds:
+    statements:
+    - sql: 'SELECT id INTO #branch_copy FROM derived_identity_source UNION ALL SELECT
+        CAST(NULL AS INT) AS id'
+    - sql: 'SELECT id FROM #branch_copy ORDER BY id'
+      expect:
+        rows: 4
+        data:
+        - id: null
+        - id: 7
+        - id: 8
+        - id: 9
+    - sql: 'SELECT TOP 0 id FROM #branch_copy'
+      expect:
+        rows: 0
+        column_types:
+        - name: id
+          type: INT
+          nullable: true
+cleanup:
+- sql: DROP VIEW IF EXISTS derived_identity_view
+- sql: DROP VIEW IF EXISTS derived_identity_join_view
+- sql: DROP TABLE IF EXISTS derived_identity_source
+- sql: DROP TABLE IF EXISTS derived_identity_other
