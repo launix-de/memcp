@@ -362,6 +362,31 @@ no SQL type wrapper survives into execution or storage. */
 /* Stored logical expressions carry global compiler names or factory syntax.
 Only the consuming compilation creates callbacks; SQL operands stay separate. */
 (define tsql_comparison_compiler (lambda (op) (lambda (infos) (begin
+	/* Temporal precedence applies to comparisons as well as result branches.
+	The existing conversion owner retains declared precision and invocation
+	language/dateformat; native comparisons and scan bounds consume its values.
+	Variant and XML operands retain their dedicated comparison/error contracts.
+	https://learn.microsoft.com/sql/t-sql/data-types/data-type-precedence-transact-sql */
+	(define lhs_type (sql_info_type (car infos)))
+	(define rhs_type (sql_info_type (cadr infos)))
+	(define infos (if (and (or (tsql_temporal_type? lhs_type) (tsql_temporal_type? rhs_type))
+		(not (has? '("SQL_VARIANT" "XML" "XML_NODE") lhs_type))
+		(not (has? '("SQL_VARIANT" "XML" "XML_NODE") rhs_type)))
+		(begin
+			(define contract (tsql_common_value_contract infos nil))
+			/* Comparison conversion must not round an operand to the other
+			column's stored scale. In particular DATETIME retains its 1/300s
+			ticks when converted to DATETIME2 under compatibility level >=130.
+			CASE/COALESCE result declarations keep their independent contract. */
+			(define datatype (if (has? '("DATETIME2" "TIME") (sql_info_type contract))
+				(list (sql_info_type contract) '(7)) (sql_info_datatype contract)))
+			(map infos (lambda (info)
+				/* Widening an already validated modern temporal declaration
+				changes no stored value. Keep a direct column available to scans. */
+				(if (and (has? '("DATETIME2" "TIME") (sql_info_type contract))
+					(equal? (sql_info_type info) (sql_info_type contract)))
+					(sql_info (sql_info_formula info) datatype nil)
+					(tsql_convert_value_info info datatype nil))))) infos))
 	(define left_info (car infos))
 	(define right_info (cadr infos))
 	(define left_type (sql_info_type left_info))
@@ -587,6 +612,30 @@ dimension check still rules out narrowing variable character columns. */
 		(not (equal? (coalesceNil (previous "Collation") "") collation))
 		(has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR" "TEXT" "NTEXT") type))))
 
+/* SQL conversion rules stay in this frontend. The native declaration owner
+independently proves unchanged values, storage carriers and comparison policy.
+https://learn.microsoft.com/sql/t-sql/data-types/smalldatetime-transact-sql */
+(define tsql_value_preserving_column_transition? (lambda (previous type dimensions collation)
+	/* BIGINT contains every SQL integer source domain. The existing native
+	validated declaration still proves exact carrier/value/codec identity.
+	Smaller target domains need a separate SQL target-range projection. */
+	(or (and (equal? type "BIGINT")
+		(has? '("TINYINT" "SMALLINT" "INT" "INTEGER") (toUpper (previous "RawType")))
+		(empty_list? dimensions) (empty_list? (coalesceNil (previous "Dimensions") '()))
+		(tsql_compatible_column_collation? type (coalesceNil (previous "Collation") "") collation))
+		(and (equal? (toUpper (previous "RawType")) "SMALLDATETIME")
+			(equal? type "DATETIME") (empty_list? dimensions)
+			(empty_list? (coalesceNil (previous "Dimensions") '()))
+			(tsql_compatible_column_collation? type (coalesceNil (previous "Collation") "") collation)))))
+/* A bound DEFAULT definition forbids changing the SQL datatype, including a
+named DEFAULT NULL. Same-type width/precision changes retain their old rules.
+This frontend rule applies before selecting either native declaration profile. */
+(define tsql_require_column_type_change (lambda (previous type)
+	(if (and (not (equal? (toUpper (previous "RawType")) type))
+		(or (not (nil? (previous "Default")))
+			(not (equal? (coalesceNil (previous "DefaultName") "") ""))
+			(not (equal? (coalesceNil (previous "DefaultExpression") "") ""))))
+		(error "ALTER COLUMN datatype change requires dropping its DEFAULT definition") true)))
 (define tds_bind_declarations (lambda (_schema text)
 	(if (equal? (strtrim text) "") (list)
 		((parser (define declarations (+ (parser '(
@@ -1164,11 +1213,80 @@ Keep the sample executable so cached/prepared plans cannot retain an instant. */
 (define tsql_system_clock_expr (lambda (type utc)
 	(list (quote sql_type_expr) (if utc (list (quote now))
 		(list (quote convert_tz) (list (quote now)) "UTC" "SYSTEM")) type nil)))
-/* DEFAULT is frontend syntax for the existing column declaration. Share this
-translation between explicit INSERT cells and UPDATE assignments; omitted
-clock values use the same local time as an explicit DEFAULT. */
-(define tsql_default_assignment_expr (lambda (declaration)
-	(if (has? '("NEWID" "UUIDV7" "UUID_V7" "UUID_V4") (toUpper (declaration "DefaultExpression")))
+/* Invocation-dependent expressions must not be sampled by optional folding.
+Quoted data is not executable syntax. Relational expressions remain forbidden. */
+(define tsql_default_dynamic? (lambda (expression) (match expression
+	((symbol quote) _value) false
+	(cons (symbol session) _args) true
+	(cons (symbol now) _args) true
+	(cons head tail) (or (tsql_default_dynamic? head)
+		(reduce tail (lambda (found child) (or found (tsql_default_dynamic? child))) false))
+	_ false)))
+/* Persisted defaults cannot capture batch/prepared variables. Only the
+context intrinsics' explicit invocation reads are meaningful in later scopes. */
+(define tsql_default_expression_allowed? (lambda (expression)
+	(and (tsql_scalar_expression_allowed? expression) (match expression
+		((symbol quote) _value) true
+		(cons (symbol tsql_batch_variable) _args) false
+		(cons (symbol tsql_unbound_parameter) _args) false
+		((symbol session) key)
+		(has? '("username" "__tsql_principal_id" "schema" "__tsql_client_hostname" "__tsql_client_appname" "__tsql_language" "__tsql_dateformat" "__tsql_datefirst" "__tsql_ansi_warnings" "__tsql_arithabort" "__tsql_concat_null_yields_null") key)
+		(cons head tail) (and (tsql_default_expression_allowed? head)
+			(reduce tail (lambda (allowed child) (and allowed (tsql_default_expression_allowed? child))) true))
+		_ true))))
+/* Only the typed constant proof may supply a native value. Contextual
+and residual formulas retain their source for the insertion owner. */
+(define tsql_bound_default_attributes (lambda (info source) (begin
+	(define formula (sql_info_formula info))
+	(if (tsql_default_expression_allowed? formula) true
+		(error "DEFAULT requires row- and parameter-free scalar SQL"))
+	(define folded (if (tsql_default_dynamic? formula) (list false nil)
+		(try (lambda () (list true (sql_constant_value formula)))
+			(lambda (_failure) (list false nil)))))
+	(if (car folded)
+		(list "default" (list (quote sql_type_expr) (cadr folded)
+			(sql_info_datatype info) (sql_info_collation info)) "__tsql_default_source" source)
+		(list "default_expression" source "default_deferred" true)))))
+/* Parsing a stored scalar expression has its own syntax flags while schema,
+source and permission guards still belong to the enclosing write plan. */
+(define tsql_default_planning_scope (lambda (parent) (begin
+	(define parent (coalesceNil parent (newsession)))
+	(lambda args (match args
+		'(key) (if (equal? key "__tsql_expression_only") true
+			(has? '("__tsql_script_syntax" "__tsql_expression_syntax" "__tsql_logical_query"
+				"__tsql_logical_mutation" "__tsql_logical_insert" "__tsql_scalar_function_body" "__tsql_parameter_analysis" "__tsql_describe" "__tsql_select_into_description"
+				"__tsql_expression_source" "__tsql_lexical_context" "__tsql_parameter_declarations") key) nil
+			(parent key))
+		_ (apply parent args))))))
+(define tsql_deferred_default_expr (lambda (database source policy planning tx) (begin
+	(define options (tsql_default_planning_scope planning))
+	(define info (parse_tsql database source policy options tx))
+	(if (tsql_default_expression_allowed? (sql_info_formula info)) true
+		(error "deferred default requires row- and parameter-free scalar SQL"))
+	(list (quote sql_type_expr) (sql_info_formula info)
+		(sql_info_datatype info) (sql_info_collation info)))))
+(define tsql_prepare_default (lambda (options target compile_value) (begin
+	(define source (options "__tsql_default_source"))
+	(define clean (merge (extract_assoc options (lambda (key value)
+		(if (equal? key "__tsql_default_source") '() (list key value))))))
+	(define deferred (lambda () (begin
+		(if source true (error "DEFAULT assignment requires its SQL source"))
+		(append (merge (extract_assoc clean (lambda (key value)
+			(if (equal? key "default") '() (list key value)))))
+			"default_expression" source "default_deferred" true))))
+	(if (has_assoc? options "default") (begin
+		(define info (sql_expr_info '() (options "default")))
+		(if (or (and (tsql_temporal_type? target) (sql_text_type? (sql_info_type info)))
+			(and (sql_text_type? target) (tsql_temporal_type? (sql_info_type info))))
+			(begin
+				(if source true (error "temporal text DEFAULT requires its SQL source"))
+				(deferred))
+			(set_assoc clean "default" (compile_value (options "default"))))) clean))))
+
+(define tsql_default_assignment_expr (lambda (declaration database policy planning tx)
+	(if (declaration "DefaultDeferred")
+		(tsql_deferred_default_expr database (declaration "DefaultExpression") policy planning tx)
+		(has? '("NEWID" "UUIDV7" "UUID_V7" "UUID_V4") (toUpper (declaration "DefaultExpression")))
 		(list (quote sql_type_expr)
 			(list (if (has? '("NEWID" "UUID_V4") (toUpper (declaration "DefaultExpression"))) (quote uuid_v4) (quote uuid_v7)))
 			"UNIQUEIDENTIFIER" nil)
@@ -1176,15 +1294,24 @@ clock values use the same local time as an explicit DEFAULT. */
 		(tsql_system_clock_expr "DATETIME" false)
 		(and (nil? (declaration "Default")) (not (declaration "Null")))
 		(error "nonnullable column has no usable DEFAULT: " (declaration "Field"))
-		(list (quote sql_type_expr) (declaration "Default") (declaration "Type") (declaration "Collation")))))
-(define tsql_assignment_value (lambda (expression declaration)
-	(if (equal?? expression (quote sql_default)) (tsql_default_assignment_expr declaration) expression)))
+		(begin
+			(define type (toUpper (declaration "RawType")))
+			(define dimensions (coalesceNil (declaration "Dimensions") '()))
+			(define collation (declaration "Collation"))
+			/* Native Type is display text and Collation is a plain name. Build
+			the same declared datatype and coercibility pair as column binding. */
+			(list (quote sql_type_expr) (declaration "Default")
+				(if (empty_list? dimensions) type (list type dimensions))
+				(if (and (sql_text_type? type) (string? collation) (not (equal? collation "")))
+					(list collation 2) nil))))))
+(define tsql_assignment_value (lambda (expression declaration database policy planning tx)
+	(if (equal?? expression (quote sql_default)) (tsql_default_assignment_expr declaration database policy planning tx) expression)))
 /* Only declaration consumers register these O(1) guards. The common cache
 recompiles a variant after DDL, without a schema epoch or runtime SQL type tag. */
 (define tsql_declaration_contract (lambda (column)
 	(list (column "RawType") (coalesceNil (column "Dimensions") '())
 		(column "Null") (coalesceNil (column "Collation") "")
-		(column "Default") (coalesceNil (column "DefaultExpression") "") (column "Extra"))))
+		(column "Default") (coalesceNil (column "DefaultExpression") "") (column "DefaultDeferred") (column "Extra"))))
 (define tsql_declaration_matches? (lambda (column contract)
 	(if (nil? column) false (expression_equal? (tsql_declaration_contract column) contract))))
 (define tsql_column_description (lambda (database name column ignore_case planning_session tx) (begin
@@ -1223,31 +1350,13 @@ allocation stay unchanged. Other dialects keep their own implicit-list rules. */
 /* English legacy calendar text uses the existing Unix date primitives. The
 bounded month directory is frontend syntax, not a second temporal carrier. */
 (define tsql_calendar_month_names '("Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep" "Oct" "Nov" "Dec"))
-(define tsql_calendar_month_output (lambda (value) (if (nil? value) nil (begin
+(define tsql_calendar_month_output (lambda (value language) (if (nil? value) nil (begin
 	(define hour (extract_date value "HOUR"))
 	(define clock (if (equal? (mod hour 12) 0) 12 (mod hour 12)))
 	(define day (extract_date value "DAY"))
-	(concat (nth tsql_calendar_month_names (- (extract_date value "MONTH") 1)) " "
+	(concat (nth (tsql_language_months language true) (- (extract_date value "MONTH") 1)) " "
 		(if (< day 10) " " "") day " " (format_date value "%Y") " "
 		(if (< clock 10) " " "") clock ":" (format_date value "%i") (if (< hour 12) "AM" "PM"))))))
-(define tsql_calendar_month_input (lambda (value) (if (nil? value) nil (begin
-	(define text (regexp_replace (toUpper (sql_trim value)) "\\s+" " "))
-	(if (regexp_test text "^[A-Z]{3} [0-9]{1,2} [0-9]{4} [0-9]{1,2}:[0-9]{2}(AM|PM)$")
-		true (error "invalid month-name calendar input"))
-	(match (split text " ")
-		'(month day year clock) (begin
-			(define month_index (find (produceN 12) (lambda (index)
-				(equal? month (toUpper (nth tsql_calendar_month_names index)))) nil))
-			(if (nil? month_index) (error "invalid calendar month") true)
-			(define hour (tsql_parse_integer (substr clock 0 (- (strlen clock) 5))))
-			(if (and (>= hour 1) (<= hour 12)) true (error "invalid twelve-hour calendar clock"))
-			(define hour (+ (mod hour 12) (if (equal? (substr clock (- (strlen clock) 2)) "PM") 12 0)))
-			(define month (+ month_index 1))
-			(define date (concat year "-" (if (< month 10) "0" "") month "-"
-				(if (equal? (strlen day) 1) "0" "") day " "
-				(if (< hour 10) "0" "") hour ":" (substr clock (- (strlen clock) 4) 2) ":00"))
-			(define parsed (str_to_date date "%Y-%m-%d %H:%i:%s"))
-			(if (nil? parsed) (error "invalid calendar date") parsed)))))))
 /* Numeric text width and Boolean spelling follow the declared input type.
 Only the small integer family uses the ASCII overflow marker; BIGINT and
 national text retain their conversion error. Runtime carriers select no type. */
@@ -1281,7 +1390,7 @@ national text retain their conversion error. Runtime carriers select no type. */
 		(list tsql_variant_text (sql_info_formula info))
 		(tsql_temporal_type? source)
 		(if (has? '("DATETIME" "SMALLDATETIME") source)
-			(list (quote tsql_calendar_month_output) (tsql_calendar_difference_formula info))
+			(list (quote tsql_calendar_month_output) (tsql_calendar_difference_formula info) (tsql_language_formula))
 			(tsql_temporal_style_expr info 121 false))
 		(has? '("DECIMAL" "NUMERIC") source)
 		(list tsql_decimal_text (sql_info_formula info) (cadr (tsql_decl_dimensions source (sql_info_dimensions info))))
@@ -1537,6 +1646,33 @@ operators supply the values; the result SQL contract is always explicit INT. */
 	ISO T, zone, named month or split digit keeps its original text. */
 	(if (regexp_test text "^ *[0-9]{1,4} *[-/.] *[0-9]{1,4} *[-/.] *[0-9]{1,4} *$")
 		(replace text " " "") text))))
+(define tsql_calendar_full_month_names '("January" "February" "March" "April" "May" "June" "July" "August" "September" "October" "November" "December"))
+(define tsql_calendar_weekday_names '("Monday" "Tuesday" "Wednesday" "Thursday" "Friday" "Saturday" "Sunday"))
+(define tsql_german_month_names '("Januar" "Februar" "März" "April" "Mai" "Juni" "Juli" "August" "September" "Oktober" "November" "Dezember"))
+(define tsql_german_short_month_names '("Jan" "Feb" "Mär" "Apr" "Mai" "Jun" "Jul" "Aug" "Sep" "Okt" "Nov" "Dez"))
+(define tsql_german_weekday_names '("Montag" "Dienstag" "Mittwoch" "Donnerstag" "Freitag" "Samstag" "Sonntag"))
+(define tsql_language_profile (lambda (language) (match (toLower (sql_trim language))
+	"us_english" '("us_english" "mdy" 7)
+	"english" '("us_english" "mdy" 7)
+	"deutsch" '("Deutsch" "dmy" 1)
+	"german" '("Deutsch" "dmy" 1)
+	_ (error "unsupported T-SQL language: " language))))
+(define tsql_dateformat_value (lambda (value)
+	(if (nil? value) (error "DATEFORMAT requires an order") (begin
+		(define order (toLower (sql_trim value)))
+		(if (has? '("mdy" "dmy" "ymd" "ydm" "myd" "dym") order) order
+			(error "invalid DATEFORMAT: " value))))))
+(define tsql_set_language (lambda (session language) (begin
+	(define profile (tsql_language_profile language))
+	(session "__tsql_language" (car profile))
+	(session "__tsql_dateformat" (cadr profile))
+	(session "__tsql_datefirst" (nth profile 2))
+	true)))
+(define tsql_language_months (close_procedure ((lambda (tsql_german_short_month_names tsql_german_month_names tsql_calendar_month_names tsql_calendar_full_month_names)
+	(lambda (language short)
+		(if (equal? language "Deutsch")
+			(if short tsql_german_short_month_names tsql_german_month_names)
+			(if short tsql_calendar_month_names tsql_calendar_full_month_names)))) tsql_german_short_month_names tsql_german_month_names tsql_calendar_month_names tsql_calendar_full_month_names)))
 (define tsql_english_year (close_procedure ((lambda (tsql_parse_integer)
 	(lambda (value)
 		(if (regexp_test value "^[0-9]{4}$") value
@@ -1548,6 +1684,17 @@ operators supply the values; the result SQL contract is always explicit INT. */
 	(lambda (year month day) (begin
 		(define year (tsql_english_year year))
 		(if year (concat year "-" (tsql_calendar_pad month) "-" (tsql_calendar_pad day)) nil)))) tsql_english_year tsql_calendar_pad)))
+(define tsql_named_date (close_procedure ((lambda (tsql_language_months tsql_english_date_parts)
+	(lambda (parts language) (begin
+		(define month_position (if (regexp_test (car parts) "^[^0-9]+$") 0 1))
+		(define month (nth parts month_position))
+		(define index (find (produceN 12) (lambda (index)
+			(or (equal? month (toUpper (nth (tsql_language_months language true) index)))
+				(equal? month (toUpper (nth (tsql_language_months language false) index))))) nil))
+		(if (nil? index) nil (begin
+			(define day (nth parts (if (equal? month_position 0) 1 0)))
+			(if (regexp_test day "^[0-9]{1,2}$")
+				(tsql_english_date_parts (nth parts 2) (string (+ index 1)) day) nil)))))) tsql_language_months tsql_english_date_parts)))
 (define tsql_numeric_date (close_procedure ((lambda (tsql_english_date_parts)
 	(lambda (parts order legacy) (begin
 		/* Four-digit years are unambiguous. The remaining fields retain the
@@ -1562,18 +1709,55 @@ operators supply the values; the result SQL contract is always explicit INT. */
 				(nth parts (nth others (if month_first 1 0)))))))) tsql_english_date_parts)))
 /* Conversion is selected from the SQL declaration, never the runtime carrier.
 Numeric dates count days from 1900; native DATE/DATETIME values are Unix values. */
-(define tsql_calendar_text (lambda (value) (if (nil? value) nil (begin
-	(define text (tsql_numeric_calendar_fields (sql_trim value)))
-	/* The default US English date order applies to complete numeric dates.
-	Leave clocks and named dates with their own parsers. */
-	(define text (if (regexp_test text "^[0-9]{1,4}[-/.][0-9]{1,4}[-/.][0-9]{1,4}$")
-		(tsql_numeric_date (split (regexp_replace text "[-/.]" " ") " ") "mdy" true) text))
-	(if (nil? text) (tsql_raise_error 241 "invalid calendar input" 1) true)
-	(if (regexp_test text "^[A-Za-z]{3}\\s") (tsql_calendar_month_input text) (begin
-		(define anchored (if (regexp_test text "^[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?$")
-			(concat "1900-01-01 " text) text))
-		(define parsed (parse_date (regexp_replace anchored "T" " ")))
-		(if (nil? parsed) (tsql_raise_error 241 "invalid calendar input" 1) parsed)))))))
+(define tsql_english_clock (close_procedure ((lambda (tsql_parse_integer tsql_calendar_pad)
+	(lambda (value) (begin
+		(define clock (replace (toUpper value) " " ""))
+		(if (regexp_test clock "^[0-9]{1,2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]+)?)?(AM|PM)?$") (begin
+			(define meridian (if (regexp_test clock "(AM|PM)$") (substr clock (- (strlen clock) 2)) nil))
+			(define clock (if meridian (substr clock 0 (- (strlen clock) 2)) clock))
+			(define parts (split clock ":"))
+			(define hour (tsql_parse_integer (car parts)))
+			(if (and meridian (or (< hour 1) (> hour 12))) nil (begin
+				(define hour (if meridian (+ (mod hour 12) (if (equal? meridian "PM") 12 0)) hour))
+				(concat (tsql_calendar_pad (string hour)) ":" (cadr parts) ":"
+					(if (equal? (count parts) 3) (nth parts 2) "00"))))) nil)))) tsql_parse_integer tsql_calendar_pad)))
+(define tsql_datetime_text (close_procedure ((lambda (normalize_fields sql_trim tsql_named_date tsql_english_date_parts tsql_numeric_date tsql_english_clock empty_list?)
+	(lambda (value order language legacy) (if (nil? value) nil (begin
+		(define text (sql_trim (regexp_replace (toUpper value) "\\s+" " ")))
+		(define text (normalize_fields text))
+		(define text (regexp_replace text ", *" " "))
+		(define separated (regexp_matches text "^([0-9]{8}|[0-9]{1,4}[-/.][0-9]{1,4}[-/.][0-9]{1,4})($|[ T])"))
+		(define named (if (empty_list? separated)
+			(regexp_matches text "^([^0-9 :]+ [0-9]{1,2}|[0-9]{1,2} [^0-9 :]+) [0-9]{4}($| )") '()))
+		(define prefix (if (not (empty_list? separated)) (sql_trim (car separated))
+			(not (empty_list? named)) (sql_trim (car named)) nil))
+		(define iso (and (not (nil? prefix)) (regexp_test prefix "T$")))
+		(define prefix (if iso (substr prefix 0 (- (strlen prefix) 1)) prefix))
+		(define date (if (nil? prefix) "1900-01-01"
+			(not (empty_list? named)) (tsql_named_date (split prefix " ") language)
+			(regexp_test prefix "^[0-9]{8}$") (concat (substr prefix 0 4) "-" (substr prefix 4 2) "-" (substr prefix 6 2))
+			(begin
+				(define parts (split (regexp_replace prefix "[-/.]" " ") " "))
+				(if (or iso (and (not legacy) (regexp_test prefix "^[0-9]{4}-[0-9]{2}-[0-9]{2}$")))
+					(tsql_english_date_parts (car parts) (cadr parts) (nth parts 2))
+					(tsql_numeric_date parts order legacy)))))
+		(define tail (if (nil? prefix) text (sql_trim (substr text (+ (strlen prefix) (if iso 1 0))))))
+		(if (nil? date) nil
+			(and (not (nil? prefix)) (equal? tail "")) date
+			(begin
+				(define clock (tsql_english_clock tail))
+				(if clock (concat date " " clock) nil))))))) tsql_numeric_calendar_fields sql_trim tsql_named_date tsql_english_date_parts tsql_numeric_date tsql_english_clock empty_list?)))
+(define tsql_calendar_text (close_procedure ((lambda (tsql_datetime_text tsql_raise_error)
+	(lambda (value dateformat language legacy) (if (nil? value) nil (begin
+		(define text (tsql_datetime_text value dateformat language legacy))
+		(define parsed (if text (parse_date text) nil))
+		(if (nil? parsed) (tsql_raise_error 241 "invalid calendar input" 1) parsed))))) tsql_datetime_text tsql_raise_error)))
+(define tsql_dateformat_formula (lambda ()
+	(list (quote coalesceNil) (list (quote session) "__tsql_dateformat") "mdy")))
+(define tsql_language_formula (lambda ()
+	(list (quote coalesceNil) (list (quote session) "__tsql_language") "us_english")))
+(define tsql_calendar_text_formula (lambda (value legacy)
+	(list tsql_calendar_text value (tsql_dateformat_formula) (tsql_language_formula) legacy)))
 (define tsql_calendar_days (lambda (value) (if (nil? value) nil (begin
 	(if (and (>= value -53690) (< value 2958464)) true (tsql_raise_error 242 "numeric datetime conversion overflow" 1))
 	(define days (intdiv value 1))
@@ -1587,7 +1771,7 @@ Numeric dates count days from 1900; native DATE/DATETIME values are Unix values.
 	(if (equal? type "NULL") nil
 		(has? '("DATE" "DATETIME" "DATETIME2" "SMALLDATETIME") type) (list parse_date formula)
 		(sql_numeric_type? type) (list tsql_calendar_days formula)
-		(tsql_calendar_text_type? type) (list tsql_calendar_text formula)
+		(tsql_calendar_text_type? type) (tsql_calendar_text_formula formula true)
 		(error "calendar input requires a declared date, number or text type; got " type)))))
 (define tsql_calendar_day_of_year (lambda (value)
 	(if (nil? value) nil (+ 1 (timestampdiff "DAY" (format_date value "%Y-01-01") value)))))
@@ -1671,19 +1855,34 @@ The native date stores the resulting seconds and nanoseconds. */
 	21 (if output "%Y-%m-%d %H:%i:%s.000" "%Y-%m-%d %H:%i:%s")
 	121 (if output "%Y-%m-%d %H:%i:%s.000" "%Y-%m-%d %H:%i:%s")
 	_ (error "unsupported CONVERT style: " style))))
-(define tsql_temporal_style_text (lambda (value style) (if (nil? value) nil
-	(equal? style 100) (tsql_calendar_month_input value) (begin
-		(define text (sql_trim value))
-		(define pattern (tsql_temporal_style_pattern style false))
+(define tsql_temporal_numeric_style_text (close_procedure ((lambda (style_pattern trim parse_integer raise_error normalize_fields)
+	(lambda (value style) (if (nil? value) nil (begin
+		(define text (trim value))
+		(define pattern (style_pattern style false))
+		/* The native format parser requires padded numeric fields. Normalize
+		only separated calendar inputs whose declared year width already
+		matches; keep invalid structure and dates for the same strict parser. */
+		(define separated (regexp_test pattern "^%[Ymd][-/.]%[Ymd][-/.]%[Ymd]$"))
+		(define text (if separated (normalize_fields text) text))
+		(define year_first (equal? (substr pattern 0 2) "%Y"))
+		(define calendar_shape (if year_first "^[0-9]{4}[-/.][0-9]{1,2}[-/.][0-9]{1,2}$"
+			(equal? style 1) "^[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{2}$"
+			"^[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{4}$"))
+		(define text (if (and separated (regexp_test text calendar_shape))
+			(regexp_replace
+				(regexp_replace text "(^|[-/.])([0-9])([-/.]|$)" "${1}0${2}${3}")
+				"(^|[-/.])([0-9])([-/.]|$)" "${1}0${2}${3}") text))
 		(define text (if (has? '(1 12) style) (begin
 			(define offset (if (equal? style 12) 0 6))
-			(if (< (strlen text) (+ offset 2)) (tsql_raise_error 241 "invalid short calendar year" 1) true)
+			(if (< (strlen text) (+ offset 2)) (raise_error 241 "invalid short calendar year" 1) true)
 			(define year (substr text offset 2))
-			(if (regexp_test year "^[0-9]{2}$") true (tsql_raise_error 241 "invalid short calendar year" 1))
-			(concat (substr text 0 offset) (if (< (tsql_parse_integer year) 50) "20" "19")
+			(if (regexp_test year "^[0-9]{2}$") true (raise_error 241 "invalid short calendar year" 1))
+			(concat (substr text 0 offset) (if (< (parse_integer year) 50) "20" "19")
 				year (substr text (+ offset 2)))) text))
 		(define value (if (has? '(21 121) style) (parse_date text) (str_to_date text pattern)))
-		(if (nil? value) (tsql_raise_error 241 "invalid styled calendar input" 1) value)))))
+		(if (nil? value) (raise_error 241 "invalid styled calendar input" 1) value)))))
+	tsql_temporal_style_pattern sql_trim tsql_parse_integer tsql_raise_error tsql_numeric_calendar_fields)))
+
 /* SQL precision is selected from the declaration; the generic calendar scalar
 retains nanoseconds independently of this frontend's rounding policy. */
 (define tsql_temporal_fraction_text (lambda (nanos digits) (begin
@@ -1738,8 +1937,12 @@ format patterns and range bounds reach the generated value expressions. */
 	(define formula (if (and (sql_text_type? source) (not (equal? style 0)))
 		(if (equal? style 4) (list tsql_calendar_shift_seconds (parse_date "1970-01-01")
 			(list tsql_export_datetime_seconds (sql_info_formula input)))
-			(list tsql_temporal_style_text (sql_info_formula input) style))
-		(tsql_calendar_difference_formula input)))
+			(if (equal? style 100)
+				(list tsql_calendar_text (sql_info_formula input) "mdy" (tsql_language_formula) true)
+				(list tsql_temporal_numeric_style_text (sql_info_formula input) style)))
+		(if (sql_text_type? source)
+			(tsql_calendar_text_formula (sql_info_formula input) (has? '("DATETIME" "SMALLDATETIME") target))
+			(tsql_calendar_difference_formula input))))
 	(define converted (match target
 		"DATE" (list tsql_calendar_range (list date_trunc_day formula) -62135596800)
 		"TIME" (list tsql_calendar_time_only formula)
@@ -1802,7 +2005,7 @@ format patterns and range bounds reach the generated value expressions. */
 	(define seconds (match unit "second" 1 "minute" 60 "hour" 3600 "week" 604800 _ 86400))
 	(list (quote sql_compile_expr) (list (quote tsql_dateadd_compiler) unit months seconds) amount value))))
 (define tsql_calendar_difference_formula (lambda (info)
-	(if (equal? (sql_info_type info) "TIME") (list tsql_calendar_text (sql_info_formula info))
+	(if (equal? (sql_info_type info) "TIME") (tsql_calendar_text_formula (sql_info_formula info) true)
 		(tsql_calendar_formula info))))
 (define tsql_calendar_scalar_compiler (lambda (unit) (lambda (infos)
 	(sql_info (list (match unit "year" (sql_builtins "YEAR") "month" (sql_builtins "MONTH") _ (sql_builtins "DAY"))
@@ -2370,16 +2573,17 @@ an unchecked replacement. Completion uses only this invocation's reserved range.
 	(tsql_integer_to_binary (sequence_current database "tsql.rowversion" tx) 8 8 true)))
 (define tsql_rowversion_expr (lambda (database)
 	(list (quote sql_type_expr) (list (quote tsql_next_rowversion) database (quote tx)) "ROWVERSION" nil)))
-(define tsql_native_insert_expr (lambda (database relation identity columns values row_count capture_identity storage_declarations) (begin
+(define tsql_native_insert_expr (lambda (database relation identity columns values row_count capture_identity storage_declarations policy planning_session tx) (begin
 	/* Resolve clocks and generated columns from the guarded target.
 	Keep the expression inside the row producer for every actual row. */
 	(define deferred (map (filter storage_declarations (lambda (column)
 		(and (not (column "Computed"))
-			(or (equal?? (column "DefaultExpression") "CURRENT_TIMESTAMP") (equal?? (column "RawType") "ROWVERSION"))
+			(or (column "DefaultDeferred") (equal?? (column "DefaultExpression") "CURRENT_TIMESTAMP")
+				(equal?? (column "RawType") "ROWVERSION"))
 			(not (has? columns (column "Field"))))))
 		(lambda (column) (list (column "Field") (sql_type_formula '()
 			(if (equal?? (column "RawType") "ROWVERSION") (tsql_rowversion_expr database)
-				(tsql_default_assignment_expr column)))))))
+				(tsql_assignment_expr (tsql_default_assignment_expr column database policy planning_session tx) column)))))))
 	(define columns (merge (list columns (map deferred car))))
 	(define values (if (empty_list? deferred) values
 		(list (quote map) values (list (quote lambda) (list (quote __default_row))
@@ -2843,23 +3047,26 @@ The common declaration includes character widths. */
 /* ISNULL keeps its first declared contract, unlike COALESCE precedence.
 A literal NULL takes the replacement contract; two literal NULLs use INT.
 Only replacement evaluation is lazy, while compatibility is checked for every
-row shape at compilation. Only a declared character width selects an explicit
-conversion. An unknown width must not default to CAST's length of thirty. */
+row shape at compilation. Preserve declared temporal and character dimensions.
+Only a known character width selects an explicit replacement conversion;
+an unknown width never becomes CAST's default length of thirty. */
 (define tsql_compile_isnull (lambda (infos) (begin
 	(if (equal? (count infos) 2) true (error "ISNULL requires two arguments"))
 	(define first (car infos))
 	(define replacement (cadr infos))
 	(define contract (if (equal? (sql_info_type first) "NULL") replacement first))
-	(define type (if (equal? (sql_info_type contract) "NULL") "INT" (sql_info_type contract)))
+	(define type (if (equal? (sql_info_type contract) "NULL") "INT"
+		(or (tsql_temporal_type? (sql_info_type contract)) (has? tsql_common_text_types (sql_info_type contract)))
+		(sql_info_datatype contract) (sql_info_type contract)))
 	(define converted (tsql_convert_value_info replacement type (sql_info_collation contract)))
-	(define text (has? tsql_common_text_types type))
-	(define replacement_formula (if (and (has? tsql_addition_text_types type) (equal? (count (sql_info_dimensions contract)) 1))
+	(define replacement_formula (if (and (has? tsql_addition_text_types (sql_info_type contract))
+		(equal? (count (sql_info_dimensions contract)) 1))
 		(sql_type_formula '() (tsql_cast_expr
 			(list 'sql_type_expr (sql_info_formula converted) (sql_info_datatype converted) (sql_info_collation converted))
-			type (sql_info_dimensions contract)))
+			(sql_info_type contract) (sql_info_dimensions contract)))
 		(sql_info_formula converted)))
 	(sql_info (list (quote coalesceNil) (sql_info_formula first) replacement_formula)
-		(if text (sql_info_datatype contract) type) (sql_info_collation contract)))))
+		type (sql_info_collation contract)))))
 (define tsql_isnull_expr (lambda (arguments)
 	(cons (quote sql_compile_expr) (cons (quote tsql_compile_isnull) arguments))))
 /* NULLIF compares converted declared operands but returns its original first
@@ -2943,6 +3150,7 @@ never from the first row. Unknown expression types stay text in this first slice
 The shared expression compiler still owns the SQL type; these additional wire
 dimensions are metadata only and are absent from the executable plan. */
 (define tsql_result_dimensions (lambda (sources expression parameters) (match expression
+	(cons (symbol sql_compile_expr) (cons ((symbol tsql_datename_compiler) _unit) _arguments)) '(4000)
 	(cons (symbol sql_compile_expr) (cons (symbol tsql_compile_format) _arguments)) '(4000)
 	((symbol sql_compile_column) _compiler column) (tsql_result_dimensions sources column parameters)
 	((symbol sql_compile_expr) ((symbol tsql_text_compiler) length _national _fixed) _value) (list length)
@@ -3930,6 +4138,8 @@ frontend. Runtime operators receive plain strings and explicit coordinates. */
 		(cons (quote sql_compile_expr) (cons (if (equal? name "STUFF") tsql_compile_stuff tsql_compile_replicate) arguments))
 		(has? '("CHARINDEX" "PATINDEX") name)
 		(cons (quote sql_compile_expr) (cons (list (quote tsql_compile_search) name) arguments))
+		(equal? name "ISDATE")
+		(cons (quote sql_compile_expr) (cons (quote tsql_compile_isdate) arguments))
 		(equal? name "STR") (cons (quote sql_compile_expr) (cons (quote tsql_compile_str) arguments))
 		(equal? name "PARSENAME")
 		(cons (quote sql_compile_expr) (cons (quote tsql_compile_parsename) arguments))
@@ -4210,23 +4420,53 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(list 'equal? (column "table_schema") database)
 		nil nil nil nil nil '() '() '()) false nil nil))))
 
-(define tsql_language_formula (lambda ()
-	(list (quote coalesceNil) (list (quote session) "__tsql_language") "us_english")))
-(define tsql_calendar_full_month_names '("January" "February" "March" "April" "May" "June" "July" "August" "September" "October" "November" "December"))
-(define tsql_calendar_weekday_names '("Monday" "Tuesday" "Wednesday" "Thursday" "Friday" "Saturday" "Sunday"))
-(define tsql_german_month_names '("Januar" "Februar" "März" "April" "Mai" "Juni" "Juli" "August" "September" "Oktober" "November" "Dezember"))
-(define tsql_german_short_month_names '("Jan" "Feb" "Mär" "Apr" "Mai" "Jun" "Jul" "Aug" "Sep" "Okt" "Nov" "Dez"))
-(define tsql_german_weekday_names '("Montag" "Dienstag" "Mittwoch" "Donnerstag" "Freitag" "Samstag" "Sonntag"))
-(define tsql_language_months (close_procedure ((lambda (tsql_german_short_month_names tsql_german_month_names tsql_calendar_month_names tsql_calendar_full_month_names)
-	(lambda (language short)
-		(if (equal? language "Deutsch")
-			(if short tsql_german_short_month_names tsql_german_month_names)
-			(if short tsql_calendar_month_names tsql_calendar_full_month_names)))) tsql_german_short_month_names tsql_german_month_names tsql_calendar_month_names tsql_calendar_full_month_names)))
+(define tsql_isdate_temporal (lambda (value)
+	(if (nil? value) 0
+		(and (>= (unix_timestamp value) -6847804800) (<= (unix_timestamp value) 253402300799)) 1 0)))
+(define tsql_isdate_text (close_procedure ((lambda (tsql_datetime_text tsql_isdate_temporal) (lambda (value order language) (if (nil? value) 0 (begin
+	(if (>= (utf16_length value) 4000) (error "ISDATE input must contain fewer than 4000 characters") true)
+	(define normalized (tsql_datetime_text value order language true))
+	(if (or (nil? normalized) (regexp_test normalized "\\.[0-9]{4,}")) 0 (begin
+		(define parsed (parse_date normalized))
+		(if (and parsed (equal? (unix_timestamp parsed) 253402300799)
+			(regexp_test normalized "\\.999$")) 0 (tsql_isdate_temporal parsed)))))))) tsql_datetime_text tsql_isdate_temporal)))
+(define tsql_isdate_other (lambda (value) (if (nil? value) 0 0)))
+(define tsql_compile_isdate (lambda (infos) (begin
+	(if (equal? (count infos) 1) true (error "ISDATE requires one argument"))
+	(define input (car infos))
+	(define type (sql_info_type input))
+	(if (has? '("DATE" "TIME" "DATETIME2" "DATETIMEOFFSET") type)
+		(tsql_raise_error 8116 (concat "Argument data type " type " is invalid for ISDATE") 1) true)
+	/* Use the same declared conversion as CAST/CONVERT, never a runtime
+	carrier test or a numeric day offset. Unsupported operands still evaluate. */
+	(define numeric (or (sql_numeric_type? type) (has? '("BIT" "MONEY" "SMALLMONEY") type)))
+	(define textual (or numeric (has? '("CHAR" "VARCHAR" "NCHAR" "NVARCHAR") type)))
+	(define input (if numeric ((tsql_text_compiler -1 false false) (list input)) input))
+	(define formula (sql_info_formula input))
+	(sql_info (if textual
+		(list tsql_isdate_text formula (tsql_dateformat_formula) (tsql_language_formula))
+		(list (if (has? '("DATETIME" "SMALLDATETIME") type) tsql_isdate_temporal tsql_isdate_other) formula)) "INT" nil))))
+(define tsql_datename_text (lambda (value) (if (nil? value) nil (string value))))
 (define tsql_datename_month (lambda (value language) (if (nil? value) nil
 	(nth (tsql_language_months language false) (- (extract_date value "MONTH") 1)))))
 (define tsql_datename_weekday (lambda (value language) (if (nil? value) nil
 	(nth (if (equal? language "Deutsch") tsql_german_weekday_names tsql_calendar_weekday_names)
 		(extract_date value "WEEKDAY")))))
+(define tsql_datename_compiler (lambda (unit) (lambda (infos) (begin
+	(define input (car infos))
+	(define input (if (sql_text_type? (sql_info_type input))
+		((tsql_temporal_compiler "DATETIME2" 0 '()) (list input)) input))
+	(define formula (if (has? '("month" "weekday") unit)
+		(list (if (equal? unit "month") (quote tsql_datename_month) (quote tsql_datename_weekday))
+			(tsql_calendar_part_formula unit input) (tsql_language_formula))
+		(list (quote tsql_datename_text) (sql_info_formula
+			((tsql_datepart_compiler unit) (cons input (cdr infos)))))))
+	(sql_info formula (list "NVARCHAR" '(4000)) '("utf8mb4_general_ci" 4))))))
+(define tsql_datename_expr (lambda (unit value) (begin
+	(define unit (tsql_calendar_unit unit))
+	(merge (list (list (quote sql_compile_expr) (list (quote tsql_datename_compiler) unit) value)
+		(if (equal? unit "week") (list (tsql_datefirst_expr)) '()))))))
+
 (import "tsql-format.scm")
 
 (define parse_tsql (lambda (database s policy planning_session tx) (begin
@@ -4482,6 +4722,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(list 'coalesceNil (list 'session "__tsql_transaction_count") 1) 0) "INT" nil))
 		(parser (atom "@@MICROSOFTVERSION" true)
 			(list 'sql_type_expr tsql_server_microsoft_version "INT" nil))
+		(parser (atom "@@LANGUAGE" true) (list (quote sql_type_expr) (tsql_language_formula) (list "NVARCHAR" '(128)) '("utf8mb4_general_ci" 4)))
 		(parser (atom "@@DATEFIRST" true) (tsql_datefirst_expr))
 		(parser '(tsql_keyword_dateadd "(" (define unit tsql_identifier) ","
 			(define amount tsql_expression) "," (define value tsql_expression) ")")
@@ -4498,6 +4739,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 						(define occurrence (coalesceNil (parse_counters "rand") 0))
 						(parse_counters "rand" (+ occurrence 1))
 						(tsql_rand_expression schema occurrence expression_only function_body)))))
+		(parser '(tsql_keyword_datename "(" (define unit tsql_identifier) "," (define value tsql_expression) ")")
+			(tsql_datename_expr unit value))
 		(parser '(tsql_keyword_datepart "(" (define unit tsql_identifier) "," (define value tsql_expression) ")")
 			(tsql_datepart_expr unit value))
 		(parser '(tsql_keyword_format "(" (define arguments (* tsql_expression ",")) ")")
@@ -5395,7 +5638,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(equal? (declaration "Extra") "auto_increment") (error "IDENTITY column cannot be updated") true)
 				(define value (if (equal?? expression (quote sql_default))
 					(if (equal? op "assign")
-						(tsql_default_assignment_expr declaration)
+						(tsql_default_assignment_expr declaration (source_schema target) policy planning_session tx)
 						(error "DEFAULT requires simple assignment")) expression))
 				(define old (list (quote sql_compile_column) (quote tsql_compile_column)
 					(list (quote get_column) (source_alias target) false (declaration "Field") false)))
@@ -5663,7 +5906,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(define generated (if (nil? identity) false (not (has? columns (identity "Field")))))
 		(define insert_expr (tsql_native_insert_expr database (quote __tsql_insert_target) identity columns
 			(if generated (quote __tsql_batch) (list list row_expr))
-			(if generated (quote __tsql_batch_size) 1) false (sql_write_column_declarations database tbl planning_session tx)))
+			(if generated (quote __tsql_batch_size) 1) false (sql_write_column_declarations database tbl planning_session tx) policy planning_session tx))
 		(if (equal? (count (queryplan_result_titles expanded)) (count columns)) true
 			(error "INSERT column count does not match SELECT column count"))
 		(if describe (begin
@@ -5736,7 +5979,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(define rows (map (if (number? limit) (slice rows 0 limit) rows) (lambda (row)
 				(map (produceN (count columns)) (lambda (i)
 					(tsql_assignment_value
-						(tsql_finalize_sources (nth row i) "query" cte_bindings '()) (nth declarations i)))))))
+						(tsql_finalize_sources (nth row i) "query" cte_bindings '()) (nth declarations i) database policy planning_session tx))))))
 			(if (or dynamic_limit
 				(reduce rows (lambda (found row) (or found (tsql_dataset_contains_inner_select row))) false))
 				(tsql_insert_select_plan database tbl columns explicit_columns
@@ -5750,7 +5993,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 								(list (nth columns i) (nth row i)))))))) true nil nil nil nil nil nil nil nil))
 						(tsql_identity_insert_statement database tbl identity explicit_columns columns
 							(tsql_native_insert_expr database (quote __tsql_insert_target) identity columns (sql_insert_values_expr
-								(map typed_rows (lambda (row) (map row (lambda (value) (sql_type_formula '() value)))))) (count rows) true (sql_write_column_declarations database tbl planning_session tx))))))
+								(map typed_rows (lambda (row) (map row (lambda (value) (sql_type_formula '() value)))))) (count rows) true (sql_write_column_declarations database tbl planning_session tx) policy planning_session tx)))))
 	))))
 	/* An all-default row is the native empty-column INSERT. Defaults and
 	generated values are filled by the same operator as ordinary insertion. */
@@ -5774,7 +6017,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(define emit (lambda (n)
 						(tsql_native_insert_expr database (quote __tsql_insert_target) identity '()
 							(if (equal? n 0) '('list) '('list '(list)))
-							n true declarations)))
+							n true declarations policy planning_session tx)))
 					/* Keep zero-row statement effects, without reserving an identity. */
 					(tsql_identity_insert_statement database tbl identity false '()
 						(if (nil? limit) (emit 1)
@@ -5866,18 +6109,14 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(parser '(tsql_keyword_no tsql_keyword_action) "restrict")
 		(parser tsql_keyword_cascade "cascade")
 		(parser '(tsql_keyword_set tsql_keyword_null) "set null"))))
-	/* Constant defaults compile through the same declared expression contracts
-	as DML. Folding must succeed: volatile expressions are never sampled at DDL
-	time. The existing native clock marker remains the explicit dynamic default. */
 	(define tsql_default_value (parser (or
 		(parser tsql_clock_default '("default_expression" "CURRENT_TIMESTAMP"))
 		(parser (define generator sql_uuid_default) (list "default_expression" generator))
-		(parser (define expression tsql_expression) (begin
-			(define info (sql_expr_info '() expression))
-			/* Keep the parsed source contract until the column's destination is
-			known. tsql_prepare_column freezes the converted native default. */
-			(list "default" (list (quote sql_type_expr) (sql_constant_value (sql_info_formula info))
-				(sql_info_datatype info) (sql_info_collation info))))))))
+		(parser (define captured (capture tsql_expression)) (if script_syntax
+			/* Batch capture owns spelling only. Callee declarations and operand
+			types are resolved by the later authorized statement parser. */
+			(list "default_expression" (car captured) "default_deferred" true)
+			(tsql_bound_default_attributes (sql_expr_info '() (cadr captured)) (car captured)))))))
 	(define make_column_definition (lambda (column_attributes) (parser '(
 		(define name tsql_identifier) (define type tsql_schema_type)
 		(define dimensions tsql_type_dimensions) (define attributes column_attributes)
@@ -5986,19 +6225,27 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(define type (tsql_storage_type type))
 					(define dimensions (tsql_native_column_dimensions previous type dimensions))
 					(define collation (coalesceNil collation (coalesceNil (previous "Collation") "")))
-					(define comparison (tsql_comparison_column_declaration? previous type dimensions nullable collation))
-					(if (or comparison (tsql_compatible_column_declaration? previous type dimensions collation)) true
-						(error "ALTER COLUMN requires native validation or conversion"))
-					(define before (sql_column_declaration_tuple previous))
-					(define after (list type dimensions nullable collation))
-					(define input (if comparison
-						(list 'list (list 'quote after) (list 'quote before)
+					(tsql_require_column_type_change previous type)
+					(define operation (if (tsql_comparison_column_declaration? previous type dimensions nullable collation)
+						"comparison_declaration"
+						(tsql_compatible_column_declaration? previous type dimensions collation)
+						"declaration"
+						(tsql_value_preserving_column_transition? previous type dimensions collation)
+						"validated_declaration"
+						(error "ALTER COLUMN requires native validation or conversion")))
+					(define declaration (list (list type dimensions nullable collation) (sql_column_declaration_tuple previous)))
+					(define value (if (equal? operation "comparison_declaration")
+						(list 'list (list 'quote (car declaration)) (list 'quote (cadr declaration))
 							(tsql_column_comparison_projection type dimensions collation)
 							(list 'quote (sql_column_input_recipe previous)))
-						(list 'quote (list after before))))
-					(list '!begin (list 'altercolumn (list 'table database false name false 'tx)
-						(sql_column_storage_name previous) (if comparison "comparison_declaration" "declaration")
-						input 'tx) true))))
+						(not (equal? (toUpper (previous "RawType")) type))
+						(list 'list (list 'quote (car declaration)) (list 'quote (cadr declaration))
+							nil
+							(list 'quote (sql_column_input_recipe previous)))
+						(list 'quote declaration)))
+					(list (quote !begin) (list (quote altercolumn) (list (quote table) database false name false (quote tx))
+						(sql_column_storage_name previous) operation
+						value (quote tx)) true))))
 			(parser '(tsql_keyword_add (? tsql_keyword_constraint (define key tsql_identifier))
 				tsql_keyword_primary tsql_keyword_key tsql_key_placement "(" (define columns tsql_key_columns) ")" tsql_key_layout)
 				(lambda (database name) (begin
@@ -6023,14 +6270,14 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(lambda (database name) (begin
 					(define declaration (tsql_column_description database name column true nil tx))
 					(if (nil? declaration) (error "DEFAULT column does not exist: " column) true)
-					(define value (if (has_assoc? default "default")
-						(eval (sql_type_formula '() (tsql_assignment_expr
-							(default "default") declaration))) nil))
+					(define default (tsql_prepare_default default (declaration "RawType")
+						(lambda (value) (eval (sql_type_formula '() (tsql_assignment_expr value declaration))))))
 					(list (quote !begin)
-						(list (quote altercolumn) (list (quote table) database false name false)
+						(list (quote altercolumn) (list (quote table) database false name false (quote tx))
 							(declaration "Field") "add_default"
-							(list (quote quote) (list value (coalesceNil (default "default_expression") "")
-								(coalesceNil key (concat "DF_" name "_" (declaration "Field")))))) true))))
+							(list (quote quote) (list (default "default") (coalesceNil (default "default_expression") "")
+								(coalesceNil key (concat "DF_" name "_" (declaration "Field")))
+								(if (default "default_deferred") true false))) (quote tx)) true))))
 			(parser '((define validation (? (parser '(tsql_keyword_with
 				(define mode (or tsql_keyword_check tsql_keyword_nocheck))) mode)))
 				tsql_keyword_add (define definition foreign_key_definition))
@@ -6196,6 +6443,14 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(parser '(tsql_keyword_set tsql_keyword_nocount
 			(define enabled (or (parser tsql_keyword_on true) (parser tsql_keyword_off false))))
 			(lambda () (list (quote session) "__tsql_nocount" enabled)))
+		(parser '(tsql_keyword_set tsql_keyword_dateformat
+			(define order (or (parser (define name tsql_variable_name) (parameter_expression name name))
+				tsql_string tsql_identifier)))
+			(lambda () (list (quote session) "__tsql_dateformat" (list tsql_dateformat_value (sql_type_formula '() order)))))
+		(parser '(tsql_keyword_set tsql_keyword_language
+			(define language (or (parser (define name tsql_variable_name) (parameter_expression name name))
+				tsql_string tsql_identifier)))
+			(lambda () (list tsql_set_language (quote session) (sql_type_formula '() language))))
 		(parser '(tsql_keyword_set tsql_keyword_datefirst
 			(define first (or tsql_int
 				(parser (define name tsql_variable_name) (parameter_expression name name)))))
@@ -6371,3 +6626,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	(define parsed (parse_tsql schema text nil syntax nil))
 	(tsql_validate_script_control (cadr parsed) 0)
 	parsed)))
+
+/* Share the immutable calendar parser across repeated conversions. The
+executing session still provides date order and language for every call. */
+(register_queryplan_callables (list tsql_calendar_text))

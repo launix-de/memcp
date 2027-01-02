@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Carl-Philip Hänsch
+# Copyright (C) 2026-2027 Carl-Philip Hänsch
 # SPDX-License-Identifier: GPL-3.0-or-later
 # https://learn.microsoft.com/sql/t-sql/functions/format-transact-sql
 # https://learn.microsoft.com/dotnet/standard/base-types/custom-numeric-format-strings
@@ -63,3 +63,12 @@ test_cases:
   - name: Calendar masks retain their existing distinct token and culture semantics
     sql: SELECT FORMAT(DATEFROMPARTS(2024,3,1),'MMMM yyyy','de-DE') AS value
     expect: {rows: 1, data: [{value: 'März 2024'}]}
+  - name: The current session supplies the default decimal separator and stable result metadata
+    tds:
+      statements:
+        - sql: SET LANGUAGE us_english; SELECT FORMAT(CAST(1.5 AS MONEY),'0.00') AS value
+          expect: {rows: 1, data: [{value: '1.50'}],column_types: [{name: value,type: NVARCHAR,length: 4000}]}
+        - sql: SET LANGUAGE Deutsch; SELECT FORMAT(CAST(1.5 AS MONEY),'0.00') AS value
+          expect: {rows: 1, data: [{value: '1,50'}],column_types: [{name: value,type: NVARCHAR,length: 4000}]}
+        - sql: SET LANGUAGE us_english; SELECT FORMAT(CAST(1.5 AS MONEY),'0.00') AS value
+          expect: {rows: 1, data: [{value: '1.50'}],column_types: [{name: value,type: NVARCHAR,length: 4000}]}

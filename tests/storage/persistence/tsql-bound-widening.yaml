@@ -1,0 +1,95 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Integer and legacy calendar widening across savepoint and restart
+setup:
+- sql: DROP TABLE IF EXISTS widen_bound
+- sql: CREATE TABLE widen_bound(id INT PRIMARY KEY, a TINYINT NOT NULL, b SMALLINT NOT NULL, c INT NULL, stamp SMALLDATETIME NULL, d INT NULL CONSTRAINT df_widen DEFAULT NULL)
+- sql: INSERT INTO widen_bound(id,a,b,c,stamp) VALUES(1,0,-32768,-2147483648,'20240506'),(2,255,32767,2147483647,NULL),(3,34,10,NULL,'20240229')
+cleanup:
+- sql: DROP TABLE IF EXISTS widen_bound
+test_cases:
+- name: Widening changes the bound descriptor only in the owning transaction
+  tds:
+    statements:
+    - connection: observer
+      sql: SELECT TOP 0 c FROM widen_bound
+      expect:
+        rows: 0
+        column_types: [{name: c, type: INT, nullable: true}]
+    - connection: owner
+      sql: BEGIN TRANSACTION
+    - connection: owner
+      sql: SAVE TRANSACTION before_width
+    - connection: owner
+      sql: ALTER TABLE widen_bound ALTER COLUMN c BIGINT NULL
+    - connection: owner
+      sql: SELECT c FROM widen_bound ORDER BY id
+      expect:
+        rows: 3
+        column_types: [{name: c, type: BIGINT, nullable: true}]
+        data: [{c: -2147483648}, {c: 2147483647}, {c: null}]
+    - connection: owner
+      sql: ROLLBACK TRANSACTION before_width
+    - connection: owner
+      sql: SELECT TOP 0 c FROM widen_bound
+      expect:
+        rows: 0
+        column_types: [{name: c, type: INT, nullable: true}]
+    - connection: owner
+      sql: COMMIT
+    - connection: observer
+      sql: SELECT c FROM widen_bound ORDER BY id
+      expect:
+        rows: 3
+        column_types: [{name: c, type: INT, nullable: true}]
+        data: [{c: -2147483648}, {c: 2147483647}, {c: null}]
+- name: A named DEFAULT NULL blocks changing the datatype
+  sql: ALTER TABLE widen_bound ALTER COLUMN d BIGINT NULL
+  expect:
+    error: true
+    contains: requires dropping its DEFAULT definition
+- name: Existing integer extremes and leap day survive widening
+  sql: |
+    BEGIN TRANSACTION;
+    ALTER TABLE widen_bound ALTER COLUMN a BIGINT NOT NULL;
+    ALTER TABLE widen_bound ALTER COLUMN b BIGINT NOT NULL;
+    ALTER TABLE widen_bound ALTER COLUMN c BIGINT NULL;
+    ALTER TABLE widen_bound ALTER COLUMN stamp DATETIME NULL;
+    COMMIT;
+    SELECT id,a,b,c,MONTH(stamp) AS m,DAY(stamp) AS dy,d FROM widen_bound ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, a: 0, b: -32768, c: -2147483648, m: 5, dy: 6, d: null}
+    - {id: 2, a: 255, b: 32767, c: 2147483647, m: null, dy: null, d: null}
+    - {id: 3, a: 34, b: 10, c: null, m: 2, dy: 29, d: null}
+- name: Reopen the accepted widths
+  action: restart
+- name: New writes use all three widened domains and the unmodified default
+  sql: |
+    INSERT INTO widen_bound(id,a,b,c,stamp) VALUES(4,256,32768,2147483648,'20260301');
+    SELECT id,a,b,c,DAY(stamp) AS dy,d,COL_LENGTH(N'widen_bound',N'stamp') AS width_bytes FROM widen_bound ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - {id: 1, a: 0, b: -32768, c: -2147483648, dy: 6, d: null, width_bytes: 8}
+    - {id: 2, a: 255, b: 32767, c: 2147483647, dy: null, d: null, width_bytes: 8}
+    - {id: 3, a: 34, b: 10, c: null, dy: 29, d: null, width_bytes: 8}
+    - {id: 4, a: 256, b: 32768, c: 2147483648, dy: 1, d: null, width_bytes: 8}
+- name: Narrowing a populated BIGINT is outside the widening path
+  sql: ALTER TABLE widen_bound ALTER COLUMN c INT NULL
+  expect:
+    error: true
+    contains: ALTER COLUMN requires native validation or conversion
+- name: Refusal preserves the wide result type and every value
+  tds:
+    statements:
+    - sql: SELECT c FROM widen_bound ORDER BY id
+      expect:
+        rows: 4
+        column_types: [{name: c, type: BIGINT, nullable: true}]
+        data: [{c: -2147483648}, {c: 2147483647}, {c: null}, {c: 2147483648}]

@@ -1,0 +1,18 @@
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Default conversions on ordinary dates
+cleanup:
+- sql: DROP TABLE IF EXISTS calendar_insert_ymd
+- sql: DROP TABLE IF EXISTS calendar_insert_legacy
+test_cases:
+- name: Date column typed ISO default
+  sql: CREATE TABLE calendar_insert_ymd(id INT PRIMARY KEY,stamp DATE DEFAULT('2024-12-31'))
+- name: Date omitted uses default
+  sql: INSERT calendar_insert_ymd(id) VALUES(1); SELECT id,YEAR(stamp) AS yr,MONTH(stamp) AS m,DAY(stamp) AS d FROM calendar_insert_ymd
+  expect: {rows: 1,data: [{id: 1,yr: 2024,m: 12,d: 31}]}
+- name: Datetime column typed ISO default
+  sql: CREATE TABLE calendar_insert_legacy(id INT PRIMARY KEY,stamp DATETIME DEFAULT('2024-12-31'))
+- name: Legacy omitted uses default
+  sql: INSERT calendar_insert_legacy(id) VALUES(1); SELECT id,YEAR(stamp) AS yr,MONTH(stamp) AS m,DAY(stamp) AS d FROM calendar_insert_legacy
+  expect: {rows: 1,data: [{id: 1,yr: 2024,m: 12,d: 31}]}

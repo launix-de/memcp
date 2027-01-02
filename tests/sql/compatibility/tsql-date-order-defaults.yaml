@@ -1,0 +1,66 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  restart_after_setup: true
+  description: Date defaults bind to the writing session across recovery and plan reuse
+setup:
+- sql: DROP TABLE IF EXISTS date_order_defaults
+- sql: |
+    CREATE TABLE date_order_defaults(id INT PRIMARY KEY,
+      d DATE CONSTRAINT df_order_d DEFAULT ('03/04/2025'), dt DATETIME NULL)
+- sql: ALTER TABLE date_order_defaults ADD CONSTRAINT df_order_dt DEFAULT ('03/04/2025') FOR dt
+cleanup:
+- sql: DROP TABLE IF EXISTS date_order_defaults
+test_cases:
+- name: Omitted and explicit date defaults use the current date order after restart
+  session_id: date-order-writer
+  sql: |
+    SET DATEFORMAT dmy;
+    INSERT date_order_defaults(id) VALUES(1);
+    INSERT date_order_defaults VALUES(2,DEFAULT,DEFAULT);
+    SELECT id,MONTH(d) AS dm,DAY(d) AS dd,MONTH(dt) AS tm,DAY(dt) AS td FROM date_order_defaults ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - {id: 1, dm: 4, dd: 3, tm: 4, td: 3}
+    - {id: 2, dm: 4, dd: 3, tm: 4, td: 3}
+- name: Repeated insert and update default bind the changed date order
+  session_id: date-order-writer
+  sql: |
+    SET DATEFORMAT mdy;
+    DELETE FROM date_order_defaults WHERE id=1;
+    INSERT date_order_defaults(id) VALUES(1);
+    UPDATE date_order_defaults SET dt=DEFAULT WHERE id=2;
+    SELECT id,MONTH(d) AS dm,DAY(d) AS dd,MONTH(dt) AS tm,DAY(dt) AS td FROM date_order_defaults ORDER BY id
+  expect:
+    rows: 2
+    data:
+    - {id: 1, dm: 3, dd: 4, tm: 3, td: 4}
+    - {id: 2, dm: 4, dd: 3, tm: 3, td: 4}
+- name: Insert select uses the other session date order on every input row
+  session_id: date-order-other
+  sql: |
+    SET DATEFORMAT dmy;
+    INSERT date_order_defaults(id) SELECT id+2 FROM date_order_defaults WHERE id<=2;
+    SELECT id,MONTH(d) AS dm,DAY(d) AS dd,MONTH(dt) AS tm,DAY(dt) AS td FROM date_order_defaults ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - {id: 1, dm: 3, dd: 4, tm: 3, td: 4}
+    - {id: 2, dm: 4, dd: 3, tm: 3, td: 4}
+    - {id: 3, dm: 4, dd: 3, tm: 4, td: 3}
+    - {id: 4, dm: 4, dd: 3, tm: 4, td: 3}
+- name: An unsupported historical date initializer aborts the complete ADD
+  sql: ALTER TABLE date_order_defaults ADD first_extra INT, extra DATE NOT NULL DEFAULT ('03/04/2025')
+  expect: {error: true}
+- name: Neither sibling was added and all original keys remain
+  sql: SELECT * FROM date_order_defaults ORDER BY id
+  expect:
+    rows: 4
+    data:
+    - {id: 1, d: '2025-03-04', dt: '2025-03-04 00:00:00'}
+    - {id: 2, d: '2025-04-03', dt: '2025-03-04 00:00:00'}
+    - {id: 3, d: '2025-04-03', dt: '2025-04-03 00:00:00'}
+    - {id: 4, d: '2025-04-03', dt: '2025-04-03 00:00:00'}

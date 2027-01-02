@@ -234,11 +234,10 @@ owner slot; arbitrary six-element expressions are never inferred as sources. */
 		(if (and (contract "id") (null_options "auto_increment"))
 			(error "IDENTITY alias declarations are not yet supported") true)
 		(define identity_options (tsql_identity_attributes base native_dimensions historical_options))
-		/* Frozen defaults use the same frontend conversion as explicit writes.
-		The existing native default field remains their only persisted value. */
-		(define default_options (if (has_assoc? identity_options "default")
-			(set_assoc identity_options "default" (eval (sql_type_formula '()
-				(tsql_cast_expr (identity_options "default") base native_dimensions)))) identity_options))
+		/* Keep contextual SQL for the writing session. Convert only constants
+		that are independent of the current language and date order. */
+		(define default_options (tsql_prepare_default identity_options base
+			(lambda (value) (eval (sql_type_formula '() (tsql_cast_expr value base native_dimensions))))))
 		(define marked_options (if (default_options "rowguidcol")
 			(append (merge (extract_assoc default_options (lambda (key value)
 				(if (equal? key "rowguidcol") '() (list key value)))))
@@ -300,6 +299,12 @@ owner slot; arbitrary six-element expressions are never inferred as sources. */
 	Empty or nullable-without-VALUES history need not request it at all. */
 	(define clock (once (lambda () (convert_tz (now) "UTC" "SYSTEM"))))
 	(define marked (tsql_validate_row_guid_definitions columns))
+	/* Resolve all declaration/default profiles before any column publication. */
+	(if (find columns (lambda (column) (begin
+		(define options (nth column 4))
+		(and (options "default_deferred") (has_assoc? options "null") (not (options "null"))
+			(nil? (tsql_add_column_initializer (nth column 2) (nth column 3) options clock))))))
+		(error "ALTER ADD NOT NULL with a deferred DEFAULT requires historical initialization") true)
 	(if (find columns (lambda (column) (begin
 		(define options (nth column 4))
 		(and (tsql_row_guid_definition? column)
@@ -429,7 +434,7 @@ its date and clock. SQL declarations select the descriptor before any rows. */
 (define tds_temporal_result_value (lambda (descriptor value) (begin
 	(define kind (descriptor "kind"))
 	(define date (if (and (string? value) (equal? kind 41))
-		(tsql_calendar_text value) (parse_date value)))
+		(tsql_calendar_text value "ymd" "us_english" false) (parse_date value)))
 	(if date true (error "invalid temporal wire result"))
 	(define parts (date_parts date))
 	(define seconds (car parts))
@@ -671,7 +676,7 @@ and all row execution stay in the existing shared SQL compiler and planner. */
 	without a shared-session save/restore race. Ordinary batches delegate these
 	options, retaining their connection state across GO and subsequent requests. */
 	(define module_keys (if module_settings
-		'("__tsql_identity_insert" "__tsql_datefirst" "__tsql_nocount" "__tsql_xact_abort" "__tsql_isolation_level") '()))
+		'("__tsql_identity_insert" "__tsql_datefirst" "__tsql_dateformat" "__tsql_language" "__tsql_nocount" "__tsql_xact_abort" "__tsql_isolation_level") '()))
 	(map module_keys (lambda (key) (local key (parent key))))
 	/* Error-reporting procedures inherit the enclosing immutable CATCH context.
 	A nested CATCH still installs and restores only this invocation's fields. */
