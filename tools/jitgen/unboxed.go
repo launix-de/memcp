@@ -41,10 +41,11 @@ type batchLeaf struct {
 	cost            int
 }
 type unboxedRenderer struct {
-	leaves   map[*ssa.Function]*batchLeaf
-	local    *batchLeaf
-	leafDefs strings.Builder
-	leafWork int
+	laneCalls int
+	leaves    map[*ssa.Function]*batchLeaf
+	local     *batchLeaf
+	leafDefs  strings.Builder
+	leafWork  int
 
 	stringInputs, usedLength bool
 	choices                  []bool
@@ -61,8 +62,9 @@ type unboxedRenderer struct {
 func unboxedReject() { panic(unboxedUnsupported{}) }
 
 type unboxedPolicy struct {
-	enabled bool
-	nonzero uint8
+	laneRegions uint8
+	enabled     bool
+	nonzero     uint8
 }
 
 // Render a straight-line specialization inside the ordinary declaration
@@ -99,6 +101,14 @@ func (cg *codeGen) unboxedSpecialization(fn *ssa.Function) (string, unboxedPolic
 		}
 		// Only advertise facts required by every supported arity.
 		policy.enabled = true
+		// One bit per argument count for a scalar boundary, and a second
+		// bit for a body large enough to loop even with leaf arguments.
+		if g.laneCalls > 0 && !g.stringInputs {
+			policy.laneRegions |= 1 << (arity - 1)
+			if g.laneCalls > 1 || g.temp > 2 {
+				policy.laneRegions |= 1 << (arity + 3)
+			}
+		}
 		policy.nonzero &= g.nonzero
 		if _, exists := cases[code]; !exists {
 			variants = append(variants, code)
@@ -525,6 +535,7 @@ func unboxedOperand(x unboxedValue) string {
 
 // Lane calls use the same registered scalar ABI targets as boxed lowering.
 func (g *unboxedRenderer) intCall(target string, args []unboxedValue) unboxedValue {
+	g.laneCalls++
 	var operands []string
 	for _, a := range args {
 		operands = append(operands, unboxedOperand(a))

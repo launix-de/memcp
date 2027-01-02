@@ -281,7 +281,8 @@ and 20% group gates remain unchanged; no collection or first query is removed.
   boundaries can fall inside a SIMD batch. The fixture also checks a standalone integer map, a
   masked product sum with overflow, SQL SUM with a NULL identity and a conditional fallback.
   Signed remainders compare a nonzero constant divisor with a column whose
-  zero values cannot be ruled out. Totals include the cold request plus 50
+  zero values cannot be ruled out. Two PostgreSQL sums exercise nested
+  remainders with and without a filter mask. Totals include the cold request plus 50
   or 100 SQL repetitions or 200 direct repetitions.
 - `performance/joined-aggregate-driver.yaml`: Selective keyed reductions and dense
   unique/nonunique joins over 360,000 rows at the default shard size. Each new

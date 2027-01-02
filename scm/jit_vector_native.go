@@ -126,11 +126,14 @@ func (ctx *JITContext) emitVectorBinary(op JITIntOp, typ uint8, a, b JITValueDes
 
 // Resolve arguments and emit each nested builtin while walking the expression
 // once. Captures, lazy forms and non-uniform types stay on the scalar path.
-func (c *JITContext) emitUnboxedExpression(proc *Proc, x Scmer, inputs []JITValueDesc, predicate bool) JITValueDesc {
+func (c *JITContext) emitUnboxedExpression(proc *Proc, x Scmer, inputs []JITValueDesc, predicate bool, region *jitLaneRegion) JITValueDesc {
 	x = serialProcBody(x)
 	if i, ok := serialProcArgumentIndex(proc, x); ok && i < len(inputs) {
 		if inputs[i].Loc == LocNone {
 			panic(jitVectorUnsupported{})
+		}
+		if region != nil {
+			return region.input(c, inputs[i])
 		}
 		return inputs[i]
 	}
@@ -148,6 +151,9 @@ func (c *JITContext) emitUnboxedExpression(proc *Proc, x Scmer, inputs []JITValu
 		panic(jitVectorUnsupported{})
 	}
 	if call[0].GetTag() == tagSpecialForm {
+		if region != nil {
+			return JITVectorUnsupported()
+		}
 		d := DeclarationForValue(call[0])
 		if d == nil || d.Type == nil || !d.Type.jitUnboxed || !d.Type.Const || d.Type.HasSideEffects || len(call) > maxVectorInputs+1 {
 			return JITVectorUnsupported()
@@ -157,7 +163,7 @@ func (c *JITContext) emitUnboxedExpression(proc *Proc, x Scmer, inputs []JITValu
 		b := JITBatch{ctx: c, width: uint8(jitVectorLanes())}
 		c.vectorLazy++
 		for i, arg := range call[1:] {
-			v := c.emitUnboxedExpression(proc, arg, inputs, false)
+			v := c.emitUnboxedExpression(proc, arg, inputs, false, nil)
 			if v.Loc == LocVector {
 				saved := b.save(v)
 				saved.Type = v.Type
@@ -180,12 +186,20 @@ func (c *JITContext) emitUnboxedExpression(proc *Proc, x Scmer, inputs []JITValu
 	if decl == nil || decl.Type == nil || !decl.Type.Const || decl.Type.HasSideEffects || decl.IsSpecialForm {
 		panic(jitVectorUnsupported{})
 	}
+	if region == nil && decl.Type.wantsLaneLoop(call[1:]) {
+		return c.emitLaneRegion(proc, call, inputs, decl)
+	}
+	return c.emitVectorBuiltin(proc, call, inputs, decl, predicate, region)
+}
+
+func (c *JITContext) emitVectorBuiltin(proc *Proc, call []Scmer, inputs []JITValueDesc, decl *Declaration, predicate bool, region *jitLaneRegion) JITValueDesc {
+	free := c.FreeRegs
 	var args [5]JITValueDesc
 	if len(call)-1 > len(args) {
 		panic(jitVectorUnsupported{})
 	}
 	for i, arg := range call[1:] {
-		args[i] = c.emitUnboxedExpression(proc, arg, inputs, false)
+		args[i] = c.emitUnboxedExpression(proc, arg, inputs, false, region)
 	}
 	if predicate && jitLanePredicate(decl) {
 		if args[0].Loc != LocLanePairs {
@@ -193,7 +207,21 @@ func (c *JITContext) emitUnboxedExpression(proc *Proc, x Scmer, inputs []JITValu
 		}
 		return decl.Type.JITEmit(c, call[1:], args[:len(call)-1], JITValueDesc{Loc: LocUnboxed, Type: tagBool})
 	}
-	return decl.Type.emitUnboxed(c, call[1:], args[:len(call)-1])
+	v := decl.Type.emitUnboxed(c, call[1:], args[:len(call)-1])
+	if region != nil {
+		// Only the subtree result crosses this boundary. Siblings and the
+		// loop cursor remain live, inputs are borrowed from the spill frame.
+		c.FreeRegs = free
+		if region.started {
+			c.FreeRegs &= region.loopFree
+		}
+		if v.Loc == LocReg {
+			c.FreeRegs &^= 1 << v.Reg
+		} else if v.Loc != LocImm {
+			return JITVectorUnsupported()
+		}
+	}
+	return v
 }
 
 func (ctx *JITContext) activeLaneMask() JITValueDesc {
@@ -385,7 +413,7 @@ func (ctx *JITContext) emitVectorPredicate(filter *Proc, loaded *[maxVectorInput
 		args[i] = loaded[slots[i]]
 	}
 	free := ctx.FreeFPRegs
-	mask := ctx.emitUnboxedExpression(filter, filter.Body, args[:len(slots)], true)
+	mask := ctx.emitUnboxedExpression(filter, filter.Body, args[:len(slots)], true, nil)
 	if mask.Type == tagBool && mask.Loc == LocVectorStack {
 		mask.Reg = ctx.broadcastInt(mask, width)
 		mask.Loc = LocVector
@@ -411,7 +439,7 @@ func (ctx *JITContext) emitVectorSum(m jitVectorMap, loaded *[maxVectorInputs]JI
 	for i := range slots {
 		args[i+1] = loaded[slots[i]]
 	}
-	value := ctx.emitUnboxedExpression(m.proc, m.body, args[:1+len(slots)], false)
+	value := ctx.emitUnboxedExpression(m.proc, m.body, args[:1+len(slots)], false, nil)
 	if value.Type != tagInt {
 		panic(jitVectorUnsupported{})
 	}

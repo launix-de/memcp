@@ -30,19 +30,23 @@ func TestUnboxedRenderer(t *testing.T) {
  //jitgen:noinline
  func mix(x,y int64) int64 {return x^y}
  func helperCall(a ...Scmer) Scmer {return NewInt(mix(a[0].Int(),a[1].Int()))}
+ func chain(a ...Scmer) Scmer {return NewInt(mix(mix(a[0].Int(),3)+1,a[1].Int()))}
  func unsupported(a ...Scmer) Scmer {return NewInt(a[0].Int()&^a[1].Int())}
  func external(a ...Scmer) Scmer {return NewInt(stop().Int()+a[0].Int())}
  func effect(a ...Scmer) Scmer {a[0]=a[1];return NewInt(a[0].Int()+a[1].Int())}
  func endless(a ...Scmer) Scmer {for { }}
  `
 	for _, tc := range []struct{ name, op string }{
-		{"quotient", "GoFuncAddr(JITIntDiv)"}, {"remainder", "GoFuncAddr(JITIntRem)"}, {"helperCall", "GoFuncAddr(mix)"}, {"inline", "JITIntGreater,args[0],args[1]"}, {"fold", "JITIntAdd"},
+		{"quotient", "GoFuncAddr(JITIntDiv)"}, {"remainder", "GoFuncAddr(JITIntRem)"}, {"helperCall", "GoFuncAddr(mix)"}, {"chain", "GoFuncAddr(mix)"}, {"inline", "JITIntGreater,args[0],args[1]"}, {"fold", "JITIntAdd"},
 		{"divergent", ""}, {"unsupported", ""}, {"external", ""}, {"effect", ""}, {"endless", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, policy := (&codeGen{}).unboxedSpecialization(buildTestSSAFunction(t, input, tc.name))
 			if policy.enabled != (tc.op != "") || ((tc.name == "remainder" || tc.name == "quotient") != (policy.nonzero == 2)) {
 				t.Fatalf("bad policy %+v", policy)
+			}
+			if tc.name == "chain" && policy.laneRegions != 0xee || tc.name == "helperCall" && policy.laneRegions != 0x0e || tc.name == "fold" && policy.laneRegions != 0 {
+				t.Fatalf("bad lane region policy %+v", policy)
 			}
 			if _, err := parser.ParseExpr("func(){" + code + "}"); err != nil {
 				t.Fatalf("invalid emitter %s: %v", code, err)

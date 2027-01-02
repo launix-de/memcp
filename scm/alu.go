@@ -20604,6 +20604,7 @@ func init_alu() {
 			JITInlineCost:  47,
 			jitUnboxed:     true,
 			jitNonzeroArgs: 2,
+			jitLaneRegions: 14,
 		},
 	})
 	Declare(&Globalenv, &Declaration{

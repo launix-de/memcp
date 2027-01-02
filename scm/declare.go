@@ -129,6 +129,7 @@ type TypeDescriptor struct {
 	JITEmit JITEmitter
 	// jitUnboxed advertises a straight-line, unboxed JITEmit specialization.
 	jitUnboxed     bool
+	jitLaneRegions uint8 // low nibble: arities with calls, high nibble: loop even for leaf inputs
 	jitNonzeroArgs uint8 // positional mask of required nonzero integer immediates
 	// Optional branch emitter for lazy boolean syntax such as if/and/or.
 	JITEmitCond JITCondEmitter

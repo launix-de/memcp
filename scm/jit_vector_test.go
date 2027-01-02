@@ -27,6 +27,7 @@ func TestJITVectorFilter(t *testing.T) {
 		&testVectorSource{Words: []uint64{1, 0, 8, 7, 0, 1<<63 - 1, 1 << 63, 1, 1, 0}},
 	}
 	for _, expr := range []string{
+		"(> (mod (+ (mod x 11) 3) 7) y)", "(> (mod (+ (mod x 13) (mod y 11)) 7) 2)",
 		"(> x y)", "(> (mod x 7) y)", "(< (mod x -3) 0)", "(> 5 x)", "(> (- 9 x) y)",
 		"(< (- x 9) y)", "(> (* 7 y) x)", "(> (- (+ 3 7) x) y)",
 		"(> (* x y) y)", "(> (* y 7) x)", "(> (+ x y) 5)",
@@ -197,7 +198,7 @@ func TestJITVectorMapReduce(t *testing.T) {
 			p = f.Proc()
 			cols = input
 		}
-		for _, body := range []string{"(+ acc (* x y))", "(sql_sum_reduce acc x)", "(+ acc (mod x 7))", "(+ acc 1)", "(+ acc (bit_and y 255))", "(+ acc (if (> x y) x y))"} {
+		for _, body := range []string{"(+ acc (* x y))", "(sql_sum_reduce acc x)", "(+ acc (mod x 7))", "(sql_sum_reduce acc (+ (mod (+ (mod x 11) 3) 7) y))", "(+ acc 1)", "(+ acc (bit_and y 255))", "(+ acc (if (> x y) x y))"} {
 			fn := lambda("(lambda (acc x y) " + body + ")")
 			start := NewInt(13)
 			if body == "(sql_sum_reduce acc x)" {
@@ -205,7 +206,7 @@ func TestJITVectorMapReduce(t *testing.T) {
 			}
 			r := CompileJITVectorReducer(0, p, cols, fn, fn.Proc(), input, start)
 			if r == nil {
-				t.Fatalf("no kernel for %s / %s", predicate, body)
+				t.Fatalf("no kernel for %s / %s (%s)", predicate, body, String(fn.Proc().Body))
 			}
 			expected := start
 			hits := 0
@@ -224,7 +225,7 @@ func TestJITVectorMapReduce(t *testing.T) {
 			}
 		}
 	}
-	for _, body := range []string{"(- acc x)", "(+ acc (+ acc x))", "(+ x y)", "(+ acc (mod x y))", "(+ acc (if (> x y) (mod x y) y))"} {
+	for _, body := range []string{"(- acc x)", "(+ acc (+ acc x))", "(+ x y)", "(+ acc (mod x y))", "(+ acc (mod (+ (mod x 11) 3) y))", "(+ acc (if (> x y) (mod x y) y))"} {
 		fn := lambda("(lambda (acc x y) " + body + ")")
 		if CompileJITVectorReducer(0, nil, nil, fn, fn.Proc(), input, NewInt(0)) != nil {
 			t.Fatal(body)

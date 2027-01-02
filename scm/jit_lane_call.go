@@ -15,6 +15,21 @@ func (ctx *JITContext) emitIntLaneCall(address uint64, args []JITValueDesc, mask
 	if ctx.vectorLazy != 0 || width == 0 || len(args) == 0 || len(args) > len(GoABIIntRegs) || ctx.ProtectedRegs != 0 || ctx.DynamicSP != 0 {
 		panic(jitVectorUnsupported{})
 	}
+	if ctx.scalarRegion {
+		// The enclosing loop owns the mask and the vector spill frame.
+		var words [16]goCallArgWord
+		var results [16]Reg
+		for _, a := range args {
+			if a.Type != tagInt || (a.Loc != LocImm && a.Loc != LocReg) {
+				return JITVectorUnsupported()
+			}
+		}
+		if ctx.FreeRegs == 0 {
+			return JITVectorUnsupported()
+		}
+		regs := ctx.EmitGoCall(address, ctx.flattenArgs(args, &words), 1, &results, nil)
+		return JITValueDesc{Loc: LocReg, Reg: regs[0], Type: tagInt, NoHeapPointer: true}
+	}
 	if mask.Loc != LocNone && (mask.Type != tagBool || mask.Loc != LocVector || mask.Lanes != width) {
 		panic(jitVectorUnsupported{})
 	}
@@ -245,4 +260,143 @@ func (ctx *JITContext) emitStringLength(x JITValueDesc) JITValueDesc {
 	ctx.EmitLeaRegMem(tmp, RegRSP, base)
 	jitNativeVector{}.load(ctx, uint8(dst.Reg-RegX0))
 	return dst
+}
+
+// jitgen marks arities whose integer SSA includes scalar-only calls.
+// A compound input can share one scalar loop across builtin boundaries.
+// Small standalone calls retain the straight-line spread.
+func (t *TypeDescriptor) wantsLaneLoop(args []Scmer) bool {
+	if len(args) == 0 || len(args) > 4 {
+		return false
+	}
+	bit := uint8(1) << (len(args) - 1)
+	if t.jitLaneRegions&bit == 0 {
+		return false
+	}
+	if t.jitLaneRegions&(bit<<4) != 0 {
+		return true
+	}
+	for _, a := range args {
+		if serialProcBody(a).IsSlice() {
+			return true
+		}
+	}
+	return false
+}
+
+// A region emits one counted machine loop. Inputs are addressed by byte
+// offset within the surrounding vector frame. No scalarized tree is built.
+type jitLaneRegion struct {
+	frame           jitLaneFrame
+	width           uint8
+	cursor          Reg
+	loopFree        uint64
+	loop, skip      JITLabel
+	output          int32
+	started, masked bool
+}
+
+func (r *jitLaneRegion) start(c *JITContext) {
+	r.started = true
+	r.output = c.AllocStack(int32(r.width) * 8)
+	r.cursor = c.AllocReg()
+	// Registers holding uniform subtrees emitted before this point must
+	// remain live across the backedge, even after their first use.
+	r.loopFree = c.FreeRegs
+	c.EmitMovRegImm64(r.cursor, 0)
+	r.loop = c.ReserveLabel()
+	c.MarkLabel(r.loop)
+	if c.vectorMask != 0 {
+		r.masked = true
+		r.skip = c.ReserveLabel()
+		off := r.frame.homes[c.vectorMask]
+		if off < 0 {
+			panic(jitVectorUnsupported{})
+		}
+		c.EmitLeaRegMem(RegR11, RegRSP, off)
+		c.EmitAddInt64(RegR11, r.cursor)
+		c.EmitMovRegMem(RegR11, RegR11, 0)
+		c.EmitCmpRegImm32(RegR11, 0)
+		c.EmitJcc(CondEqual, r.skip)
+	}
+}
+
+func (r *jitLaneRegion) input(c *JITContext, x JITValueDesc) JITValueDesc {
+	if x.Loc == LocImm {
+		return x
+	}
+	if x.Type != tagInt || x.Lanes != r.width {
+		return JITVectorUnsupported()
+	}
+	off := x.StackOff
+	if x.Loc == LocVector {
+		off = r.frame.homes[x.Reg]
+	} else if x.Loc != LocVectorStack {
+		return JITVectorUnsupported()
+	}
+	if off < 0 || c.FreeRegs == 0 {
+		return JITVectorUnsupported()
+	}
+	if !r.started {
+		r.start(c)
+	}
+	if c.FreeRegs == 0 {
+		return JITVectorUnsupported()
+	}
+	reg := c.AllocReg()
+	c.EmitLeaRegMem(reg, RegRSP, off)
+	c.EmitAddInt64(reg, r.cursor)
+	c.EmitMovRegMem(reg, reg, 0)
+	return JITValueDesc{Loc: LocReg, Reg: reg, Type: tagInt, NoHeapPointer: true}
+}
+
+func (c *JITContext) emitLaneRegion(proc *Proc, call []Scmer, inputs []JITValueDesc, decl *Declaration) JITValueDesc {
+	if c.vectorLazy != 0 || c.DynamicSP != 0 || c.ProtectedRegs != 0 {
+		return JITVectorUnsupported()
+	}
+	width := uint8(jitVectorLanes())
+	r := jitLaneRegion{width: width, frame: c.spillLaneFrame(width)}
+	c.scalarRegion = true
+	if c.vectorMask != 0 {
+		r.start(c)
+	}
+	v := c.emitVectorBuiltin(proc, call, inputs, decl, false, &r)
+	c.scalarRegion = false
+	if !r.started {
+		if v.Loc == LocImm {
+			r.frame.restore(c)
+			return v
+		}
+		off := c.AllocStack(8)
+		c.EmitStoreRegMem(v.Reg, RegRSP, off)
+		r.frame.restore(c)
+		if c.FreeRegs == 0 {
+			return JITVectorUnsupported()
+		}
+		v.Reg = c.AllocReg()
+		c.EmitMovRegMem(v.Reg, RegRSP, off)
+		return v
+	}
+	if v.Loc != LocReg || (v.Type != tagInt && v.Type != tagBool) {
+		return JITVectorUnsupported()
+	}
+	if v.Type == tagBool {
+		// Scalar comparisons yield 0/1. SIMD masks require 0/-1.
+		c.EmitIntBinaryImm(JITIntMul, 64, v.Reg, -1)
+	}
+	if r.masked {
+		store := c.ReserveLabel()
+		c.EmitJmp(store)
+		c.MarkLabel(r.skip)
+		c.EmitMovRegImm64(v.Reg, 0)
+		c.MarkLabel(store)
+	}
+	c.EmitLeaRegMem(RegR11, RegRSP, r.output)
+	c.EmitAddInt64(RegR11, r.cursor)
+	c.EmitStoreRegMem(v.Reg, RegR11, 0)
+	c.EmitAddRegImm32(r.cursor, 8)
+	c.EmitCmpRegImm32(r.cursor, int32(width)*8)
+	c.EmitJcc(CondSignedLess, r.loop)
+	r.frame.restore(c)
+	return JITValueDesc{Loc: LocVectorStack, StackOff: r.output, Type: v.Type, Lanes: width, NoHeapPointer: true}
 }

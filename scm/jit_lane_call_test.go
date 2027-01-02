@@ -76,3 +76,56 @@ func TestJITLaneCallAdmission(t *testing.T) {
 		}
 	}
 }
+
+// A zero divisor in an inactive lane must skip the entire call chain.
+// laneDivide forces a GC at both call sites while the frame and mask live.
+func TestJITLaneCallRegion(t *testing.T) {
+	width := uint8(jitVectorLanes())
+	if width == 0 {
+		t.Skip("no supported SIMD extension")
+	}
+	address := GoFuncAddr(laneDivide)
+	proc := &Proc{Params: NewSlice([]Scmer{NewSymbol("x")})}
+	call := []Scmer{NewSymbol("region"), NewNthLocalVar(0)}
+	decl := Declaration{Type: &TypeDescriptor{jitUnboxed: true, JITEmit: func(c *JITContext, _ []Scmer, args []JITValueDesc, _ JITValueDesc) JITValueDesc {
+		if args[0].Loc != LocReg || args[0].Lanes != 0 {
+			t.Fatal("region input is not scalar")
+		}
+		a := c.emitIntLaneCall(address, []JITValueDesc{JITIntImmediate(42), args[0], JITIntImmediate(3)}, c.activeLaneMask())
+		a = c.EmitIntValue(JITIntAdd, a, JITIntImmediate(1))
+		return c.emitIntLaneCall(address, []JITValueDesc{a, JITIntImmediate(2), args[0]}, c.activeLaneMask())
+	}}}
+	emit := func(c *JITContext) {
+		c.beginVectorLeaf()
+		arch := jitNativeVector{}
+		c.EmitMovRegMem(GoABIIntRegs[4], RegRCX, 0)
+		x := c.vectorValue(tagInt, width)
+		arch.load(c, uint8(x.Reg-RegX0))
+		c.vectorMask = c.EmitIntValue(JITIntGreater, x, JITIntImmediate(0)).Reg
+		v := c.emitLaneRegion(proc, call, []JITValueDesc{x}, &decl)
+		if v.Loc != LocVectorStack || v.Lanes != width {
+			t.Fatal("missing lane results")
+		}
+		out := c.EmitIntValue(JITIntAdd, v, x)
+		arch.store(c, uint8(out.Reg-RegX0))
+		arch.end(c)
+	}
+	entries, holders := compileJITStorageBatch([]jitStorageCompileRequest{{abi: jitVectorLoopABI, emit: emit}})
+	if entries[0] == nil || holders[0] == nil {
+		t.Fatal("missing counted loop")
+	}
+	fn := jitRuntimeFunction[jitVectorKernel](unsafe.Pointer(holders[0]))
+	for _, words := range [][]uint64{{0, 3, 7, 0}, {9, 0, 0, 11}, {0, 0, 0, 0}, {1, 2, 3, 4}} {
+		var got [4]uint64
+		fn(0, 0, unsafe.Pointer(&words), &got[0])
+		for i, x := range words[:width] {
+			want := uint64(0)
+			if x != 0 {
+				want = (42/x+4)/2 + 2*x
+			}
+			if got[i] != want {
+				t.Fatalf("lane %d in %v: got %d want %d", i, words, got[i], want)
+			}
+		}
+	}
+}

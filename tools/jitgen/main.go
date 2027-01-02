@@ -339,15 +339,24 @@ func main() {
 				insert := fset.Position(op.typeInsertPos).Offset
 				patches[op.path] = append(patches[op.path], patchEntry{startOff: insert, endOff: insert, newText: "\tjitUnboxed: true,\n\t\t", opName: op.name + ".jitUnboxed"})
 			}
-			nonzero := generation.unboxed.nonzero
-			if !unboxed {
-				nonzero = 0
-			}
-			if field := op.jitNonzeroExpr; field != nil {
-				patches[op.path] = append(patches[op.path], patchEntry{startOff: fset.Position(field.Pos()).Offset, endOff: fset.Position(field.End()).Offset, newText: strconv.Itoa(int(nonzero)), opName: op.name + ".jitNonzeroArgs"})
-			} else if nonzero != 0 && op.typeInsertPos.IsValid() {
-				insert := fset.Position(op.typeInsertPos).Offset
-				patches[op.path] = append(patches[op.path], patchEntry{startOff: insert, endOff: insert, newText: fmt.Sprintf("\tjitNonzeroArgs: %d,\n\t\t", nonzero), opName: op.name + ".jitNonzeroArgs"})
+			for _, meta := range []struct {
+				name  string
+				field ast.Expr
+				mask  uint8
+			}{
+				{"jitNonzeroArgs", op.jitNonzeroExpr, generation.unboxed.nonzero},
+				{"jitLaneRegions", op.jitLaneExpr, generation.unboxed.laneRegions},
+			} {
+				mask := meta.mask
+				if !unboxed {
+					mask = 0
+				}
+				if field := meta.field; field != nil {
+					patches[op.path] = append(patches[op.path], patchEntry{startOff: fset.Position(field.Pos()).Offset, endOff: fset.Position(field.End()).Offset, newText: strconv.Itoa(int(mask)), opName: op.name + "." + meta.name})
+				} else if mask != 0 && op.typeInsertPos.IsValid() {
+					insert := fset.Position(op.typeInsertPos).Offset
+					patches[op.path] = append(patches[op.path], patchEntry{startOff: insert, endOff: insert, newText: fmt.Sprintf("\t%s: %d,\n\t\t", meta.name, mask), opName: op.name + "." + meta.name})
+				}
 			}
 			var pos, end token.Position
 			if op.jitExpr != nil {
@@ -883,6 +892,7 @@ type operatorInfo struct {
 	jitExpr                ast.Expr
 	jitUnboxedExpr         ast.Expr
 	jitNonzeroExpr         ast.Expr
+	jitLaneExpr            ast.Expr
 	jitVirtualExpr         ast.Expr
 	jitInlineCallbacksExpr ast.Expr
 	jitInlineCostExpr      ast.Expr
@@ -971,7 +981,7 @@ func collectOperators(fset *token.FileSet, f *ast.File, path string) []operatorI
 			return true
 		}
 
-		var nameExpr, fnExpr, jitExpr, jitUnboxedExpr, jitNonzeroExpr, jitVirtualExpr, jitInlineCallbacksExpr, jitInlineCostExpr ast.Expr
+		var nameExpr, fnExpr, jitExpr, jitUnboxedExpr, jitNonzeroExpr, jitLaneExpr, jitVirtualExpr, jitInlineCallbacksExpr, jitInlineCostExpr ast.Expr
 		var jitNativeFP bool
 		var jitInsertPos token.Pos
 		var typeInsertPos token.Pos
@@ -989,6 +999,7 @@ func collectOperators(fset *token.FileSet, f *ast.File, path string) []operatorI
 						jitExpr = keyedValue(typeComp, "JITEmit")
 						jitUnboxedExpr = keyedValue(typeComp, "jitUnboxed")
 						jitNonzeroExpr = keyedValue(typeComp, "jitNonzeroArgs")
+						jitLaneExpr = keyedValue(typeComp, "jitLaneRegions")
 						jitVirtualExpr = keyedValue(typeComp, "JITVirtualArgs")
 						jitInlineCallbacksExpr = keyedValue(typeComp, "JITInlineCallbacks")
 						jitInlineCostExpr = keyedValue(typeComp, "JITInlineCost")
@@ -1032,6 +1043,7 @@ func collectOperators(fset *token.FileSet, f *ast.File, path string) []operatorI
 			jitExpr:                jitExpr,
 			jitUnboxedExpr:         jitUnboxedExpr,
 			jitNonzeroExpr:         jitNonzeroExpr,
+			jitLaneExpr:            jitLaneExpr,
 			jitVirtualExpr:         jitVirtualExpr,
 			jitInlineCallbacksExpr: jitInlineCallbacksExpr,
 			jitInlineCostExpr:      jitInlineCostExpr,

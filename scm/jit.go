@@ -988,6 +988,7 @@ type JITContext struct {
 	// retries with rooted stack homes; a call-free getter keeps its incoming ABI
 	// values resident throughout the generated loop.
 	StorageInputsInRegisters bool
+	scalarRegion             bool
 	vectorLazy               int // depth of unboxed conditional expressions
 	vectorLoopBudget         int
 	vectorIndex              [2]jitIndexValue

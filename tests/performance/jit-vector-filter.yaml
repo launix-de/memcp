@@ -150,6 +150,22 @@ test_cases:
   timing_samples: 101
   timing_aggregation: total
   threshold_ms: 5000
+- name: Keep nested remainder calls and addition in a masked scalar loop
+  syntax: psql
+  sql: SELECT SUM(((packed % 11) + 3) % 7 + ordinal_id) AS total FROM vector_pairs WHERE packed > ordinal_id
+  expect: {rows: 1, data: [{total: 619670367}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
+- name: Reduce a counted scalar loop without a predicate
+  syntax: psql
+  sql: SELECT SUM(((packed % 11) + 3) % 7) AS total FROM vector_pairs
+  expect: {rows: 1, data: [{total: 213412}]}
+  warmup: 0
+  timing_samples: 101
+  timing_aggregation: total
+  threshold_ms: 5000
 - name: Reject an unknown filter column
   sql: SELECT COUNT(*) FROM vector_pairs WHERE lhs > missing_rhs
   expect: {error: true}
