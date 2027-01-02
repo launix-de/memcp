@@ -443,8 +443,18 @@ test_cases:
   - name: "outer count prunes unused derived and sorter lookups"
     max_time: 3
     setup:
-      - scm: '(flush_scan_log)'
-      - sql: "TRUNCATE TABLE `system_statistic`.`scans`"
+      # A separate HTTP request for TRUNCATE would log its own authentication
+      # scan after the barrier and race the reset with a new statistics writer.
+      - scm: &reset_scan_log |
+          (begin
+            (flush_scan_log)
+            (define s (newsession))
+            (define sql "TRUNCATE TABLE `system_statistic`.`scans`")
+            (with_autocommit s nil nil sql (lambda (tx)
+              (sql_execute_formula s tx (sql_queryplan_compile_formula
+                tx (parse_sql "memcp-tests" sql nil s tx)
+                (list (quote session) (quote tx) (quote resultrow) (quote resultfields) (quote __sql_runtime_inputs)))
+                (lambda (row) true) (lambda fields true) '()))))
     sql: |
       SELECT COUNT(*) AS permitted_count, COUNT(counted._count) AS counted_count
       FROM (
@@ -1163,8 +1173,7 @@ test_cases:
   - name: "start tracing bounded projected ACL preparation"
     session_id: "bqm_projection_prepare"
     setup:
-      - scm: '(flush_scan_log)'
-      - sql: "TRUNCATE TABLE `system_statistic`.`scans`"
+      - scm: *reset_scan_log
     sql: "SET @bqm_projection_actor = 7"
 
   - name: "bounded projected ACL remains correct"
