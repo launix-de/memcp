@@ -2048,4 +2048,50 @@ test_cases:
   expect:
     rows: 1
     data: [{flags: null}]
+- name: Decorative block comment terminators preserve every odd and even star run
+  scm: |
+    (reduce (list "/**/" "/***/" "/****/" "/*****/" "/******/" "/*******/"
+      "/* alpha**/" "/* beta***/" "/* slash / star * slash / end****/")
+      (lambda (valid header) (begin
+        (define text (concat header "\nSELECT 7\n"))
+        (and valid (expression_equal? (tsql_script_batches (concat text "GO\n"))
+          (list (list "text" text "repeat" 1)))))) true)
+  expect: {result: true}
+- name: Adjacent decorative headers remain complete lexical comment tokens
+  scm: |
+    (begin
+      (define headers (list "/****** first******/" "/*** second***/" "/**** third****/"
+        "/** fourth**/" "/***** fifth*****/"))
+      (define prefix (apply concat headers))
+      (and (expression_equal? (map (tsql_script_tokens prefix) cadr) headers)
+        (expression_equal? (tsql_script_batches (concat prefix "\nSELECT 8\nGO\n"))
+          (list (list "text" (concat prefix "\nSELECT 8\n") "repeat" 1)))))
+  expect: {result: true}
+- name: Nested decorative comments keep separator text and punctuation inside their token
+  scm: |
+    (begin
+      (define header "/****** outer\n/* inner**/\nGO\n/* next***/\nouter******/")
+      (and (expression_equal? (tsql_script_tokens header) (list (list "comment" header)))
+        (expression_equal? (tsql_script_batches (concat header "\nSELECT 9\nGO\n"))
+          (list (list "text" (concat header "\nSELECT 9\n") "repeat" 1)))))
+  expect: {result: true}
+- name: A nested comment cannot borrow the outer decorative terminator
+  scm: (tsql_script_batches "/****** outer /* still nested******/\nSELECT 9\nGO\n")
+  expect: {error: true}
+- name: A decorative unterminated comment remains a syntax error
+  scm: (tsql_script_batches "/****** missing close******\nSELECT 9\nGO\n")
+  expect: {error: true}
+- name: A procedure with adjacent decorative headers executes its real body
+  setup:
+  - sql: DROP PROCEDURE IF EXISTS dbo.script_comment_proc
+  - sql: |
+      /****** declaration******/ /** second**/ /**** third****/
+      CREATE PROCEDURE dbo.script_comment_proc @value INT AS
+      /* ordinary multiline
+         body header */
+      BEGIN SELECT @value+1 AS value END
+  sql: EXEC dbo.script_comment_proc 8
+  cleanup:
+  - sql: DROP PROCEDURE IF EXISTS dbo.script_comment_proc
+  expect: {rows: 1, data: [{value: 9}]}
 cleanup: []

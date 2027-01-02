@@ -122,6 +122,21 @@ The SELECT suffix consumes them after its ordering expressions. */
 	(parser '("[" (define id (regex "(?:[^\\]]|\\]\\])+" false false)) "]") (replace id "]]" "]"))
 	(parser '("\"" (define id (regex "(?:[^\"]|\"\")+" false false)) "\"") (replace id "\"\"" "\"")))))
 (define tsql_identifier (parser (or tsql_identifier_quoted tsql_identifier_unquoted)))
+/* INSERT target columns bind only their final identifier. Prefix components
+are syntax, not relation addresses or grants. Each prefix consumes a dot, so
+empty components are valid while a final name is mandatory. Delimited dots
+remain inside one identifier token; no string splitting or multipart cap.
+SQL Server 2022: https://dbfiddle.uk/TAsX31Uh
+https://dbfiddle.uk/afS-c4pk */
+(define tsql_insert_column_part (lambda (name)
+	(if (<= (utf16_length name) 128) name (error "INSERT column identifier exceeds 128 characters"))))
+/* Prefix tokens grant no relation access. Only the final column keeps the
+ordinary identifier's private-name admission, just as an unqualified target. */
+(define tsql_insert_column_prefix (parser
+	(define name (or tsql_identifier_quoted tsql_identifier_unquoted)) (tsql_insert_column_part name)))
+(define tsql_insert_column (parser '(
+	(* (parser '((? tsql_insert_column_prefix) ".") true) empty)
+	(define name tsql_identifier)) (tsql_insert_column_part name)))
 /* A hash is legal in a result name. Accepting it as a table name
 requires temporary relation ownership. */
 (define tsql_result_identifier (parser (or tsql_identifier
@@ -3938,7 +3953,10 @@ values/identifiers and nested comments are consumed as complete lexical tokens;
 a separator is recognized only on a physical line containing no SQL text. */
 (define tsql_script_comment (parser '("/*"
 	(* (or tsql_script_comment
-		(regex "(?:[^*/]+|/[^*]|\\*[^/])" false false)) empty)
+		(regex "[^*/]+" false false)
+		/* Consume punctuation singly without swallowing either delimiter. */
+		(not (regex "[*/]" false false)
+			(atom "/*" false false) (atom "*/" false false))) empty)
 	"*/") nil "^$"))
 (define tsql_script_tokens (parser (define tokens (* (or
 	(parser (define text (capture tsql_script_comment)) (list "comment" (car text)))
@@ -4320,6 +4338,59 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(list (quote sql_type_expr)
 			(list (quote tsql_column_length) database runtime_policy relation column (quote tx) runtime_import_target) "INT" nil)))
 	(define tsql_expression6 (parser (or
+		/* Numeric tokens and the aggregate and conditional keywords are
+		unambiguous here. Keep DISTINCT and OVER before plain aggregates,
+		and hexadecimal literals before their leading decimal zero. */
+		tsql_hex_literal
+		tsql_number
+		(parser '(tsql_keyword_case (define conditions (+ (parser '(tsql_keyword_when (define a tsql_expression) tsql_keyword_then (define b tsql_expression)) '(a b)))) (? tsql_keyword_else (define elsebranch tsql_expression)) tsql_keyword_end) (tsql_case_expr conditions elsebranch))
+		(parser '(tsql_keyword_case (define expr tsql_expression) (define conditions (+ (parser '(tsql_keyword_when (define a tsql_expression) tsql_keyword_then (define b tsql_expression)) '(a b)))) (? tsql_keyword_else (define elsebranch tsql_expression)) tsql_keyword_end) (tsql_case_expr (map conditions (lambda (condition)
+			(list (tsql_comparison_expr "eq" expr (car condition)) (cadr condition)))) elsebranch))
+		(parser '(tsql_keyword_iif "(" (define condition tsql_expression) ","
+			(define yes tsql_expression) "," (define no tsql_expression) ")")
+			(tsql_case_expr (list (list condition yes)) no))
+		(parser '(tsql_keyword_choose "(" (define index tsql_expression) ","
+			(define values (+ tsql_expression ",")) ")") (tsql_choose_expr index values))
+
+		/* Recognize DISTINCT (expr) before a speculative window argument
+		can treat DISTINCT as a function name. */
+		(parser '((define count_type tsql_count_type) "(" tsql_keyword_distinct (define e tsql_expression) ")")
+			'('sql_type_expr '('count_distinct e) count_type nil))
+		(parser '(tsql_keyword_sum "(" tsql_keyword_distinct (define s tsql_expression) ")")
+			(tsql_aggregate_expr "SUM" (sql_distinct_aggregate_expr s (sql_aggregates "SUM")) s))
+
+		(parser '((define count_type tsql_count_type) "(" "*" ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list) _over) count_type nil))
+		(parser '((define count_type tsql_count_type) "(" (? tsql_keyword_all) (define e tsql_expression) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list e) _over) count_type nil))
+		(parser '(tsql_keyword_sum "(" (define s tsql_expression) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (tsql_window_expr "SUM" (list s) _over))
+		(parser '(tsql_keyword_avg "(" (define s tsql_expression) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (tsql_window_expr "AVG" (list s) _over))
+		/* DISTINCT is redundant for ordinary extrema, but illegal with OVER.
+		Retain its syntax until that distinction is known, then emit the
+		same typed aggregate/window operators as their unmodified forms. */
+		(parser '((define name (or (parser tsql_keyword_min "MIN") (parser tsql_keyword_max "MAX")))
+			"(" (define modifier (? (or (parser tsql_keyword_all "ALL") (parser tsql_keyword_distinct "DISTINCT"))))
+			(define s tsql_expression) ")"
+			(define over (? (parser '(tsql_keyword_over "(" (define spec tsql_window_spec) ")") spec))))
+			(if (not (nil? over))
+				(if (equal? modifier "DISTINCT") (error "DISTINCT is not allowed with OVER")
+					(tsql_window_expr name (list s) over))
+				(begin (define d (sql_aggregates name))
+					(tsql_aggregate_expr name '('aggregate s (car d) (cadr d)) s))))
+
+		(parser '((define count_type tsql_count_type) "(" "*" ")")
+			'('sql_type_expr '((quote aggregate) 1 (quote +) 0) count_type nil))
+		(parser '((define count_type tsql_count_type) "(" (? tsql_keyword_all) (define e tsql_expression) ")")
+			'('sql_type_expr '('aggregate '((quote if) '((quote nil?) e) 0 1) (quote +) 0) count_type nil))
+		(parser '(tsql_keyword_sum "(" (? tsql_keyword_all) (define s tsql_expression) ")") (begin (define d (sql_aggregates "SUM")) (tsql_aggregate_expr "SUM" '('aggregate s (car d) (cadr d)) s)))
+		(parser '(tsql_keyword_avg "(" (define s tsql_expression) ")")
+			(tsql_aggregate_expr "AVG" (sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT")) s))
+
+		tsql_text_literal
+		(parser tsql_keyword_null (sql_null_literal))
+		(parser tsql_keyword_current_timestamp (tsql_system_clock_expr "DATETIME" false))
+		/* Read simple and qualified names using the ordinary column grammar.
+		Leave calls and unfinished qualifications to their own rules.
+		Suffix lookahead includes whitespace and comments. */
+		(parser '((define item tsql_column) (not empty "." "(")) item)
 		(parser '("{" (regex "FN\\b" true) (define name tsql_identifier_unquoted)
 			"(" (define arguments (* tsql_expression ",")) ")" "}")
 			(tsql_odbc_scalar_expr (toUpper name) arguments))
@@ -4413,47 +4484,6 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(atom "MONTH" true true "month") (atom "DAY" true true "day")))
 			"(" (define value tsql_expression) ")") (tsql_calendar_scalar_expr unit value))
 		(parser '(tsql_keyword_exists "(" (define sub tsql_select) ")") (tsql_predicate_expr '('inner_select_exists sub)))
-		(parser '(tsql_keyword_case (define conditions (+ (parser '(tsql_keyword_when (define a tsql_expression) tsql_keyword_then (define b tsql_expression)) '(a b)))) (? tsql_keyword_else (define elsebranch tsql_expression)) tsql_keyword_end) (tsql_case_expr conditions elsebranch))
-		(parser '(tsql_keyword_case (define expr tsql_expression) (define conditions (+ (parser '(tsql_keyword_when (define a tsql_expression) tsql_keyword_then (define b tsql_expression)) '(a b)))) (? tsql_keyword_else (define elsebranch tsql_expression)) tsql_keyword_end) (tsql_case_expr (map conditions (lambda (condition)
-			(list (tsql_comparison_expr "eq" expr (car condition)) (cadr condition)))) elsebranch))
-		(parser '(tsql_keyword_iif "(" (define condition tsql_expression) ","
-			(define yes tsql_expression) "," (define no tsql_expression) ")")
-			(tsql_case_expr (list (list condition yes)) no))
-		(parser '(tsql_keyword_choose "(" (define index tsql_expression) ","
-			(define values (+ tsql_expression ",")) ")") (tsql_choose_expr index values))
-
-		/* Recognize DISTINCT (expr) before a speculative window argument
-		can treat DISTINCT as a function name. */
-		(parser '((define count_type tsql_count_type) "(" tsql_keyword_distinct (define e tsql_expression) ")")
-			'('sql_type_expr '('count_distinct e) count_type nil))
-		(parser '(tsql_keyword_sum "(" tsql_keyword_distinct (define s tsql_expression) ")")
-			(tsql_aggregate_expr "SUM" (sql_distinct_aggregate_expr s (sql_aggregates "SUM")) s))
-
-		(parser '((define count_type tsql_count_type) "(" "*" ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list) _over) count_type nil))
-		(parser '((define count_type tsql_count_type) "(" (? tsql_keyword_all) (define e tsql_expression) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (list (quote sql_type_expr) (tsql_window_expr "COUNT" (list e) _over) count_type nil))
-		(parser '(tsql_keyword_sum "(" (define s tsql_expression) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (tsql_window_expr "SUM" (list s) _over))
-		(parser '(tsql_keyword_avg "(" (define s tsql_expression) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (tsql_window_expr "AVG" (list s) _over))
-		/* DISTINCT is redundant for ordinary extrema, but illegal with OVER.
-		Retain its syntax until that distinction is known, then emit the
-		same typed aggregate/window operators as their unmodified forms. */
-		(parser '((define name (or (parser tsql_keyword_min "MIN") (parser tsql_keyword_max "MAX")))
-			"(" (define modifier (? (or (parser tsql_keyword_all "ALL") (parser tsql_keyword_distinct "DISTINCT"))))
-			(define s tsql_expression) ")"
-			(define over (? (parser '(tsql_keyword_over "(" (define spec tsql_window_spec) ")") spec))))
-			(if (not (nil? over))
-				(if (equal? modifier "DISTINCT") (error "DISTINCT is not allowed with OVER")
-					(tsql_window_expr name (list s) over))
-				(begin (define d (sql_aggregates name))
-					(tsql_aggregate_expr name '('aggregate s (car d) (cadr d)) s))))
-
-		(parser '((define count_type tsql_count_type) "(" "*" ")")
-			'('sql_type_expr '((quote aggregate) 1 (quote +) 0) count_type nil))
-		(parser '((define count_type tsql_count_type) "(" (? tsql_keyword_all) (define e tsql_expression) ")")
-			'('sql_type_expr '('aggregate '((quote if) '((quote nil?) e) 0 1) (quote +) 0) count_type nil))
-		(parser '(tsql_keyword_sum "(" (? tsql_keyword_all) (define s tsql_expression) ")") (begin (define d (sql_aggregates "SUM")) (tsql_aggregate_expr "SUM" '('aggregate s (car d) (cadr d)) s)))
-		(parser '(tsql_keyword_avg "(" (define s tsql_expression) ")")
-			(tsql_aggregate_expr "AVG" (sql_avg_expr s (sql_aggregates "SUM") (sql_aggregates "COUNT")) s))
-
 		(parser '((define fn tsql_identifier_unquoted) "(" (define arg tsql_expression) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")")
 			(tsql_window_expr (toUpper fn) (list arg) _over))
 		(parser '((define name (or (atom "LEFT" true true "LEFT")
@@ -4468,8 +4498,6 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(parser '(tsql_keyword_isnull "(" (define args (* tsql_expression ",")) ")") (tsql_isnull_expr args))
 		(parser '(tsql_keyword_nullif "(" (define args (* tsql_expression ",")) ")") (tsql_nullif_expr args))
 		(parser '(tsql_keyword_nchar "(" (define value tsql_expression) ")") (tsql_nchar_expr value))
-		(parser tsql_keyword_null (sql_null_literal))
-		(parser tsql_keyword_current_timestamp (tsql_system_clock_expr "DATETIME" false))
 		/* Current database is invocation context, bound by the shared planner.
 		Its SQL declaration is independent of the session value carrier. */
 		(parser '(tsql_keyword_db_name "(" ")")
@@ -4509,9 +4537,6 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(define n (parse_counters "n"))
 			(parse_counters "n" (+ n 1))
 			(list (quote session) (concat "v" (string (+ n 1))))))
-		tsql_hex_literal
-		tsql_number
-		tsql_text_literal
 		tsql_row_guid_reference
 		tsql_column
 	)))
@@ -5534,7 +5559,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	(define tsql_insert_into (parser '(
 		tsql_keyword_insert (define limit tsql_write_limit) (? tsql_keyword_into)
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
-		(? "(" (define columns (+ tsql_identifier ",")) ")")
+		(? "(" (define columns (+ tsql_insert_column ",")) ")")
 		tsql_keyword_values (define rows (+ tsql_insert_values_row ","))
 	) (lambda cte_arguments (begin
 			(define cte_bindings (if (empty_list? cte_arguments) '() (car cte_arguments)))
@@ -5603,7 +5628,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	(define tsql_insert_select (parser '(
 		tsql_keyword_insert (define limit tsql_write_limit) (? tsql_keyword_into)
 		(? (define schema2 tsql_schema_identifier)) (define tbl tsql_identifier)
-		(? "(" (define columns (+ tsql_identifier ",")) ")")
+		(? "(" (define columns (+ tsql_insert_column ",")) ")")
 		(define query tsql_select)
 	) (lambda cte_arguments (begin
 			(define cte_bindings (if (empty_list? cte_arguments) '() (car cte_arguments)))
