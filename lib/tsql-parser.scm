@@ -280,6 +280,16 @@ explicit database strings remain distinct even when they equal the request. */
 		(or (equal? database target) (equal? database (options "tsql_import_source"))) target
 		(error "import reference outside destination and source alias: " database)))))
 
+/* Assignment occurrences are ordered projection slots, not unique SQL export
+names derived from variables. A variable may occur more than once; retain each
+RHS and its declared cast independently. SQL Server does not guarantee the
+relative evaluation order of multiple SELECT assignment expressions.
+https://learn.microsoft.com/sql/t-sql/language-elements/variables-transact-sql */
+(define tsql_select_assignment_slot (lambda (index) (concat "__tsql_assignment:" index)))
+(define tsql_select_assignment_positions (lambda (targets)
+	(reduce (produceN (count targets)) (lambda (positions index)
+		(set_assoc positions (nth targets index) index)) '())))
+
 /* The @ prefix makes this a variable token; SQL keywords need no identifier
 escaping here. Consume it as one token so whitespace cannot split the name. */
 (define tsql_variable_name (parser (define name (regex "@[\\p{L}\\p{Nl}\\p{Nd}\\p{Mn}\\p{Mc}\\p{Pc}\\p{Cf}@$#]+"))
@@ -5037,6 +5047,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(tsql_inline_values_query aliases (tsql_finalize_sources rows child_kind bindings blocked))
 				((symbol query-block) db sources fields condition group having order limit offset hidden stages facts)
 				(begin
+					(if (qassoc_get facts (quote tsql_select_assignments) false)
+						(error "SELECT assignment is only allowed as a standalone statement") true)
 					(define top_all (qassoc_get facts 'tsql_parser_top_all false))
 					(if relation_scope (tsql_check_nested_order order
 						(or top_all (not (nil? limit)) (not (nil? offset)))) true)
@@ -5128,6 +5140,8 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(parser (? tsql_keyword_all) false)))
 		(define top tsql_select_prefix)
 		(define cols (+ (or
+			(parser '((define target tsql_variable_name) "=" (define expression tsql_expression))
+				(list (concat "__tsql_assignment:" target) expression false target))
 			/* Assignment aliases must precede expression comparisons. */
 			(parser '((define title (or tsql_result_identifier tsql_string)) "=" (define e tsql_expression)) '(title e))
 			(parser (define qualified tsql_qualified_star) (list "*" qualified))
@@ -5171,7 +5185,13 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(define having tsql_expression)
 		)
 	) (begin
-			(define fields (merge (map cols (lambda (column) (slice column 0 2)))))
+			(define assignments (filter cols (lambda (column) (equal? (count column) 4))))
+			(if (and (not (empty_list? assignments)) (not (equal? (count assignments) (count cols))))
+				(error "SELECT cannot mix variable assignments and result columns") true)
+			(define targets (map assignments (lambda (column) (nth column 3))))
+			(define fields (merge (mapIndex cols (lambda (index column)
+				(if (equal? (count column) 4) (list (tsql_select_assignment_slot index) (cadr column))
+					(slice column 0 2))))))
 			(define unnamed_output (not (nil? (find cols (lambda (column) (equal? (count column) 3)) nil))))
 			(define projected_exprs (extract_assoc fields (lambda (_title expr) expr)))
 			(define sources (if (nil? from) '() (merge from)))
@@ -5186,6 +5206,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 					(list (list (quote having_input_scope) true) (list 'order_alias_standalone true))
 					(if (and (not (nil? top)) (cadr top)) (list (list 'tsql_parser_top_all true)) '())
 					(if distinct (projection_distinct_facts mode) '())
+					(if (empty_list? targets) '() (list (list (quote tsql_select_assignments) targets)))
 					(if unnamed_output (list (list (quote tsql_parser_unnamed_output) true)) '())))))))
 	/* Parentheses delimit query expressions. Keep this parser-only bit until
 	the trailing window has been attached; it never enters logical planning. */
@@ -5479,7 +5500,99 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 	(define tsql_prepare_projection (lambda (query) (begin
 		(define bound_query (tsql_finalize_sources query "query" '() '()))
 		(tsql_bind_column_compilers (sql_bind_catalog_declarations (sql_expand_views bound_query policy planning_session tx) tx planning_session) (tsql_column_compiler planning_session)))))
+	(define tsql_select_assignment_targets (lambda (query) (match query
+		((symbol tsql_pending_with) _definitions body) (tsql_select_assignment_targets body)
+		((symbol query-block) _db _sources _fields _condition _group _having _order _limit _offset _hidden _stages facts)
+		(qassoc_get facts (quote tsql_select_assignments) nil)
+		_ nil)))
+	(define tsql_select_assignment_query (lambda (query targets) (match query
+		((symbol tsql_pending_with) definitions body)
+		(list (quote tsql_pending_with) definitions (tsql_select_assignment_query body targets))
+		_ (begin
+			(define fields (qb_fields query))
+			(define converted (merge (mapIndex targets (lambda (index target) (begin
+				(define declaration (find parameters (lambda (item) (equal? (car item) target)) nil))
+				(if declaration true (error "undeclared SELECT assignment target: @" target))
+				(define contract (tsql_effective_parameter_contract (cadr declaration)))
+				(define title (tsql_select_assignment_slot index))
+				(list title (tsql_implicit_cast_expr (fields title) (car contract) (cdr contract))))))))
+			(make_query_block (qb_schema query) (qb_sources query) converted
+				(qb_where query) (qb_group query) (qb_having query) (qb_order query)
+				(qb_limit query) (qb_offset query) (qb_hidden query) (qb_stages query)
+				(filter (qb_facts query) (lambda (fact)
+					(not (equal? (car fact) (quote tsql_select_assignments))))))))))
+	/* Ordered recursive assignment is a scalar fold over the existing engine
+	result stream. Project only its bounded column inputs; no row bag or SQL
+	interpreter is introduced, and source ordering/limits stay in the planner. */
+	(define tsql_assignment_source_plan (lambda (query targets reducer scalar_inputs)
+		(build_reducing_queryplan_term query (make_result_reduction + 0 +) planning_session tx
+			(lambda (plan) (begin
+				/* Conversion compilers introduce invocation reads such as LANGUAGE
+				and DATEFORMAT. The existing code finalizer sees these reads before
+				publication closes callbacks and makes their expressions opaque. */
+				(define inputs (map (query_expr_session_reads (list plan scalar_inputs)) cadr))
+				(list 'tsql_run_select_assignment 'session (list 'quote targets)
+					(list 'quote inputs) 'tx (list 'lambda (list 'resultrow 'session) plan) reducer))))))
+	(define tsql_assignment_plan (lambda (query targets) (begin
+		(define target_keys (map targets (lambda (name) (concat "__tsql_parameter:" name))))
+		(define target_positions (tsql_select_assignment_positions target_keys))
+		(define recursive (reduce (query_expr_session_reads (qb_fields query))
+			(lambda (found read) (or found (has? target_keys (cadr read)))) false))
+		(define ordered (not (empty_list? (coalesceNil (qb_order query) '()))))
+		(if (not (and recursive ordered))
+			(tsql_assignment_source_plan query targets nil '())
+			(begin
+				/* The planner owns the ordered result, including join
+				multiplicity and null extension. The fold consumes its
+				projected inputs after ORDER BY and TOP. */
+				(if (and (empty_list? (coalesceNil (qb_group query) '())) (nil? (qb_having query))
+					(empty_list? (qb_stages query))
+					(not (qassoc_get (qb_facts query) 'select_distinct false))
+					(not (query_block_has_aggregates? query))) true
+					(error "ordered recursive assignment requires an ungrouped row stream"))
+				(define formulas (mapIndex targets (lambda (index _target)
+					(sql_type_formula (qb_sources query) ((qb_fields query) (tsql_select_assignment_slot index))))))
+				(define columns (merge_unique (map formulas sql_column_refs)))
+				(define rewrite (lambda (expr) (match expr
+					((symbol quote) _datum) expr
+					((symbol get_column) _alias _alias_ic _name _name_ic) (begin
+						(define index (find (produceN (count columns))
+							(lambda (i) (expression_equal? expr (nth columns i))) nil))
+						(if (nil? index) (error "recursive assignment column binding was lost")
+							(list 'nth '__tsql_row (+ 1 (* 2 index)))))
+					(cons head tail) (begin
+						(define read (query_session_read_expr expr))
+						(define index (if read (get_assoc target_positions (cadr read) nil) nil))
+						(if (nil? index) (cons (rewrite head) (map tail rewrite))
+							(list 'nth '__tsql_previous (+ 1 (* 2 index)))))
+					_ expr)))
+				(define values (map formulas rewrite))
+				(if (reduce values (lambda (valid value)
+					(and valid (tsql_scalar_expression_allowed? value))) true) true
+					(error "ordered recursive assignment requires scalar row expressions"))
+				(define reducer (sql_queryplan_compile_formula tx (list 'lambda (list '__tsql_previous '__tsql_row)
+					(cons 'list (merge (mapIndex targets (lambda (i _name)
+						(list (tsql_select_assignment_slot i) (nth values i))))))) (list 'session 'tx 'resultrow 'resultfields '__sql_runtime_policy '__sql_runtime_inputs)))
+				(define fields (if (empty_list? columns) (list "__tsql_fold_unit" 1)
+					(merge (mapIndex columns (lambda (i column)
+						(list (concat "__tsql_fold_input:" i) column))))))
+				/* Derived inputs can flatten into UNION. Give every ordering
+				value an output slot so that its original name is not lost when
+				the reducer projects only its own scalar dependencies. */
+				(define ordering (coalesceNil (qb_order query) '()))
+				(define order_fields (merge (mapIndex ordering (lambda (i item)
+					(list (concat "__tsql_fold_order:" i) (car item))))))
+				(define order (mapIndex ordering (lambda (i item)
+					(list (list 'get_column nil false (concat "__tsql_fold_order:" i) false) (cadr item)))))
+				(define source (make_query_block (qb_schema query) (qb_sources query) (merge (list fields order_fields))
+					(qb_where query) nil nil order (qb_limit query) (qb_offset query)
+					(qb_hidden query) (qb_stages query) (qb_facts query)))
+				/* The reducer is already compiled and opaque. Its lowered scalar
+				values retain the same input reads before that compilation. */
+				(tsql_assignment_source_plan source targets reducer values))))))
 	(define tsql_build_select_plan (lambda (query) (begin
+		(define targets (tsql_select_assignment_targets query))
+		(define query (if targets (tsql_select_assignment_query query targets) query))
 		(define expanded (tsql_prepare_projection query))
 		/* Binding validates names and contracts but lowers conversion callbacks.
 		Describe the original declared expressions so NULL folding cannot erase
@@ -5488,7 +5601,9 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(define checked (if describe (tsql_describe_query expanded policy planning_session tx) expanded))
 		(define descriptors (tsql_result_columns expanded parameters))
 		(if analyze_parameters (list (quote quote) checked)
-			describe (list (quote quote) descriptors) (list (quote !begin)
+			describe (list (quote quote) (if targets (list) descriptors))
+			targets (tsql_assignment_plan expanded targets)
+			(list (quote !begin)
 				(list (quote resultfields) (list (quote quote) (queryplan_result_titles expanded))
 					(list (quote quote) descriptors))
 				(tsql_result_output_plan (build_queryplan_term expanded planning_session tx) descriptors))))))
@@ -6080,7 +6195,16 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 		(parser (or p (parser empty (lambda () ""))))))
 	(if (frontend_options "__tsql_logical_query")
 		((parser '((* ";") (define query tsql_root_select) (* ";"))
-			(tsql_finalize_sources query "query" '() '()) "^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\\x{0009}-\\x{000D}\\x{0085}\\p{Z}]+)+") s)
+			(begin
+				/* Consume only the root assignment through the ordinary target
+				conversion owner. Nested assignments retain their existing guard. */
+				(define targets (tsql_select_assignment_targets query))
+				(define prepared (if targets (tsql_select_assignment_query query targets) query))
+				(define resolved (tsql_finalize_sources prepared "query" '() '()))
+				(if targets (make_query_block (qb_schema resolved) (qb_sources resolved) (qb_fields resolved)
+					(qb_where resolved) (qb_group resolved) (qb_having resolved) (qb_order resolved)
+					(qb_limit resolved) (qb_offset resolved) (qb_hidden resolved) (qb_stages resolved)
+					(qassoc_set (qb_facts resolved) 'tsql_select_assignments targets)) resolved)) "^(?:/\\*(?s:.*?)\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\\x{0009}-\\x{000D}\\x{0085}\\p{Z}]+)+") s)
 		expression_only
 		((parser (define expression tsql_expression) (begin
 			(define finalized (tsql_finalize_sources expression "query" '() '()))
