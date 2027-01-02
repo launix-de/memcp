@@ -366,6 +366,8 @@ Only the consuming compilation creates callbacks; SQL operands stay separate. */
 	(define right_info (cadr infos))
 	(define left_type (sql_info_type left_info))
 	(define right_type (sql_info_type right_info))
+	(if (or (has? '("XML" "XML_NODE") left_type) (has? '("XML" "XML_NODE") right_type))
+		(tsql_raise_error 305 "XML cannot be compared or sorted" 2) true)
 	(define head (match op "eq" (quote equal??) "ne" (quote equal??)
 		"lt" (quote <) "gt" (quote >) "le" (quote <=) "ge" (quote >=)))
 	(define binary (and
@@ -642,7 +644,7 @@ consumers resolve the existing parameter/column contract before compilation. */
 				(if (has? '("TIME" "DATETIME2" "DATETIMEOFFSET") type)
 					(if (and (<= count_dimensions 1) (or (empty_list? dimensions) (and (>= (car dimensions) 0) (<= (car dimensions) 7))))
 						dimensions (error "invalid temporal precision"))
-					(if (and (empty_list? dimensions) (has? '("INT" "INTEGER" "BIGINT" "SMALLINT" "TINYINT" "BIT" "REAL" "MONEY" "SMALLMONEY" "DATE" "DATETIME" "SMALLDATETIME" "ROWVERSION" "TIMESTAMP" "UNIQUEIDENTIFIER" "TEXT" "NTEXT" "IMAGE") type))
+					(if (and (empty_list? dimensions) (has? '("INT" "INTEGER" "BIGINT" "SMALLINT" "TINYINT" "BIT" "REAL" "MONEY" "SMALLMONEY" "DATE" "DATETIME" "SMALLDATETIME" "ROWVERSION" "TIMESTAMP" "UNIQUEIDENTIFIER" "TEXT" "NTEXT" "IMAGE" "XML") type))
 						dimensions (error "unsupported type or dimensions: " type)))))))))
 /* These conversions are frontend scalar expressions. Stored values and the
 shared planner continue to use the ordinary native numbers and booleans. */
@@ -1026,6 +1028,7 @@ Reference: https://dbfiddle.uk/DaaI192M (SQL Server 2022). */
 		"REAL" (list (quote tsql_cast_float) value)
 		"MONEY" (tsql_cast_money_expr value false)
 		"SMALLMONEY" (tsql_cast_money_expr value true)
+		"XML" (tsql_xml_cast_expr value false)
 		"SQL_VARIANT" (list (quote sql_compile_expr) (quote tsql_variant_cast_compiler) value)
 		"BIT" (list (quote sql_compile_expr) (quote tsql_bit_cast_compiler) value)
 		"UNIQUEIDENTIFIER" (list (quote tsql_uuid) value)
@@ -1272,6 +1275,8 @@ national text retain their conversion error. Runtime carriers select no type. */
 (define tsql_text_compiler (lambda (length national fixed) (lambda (infos) (begin
 	(define info (car infos))
 	(define source (sql_info_type info))
+	(if (has? '("XML" "XML_NODE") source)
+		(error "SQL XML serialization requires the XML serialization profile") true)
 	(define formula (if (equal? source "SQL_VARIANT")
 		(list tsql_variant_text (sql_info_formula info))
 		(tsql_temporal_type? source)
@@ -1376,6 +1381,8 @@ syntax selects a source-dependent style through the separate factory below. */
 	(match style
 		(symbol sql_null_style) (tsql_cast_expr (list (quote sql_type_expr) nil "NULL" nil) type dimensions)
 		_ (if (or (nil? style) (equal? style 0)) (tsql_cast_expr value type dimensions)
+			(equal? type "XML") (if (equal? style 1) (tsql_xml_cast_expr value true)
+				(error "XML DTD conversion styles require an internal DTD codec"))
 			(tsql_temporal_type? type) (tsql_temporal_cast_expr value type style dimensions)
 			(has? '("BINARY" "VARBINARY") type)
 			(tsql_cast_binary_expr value dimensions (equal? type "BINARY") style)
@@ -2940,6 +2947,8 @@ dimensions are metadata only and are absent from the executable plan. */
 	((symbol sql_compile_column) _compiler column) (tsql_result_dimensions sources column parameters)
 	((symbol sql_compile_expr) ((symbol tsql_text_compiler) length _national _fixed) _value) (list length)
 	((symbol sql_type_expr) formula _type _collation) (tsql_result_dimensions sources formula parameters)
+	((symbol sql_compile_expr) ((symbol tsql_xml_value_compiler) _path type) _value)
+	(cdr (tsql_xml_value_type type))
 	((symbol sql_compile_expr) ((symbol tsql_temporal_compiler) _target _style ((symbol quote) dimensions)) _value) dimensions
 	((symbol sql_compile_expr) ((symbol tsql_dateadd_compiler) _unit _months _seconds) _amount value)
 	(tsql_result_dimensions sources value parameters)
@@ -3114,7 +3123,9 @@ row or supplied parameter value exists. */
 	(define type (sql_info_type info))
 	(define numeric (and (has? '("DECIMAL" "NUMERIC") type) (>= (count dimensions) 2)))
 	(define money (has? '("MONEY" "SMALLMONEY") type))
-	(define kind (if (equal? type "SQL_VARIANT") 98 (equal? type "UNIQUEIDENTIFIER") 36
+	(if (equal? type "XML_NODE") (tsql_raise_error 493 "an XML context node can only be consumed by XML methods" 1) true)
+	(define kind (if (equal? type "XML") 241 (equal? type "SQL_VARIANT") 98
+		(equal? type "UNIQUEIDENTIFIER") 36
 		(has? '("INT" "INTEGER" "BIGINT" "SMALLINT" "TINYINT") type) 38
 		money 110 numeric 108 (tsql_binary_type? type) 165
 		(has? '("VARCHAR" "TEXT") type) 167 (equal? type "CHAR") 175
@@ -3128,6 +3139,8 @@ row or supplied parameter value exists. */
 	(define size (match kind
 		98 8016
 		36 16
+		/* XML has no bounded character-width field in TYPE_INFO. */
+		241 0
 		40 3
 		41 (if (<= scale 2) 3 (<= scale 4) 4 5)
 		42 (+ 3 (if (<= scale 2) 3 (<= scale 4) 4 5))
@@ -4019,6 +4032,7 @@ a separator is recognized only on a physical line containing no SQL text. */
 (define tsql_connection_session (lambda (session)
 	(coalesceNil (session "__tsql_connection_session") session)))
 
+(import "tsql-xml.scm")
 /* Names are declared character inputs. Retain their invocation formula, with
 the documented 32-unit variable-name prefix; never derive a SQL name type from
 a runtime value. Optional-name presence is a bounded tuple, so a named NULL
@@ -4537,6 +4551,20 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(list (quote sql_type_expr) (list (quote session)
 				(concat "__tsql_error_" name)) (if (equal? name "message") "NVARCHAR" "INT") nil))
 		(parser '((atom "@@IDENTITY" true)) (tsql_identity_expr false))
+
+		(parser '((define variable tsql_variable_name) "." tsql_xml_value_method
+			"(" (define path tsql_string) "," (define type tsql_string) ")")
+			(list 'sql_compile_expr (list 'tsql_xml_value_compiler path type)
+				(parameter_expression variable variable)))
+		(parser '((define alias tsql_identifier) "." (define column tsql_identifier) "." tsql_xml_value_method
+			"(" (define path tsql_string) "," (define type tsql_string) ")")
+			(list 'sql_compile_expr (list 'tsql_xml_value_compiler path type)
+				(list 'sql_compile_column 'tsql_compile_column (list 'get_column alias true column true))))
+		(parser '((define column tsql_identifier) "." tsql_xml_value_method
+			"(" (define path tsql_string) "," (define type tsql_string) ")")
+			(list 'sql_compile_expr (list 'tsql_xml_value_compiler path type)
+				(list 'sql_compile_column 'tsql_compile_column (list 'get_column nil true column true))))
+
 		(parser (define token (capture tsql_variable_name))
 			(parameter_expression (nth token 1) (substr (car token) 1)))
 		(parser '((define fn tsql_identifier_unquoted) "(" (define args (* tsql_expression ",")) ")" tsql_keyword_over "(" (define _over tsql_window_spec) ")") (tsql_window_expr (toUpper fn) args _over))
@@ -4744,6 +4772,11 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 			(tsql_table_catalog_source alias database (toLower canonical))
 			(list alias owner canonical false nil nil)))))
 	(define tabledef (parser (or
+		(parser '((define variable tsql_variable_name) "." tsql_xml_nodes_method
+			"(" (define path tsql_string) ")" (? tsql_keyword_as) (define alias tsql_identifier)
+			"(" (define column tsql_identifier) ")")
+			(list alias schema (list 'tsql_pending_xml_nodes
+				(parameter_expression variable variable) path alias column) false nil nil))
 		/* VALUES is syntax data, lowered to the same logical SELECT/UNION
 		blocks as other inline relations. The common planner owns joins,
 		grouping, ordering, limits and physical execution. */
@@ -5016,6 +5049,10 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 							(list "*" (list 'sql_compile_column 'tsql_compile_column
 								(list 'get_column nil false "*" false))) true nil nil nil nil nil nil nil nil)
 							child_kind bindings blocked) aggregate value pivot columns) outer nil nil)
+					((symbol tsql_pending_xml_nodes) document path alias column)
+					(list id database
+						(tsql_xml_nodes_query database
+							(tsql_finalize_sources document child_kind bindings blocked) path alias column) outer nil nil)
 					((symbol tsql_source_name) name qualified_visible) (begin
 						(define local (find bindings (lambda (entry) (equal?? (car entry) name)) nil))
 						(if local (list id database (cadr local) outer nil nil)
@@ -5047,6 +5084,7 @@ https://learn.microsoft.com/sql/relational-databases/system-information-schema-v
 				(tsql_inline_values_query aliases (tsql_finalize_sources rows child_kind bindings blocked))
 				((symbol query-block) db sources fields condition group having order limit offset hidden stages facts)
 				(begin
+					(map (coalesceNil group '()) tsql_xml_validate_group_key)
 					(if (qassoc_get facts (quote tsql_select_assignments) false)
 						(error "SELECT assignment is only allowed as a standalone statement") true)
 					(define top_all (qassoc_get facts 'tsql_parser_top_all false))

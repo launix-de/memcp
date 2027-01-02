@@ -183,7 +183,7 @@ owner slot; arbitrary six-element expressions are never inferred as sources. */
 (define tsql_native_types '("VARCHAR" "CHAR" "NVARCHAR" "NCHAR" "BINARY" "VARBINARY"
 	"DECIMAL" "NUMERIC" "FLOAT" "TIME" "DATETIME2" "DATETIMEOFFSET" "INT" "INTEGER" "BIGINT"
 	"SMALLINT" "TINYINT" "BIT" "REAL" "MONEY" "SMALLMONEY" "DATE" "DATETIME" "SMALLDATETIME"
-	"ROWVERSION" "TIMESTAMP" "UNIQUEIDENTIFIER" "TEXT" "NTEXT" "IMAGE"))
+	"ROWVERSION" "TIMESTAMP" "UNIQUEIDENTIFIER" "TEXT" "NTEXT" "IMAGE" "XML"))
 (define tsql_schema_type_parts (parser (define parts (+ tsql_identifier ".")) parts))
 (define tsql_resolve_schema_type (lambda (database type dimensions planning_session) (begin
 	(define parts (tsql_schema_type_parts type))
