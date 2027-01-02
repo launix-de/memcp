@@ -101,9 +101,10 @@ second listener.
 
 These are SQL-over-HTTP APIs rather than a resource-oriented REST data model.
 
-T-SQL mode currently covers bracket/double-quoted identifiers, Unicode literals,
-TOP, OFFSET/FETCH and basic DDL/DML through native defaults, constraints and
-auto-increment. Enable TDS with `--tds-port=1433 --tds-database=<existing database>`.
+The [T-SQL frontend](FEATURES.md#t-sql) accepts batches over HTTP and TDS.
+It supports stored procedures, local tables, triggers, correlated subqueries,
+`APPLY` and transactional schema changes.
+Enable TDS with `--tds-port=1433 --tds-database=<existing database>`.
 The transport is the separate [go-tdsstack](https://github.com/launix-de/go-tdsstack)
 module. RPC parameters bind through frontend declarations, including binary
 bytes and numeric coefficients. Pure SELECT descriptions expose column and
@@ -137,6 +138,18 @@ with `policy`, `certificate` and `private_key` PEM values. Scheme startup owns
 file loading; the Go bridge receives no paths. Existing frontend callbacks and
 SQL type/collation decisions are unchanged.
 
+T-SQL sessions support `SET DATEFORMAT` (all six orders) and `SET LANGUAGE`
+for `us_english`/`English` and `Deutsch`/`German`. Language selects the default
+input order, first weekday and calendar names; a later `SET DATEFORMAT` overrides
+only the input order. Conversion uses the executing session, including cached
+queries and defaults. ISO timestamps with `T` and compact `yyyyMMdd` dates remain
+independent of these settings. Modern DATE/DATETIME2 inputs reject numeric `ydm`.
+Use `--tds-language=Deutsch` to initialize new TDS/HTTP T-SQL connections in German
+with `dmy` and Monday as the first weekday. The default is `us_english`. SCM callers
+can initialize an owned session with `(tsql_set_language session "Deutsch")`.
+Language selection currently localizes date input and calendar names; server error
+messages retain their existing language.
+
 Schema DDL retains declared identifier spelling while resolving table, view and
 column references without case sensitivity. Named defaults use the existing
 native column defaults, including ALTER ADD/DROP. CREATE TYPE ... FROM stores
@@ -149,15 +162,59 @@ TDS binary results preserve arbitrary bytes, empty values and NULL. Direct
 DECIMAL/NUMERIC columns, parameters and casts expose their declared precision
 and scale. Integer expression results retain the native signed 64-bit range
 when sent as zero-scale NUMERIC, including values beyond floating precision.
-Scaled casts use the existing numeric precision; exact DECIMAL(38,s), computed
-decimal precision propagation, temporal parameters, output parameters, and
-text/numeric-to-binary encoding remain open. Computed decimal results without
-known dimensions currently retain approximate numeric transport. Metadata
-discovery remains partial; scripts use the shared request/statement lifecycle.
-Non-NULL binary RPC inputs currently require a binary declaration; their native
-string carrier is never interpreted as numeric or character text.
+Scaled casts currently support up to 15 fractional digits within native
+numeric precision. Computed decimals without known dimensions use approximate
+numeric transport. Integer and character casts to binary use the source
+declaration. Floating-point casts to binary remain unsupported.
+
+RPC calls support typed date and time inputs, including `DATE`, `TIME` and
+`DATETIME2`. Preserving a `DATETIMEOFFSET` parameter is unsupported.
+Non-NULL binary RPC inputs require a binary destination. Named procedures and
+`sp_executesql` return requested `OUTPUT` parameters at their original wire
+ordinals. [RPC tests](tests/sql/compatibility/tsql-rpc-output.yaml) cover
+NULLs, narrowing, status codes and rejected output bindings.
 T-SQL plans retain the existing plan cache and JIT; the dialect currently uses
 exact query text, as its literal syntax differs from the shared lexer.
+
+
+T-SQL server metadata uses a bounded synthetic compatibility profile:
+`xp_msver` identifies MemCP and reports SQL compatibility version `16.0.0.1`, a virtual
+Windows path environment, one virtual processor slot, and unknown physical
+memory. These values do not describe the host or the MemCP binary version.
+`SERVERPROPERTY` retains typed `SQL_VARIANT` values; its collation names the
+frontend's actual `utf8mb4_general_ci` comparison profile. Read-only
+`xp_regread` / `xp_instance_regread` allow only the virtual SQL setup root and
+default data/log locations under `C:\MemCP\`. Unknown registry reads and registry
+writes fail; no call accesses the host registry, files, environment, or processes.
+
+
+T-SQL checks native database membership independently of SQL grants. Native
+administrators can `GRANT` and `REVOKE` supported database and object permissions
+for `PUBLIC`. The [permission catalog](tests/sql/compatibility/tsql-public-permission-declarations.yaml)
+tracks these declarations across transactions and restarts. A grant cannot
+enroll a login in a database. Revoking a grant preserves native membership.
+`DENY`, named grantees and database ownership changes fail explicitly.
+`IS_MEMBER` maps current database membership to `db_owner` and `public`.
+Cached probes check the authenticated account identity and current access.
+
+Foreign keys accept `NOT FOR REPLICATION` in inline and `ALTER TABLE` declarations.
+This frontend offers ordinary client execution, where the modifier preserves
+native historical-row validation and INSERT/UPDATE/DELETE enforcement. It does
+not expose SQL Server replication-agent execution or `is_not_for_replication`
+metadata, and never turns native MemCP replication or MOSI into a constraint bypass.
+
+Granting a permission does not implement an otherwise unsupported SQL operation.
+Account and grant authority follows the frontend's native system catalog;
+workers need not share its login incarnation namespace. Authorization happens
+at the authenticated coordinator before native operator delegation. Revocation
+removes explicit frontend grants; inherited native administrator/database
+membership remains unchanged. Traditional master/slave replication retains its
+separate native database resource checks: frontend-only grants do not create
+raw database or offline-replica access rights. A frontend-only account can
+therefore be denied a query when such a replica must fetch protected native
+resources; delegated query capabilities for that replication profile are not
+yet supported.
+
 
 
 ### Reverse-proxy handlers
@@ -381,7 +438,7 @@ and independent backend namespace, including separate buckets/prefixes for
 remote storage. The existing persistence backends are used without modification.
 `schema.json` remains the schema format. `SHUTDOWN` affects the addressed instance.
 
-Both listeners negotiate `memcp.channels.v9` and exchange bounded binary WebSocket
+Both listeners negotiate `memcp.channels.v10` and exchange bounded binary WebSocket
 messages. Every application frame contains exactly one byte giving the channel
 name's byte length (1–255), the channel name, then its opaque payload. There is no
 transport request ID, reply type, version prefix or JSON envelope. Registered
@@ -947,6 +1004,18 @@ does not compile or activate the experimental runtime integration.
 ### Authentication
 
 > **Security note:** Never expose MemCP directly to the internet with default credentials. Always set a strong `--root-password` before any network-accessible deployment.
+
+SQL, RDF, and administration HTTP endpoints authenticate every request. An
+`X-Session-Id` preserves state within the same credential scope; the identifier
+alone grants no access. The authenticated account incarnation is bound before
+session state is used. Dropping and recreating an account requires a new session
+identifier, even when its name and password are reused. Temporary tables and
+transactions cannot be inherited from the previous account. Private execution
+parameters cannot be supplied through URL query arguments.
+
+T-SQL's zero-argument `SUSER_SNAME()` returns the authenticated invocation's login
+name as `NVARCHAR(128)`. SID lookup, impersonation, and login-dependent column
+defaults are currently unsupported and fail explicitly.
 
 - Source builds default to `root` / `admin` unless `--root-password` is supplied
   for the first start of a fresh data directory.

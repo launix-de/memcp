@@ -33,6 +33,7 @@ features. For installation and examples, start with the [README](README.md).
 |---|---|---|
 | MySQL-style SQL | SQL parsing, execution and metadata compatibility for application queries; available over HTTP and the MySQL protocol. | [Parser](lib/sql-parser.scm), [compatibility tests](tests/sql/compatibility/) |
 | PostgreSQL-style SQL | Separate parser and `/psql/<database>` endpoint, with PostgreSQL syntax and expression adaptations. This is not a PostgreSQL wire-protocol server. | [Parser](lib/psql-parser.scm), [parser tests](tests/sql/compatibility/psql-parser.yaml) |
+| T-SQL | Batches over `/tsql/<database>` and TDS, typed RPC calls, stored procedures and metadata discovery. | [Parser](lib/tsql-parser.scm), [TDS bridge](scm/tds.go), [scope](#t-sql) |
 | MySQL wire protocol | TCP/Unix-socket access for existing clients, authentication, session state and prepared/binary statement support. Protocol compatibility does not imply complete MySQL SQL or administration compatibility. | [Server](scm/mysql.go), [binary statement tests](tests/sql/compatibility/mysql-prepared-binary.yaml) |
 | SQL over HTTP | `/sql/<database>` and `/psql/<database>` query execution with result serialization and session handling. | [SQL handlers](lib/sql.scm), [HTTP runtime](scm/network.go) |
 | Scheme | Embedded language for query compilation, storage calls and application handlers; REPL, module import and `/scm` evaluation. | [Runtime](scm/scm.go), [bootstrap](lib/main.scm) |
@@ -42,10 +43,10 @@ features. For installation and examples, start with the [README](README.md).
 
 ## SQL support
 
-The MySQL and PostgreSQL parsers have different coverage. This section groups
-implemented SQL functionality; it is not a claim that every spelling works in
-both dialects. See [SQL tests](tests/sql/) and [planner tests](tests/planner/)
-for executable examples and deliberately rejected cases.
+The three frontends share a query planner. Each parser defines its own syntax.
+After column resolution, the [SQL type compiler](lib/sql-types.scm) determines
+expression types, conversions, collations and result descriptors. See the
+[SQL tests](tests/sql/) and [planner tests](tests/planner/) for dialect coverage.
 
 | Area | Implemented functionality |
 |---|---|
@@ -56,6 +57,7 @@ for executable examples and deliberately rejected cases.
 | Aggregation | `GROUP BY`, `HAVING`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT`, grouped expressions and empty-input semantics. |
 | Window functions | Ranking (`ROW_NUMBER`, `RANK`, `DENSE_RANK`), offsets (`LAG`, `LEAD`), value functions (`FIRST_VALUE`, `LAST_VALUE`) and window aggregate cases, with partition/order handling. Supported frames and grouped/window combinations are defined by the tests, not full SQL-standard window coverage. |
 | Expressions | SQL NULL/three-valued logic, `CASE`, `COALESCE`, `NULLIF`, `IF`, arithmetic/bitwise operators, comparisons, `BETWEEN`, literal membership and type conversions. |
+| [NULL-aware scalar comparisons](tests/sql/expressions/nullable-comparisons.yaml) | MySQL `<=>` and PostgreSQL and T-SQL `IS [NOT] DISTINCT FROM` compare two NULLs as equal and one NULL as unequal. Non-NULL values use the resolved operand types and collations. |
 | Strings and search | String functions, `LIKE`/`ILIKE`, regular expressions, collations and [`MATCH … AGAINST`](tests/sql/compatibility/mysql-ddl-dml-fulltext.yaml): boolean search with term-frequency scoring; natural-language substring matching. |
 | Numbers, dates and JSON | Numeric functions, date/time arithmetic and formatting, timezone handling, JSON extraction/construction and PostgreSQL JSON expression cases. See the [builtin definitions](lib/sql-builtins.scm) and [expression tests](tests/sql/expressions/). |
 | INSERT | Single/multiple rows, `INSERT … SELECT`, MySQL `INSERT … SET`, ignore/upsert forms and dialect-specific conflict handling. |
@@ -72,6 +74,22 @@ Examples and boundaries: [joins](tests/planner/joins/),
 [windows and ordering](tests/planner/order-window/), [DML](tests/sql/dml/),
 [DDL](tests/sql/ddl/), [triggers](tests/sql/triggers/),
 [security](tests/sql/security/), [SQL types](lib/sql-types.scm).
+
+### T-SQL
+
+- [Correlated APPLY](tests/sql/compatibility/tsql-apply.yaml) and
+  [INSERT EXEC](tests/sql/compatibility/tsql-insert-exec.yaml) exercise relational
+  inputs and procedure results.
+- [Schema transactions](tests/sql/compatibility/tsql-schema-installation-transactions.yaml)
+  and [metadata visibility](tests/sql/compatibility/tsql-metadata-transactions.yaml)
+  cover declaration changes on the caller's transaction.
+- [TDS results](tests/sql/compatibility/tsql-wire-types.yaml) carry column types,
+  dimensions and nullability. A [SQL_VARIANT result](tests/sql/compatibility/tsql-variant-conditionals.yaml)
+  retains each row's base type for supported values, including binary, decimal
+  and temporal data. The current transport cannot encode a GUID inside a variant.
+- [RPC outputs](tests/sql/compatibility/tsql-rpc-output.yaml) preserve caller
+  ordinals. [Native access checks](tests/sql/compatibility/tsql-native-database-access.yaml)
+  still apply to procedure and metadata requests.
 
 ### Transactions and concurrency
 
