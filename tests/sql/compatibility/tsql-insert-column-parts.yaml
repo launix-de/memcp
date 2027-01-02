@@ -1,0 +1,49 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://dbfiddle.uk/TAsX31Uh
+# https://dbfiddle.uk/afS-c4pk
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Multipart INSERT destination names in VALUES and SELECT
+setup:
+- sql: DROP TABLE IF EXISTS destination_parts
+- sql: CREATE TABLE destination_parts(id INT PRIMARY KEY, label NVARCHAR(12), [item.code] INT, marker INT DEFAULT 9)
+cleanup:
+- sql: DROP TABLE IF EXISTS destination_parts
+test_cases:
+- name: Destination prefixes do not rename a delimited column or supply the target table
+  sql: |
+    INSERT INTO destination_parts (other.space.[item.code],.id,[prefix.with.dot]..label)
+      VALUES (31,1,N'first'),(32,2,N'second');
+    SELECT id,label,[item.code] AS code,marker FROM destination_parts ORDER BY id;
+  expect:
+    data: [{id: 1,label: first,code: 31,marker: 9},{id: 2,label: second,code: 32,marker: 9}]
+    rows: 2
+- name: Source aliases remain independent of the destination prefixes
+  sql: |
+    BEGIN TRANSACTION;
+    INSERT destination_parts (unused....id,a.b.c.d.e.label,src.[item.code],..marker)
+      SELECT src.id+2,src.label,src.[item.code]+10,4 FROM destination_parts AS src;
+    SELECT id,label,[item.code] AS code,marker FROM destination_parts WHERE id>2 ORDER BY id;
+    ROLLBACK TRANSACTION;
+  expect:
+    data: [{id: 3,label: first,code: 41,marker: 4},{id: 4,label: second,code: 42,marker: 4}]
+    rows: 2
+- name: The final column must exist even when its prefix is a valid column
+  sql: INSERT destination_parts (id.unknown_column) VALUES (9)
+  expect: {error: true, contains: unknown_column}
+- name: Prefixes cannot distinguish duplicate destination names
+  sql: INSERT destination_parts (a.id,b.ID) VALUES (5,6)
+  expect: {error: true, contains: duplicate INSERT column}
+- name: A trailing dot cannot name a destination
+  sql: INSERT destination_parts (id.) VALUES (7)
+  expect: {error: true}
+- name: An overlong ignored prefix still exceeds the identifier limit
+  sql: INSERT destination_parts ([aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa].id) VALUES (8)
+  expect: {error: true, contains: identifier exceeds 128 characters}
+- name: Rollback and rejected inserts preserve every original row
+  sql: SELECT id,label,[item.code] AS code,marker FROM destination_parts ORDER BY id
+  expect:
+    data: [{id: 1,label: first,code: 31,marker: 9},{id: 2,label: second,code: 32,marker: 9}]
+    rows: 2

@@ -354,3 +354,33 @@ test_cases:
           type: INT
         - name: large_count
           type: BIGINT
+- name: Columns and calls keep their roles across comments and qualification
+  sql: |
+    SELECT ABS /* scalar */ (q /* owner */ .amount) AS magnitude,
+      [ABS] AS stored_abs, [CASE] AS stored_case,
+      N'Æ' AS national_text, [N] AS stored_n
+    FROM (VALUES(-7,8,9,10)) AS q(amount,[ABS],[CASE],[N])
+  expect:
+    rows: 1
+    data:
+    - {magnitude: 7, stored_abs: 8, stored_case: 9, national_text: Æ, stored_n: 10}
+- name: A line comment before the call suffix preserves aggregate and CASE syntax
+  sql: |
+    SELECT SUM -- opening delimiter follows on the next line
+      (CASE WHEN value_id > 0 THEN value_id ELSE 0 END) AS positive_sum,
+      SUM(total_value) AS grand_total, COUNT(DISTINCT value_id) AS distinct_values
+    FROM (VALUES(3,2),(-2,4),(3,7)) AS q(value_id,total_value)
+  expect:
+    rows: 1
+    data:
+    - {positive_sum: 6, grand_total: 13, distinct_values: 2}
+- name: Bare expression keywords and delimited identifiers remain distinct
+  sql: |
+    SELECT CASE WHEN CURRENT_TIMESTAMP IS NULL THEN 0 ELSE 1 END AS clock_present,
+      [CURRENT_TIMESTAMP] AS stored_clock, [NULL] AS stored_null, NULL AS literal_null,
+      DATALENGTH(0x0F) AS byte_count, 2e2 AS exponent_value
+    FROM (VALUES(11,12)) AS q([CURRENT_TIMESTAMP],[NULL])
+  expect:
+    rows: 1
+    data:
+    - {clock_present: 1, stored_clock: 11, stored_null: 12, literal_null: null, byte_count: 1, exponent_value: 200}
