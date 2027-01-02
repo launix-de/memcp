@@ -47,4 +47,24 @@ test_cases:
           (match value (list? items) (count items) _ -1))))
         (if (equal? (size data) 40)
           true (error "dictionary match changed its flattened length")))
+
+  - name: Variadic matching owns one input binding in a large local frame
+    scm: "(begin\n  (define body (list 'match (list 'var 0)\n    (list 'list 'a 'b 'c 'd)\n    (list 'list 'a 'b\
+      \ 'c 'd (list 'nil? (list 'var 4095)))\n    '_ false))\n  (define project (jit (eval (optimize (list 'lambda\
+      \ 'args body 4096)))))\n  (define first (project \"first\" (list 2 3) nil 4))\n  (define second (project \"\
+      second\" (list 5 6) nil 7))\n  (if (and\n    (expression_equal? first (list \"first\" (list 2 3) nil 4 true))\n\
+      \    (expression_equal? second (list \"second\" (list 5 6) nil 7 true))\n    (equal? (project 1 2) false))\n\
+      \    true (error \"variadic local frame changed arguments or nil locals\")))\n"
+  - name: Absent parameters leave large local frames nil
+    scm: "(begin\n  (define body (list 'list (list 'nil? (list 'var 0))\n    (list 'nil? (list 'var 4095))))\n \
+      \ (define inspect (jit (eval (optimize (list 'lambda nil body 4096)))))\n  (if (and (expression_equal? (inspect)\
+      \ (list true true))\n    (expression_equal? (inspect \"ignored input\") (list true true)))\n    true (error\
+      \ \"absent parameters populated local slots\")))\n"
+  - name: Fixed parameters retain their binding across large-frame matching
+    scm: "(begin\n  (define body (list 'match (list 'var 0) (list 'list 'a 'b)\n    (list 'list 'b 'a (list 'nil?\
+      \ (list 'var 4095))) '_ false))\n  (define project (jit (eval (optimize\n    (list 'lambda (list 'value) body\
+      \ 4096)))))\n  (if (and\n    (expression_equal? (project (list \"left\" \"right\")) (list \"right\" \"left\"\
+      \ true))\n    (equal? (project nil) false))\n    true (error \"fixed-parameter local frame changed match semantics\"\
+      )))\n"
+
 cleanup: []

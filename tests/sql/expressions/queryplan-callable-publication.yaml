@@ -321,6 +321,17 @@ test_cases:
     - true
     - false
     - false
+- name: Shared padded predicates preserve case padding and unknown IN results
+  scm: "(begin\n  (define code (publish_queryplan_callables\n    (list 'lambda (list 'left 'right 'probe)\n      (list 'list\n\
+    \        (list tsql_padded_text_equal 'left 'right \"utf8mb4_general_ci\")\n        (list tsql_padded_text_in (list 'quote\
+    \ (list nil \"a\")) 'probe \"utf8mb4_general_ci\"))) '()))\n  (define run (eval code))\n  (list (run \"a \" \"A\" \"missing\"\
+    ) (run \"a\" \"b\" \"a\")))"
+  expect:
+    result:
+    - - true
+      - null
+    - - false
+      - true
 - name: Shared text casts evaluate their original argument once
   scm: "(begin\n  (define calls (newsession)) (calls \"count\" 0)\n  (define code (publish_queryplan_callables\n    (list\
     \ 'lambda (list 'supplier)\n      (list tsql_cast_text (list 'supplier) 3 false \"utf-8\")) '()))\n  (define run (eval\

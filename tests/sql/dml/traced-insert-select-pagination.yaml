@@ -140,6 +140,25 @@ test_cases:
       result_not_contains:
         - "(sort rows"
         - "(slice sorted"
+  - name: "Scalar ordered derived relation stays in ordered scan operators returns the complete selected row"
+    max_time: 5.0
+    sql: |
+      SELECT candidate.id, candidate.label
+      FROM (
+        SELECT parent.id, label.label
+        FROM trace_limit_parent parent
+        LEFT JOIN trace_limit_label label ON label.id = parent.label_id
+        ORDER BY (
+          SELECT ranked.rank_value
+          FROM trace_limit_value ranked
+          WHERE ranked.id = parent.value_id
+          LIMIT 1
+        ) DESC, label.label ASC, parent.id ASC
+        LIMIT 1
+      ) candidate
+    expect:
+      rows: 1
+      data: [{id: 2, label: "alpha"}]
   - name: "INSERT SELECT reduces an ordered join with a scalar lookup key"
     max_time: 1.0
     max_plan_size: 20000
@@ -204,6 +223,44 @@ test_cases:
                  (equal? first_column later_column))
           true
           (error "pagination bounds fragmented the derived ORC column"))))
+  - name: Derived pagination returns the complete limited rows
+    max_time: 5.0
+    setup:
+    - sql: 'INSERT INTO trace_limit_parent (id, label_id, value_id)
+
+        VALUES (3, NULL, 300), (4, NULL, 400), (5, NULL, 500), (6, NULL, 600)
+
+        '
+    sql: "SELECT page.id\nFROM (\n  SELECT source.id FROM trace_limit_parent source\n  ORDER BY source.value_id LIMIT 2 OFFSET 1\n) page\nORDER BY page.id\n"
+    expect:
+      rows: 2
+      data:
+      - id: 2
+      - id: 3
+  - name: "Renamed derived pagination retains the larger result window"
+    max_time: 5.0
+    sql: |
+      SELECT renamed.id
+      FROM (
+        SELECT base.id FROM trace_limit_parent base
+        ORDER BY base.value_id LIMIT 5 OFFSET 1
+      ) renamed
+      ORDER BY renamed.id
+    expect:
+      rows: 5
+      data: [{id: 2}, {id: 3}, {id: 4}, {id: 5}, {id: 6}]
+  - name: "Repeated derived pagination retains the smaller result window"
+    max_time: 5.0
+    sql: |
+      SELECT page.id
+      FROM (
+        SELECT source.id FROM trace_limit_parent source
+        ORDER BY source.value_id LIMIT 2 OFFSET 1
+      ) page
+      ORDER BY page.id
+    expect:
+      rows: 2
+      data: [{id: 2}, {id: 3}]
   - name: "Empty multi-source derived LIMIT returns no row"
     sql: |
       SELECT candidate.id, candidate.label
@@ -238,6 +295,21 @@ test_cases:
         - "legacy_materialized"
         - "inner_select"
         - "__mat:"
+
+  - name: "Multi-source derived LIMIT stays a logical one-row carrier returns the complete selected row"
+    max_time: 5.0
+    sql: |
+      SELECT candidate.id, candidate.label
+      FROM (
+        SELECT parent.id, label.label
+        FROM trace_limit_parent parent
+        LEFT JOIN trace_limit_label label ON label.id = parent.label_id
+        ORDER BY label.label DESC
+        LIMIT 1
+      ) candidate
+    expect:
+      rows: 1
+      data: [{id: 1, label: "zeta"}]
 
   - name: SQL direct order retains higher scalar first key
     syntax: sql

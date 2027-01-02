@@ -212,6 +212,21 @@ test_cases:
             contains: ["administrator privileges"]
             not_contains: ["scheme_body_executed_after_revoke"]
 
+  - name: MySQL wire members can ensure their existing database without server authority
+    mysql:
+      username: auth_scan_nil_repro
+      password: secret123
+      database: memcp-tests-auth-landing
+      statements:
+        - sql: CREATE DATABASE IF NOT EXISTS `memcp-tests-auth-landing`
+        - sql: CREATE DATABASE IF NOT EXISTS mysql_member_forbidden
+          expect: {error: true, contains: [access denied]}
+        - sql: CREATE DATABASE `memcp-tests-auth-landing`
+          expect: {error: true, contains: [access denied]}
+        - sql: SELECT 1 AS retained
+          expect: {rows: 1, data: [{retained: 1}]}
+
+
 cleanup:
   - scm: (dropdatabase "memcp-tests-auth-landing" true)
   - sql: "DROP TABLE IF EXISTS tsql_auth_identity"

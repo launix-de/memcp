@@ -1,0 +1,490 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  syntax: tsql
+  isolated: true
+  description: Native immutable ROW assignment input retains original transaction, physical identities and full
+    selected tuples
+setup:
+- sql: DROP TABLE IF EXISTS bounded_self_target
+- sql: DROP TABLE IF EXISTS bounded_unkeyed_target
+- sql: DROP TABLE IF EXISTS bounded_unkeyed_source
+test_cases:
+- name: Bounded UPDATE freezes self-read assignment values before the first target effect
+  setup:
+  - sql: CREATE TABLE bounded_self_target(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO bounded_self_target VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET amount=q.amount+1 FROM bounded_self_target t CROSS APPLY (SELECT TOP(1) s.amount FROM bounded_self_target
+      s WHERE s.id<=t.id ORDER BY s.id ASC) q
+  - sql: SELECT id,amount FROM bounded_self_target ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 11
+      - id: 2
+        amount: 11
+      - id: 3
+        amount: 11
+  - sql: SET XACT_ABORT OFF
+    session_id: bounded_self_owner
+  - sql: BEGIN TRANSACTION
+    session_id: bounded_self_owner
+  - sql: UPDATE t SET amount=q.amount+1 FROM bounded_self_target t CROSS APPLY (SELECT TOP(1) s.amount FROM bounded_self_target
+      s WHERE s.id<=t.id ORDER BY s.id ASC) q
+    session_id: bounded_self_owner
+  - sql: SELECT id,amount FROM bounded_self_target ORDER BY id
+    session_id: bounded_self_owner
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 12
+      - id: 2
+        amount: 12
+      - id: 3
+        amount: 12
+  - sql: SELECT id,amount FROM bounded_self_target ORDER BY id
+    session_id: bounded_self_observer
+    expect:
+      rows: 3
+      data: &id001
+      - id: 1
+        amount: 11
+      - id: 2
+        amount: 11
+      - id: 3
+        amount: 11
+  - sql: ROLLBACK TRANSACTION
+    session_id: bounded_self_owner
+  - sql: SELECT id,amount FROM bounded_self_target ORDER BY id
+    session_id: bounded_self_observer
+    expect:
+      rows: 3
+      data: *id001
+  cleanup:
+  - scm: (begin (if (not (nil? (session "__memcp_tx"))) (tx_rollback session) true) true)
+  - sql: DROP TABLE IF EXISTS bounded_self_target
+  session_id: bounded_self_owner
+- name: Bounded UPDATE retains every unkeyed native target record without SQL-key deduplication
+  setup:
+  - sql: CREATE TABLE bounded_unkeyed_target(k INT,amount INT)
+  - sql: CREATE TABLE bounded_unkeyed_source(k INT,seq INT,amount INT)
+  - sql: INSERT INTO bounded_unkeyed_target VALUES(1,0),(1,0),(2,7)
+  - sql: INSERT INTO bounded_unkeyed_source VALUES(1,1,4),(1,2,9)
+  steps:
+  - sql: UPDATE t SET amount=q.amount FROM bounded_unkeyed_target t CROSS APPLY (SELECT TOP(1) s.amount FROM bounded_unkeyed_source
+      s WHERE s.k=t.k ORDER BY s.seq DESC) q
+  - sql: SELECT k,amount FROM bounded_unkeyed_target ORDER BY k,amount
+    expect:
+      rows: 3
+      data:
+      - k: 1
+        amount: 9
+      - k: 1
+        amount: 9
+      - k: 2
+        amount: 7
+  cleanup:
+  - sql: DROP TABLE IF EXISTS bounded_unkeyed_target
+  - sql: DROP TABLE IF EXISTS bounded_unkeyed_source
+- name: Frozen CROSS input preserves a target whose source row is absent
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+  - sql: CREATE TABLE frozen_row_boundary(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO frozen_row_boundary VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET amount=COALESCE(q.amount,98)+1 FROM frozen_row_boundary t CROSS APPLY (SELECT TOP(1) s.amount
+      FROM frozen_row_boundary s WHERE s.id<t.id ORDER BY s.id ASC) q
+  - sql: SELECT id,amount FROM frozen_row_boundary ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 10
+      - id: 2
+        amount: 11
+      - id: 3
+        amount: 11
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+- name: Frozen OUTER input reads the same old values before NULL-extension assignment
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+  - sql: CREATE TABLE frozen_row_boundary(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO frozen_row_boundary VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET amount=COALESCE(q.amount,98)+1 FROM frozen_row_boundary t OUTER APPLY (SELECT TOP(1) s.amount
+      FROM frozen_row_boundary s WHERE s.id<t.id ORDER BY s.id ASC) q
+  - sql: SELECT id,amount FROM frozen_row_boundary ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 99
+      - id: 2
+        amount: 11
+      - id: 3
+        amount: 11
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+- name: WHERE on missing OUTER row never converts rejected matched rows into missing rows
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+  - sql: CREATE TABLE frozen_row_boundary(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO frozen_row_boundary VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET amount=COALESCE(q.amount,98)+1 FROM frozen_row_boundary t OUTER APPLY (SELECT TOP(1) s.amount
+      FROM frozen_row_boundary s WHERE s.id<t.id ORDER BY s.id ASC) q WHERE q.amount IS NULL
+  - sql: SELECT id,amount FROM frozen_row_boundary ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 99
+      - id: 2
+        amount: 20
+      - id: 3
+        amount: 30
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+- name: Target predicate remains before the row choice and post-row predicate retains its scope
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+  - sql: CREATE TABLE frozen_row_boundary(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO frozen_row_boundary VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET amount=COALESCE(q.amount,98)+1 FROM frozen_row_boundary t CROSS APPLY (SELECT TOP(1) s.amount
+      FROM frozen_row_boundary s WHERE s.id<=t.id ORDER BY s.id ASC) q WHERE t.id>=2 AND q.amount=10
+  - sql: SELECT id,amount FROM frozen_row_boundary ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 10
+      - id: 2
+        amount: 11
+      - id: 3
+        amount: 11
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+- name: Frozen read admission preserves the target domain-key mutation refusal
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+  - sql: CREATE TABLE frozen_row_boundary(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO frozen_row_boundary VALUES(1,10),(2,20),(3,30)
+  steps:
+  - sql: UPDATE t SET id=t.id+10 FROM frozen_row_boundary t CROSS APPLY (SELECT TOP(1) s.amount FROM frozen_row_boundary
+      s WHERE s.id<=t.id ORDER BY s.id ASC) q
+    expect:
+      error: true
+      error_contains: joined UPDATE cannot change its target join columns yet
+  - sql: SELECT id,amount FROM frozen_row_boundary ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 10
+      - id: 2
+        amount: 20
+      - id: 3
+        amount: 30
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_row_boundary
+- name: One frozen whole-row choice supplies every assignment in the target tuple
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_tuple_boundary
+  - sql: CREATE TABLE frozen_tuple_boundary(id INT PRIMARY KEY,amount INT,chosen INT)
+  - sql: INSERT INTO frozen_tuple_boundary VALUES(1,10,NULL),(2,20,NULL),(3,30,NULL)
+  steps:
+  - sql: UPDATE t SET amount=q.amount+1,chosen=q.source_id FROM frozen_tuple_boundary t CROSS APPLY (SELECT TOP(1)
+      s.id AS source_id,s.amount FROM frozen_tuple_boundary s WHERE s.id<=t.id ORDER BY s.id ASC) q
+  - sql: SELECT id,amount,chosen FROM frozen_tuple_boundary ORDER BY id
+    expect:
+      rows: 3
+      data:
+      - id: 1
+        amount: 11
+        chosen: 1
+      - id: 2
+        amount: 11
+        chosen: 1
+      - id: 3
+        amount: 11
+        chosen: 1
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_tuple_boundary
+- name: mysql singleton derived UPDATE chooses one ordered row even without a source key
+  syntax: mysql
+  setup:
+  - sql: DROP TABLE IF EXISTS bounded_lookup_target
+  - sql: DROP TABLE IF EXISTS bounded_lookup_source
+  - sql: CREATE TABLE bounded_lookup_target(id INT PRIMARY KEY,amount INT)
+  - sql: CREATE TABLE bounded_lookup_source(id INT,amount INT)
+  - sql: INSERT INTO bounded_lookup_target VALUES(1,10),(2,20),(3,30)
+  - sql: INSERT INTO bounded_lookup_source VALUES(2,42),(1,41),(2,40)
+  steps:
+  - sql: UPDATE bounded_lookup_target t JOIN (SELECT id,amount FROM bounded_lookup_source WHERE amount>100 ORDER BY amount DESC LIMIT 1) q ON t.id=q.id SET amount=q.amount
+    expect: {affected_rows: 0}
+  - sql: UPDATE bounded_lookup_target t JOIN (SELECT id,amount FROM bounded_lookup_source WHERE amount>0 ORDER BY amount DESC LIMIT 1) q ON t.id=q.id SET amount=q.amount
+    expect: {affected_rows: 1}
+  - sql: SELECT id,amount FROM bounded_lookup_target ORDER BY id
+    expect:
+      rows: 3
+      data: [{id: 1, amount: 10}, {id: 2, amount: 42}, {id: 3, amount: 30}]
+  cleanup:
+  - sql: DROP TABLE bounded_lookup_source
+  - sql: DROP TABLE bounded_lookup_target
+- name: postgresql singleton derived UPDATE chooses one ordered row even without a source key
+  syntax: postgresql
+  setup:
+  - sql: DROP TABLE IF EXISTS bounded_lookup_target
+  - sql: DROP TABLE IF EXISTS bounded_lookup_source
+  - sql: CREATE TABLE bounded_lookup_target(id INT PRIMARY KEY,amount INT)
+  - sql: CREATE TABLE bounded_lookup_source(id INT,amount INT)
+  - sql: INSERT INTO bounded_lookup_target VALUES(1,10),(2,20),(3,30)
+  - sql: INSERT INTO bounded_lookup_source VALUES(2,42),(1,41),(2,40)
+  steps:
+  - sql: UPDATE bounded_lookup_target t SET amount=q.amount FROM (SELECT id,amount FROM bounded_lookup_source WHERE amount>100 ORDER BY amount DESC LIMIT 1) q WHERE t.id=q.id
+    expect: {affected_rows: 0}
+  - sql: UPDATE bounded_lookup_target t SET amount=q.amount FROM (SELECT id,amount FROM bounded_lookup_source WHERE amount>0 ORDER BY amount DESC LIMIT 1) q WHERE t.id=q.id
+    expect: {affected_rows: 1}
+  - sql: SELECT id,amount FROM bounded_lookup_target ORDER BY id
+    expect:
+      rows: 3
+      data: [{id: 1, amount: 10}, {id: 2, amount: 42}, {id: 3, amount: 30}]
+  cleanup:
+  - sql: DROP TABLE bounded_lookup_source
+  - sql: DROP TABLE bounded_lookup_target
+- name: tsql singleton derived UPDATE chooses one ordered row even without a source key
+  syntax: tsql
+  setup:
+  - sql: DROP TABLE IF EXISTS bounded_lookup_target
+  - sql: DROP TABLE IF EXISTS bounded_lookup_source
+  - sql: CREATE TABLE bounded_lookup_target(id INT PRIMARY KEY,amount INT)
+  - sql: CREATE TABLE bounded_lookup_source(id INT,amount INT)
+  - sql: INSERT INTO bounded_lookup_target VALUES(1,10),(2,20),(3,30)
+  - sql: INSERT INTO bounded_lookup_source VALUES(2,42),(1,41),(2,40)
+  steps:
+  - sql: UPDATE t SET amount=q.amount FROM bounded_lookup_target t JOIN (SELECT TOP(1) id,amount FROM bounded_lookup_source WHERE amount>100 ORDER BY amount DESC) q ON t.id=q.id
+    expect: {affected_rows: 0}
+  - sql: UPDATE t SET amount=q.amount FROM bounded_lookup_target t JOIN (SELECT TOP(1) id,amount FROM bounded_lookup_source WHERE amount>0 ORDER BY amount DESC) q ON t.id=q.id
+    expect: {affected_rows: 1}
+  - sql: SELECT id,amount FROM bounded_lookup_target ORDER BY id
+    expect:
+      rows: 3
+      data: [{id: 1, amount: 10}, {id: 2, amount: 42}, {id: 3, amount: 30}]
+  cleanup:
+  - sql: DROP TABLE bounded_lookup_source
+  - sql: DROP TABLE bounded_lookup_target
+- name: tsql joined UPDATE reads each original link once before replacing it
+  syntax: tsql
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_link_target
+  - sql: DROP TABLE IF EXISTS frozen_link_source
+  - sql: CREATE TABLE frozen_link_target(id INT PRIMARY KEY,link INT,amount INT)
+  - sql: CREATE TABLE frozen_link_source(id INT PRIMARY KEY,next_id INT,delta INT)
+  - sql: INSERT INTO frozen_link_target VALUES(1,1,7),(2,2,8),(3,1,9),(4,NULL,10),(5,9,11),(6,2,12)
+  - sql: INSERT INTO frozen_link_source VALUES(1,2,100),(2,3,200),(3,1,300)
+  steps:
+  - sql: UPDATE t SET link=s.next_id, amount=t.amount+s.delta FROM frozen_link_source s JOIN frozen_link_target t ON t.link=s.id WHERE t.id<6
+    expect: {affected_rows: 3}
+  - sql: SELECT id,link,amount FROM frozen_link_target ORDER BY id
+    expect:
+      rows: 6
+      data:
+      - {id: 1, link: 2, amount: 107}
+      - {id: 2, link: 3, amount: 208}
+      - {id: 3, link: 2, amount: 109}
+      - {id: 4, link: null, amount: 10}
+      - {id: 5, link: 9, amount: 11}
+      - {id: 6, link: 2, amount: 12}
+  cleanup:
+  - sql: DROP TABLE frozen_link_source
+  - sql: DROP TABLE frozen_link_target
+- name: postgresql joined UPDATE reads each original link once before replacing it
+  syntax: postgresql
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_link_target
+  - sql: DROP TABLE IF EXISTS frozen_link_source
+  - sql: CREATE TABLE frozen_link_target(id INT PRIMARY KEY,link INT,amount INT)
+  - sql: CREATE TABLE frozen_link_source(id INT PRIMARY KEY,next_id INT,delta INT)
+  - sql: INSERT INTO frozen_link_target VALUES(1,1,7),(2,2,8),(3,1,9),(4,NULL,10),(5,9,11),(6,2,12)
+  - sql: INSERT INTO frozen_link_source VALUES(1,2,100),(2,3,200),(3,1,300)
+  steps:
+  - sql: UPDATE frozen_link_target AS t SET link=s.next_id, amount=t.amount+s.delta FROM frozen_link_source AS s WHERE t.link=s.id AND t.id<6
+    expect: {affected_rows: 3}
+  - sql: SELECT id,link,amount FROM frozen_link_target ORDER BY id
+    expect:
+      rows: 6
+      data:
+      - {id: 1, link: 2, amount: 107}
+      - {id: 2, link: 3, amount: 208}
+      - {id: 3, link: 2, amount: 109}
+      - {id: 4, link: null, amount: 10}
+      - {id: 5, link: 9, amount: 11}
+      - {id: 6, link: 2, amount: 12}
+  cleanup:
+  - sql: DROP TABLE frozen_link_source
+  - sql: DROP TABLE frozen_link_target
+- name: sql joined UPDATE reads each original link once before replacing it
+  syntax: sql
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_link_target
+  - sql: DROP TABLE IF EXISTS frozen_link_source
+  - sql: CREATE TABLE frozen_link_target(id INT PRIMARY KEY,link INT,amount INT)
+  - sql: CREATE TABLE frozen_link_source(id INT PRIMARY KEY,next_id INT,delta INT)
+  - sql: INSERT INTO frozen_link_target VALUES(1,1,7),(2,2,8),(3,1,9),(4,NULL,10),(5,9,11),(6,2,12)
+  - sql: INSERT INTO frozen_link_source VALUES(1,2,100),(2,3,200),(3,1,300)
+  steps:
+  - sql: UPDATE frozen_link_target t JOIN frozen_link_source s ON t.link=s.id SET t.link=s.next_id, t.amount=t.amount+s.delta WHERE t.id<6
+    expect: {affected_rows: 3}
+  - sql: SELECT id,link,amount FROM frozen_link_target ORDER BY id
+    expect:
+      rows: 6
+      data:
+      - {id: 1, link: 2, amount: 107}
+      - {id: 2, link: 3, amount: 208}
+      - {id: 3, link: 2, amount: 109}
+      - {id: 4, link: null, amount: 10}
+      - {id: 5, link: 9, amount: 11}
+      - {id: 6, link: 2, amount: 12}
+  cleanup:
+  - sql: DROP TABLE frozen_link_source
+  - sql: DROP TABLE frozen_link_target
+- name: Joined key replacement retains duplicate target identities and rolls back both rows
+  syntax: tsql
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_link_target
+  - sql: DROP TABLE IF EXISTS frozen_link_source
+  - sql: CREATE TABLE frozen_link_target(link INT,amount INT)
+  - sql: CREATE TABLE frozen_link_source(id INT PRIMARY KEY,next_id INT)
+  - sql: INSERT INTO frozen_link_target VALUES(1,7),(1,7),(9,9)
+  - sql: INSERT INTO frozen_link_source VALUES(1,2),(2,3)
+  steps:
+  - sql: BEGIN TRANSACTION
+    session_id: frozen_link_owner
+  - sql: UPDATE t SET link=s.next_id,amount=t.amount+1 FROM frozen_link_target t JOIN frozen_link_source s ON t.link=s.id
+    session_id: frozen_link_owner
+    expect: {affected_rows: 2}
+  - sql: SELECT link,amount FROM frozen_link_target ORDER BY link
+    session_id: frozen_link_owner
+    expect:
+      rows: 3
+      data: [{link: 2, amount: 8}, {link: 2, amount: 8}, {link: 9, amount: 9}]
+  - sql: SELECT link,amount FROM frozen_link_target ORDER BY link
+    session_id: frozen_link_observer
+    expect:
+      rows: 3
+      data: [{link: 1, amount: 7}, {link: 1, amount: 7}, {link: 9, amount: 9}]
+  - sql: ROLLBACK TRANSACTION
+    session_id: frozen_link_owner
+  - sql: SELECT link,amount FROM frozen_link_target ORDER BY link
+    session_id: frozen_link_owner
+    expect:
+      rows: 3
+      data: [{link: 1, amount: 7}, {link: 1, amount: 7}, {link: 9, amount: 9}]
+  cleanup:
+  - scm: (begin (if (not (nil? (session "__memcp_tx"))) (tx_rollback session) true) true)
+    session_id: frozen_link_owner
+  - sql: DROP TABLE IF EXISTS frozen_link_source
+  - sql: DROP TABLE IF EXISTS frozen_link_target
+- name: Joined key changes deliver one set of transition rows per statement including an empty match
+  syntax: tsql
+  setup:
+  - sql: DROP TABLE IF EXISTS frozen_link_target
+  - sql: DROP TABLE IF EXISTS frozen_link_source
+  - sql: DROP TABLE IF EXISTS frozen_link_log
+  - sql: CREATE TABLE frozen_link_target(id INT PRIMARY KEY,link INT)
+  - sql: CREATE TABLE frozen_link_source(id INT PRIMARY KEY,next_id INT)
+  - sql: CREATE TABLE frozen_link_log(id INT,link INT,phase INT)
+  - sql: INSERT INTO frozen_link_target VALUES(1,1),(2,1),(3,2)
+  - sql: INSERT INTO frozen_link_source VALUES(1,2),(2,3)
+  - sql: |
+      CREATE TRIGGER frozen_link_audit ON frozen_link_target AFTER UPDATE AS
+      BEGIN
+        SET NOCOUNT ON
+        INSERT INTO frozen_link_log SELECT id,link,1 FROM deleted
+        INSERT INTO frozen_link_log SELECT id,link,2 FROM inserted
+        INSERT INTO frozen_link_log SELECT 0,COUNT(*),0 FROM inserted
+      END
+  steps:
+  - sql: UPDATE t SET link=s.next_id FROM frozen_link_target t JOIN frozen_link_source s ON t.link=s.id WHERE t.id=2
+    expect: {affected_rows: 1}
+  - sql: UPDATE t SET link=s.next_id FROM frozen_link_target t JOIN frozen_link_source s ON t.link=s.id WHERE t.id=4
+    expect: {affected_rows: 0}
+  - sql: SELECT id,link FROM frozen_link_target ORDER BY id
+    expect:
+      rows: 3
+      data: [{id: 1, link: 1}, {id: 2, link: 2}, {id: 3, link: 2}]
+  - sql: SELECT id,link,phase FROM frozen_link_log ORDER BY phase,link
+    expect:
+      rows: 4
+      data:
+      - {id: 0, link: 0, phase: 0}
+      - {id: 0, link: 1, phase: 0}
+      - {id: 2, link: 1, phase: 1}
+      - {id: 2, link: 2, phase: 2}
+  cleanup:
+  - sql: DROP TABLE IF EXISTS frozen_link_target
+  - sql: DROP TABLE IF EXISTS frozen_link_source
+  - sql: DROP TABLE IF EXISTS frozen_link_log
+- name: tsql self update copies original predecessor values including NULL
+  syntax: tsql
+  setup:
+  - sql: DROP TABLE IF EXISTS original_chain
+  - sql: CREATE TABLE original_chain(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO original_chain VALUES(1,10),(2,NULL),(3,30),(4,40)
+  steps:
+  - sql: UPDATE t SET amount=s.amount FROM original_chain AS t INNER JOIN original_chain AS s ON s.id=t.id-1
+    expect: {affected_rows: 3}
+  - sql: SELECT id,amount FROM original_chain ORDER BY id
+    expect:
+      rows: 4
+      data:
+      - {id: 1, amount: 10}
+      - {id: 2, amount: 10}
+      - {id: 3, amount: null}
+      - {id: 4, amount: 30}
+  cleanup:
+  - sql: DROP TABLE original_chain
+- name: postgresql self update copies original predecessor values including NULL
+  syntax: postgresql
+  setup:
+  - sql: DROP TABLE IF EXISTS original_chain
+  - sql: CREATE TABLE original_chain(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO original_chain VALUES(1,10),(2,NULL),(3,30),(4,40)
+  steps:
+  - sql: UPDATE original_chain AS t SET amount=s.amount FROM original_chain AS s WHERE s.id=t.id-1
+    expect: {affected_rows: 3}
+  - sql: SELECT id,amount FROM original_chain ORDER BY id
+    expect:
+      rows: 4
+      data:
+      - {id: 1, amount: 10}
+      - {id: 2, amount: 10}
+      - {id: 3, amount: null}
+      - {id: 4, amount: 30}
+  cleanup:
+  - sql: DROP TABLE original_chain
+- name: sql self update copies original predecessor values including NULL
+  syntax: sql
+  setup:
+  - sql: DROP TABLE IF EXISTS original_chain
+  - sql: CREATE TABLE original_chain(id INT PRIMARY KEY,amount INT)
+  - sql: INSERT INTO original_chain VALUES(1,10),(2,NULL),(3,30),(4,40)
+  steps:
+  - sql: UPDATE original_chain AS t JOIN original_chain AS s ON s.id=t.id-1 SET t.amount=s.amount
+    expect: {affected_rows: 3}
+  - sql: SELECT id,amount FROM original_chain ORDER BY id
+    expect:
+      rows: 4
+      data:
+      - {id: 1, amount: 10}
+      - {id: 2, amount: 10}
+      - {id: 3, amount: null}
+      - {id: 4, amount: 30}
+  cleanup:
+  - sql: DROP TABLE original_chain
