@@ -1,0 +1,67 @@
+# Copyright (C) 2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Standalone index names follow public table declarations and preserve unique constraints
+setup:
+- sql: DROP TABLE IF EXISTS ix_binding
+- sql: CREATE TABLE ix_binding(id INT PRIMARY KEY, label INT, extra INT, CONSTRAINT uq_binding_extra UNIQUE(extra))
+- sql: INSERT INTO ix_binding VALUES(1,11,101),(2,22,202)
+- sql: EXEC sp_rename N'dbo.ix_binding.label', N'public_label', N'COLUMN'
+cleanup:
+- sql: DROP TABLE IF EXISTS ix_binding
+test_cases:
+- name: Retired column names cannot bind a new index
+  sql: CREATE INDEX ix_binding_label ON ix_binding(label)
+  expect: {error: true, contains: "unknown index column"}
+- name: Current names resolve after rename for both key columns and includes
+  sql: CREATE INDEX ix_binding_label ON ix_binding(public_label DESC) INCLUDE (extra)
+- name: The same name cannot identify a second declaration
+  sql: CREATE INDEX ix_binding_label ON ix_binding(extra)
+  expect: {error: true, contains: "index already exists"}
+- name: Nonunique declarations permit duplicate values
+  sql: INSERT INTO ix_binding VALUES (3,11,303)
+  expect: {affected_rows: 1}
+- name: Rolling back a drop restores the name without changing data
+  tds:
+    statements:
+    - sql: BEGIN TRANSACTION
+    - sql: DROP INDEX ix_binding_label ON ix_binding
+    - sql: CREATE INDEX ix_binding_label ON ix_binding(id) INCLUDE(public_label)
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT id,public_label,extra FROM ix_binding ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - {id: 1, public_label: 11, extra: 101}
+        - {id: 2, public_label: 22, extra: 202}
+        - {id: 3, public_label: 11, extra: 303}
+- name: A unique constraint is independent of the standalone index
+  sql: DROP INDEX uq_binding_extra ON ix_binding
+  expect: {error: true}
+- name: The unique constraint still enforces the declared values
+  sql: INSERT INTO ix_binding VALUES(4,44,101)
+  expect: {error: true}
+- name: Restart after rollback
+  syntax: mysql
+  sql: SHUTDOWN
+- name: The restored standalone declaration still owns its name
+  sql: DROP INDEX ix_binding_label ON ix_binding
+- name: An absent standalone index requires IF EXISTS
+  sql: DROP INDEX ix_binding_label ON ix_binding
+  expect: {error: true, contains: "index does not exist"}
+- name: IF EXISTS accepts the retired name
+  sql: DROP INDEX IF EXISTS ix_binding_label ON ix_binding
+- name: Rejected writes and index retirement leave every row intact
+  sql: SELECT id,public_label,extra FROM ix_binding ORDER BY id
+  expect:
+    rows: 3
+    data:
+    - {id: 1, public_label: 11, extra: 101}
+    - {id: 2, public_label: 22, extra: 202}
+    - {id: 3, public_label: 11, extra: 303}
+- name: Duplicate public columns are invalid even in a filtered definition
+  sql: CREATE INDEX ix_repeated ON ix_binding(public_label, PUBLIC_LABEL) WHERE extra > 0
+  expect: {error: true, contains: "duplicate index column"}

@@ -1,4 +1,4 @@
-/* Copyright (C) 2026 Carl-Philip Hänsch
+/* Copyright (C) 2026-2027 Carl-Philip Hänsch
 SPDX-License-Identifier: GPL-3.0-or-later */
 
 /* TSQL lexemes own their token boundary. A numeric token can directly precede
@@ -150,6 +150,7 @@ Their values preserve the grammar's declared spelling. */
 (define tsql_keyword_raiserror (tsql_keyword_parser "RAISERROR"))
 (define tsql_keyword_rand (tsql_keyword_parser "RAND"))
 (define tsql_keyword_read (tsql_keyword_parser "READ"))
+(define tsql_keyword_rebuild (tsql_keyword_parser "REBUILD"))
 (define tsql_keyword_references (tsql_keyword_parser "REFERENCES"))
 (define tsql_keyword_reorder (tsql_keyword_parser "REORDER"))
 (define tsql_keyword_repeatable (tsql_keyword_parser "REPEATABLE"))
@@ -158,6 +159,7 @@ Their values preserve the grammar's declared spelling. */
 (define tsql_keyword_right_shift (tsql_keyword_parser "RIGHT_SHIFT"))
 (define tsql_keyword_rollback (tsql_keyword_parser "ROLLBACK"))
 (define tsql_keyword_row (tsql_keyword_parser "ROW"))
+(define tsql_keyword_rowguidcol (tsql_keyword_parser "ROWGUIDCOL"))
 (define tsql_keyword_rows (tsql_keyword_parser "ROWS"))
 (define tsql_keyword_scope_identity (tsql_keyword_parser "SCOPE_IDENTITY"))
 (define tsql_keyword_select (tsql_keyword_parser "SELECT"))

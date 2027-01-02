@@ -1,4 +1,4 @@
-/* Copyright (C) 2026 Carl-Philip Hänsch
+/* Copyright (C) 2026-2027 Carl-Philip Hänsch
 SPDX-License-Identifier: GPL-3.0-or-later */
 
 (import "tsql-parser.scm")
@@ -30,11 +30,11 @@ Only this frontend interprets the declaration; storage has no alias registry. */
 
 /* Alias DDL and database lifecycle share the common SQL DDL gate. Reads and
 DML never acquire it; the database must still exist once ownership is held. */
-(define tsql_type_ddl (lambda (database tx operation) (begin
+(define tsql_type_ddl (lambda (database tx explicit operation) (begin
 	/* Catalog-row writes and native column publication do not yet share a
 	transactional DDL contract. Refuse transaction-local DDL before either one
 	changes, matching the frontend's source-procedure DDL restriction. */
-	(if (tx_requires_query_local_cache tx) (error "alias DDL inside explicit transactions is not supported") true)
+	(if explicit (error "alias DDL inside explicit transactions is not supported") true)
 	(sql_database_ddl database tx (lambda () (begin
 		/* This catalog enumeration is DDL-only, never a planner lookup. */
 		(if (nil? (show database)) (error "database does not exist: " database) true)
@@ -74,6 +74,7 @@ relation as the case-insensitive declaration lookup. */
 				(error "alias type no longer exists: " type))) nil))))
 (define tsql_effective_column (lambda (column planning_session tx)
 	(if (nil? column) nil (begin
+		(define column (set_assoc column "IsRowGuidCol" (tsql_row_guid_column? column)))
 		(define alias (tsql_alias_declaration (column "RawType") planning_session tx))
 		(if (nil? alias) column
 			(set_assoc (set_assoc (set_assoc (set_assoc column "DeclaredType" (column "RawType"))
@@ -151,7 +152,7 @@ owner slot; arbitrary six-element expressions are never inferred as sources. */
 	(define compiler (tsql_column_compiler planning_session))
 	(build_dml_plan name alias (tsql_bind_column_compilers query compiler) planning_session tx))))
 (define create_sql_type_alias (lambda (database name base dimensions nullable tx)
-	(tsql_type_ddl database tx (lambda () (begin
+	(tsql_type_ddl database tx (tx_requires_query_local_cache tx) (lambda () (begin
 		/* Until colliding user aliases have a bound precedence contract, reject
 		the ambiguity explicitly instead of shadowing the built-in declaration. */
 		(if (equal?? name "sysname") (error "user alias colliding with built-in type is not supported") true)
@@ -164,7 +165,7 @@ owner slot; arbitrary six-element expressions are never inferred as sources. */
 			(list (list database name native_type (json_encode native_dimensions) nullable)))
 		true)))))
 (define drop_sql_type_alias (lambda (database name ifexists tx)
-	(tsql_type_ddl database tx (lambda () (begin
+	(tsql_type_ddl database tx (tx_requires_query_local_cache tx) (lambda () (begin
 		(define alias (tsql_find_type_alias database name nil))
 		(if (nil? alias) (if ifexists false (error "alias type does not exist: " name)) (begin
 			(define qualified (tsql_qualified_type database (alias "name")))
@@ -217,20 +218,32 @@ owner slot; arbitrary six-element expressions are never inferred as sources. */
 		(define base (coalesceNil (contract "base_type") (contract "type")))
 		(define native_dimensions (contract "dimensions"))
 		(define options (cdr attributes))
+		(if (options "rowguidcol")
+			(if (and (equal? base "UNIQUEIDENTIFIER") (nil? (contract "id"))) true
+				(error "ROWGUIDCOL requires the native UNIQUEIDENTIFIER declaration")) true)
 		(if (and (has? '("ROWVERSION" "TIMESTAMP") base)
 			(or (has_assoc? options "default") (has_assoc? options "default_expression")))
 			(error "generated version column cannot have a DEFAULT declaration") true)
 		(define null_options (if (or (nil? (contract "base_type")) (has_assoc? options "null")) options
 			(append options "null" (contract "nullable"))))
+		/* Effective alias nullability is known here. NOT NULL ADD initializes
+		historical rows even when the spelling omitted an explicit NOT NULL. */
+		(define historical_options (if (and (has_assoc? null_options "fill_existing")
+			(has_assoc? null_options "null") (not (null_options "null")))
+			(set_assoc null_options "fill_existing" true) null_options))
 		(if (and (contract "id") (null_options "auto_increment"))
 			(error "IDENTITY alias declarations are not yet supported") true)
-		(define identity_options (tsql_identity_attributes base native_dimensions null_options))
+		(define identity_options (tsql_identity_attributes base native_dimensions historical_options))
 		/* Frozen defaults use the same frontend conversion as explicit writes.
 		The existing native default field remains their only persisted value. */
 		(define default_options (if (has_assoc? identity_options "default")
 			(set_assoc identity_options "default" (eval (sql_type_formula '()
 				(tsql_cast_expr (identity_options "default") base native_dimensions)))) identity_options))
-		(define published_options (if (contract "id") (append default_options "__tsql_alias_id" (contract "id")) default_options))
+		(define marked_options (if (default_options "rowguidcol")
+			(append (merge (extract_assoc default_options (lambda (key value)
+				(if (equal? key "rowguidcol") '() (list key value)))))
+				"properties" (list (quote list) "tsql.rowguidcol" true)) default_options))
+		(define published_options (if (contract "id") (append marked_options "__tsql_alias_id" (contract "id")) marked_options))
 		(list (quote list) "column" name (tsql_storage_type (contract "type"))
 			(cons (quote list) native_dimensions) (cons (quote list) published_options)))
 	_ definition)))
@@ -240,18 +253,100 @@ owner slot; arbitrary six-element expressions are never inferred as sources. */
 			(error "alias declaration changed before DDL execution")) true)
 	(merge (extract_assoc attributes (lambda (key value)
 		(if (equal? key "__tsql_alias_id") '() (list key value))))))))
-(define tsql_add_columns (lambda (database name columns tx) (begin
+(define tsql_rebuild_relation (lambda (database name tx) (begin
+	(define handle (table database false name false tx))
+	(if (nil? handle) (tsql_raise_error 4902 (concat "table does not exist: " name) 1) true)
+	/* Rebuild uses the native parallel storage operator. Completion and I/O
+	failure belong to that owner; no textual status is interpreted as success. */
+	(rebuild handle true false tx true)
+	0)))
+
+(define tsql_add_column_initializer (lambda (type dimensions attributes clock)
+	(match (toUpper (coalesceNil (attributes "default_expression") ""))
+		/* This callable is only constructed during declaration preflight. The
+		actual native historical-row sink requests its value after admission;
+		all clock columns in that ADD share the one lazy source instant. */
+		"CURRENT_TIMESTAMP" (once (lambda ()
+			(eval (sql_type_formula '()
+				(tsql_cast_expr (list 'sql_type_expr (list 'quote (clock)) "DATETIME" nil) type dimensions)))))
+		"NEWID" (lambda () (uuid_v4))
+		"UUID_V4" (lambda () (uuid_v4))
+		"UUIDV4" (lambda () (uuid_v4))
+		"GEN_RANDOM_UUID" (lambda () (uuid_v4))
+		"UUID_GENERATE_V4" (lambda () (uuid_v4))
+		"UUID_V7" (lambda () (uuid_v7))
+		"UUIDV7" (lambda () (uuid_v7))
+		_ nil)))
+
+(define tsql_existing_primary? (lambda (target tx)
+	(find ((show target "constraints" tx) "Unique") (lambda (key) (equal? (key "Id") "PRIMARY")) nil)))
+(define tsql_add_columns (lambda (database name columns tx session) (begin
+	/* Validate under the original schema writer before any sibling effects.
+	The retained transaction lease also covers the existing atomic initialized
+	producer below; do not nest that producer in another checked statement. */
+	(define versions (filter columns (lambda (column)
+		(has? (list "ROWVERSION" "TIMESTAMP") (toUpper (nth column 2))))))
+	(define primary_count (count (filter columns (lambda (column) ((nth column 4) "primary")))))
+	(if (and (empty_list? versions) (equal? primary_count 0)) true (begin
+		(define handle (table database false name false tx))
+		(with_schema_mutation (list handle) tx (lambda (binding) (begin
+			(if (or (> primary_count 1) (and (> primary_count 0) (tsql_existing_primary? handle binding)))
+				(tsql_raise_error 1779 (concat "Table '" name "' already has a primary key defined on it.") 1) true)
+			(if (and (not (empty_list? versions)) (or (> (count versions) 1)
+				(find (get_schema database name binding) (lambda (column)
+					(has? (list "ROWVERSION" "TIMESTAMP") (toUpper (column "RawType")))) nil)))
+				(tsql_raise_error 2738 "only one generated version column is allowed" 1) true))))))
+	/* Allocation is inert: no clock is sampled while checking any sibling.
+	Empty or nullable-without-VALUES history need not request it at all. */
+	(define clock (once (lambda () (convert_tz (now) "UTC" "SYSTEM"))))
+	(define marked (tsql_validate_row_guid_definitions columns))
+	(if (find columns (lambda (column) (begin
+		(define options (nth column 4))
+		(and (tsql_row_guid_definition? column)
+			(or (equal?? (coalesceNil (options "default_expression") "") "CURRENT_TIMESTAMP")
+				(nil? (tsql_add_column_initializer (nth column 2) (nth column 3) options clock)))
+			(or (identical? (options "null") false) (has_assoc? options "default")
+				(has_assoc? options "default_expression"))))))
+		(error "ROWGUIDCOL in ALTER ADD requires its atomic initialized declaration") true)
 	(define publish (lambda () (begin
 		/* Validate every alias identity before changing any column. */
 		(define published_columns (map columns (lambda (column) (match column
 			'("column" column_name type dimensions attributes)
 			(list column_name type dimensions (tsql_publish_alias_attributes type attributes))))))
-		(reduce published_columns (lambda (_ column) (match column '(column_name type dimensions attributes)
-			(if (sql_create_column (table database false name false tx) column_name type dimensions
-				(merge (sql_add_column_attributes attributes) '("name_ignorecase" true)) tx) true
-				(error "column already exists: " column_name)))) true))))
+		(define initialized (find published_columns (lambda (column) (not (nil? (tsql_add_column_initializer (nth column 1) (nth column 2) (nth column 3) clock)))) nil))
+		(define identities (filter published_columns (lambda (column) ((nth column 3) "auto_increment"))))
+		(if (> (count identities) 1) (error "only one IDENTITY column is allowed") true)
+		(if (or initialized marked (not (empty_list? identities)))
+			(begin (define handle (table database false name false tx))
+				(define collation (get_assoc (show handle true) "Collation"))
+				(define allocator (if (empty_list? identities) nil (table_id_state handle tx)))
+				(createcolumns handle (map published_columns (lambda (column)
+					(match column (list column_name type dimensions attributes) (begin
+						(define destination (if (equal?? (coalesceNil (attributes "default_expression") "") "CURRENT_TIMESTAMP") (tsql_alias_declaration type nil tx) nil))
+						(define initializer (if (attributes "auto_increment")
+							(begin (define seed (coalesceNil (attributes "identity_seed") 1))
+								(define maximum (tsql_identity_maximum type dimensions))
+								(if (and (>= seed 1) (<= seed maximum)) true (error "IDENTITY seed exceeds the declared range"))
+								(list "table-id" 1 (allocator "token") (concat seed) (concat maximum)))
+							(tsql_add_column_initializer (if destination (destination "base_type") type) (if destination (destination "dimensions") dimensions) attributes clock)))
+						(define attributes (sql_add_column_attributes (filter_assoc attributes (lambda (key _value) (not (equal? key "identity_seed"))))))
+						(define attributes (if (if (attributes "properties") ((attributes "properties") "tsql.rowguidcol") false) (append attributes "exclusive_properties" (list "tsql.rowguidcol")) attributes))
+						(list column_name type dimensions (sql_column_collation_defaults type (append attributes "name_ignorecase" true) collation) initializer))))) tx))
+			(begin
+				/* Ordinary siblings share one statement undo just like the initialized
+				batch. A later name conflict must leave prior statements intact. */
+				(define handle (table database false name false tx))
+				(define append_columns (lambda (binding)
+					(reduce published_columns (lambda (_ column)
+						(match column (list column_name type dimensions attributes)
+							(if (sql_create_column handle column_name type dimensions
+								(merge (sql_add_column_attributes attributes) (list "name_ignorecase" true)) binding)
+								true (error (list "column-declaration-conflict" "name" name column_name))))) true)))
+				(if (> (count published_columns) 1)
+					(with_schema_mutation (list handle) tx append_columns)
+					(append_columns tx)))))))
 	(if (find columns (lambda (column) (has_assoc? (nth column 4) "__tsql_alias_id")))
-		(tsql_type_ddl database tx publish) (publish)))))
+		(tsql_type_ddl database tx (session "transaction") publish) (publish)))))
 
 /* Transport tuples describe bytes and unscaled coefficients only. Their SQL
 meaning is chosen here from the request's declaration, not in the Go bridge. */
@@ -301,6 +396,9 @@ remains unsupported until its full declared offset can be preserved. */
 	(define value (parameter "value"))
 	(define wire (parameter "type"))
 	(if (nil? value) nil
+		(equal? (wire "kind") 36) (begin
+			(if (equal? (wire "size") 16) true (error "invalid GUID parameter width"))
+			(uuid_from_bin value))
 		(equal? (wire "kind") 110) (begin
 			(define small (tds_money_small? wire))
 			/* This checks the codec's integer payload contract. The descriptor,
@@ -356,6 +454,7 @@ its date and clock. SQL declarations select the descriptor before any rows. */
 		"offset" 0))))
 (define tds_result_value (lambda (descriptor value) (if (nil? value) nil
 	(match (descriptor "kind")
+		36 (list "bytes" (uuid_to_bin value))
 		40 (tds_temporal_result_value descriptor value)
 		41 (tds_temporal_result_value descriptor value)
 		42 (tds_temporal_result_value descriptor value)
@@ -399,11 +498,12 @@ value; the wire descriptor and SQL declaration own the type independently. */
 		(define contract (tsql_effective_parameter_contract (cadr declaration)))
 		(define parameter (named name))
 		(define wire (parameter "type"))
-		(if (not (has? '(31 38 40 41 42 43 104 106 108 109 110 111 165 167 173 175 231 239) (wire "kind")))
+		(if (not (has? '(31 36 38 40 41 42 43 104 106 108 109 110 111 165 167 173 175 231 239) (wire "kind")))
 			(error "unsupported T-SQL parameter wire type: " (wire "kind")) true)
 		/* A supplied NULL needs no numeric representation or conversion. Its SQL
 		contract still comes exclusively from the declaration. */
 		(define source_type (match (wire "kind")
+			36 "UNIQUEIDENTIFIER"
 			38 "BIGINT" 104 "BIT" 106 "DECIMAL" 108 "NUMERIC" 109 "FLOAT"
 			40 "DATE" 41 "TIME" 42 "DATETIME2" 43 "DATETIMEOFFSET"
 			111 (if (equal? (wire "size") 4) "SMALLDATETIME" "DATETIME")
@@ -669,7 +769,7 @@ control state. Every predicate/leaf gets the normal cancellable statement scope.
 	(define scope (tsql_identity_scope session))
 	(cadr (for (list false 0)
 		(lambda (stopped _result) (if stopped false
-			(tsql_statement_call statement session condition (tsql_recovery_expression? (session "schema") condition session) (lambda (tx)
+			(tsql_statement_call statement session condition (tsql_recovery_expression? (session "schema") condition session) nil (lambda (tx)
 				(tsql_scalar_value (session "schema") condition session tx "predicate" nil)))))
 		(lambda (_stopped _result) (begin
 			(define result (tsql_run_command body statement session resultrow resultfields))
@@ -741,10 +841,10 @@ another frontend. Only the outer BEGIN establishes the error policy. */
 			(if ((tsql_transaction_controls tx) "tsql_begin") policy nil)
 			policy))
 		policy))))
-(define tsql_statement_call (lambda (owner session text recovery body)
+(define tsql_statement_call (lambda (owner session text recovery strategy body)
 	/* The native request only invokes disposition for a transaction already
 	explicit on entry. Implicit calls keep their ordinary diagnostic value. */
-	(if (nil? ((tsql_connection_session session) "transaction")) (owner text recovery body) (begin
+	(if (nil? ((tsql_connection_session session) "transaction")) (owner text recovery body nil strategy) (begin
 		(define record (lambda (failure) (error (tsql_profile_failure session failure false))))
 		(define policy (lambda (_failure completion) (begin
 			(define profile (failure_annotation _failure "tsql-execution-profile"))
@@ -787,7 +887,9 @@ batch completes. Modules and dynamic batches borrow that request owner. */
 			(connection "__tsql_transaction_end" 3)) true)
 	(if (not (car outcome)) (begin
 		(define failure (cadr outcome))
-		(if (and (session "wire_metadata") (transaction_serialization_failure? failure))
+		(define property_conflict (match (failure_value failure)
+			'("column-property-conflict" _table _column "tsql.rowguidcol" true _owner) true _ false))
+		(if (or property_conflict (and (session "wire_metadata") (transaction_serialization_failure? failure)))
 			(match (tsql_diagnostic_failure_value failure)
 				'("tsql-error" number text state severity)
 				(error (tds_diagnostic_error (list "number" number "state" state "severity" severity
@@ -801,7 +903,11 @@ batch completes. Modules and dynamic batches borrow that request owner. */
 with the same message keeps its own number. */
 (define tsql_diagnostic_failure_value (lambda (cause)
 	(match (failure_value cause)
+		'("column-declaration-conflict" "name" table column)
+		(list "tsql-error" 2705 (concat "Column names in each table must be unique. Column name '" column "' in table '" table "' is specified more than once.") 1 16)
 		'("cardinality-error" message) (list "tsql-error" 512 message 1 16)
+		'("column-property-conflict" table _column "tsql.rowguidcol" true _owner)
+		(list "tsql-error" 4925 (concat "ALTER TABLE ALTER COLUMN ADD ROWGUIDCOL failed because a column already exists in table '" table "' with ROWGUIDCOL property.") 1 16)
 		other (if (transaction_serialization_failure? cause)
 			/* Optimistic validation uses SQL Server's in-memory conflict
 			diagnostic; the native owner has already required full rollback.
@@ -814,7 +920,7 @@ with the same message keeps its own number. */
 		(lambda (err) (begin
 			/* The request owner checks cancellation before entering CATCH. Its
 			recovery capability admits this boundary, never an aborted-tx write. */
-			(tsql_statement_call statement session "catch boundary" true (lambda (_tx) true))
+			(tsql_statement_call statement session "catch boundary" true nil (lambda (_tx) true))
 			(define previous (session "__tsql_error_context"))
 			(define diagnostic (if (transaction_rollback_only_failure? err)
 				(list "tsql-error" 3930 "The transaction is uncommittable; only reads and full rollback are allowed." 1)
@@ -912,7 +1018,7 @@ planner session or stored in a reusable plan. Nested SQL scopes inherit it. */
 (define tsql_run_raiserror (lambda (arguments statement session) (begin
 	(if (and (>= (count arguments) 3) (<= (count arguments) 23)) true
 		(error "RAISERROR requires message, severity, state and at most twenty substitutions"))
-	(define raised (tsql_statement_call statement session "error message arguments" false (lambda (tx) (begin
+	(define raised (tsql_statement_call statement session "error message arguments" false nil (lambda (tx) (begin
 		(define schema (session "schema"))
 		(define text (tsql_scalar_value schema (car arguments) session tx "dynamic" nil))
 		(define severity (tsql_scalar_value schema (cadr arguments) session tx "assignment" '("INT")))
@@ -970,15 +1076,16 @@ can then retain the actual transaction without rolling back prior statements. */
 			(if failure (error failure) result)))
 			(callback (tsql_statement_diagnostic_session session capture)))))))
 
-(define tsql_statement_leaf (lambda (statement schema text recovery session resultrow resultfields)
+(define tsql_statement_leaf (lambda (statement schema text recovery strategy session resultrow resultfields)
 	(tsql_with_statement_diagnostic session (lambda (scoped)
-		(tsql_statement_call statement scoped text (or recovery (tsql_recovery_select? schema text session)) (lambda (tx)
+		(tsql_statement_call statement scoped text (or recovery (tsql_recovery_select? schema text session)) strategy (lambda (tx)
 			(tsql_execute_statement tx schema text scoped resultrow resultfields)))))))
 (define tsql_run_command (lambda (command statement session resultrow resultfields) (begin
 	(define schema (session "schema"))
 	(match command
-		'("statement" text) (tsql_statement_leaf statement schema text false session resultrow resultfields)
-		'("recovery" text) (tsql_statement_leaf statement schema text true session resultrow resultfields)
+		'("statement" text) (tsql_statement_leaf statement schema text false nil session resultrow resultfields)
+		'("alter-table" text) (tsql_statement_leaf statement schema text false "acid" session resultrow resultfields)
+		'("recovery" text) (tsql_statement_leaf statement schema text true nil session resultrow resultfields)
 		'("block" commands) (tsql_run_commands commands statement session resultrow resultfields)
 		'("while" condition body) (tsql_run_loop condition body statement session resultrow resultfields)
 		'("try" body recovery) (tsql_run_try body recovery statement session resultrow resultfields)
@@ -986,31 +1093,31 @@ can then retain the actual transaction without rolling back prior statements. */
 		'("continue") (begin ((tsql_identity_scope session) "__tsql_transfer" "continue") 0)
 		'("return" text) (begin
 			(define status (if (nil? text) 0
-				(tsql_statement_call statement session "return status" false (lambda (tx)
+				(tsql_statement_call statement session "return status" false nil (lambda (tx)
 					(coalesceNil (tsql_scalar_value schema text session tx "assignment" '("INT") ) 0)))))
 			(define scope (tsql_identity_scope session))
 			(scope "__tsql_return_status" status)
 			(scope "__tsql_transfer" "return")
 			status)
 		'("print" text) (begin
-			(define message (tsql_statement_call statement session "PRINT expression" false (lambda (tx)
+			(define message (tsql_statement_call statement session "PRINT expression" false nil (lambda (tx)
 				(tsql_scalar_value schema text session tx "print" nil))))
 			(if (nil? message) 0 (tsql_emit_message session 0 0 1 message)))
 		'("raiserror" arguments) (tsql_run_raiserror arguments statement session)
 		'("throw" arguments) (if (nil? arguments)
-			(tsql_statement_call statement session "THROW" true (lambda (_tx) (begin
+			(tsql_statement_call statement session "THROW" true nil (lambda (_tx) (begin
 				(define context (session "__tsql_error_context"))
 				(if (nil? context) (error "THROW requires an active CATCH")
 					(session "transaction") (error (tsql_profile_failure session (context "error") true))
 					(error (context "error"))))))
-			(tsql_statement_call statement session "throw" false (lambda (tx) (begin
+			(tsql_statement_call statement session "throw" false nil (lambda (tx) (begin
 				(define number (tsql_scalar_value schema (car arguments) session tx "assignment" '("INT")))
 				(define message (tsql_scalar_value schema (cadr arguments) session tx "assignment" '("NVARCHAR" -1)))
 				(define state (tsql_scalar_value schema (nth arguments 2) session tx "assignment" '("INT")))
 				(if (or (nil? number) (< number 50000) (nil? state) (< state 0) (> state 255) (nil? message))
 					(error "invalid THROW arguments") (tsql_raise_error number message state))))))
 		'("if" condition yes no) (begin
-			(define selected (tsql_statement_call statement session condition (tsql_recovery_expression? (session "schema") condition session) (lambda (tx)
+			(define selected (tsql_statement_call statement session condition (tsql_recovery_expression? (session "schema") condition session) nil (lambda (tx)
 				(tsql_scalar_value schema condition session tx "predicate" nil))))
 			(if selected (tsql_run_command yes statement session resultrow resultfields)
 				no (tsql_run_command no statement session resultrow resultfields) 0))
@@ -1018,7 +1125,7 @@ can then retain the actual transaction without rolling back prior statements. */
 			(reduce declarations (lambda (_result declaration) (begin
 				(define name (car declaration))
 				(define value (if (not (nil? (nth declaration 2)))
-					(tsql_statement_call statement session "variable initializer" false (lambda (tx)
+					(tsql_statement_call statement session "variable initializer" false nil (lambda (tx)
 						(tsql_assignment_input tx schema (nth declaration 2) session (cadr declaration)))) nil))
 				(session (concat "__tsql_parameter:" name) value))) nil)
 			0)
@@ -1028,11 +1135,11 @@ can then retain the actual transaction without rolling back prior statements. */
 			/* Compound syntax uses the existing scalar compiler and assignment cast.
 			The parsed variable identifier is syntax, never caller-provided SQL text. */
 			(define text (if operation (concat "@" name " " operation " (" text ")") text))
-			(define value (tsql_statement_call statement session text false (lambda (tx)
+			(define value (tsql_statement_call statement session text false nil (lambda (tx)
 				(tsql_assignment_input tx schema text session (cadr declaration)))))
 			(session (concat "__tsql_parameter:" name) value)
 			0)
-		'("create-procedure" owner name parameters source replace) (tsql_statement_call statement session "procedure definition" false (lambda (tx) (begin
+		'("create-procedure" owner name parameters source replace) (tsql_statement_call statement session "procedure definition" false nil (lambda (tx) (begin
 			/* Stored procedure source is not yet normalized for import aliases or
 			checked dependencies. Reject before catalog publication; ordinary
 			procedure creation still uses its existing source compiler. */
@@ -1042,7 +1149,7 @@ can then retain the actual transaction without rolling back prior statements. */
 			((sql_policy (session "username")) owner name true)
 			(createprocedure owner (toLower name) "tsql-procedure" source parameters replace tx)
 			0)))
-		'("drop-procedure" owner name ignore) (tsql_statement_call statement session "procedure deletion" false (lambda (tx) (begin
+		'("drop-procedure" owner name ignore) (tsql_statement_call statement session "procedure deletion" false nil (lambda (tx) (begin
 			(define owner (tsql_qualifier_database owner schema session))
 			((sql_policy (session "username")) owner name true)
 			(define definition (find (showprocedures owner (toLower name) tx) (lambda (_definition) true) nil))
@@ -1061,7 +1168,7 @@ can then retain the actual transaction without rolling back prior statements. */
 			(session (concat "__tsql_parameter:" target) value)
 			0)
 		'("execute-dynamic" expression) (begin
-			(define text (tsql_statement_call statement session "dynamic SQL text" false (lambda (tx)
+			(define text (tsql_statement_call statement session "dynamic SQL text" false nil (lambda (tx)
 				(tsql_scalar_value schema expression session tx "dynamic" nil))))
 			(tsql_execute_dynamic schema text '() '() statement session resultrow resultfields
 				(lambda (result _status _scoped) result)))
@@ -1190,7 +1297,7 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 				(if contract (list (car declaration) target (cadr contract))
 					(error "undeclared output variable: @" target)))
 			_ nil)))) (lambda (item) (not (nil? item)))))
-	(define values (tsql_statement_call statement caller "procedure parameter binding" false (lambda (tx) (map declarations (lambda (declaration) (begin
+	(define values (tsql_statement_call statement caller "procedure parameter binding" false nil (lambda (tx) (map declarations (lambda (declaration) (begin
 		(define name (car declaration))
 		(define supplied (find named (lambda (item) (equal? (car item) name)) nil))
 		(define expression (match (if supplied (cadr supplied) '("default"))
@@ -1203,7 +1310,7 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 	/* Convert all outgoing scalars using the callee's declared source contract
 	and the caller's declared target, then publish the caller bindings. */
 	(if (empty_list? outputs) true (begin
-		(define values (tsql_statement_call statement caller "procedure output binding" false (lambda (tx) (map outputs (lambda (output)
+		(define values (tsql_statement_call statement caller "procedure output binding" false nil (lambda (tx) (map outputs (lambda (output)
 			(list (cadr output) (tsql_scalar_value (scoped "schema") (concat "@" (car output))
 				scoped tx "assignment" (nth output 2))))))))
 		(reduce values (lambda (_result item)
@@ -1222,7 +1329,7 @@ Only parameter-sized scalar tuples are collected; relational SQL stays native. *
 	(define supplied (filter named (lambda (arg) (not (has? '("stmt" "params") (car arg))))))
 	(map (filter named (lambda (arg) (has? '("stmt" "params") (car arg)))) (lambda (arg)
 		(match (cadr arg) (cons _head _tail) (error "dynamic text and declarations are input-only") _ true)))
-	(define binding (tsql_statement_call statement caller "dynamic declarations" false (lambda (tx) (begin
+	(define binding (tsql_statement_call statement caller "dynamic declarations" false nil (lambda (tx) (begin
 		(define text (tsql_scalar_value (caller "schema") (cadr stmt) caller tx "dynamic" nil))
 		(define contracts (if params (tds_bind_declarations schema
 			(tsql_scalar_value (caller "schema") (cadr params) caller tx "dynamic" nil)) '()))
@@ -1269,7 +1376,7 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 	(define address (tsql_current_object_address schema name "OBJECT" caller))
 	(define policy (sql_policy (caller "username")))
 	(policy (car address) (cadr address) true)
-	(tsql_statement_call statement caller "refresh view" false (lambda (tx)
+	(tsql_statement_call statement caller "refresh view" false nil (lambda (tx)
 		(refresh_sql_view tx (car address) (cadr address) policy caller))))))
 
 (define tsql_execute_rename (lambda (schema arguments statement caller) (begin
@@ -1292,7 +1399,7 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 		(tsql_raise_error 15248 "The new name must be a nonempty public identifier." 1) true)
 	(define database (car address))
 	((sql_policy (caller "username")) database (cadr address) true)
-	(tsql_statement_call statement caller "rename object" false (lambda (tx) (begin
+	(tsql_statement_call statement caller "rename object" false nil (lambda (tx) (begin
 		(if (tsql_temporary_name? (cadr address)) (error "temporary table rename requires temporary namespace rebinding") true)
 		(define handle (table database false (cadr address) true tx))
 		(if (nil? handle) (tsql_raise_error 15248 "The rename target does not exist or is ambiguous." 1) true)
@@ -1332,7 +1439,7 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 		(equal? (toLower name) "sp_rename")
 		(tsql_execute_rename schema arguments statement caller)
 		metadata_call
-		(tsql_statement_call statement caller "metadata procedure" false (lambda (tx) (begin
+		(tsql_statement_call statement caller "metadata procedure" false nil (lambda (tx) (begin
 			(define values (map arguments (lambda (argument) (begin
 				(match (cadr argument) (cons _head _tail) (error "metadata parameters are input-only") _ true)
 				(list (car argument) (tsql_scalar_value (caller "schema") (cadr argument) caller tx "value" nil))))))
@@ -1341,7 +1448,7 @@ https://learn.microsoft.com/sql/relational-databases/system-stored-procedures/sp
 		(begin
 			((sql_policy (caller "username")) schema name false)
 			/* Retain one immutable definition and callable across argument binding. */
-			(define snapshot (tsql_statement_call statement caller "procedure lookup" false (lambda (tx)
+			(define snapshot (tsql_statement_call statement caller "procedure lookup" false nil (lambda (tx)
 				(procedure schema (toLower name) true tx))))
 			(define definition (snapshot "declaration"))
 			(if (equal? (definition "language") "tsql-procedure") true

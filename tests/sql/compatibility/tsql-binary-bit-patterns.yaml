@@ -91,6 +91,9 @@ test_cases:
     data:
     - {id: 1, tiny_value: 128, small_value: 128, int_value: 196736, big_value: 281483566841984, masked: true, merged: true, flipped: false}
     - {id: 2, tiny_value: null, small_value: null, int_value: null, big_value: null, masked: null, merged: null, flipped: null}
+- name: Rowversion participates through its declared binary contract
+  sql: SELECT rv&0 AS masked FROM binary_bit_inputs ORDER BY id
+  expect: {rows: 2, data: [{masked: 0}, {masked: 0}]}
 - name: Integer compound assignments use the same binary alignment
   sql: >-
     DECLARE @i INT=-1,@s SMALLINT=-1,@t TINYINT=255,@b BIGINT=-1;

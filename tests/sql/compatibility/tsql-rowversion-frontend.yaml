@@ -35,7 +35,6 @@ test_cases:
     rows: 1
     data:
     - id: 1
-  noncritical: true
 - name: Explicit generated token remains forbidden through another dialect
   syntax: mysql
   sql: INSERT INTO tsql_frontend_versions(id,val,rv) VALUES(4,40,'explicit')
@@ -64,7 +63,6 @@ test_cases:
     rows: 1
     data:
     - affected_rows: 1
-  noncritical: true
 - name: Dropped generated column leaves ordinary no-op update semantics
   syntax: postgresql
   sql: UPDATE tsql_frontend_drop_versions SET val=val WHERE id=1
@@ -72,10 +70,8 @@ test_cases:
     rows: 1
     data:
     - affected_rows: 1
-  noncritical: true
 - name: Dropping a generated column removes its metadata
   scm: "(begin\n  (define columns (get_schema \"memcp-tests\" \"tsql_frontend_drop_versions\" nil))\n  (if (and (equal? (count columns) 2)\n      (nil? (find columns (lambda (column) (equal? (column \"Field\") \"rv\")) nil)))\n    true (error \"dropped generated column remains in metadata\"))))\n"
-  noncritical: true
 - sql: DROP TABLE IF EXISTS dbo.tsql_frontend_versions
   name: 'Fixture cleanup 001: DROP TABLE IF EXISTS dbo.tsql_frontend_versions'
 - sql: DROP TABLE IF EXISTS dbo.tsql_frontend_plain_binary

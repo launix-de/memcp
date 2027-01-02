@@ -169,7 +169,6 @@ test_cases:
   expect:
     error: true
     contains: 'index already exists: accel'
-  noncritical: true
 - name: Ignored acceleration declaration preserves duplicate writes
   sql: INSERT INTO tsql_hint_rows VALUES(3,7)
   expect:
@@ -186,7 +185,6 @@ test_cases:
   sql: DROP INDEX IF EXISTS accel ON tsql_hint_rows WITH (ONLINE=ON)
   expect:
     affected_rows: 0
-  noncritical: true
 - name: Physical option typo is rejected
   sql: CREATE INDEX bad ON tsql_hint_rows(value) WITH (NOT_AN_OPTION=ON)
   expect:
@@ -261,23 +259,19 @@ test_cases:
   sql: DROP INDEX uq_hint ON tsql_hint_unique
   expect:
     affected_rows: 0
-  noncritical: true
 - name: Drop index removes a real native unique constraint
   sql: DROP INDEX uq_hint ON tsql_hint_unique
   expect:
     error: true
     contains: index does not exist
-  noncritical: true
 - name: Dropped native unique constraint permits the formerly conflicting tuple
   sql: INSERT INTO tsql_hint_unique VALUES(2,9)
   expect:
     affected_rows: 1
-  noncritical: true
 - name: Unsupported drop retains native unique enforcement
   sql: INSERT INTO tsql_hint_unique VALUES(3,9)
   expect:
     affected_rows: 1
-  noncritical: true
 - name: Rejected unique writes preserve the original native row
   sql: SELECT id,value FROM tsql_hint_unique
   expect:
@@ -290,7 +284,6 @@ test_cases:
       value: 9
     - id: 3
       value: 9
-  noncritical: true
 - name: Drop index cannot remove a primary key
   sql: DROP INDEX [PRIMARY] ON tsql_hint_rows
   expect:
