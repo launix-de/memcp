@@ -765,6 +765,48 @@ and all row execution stay in the existing shared SQL compiler and planner. */
 			session tx (lambda (_row) (error "scalar expression emitted rows")) (lambda args true)
 			(sql_runtime_policy (tsql_actor_policy_spec (coalesce (session "username") "root")))
 			(session "tsql_import_target"))))))
+/* SELECT assignment consumes the ordinary planner's result stream. Retain only
+one final scalar tuple, then publish it to the invoking batch/procedure scope.
+No user result set is exposed and a zero-row query leaves its locals unchanged.
+RHS session dependencies are bound by the shared compiler before execution;
+unordered assignment reads statement inputs. An explicit ordered reducer may
+instead consume one bounded previous-value tuple for each emitted row. */
+(define tsql_run_select_assignment (lambda (session targets inputs tx run row_reducer) (begin
+	/* The result sink owns local publication; source callbacks receive only
+	this invocation's SQL input values. A lexical scope's forwarding session
+	also owns temporary relations and connection capabilities, which are not
+	row inputs and must not become delegated closure captures. */
+	(define read_values (newsession))
+	/* Authority and transaction visibility are execution bindings even when
+	metadata helpers consume them indirectly. Preserve their native owners;
+	neither belongs to logical SQL inputs or the lexical scope forwarding map. */
+	(read_values "username" (session "username"))
+	(read_values "schema" (session "schema"))
+	(read_values "__memcp_tx" tx)
+	(map inputs (lambda (key) (read_values key (session key))))
+	/* SQL values stay in the scalar snapshot, while opaque native namespaces
+	retain the request's existing owner. They are not enumerable SQL inputs. */
+	(define namespace_owner (tsql_connection_session session))
+	(define read_inputs (lambda args (match args
+		'("get_or_compute_scoped" scope key producer)
+		(namespace_owner "get_or_compute_scoped" scope key producer)
+		'("get_or_compute_scoped" scope key state producer)
+		(namespace_owner "get_or_compute_scoped" scope key state producer)
+		_ (apply read_values args))))
+	(define output (newsession))
+	(define fold (if row_reducer (row_reducer read_inputs tx (lambda (_row) true) (lambda args true)) nil))
+	(if fold (output "last" (merge (mapIndex targets (lambda (index name)
+		(list (tsql_select_assignment_slot index) (session (concat "__tsql_parameter:" name))))))) true)
+	(define result (run (lambda (row) (begin
+		(output "last" (if fold (fold (output "last") row) row))
+		(output "seen" true) 1)) read_inputs))
+	(define row (output "last"))
+	/* Publish each variable once after the stream completes. Repeated targets
+	use their final slot here; this chooses one permitted outcome, not a SQL
+	promise about expression evaluation order. The mapping is syntax-sized. */
+	(if (output "seen") (extract_assoc (tsql_select_assignment_positions targets) (lambda (target index)
+		(session (concat "__tsql_parameter:" target) (row (tsql_select_assignment_slot index))))) true)
+	(if (number? result) result (error "SELECT assignment requires its completed native reduction")))))
 (define tsql_run_commands (lambda (commands statement session resultrow resultfields)
 	(reduce commands (lambda (_result command)
 		(if ((tsql_identity_scope session) "__tsql_transfer") _result
