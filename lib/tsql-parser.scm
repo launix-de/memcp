@@ -1213,15 +1213,6 @@ Keep the sample executable so cached/prepared plans cannot retain an instant. */
 (define tsql_system_clock_expr (lambda (type utc)
 	(list (quote sql_type_expr) (if utc (list (quote now))
 		(list (quote convert_tz) (list (quote now)) "UTC" "SYSTEM")) type nil)))
-/* Invocation-dependent expressions must not be sampled by optional folding.
-Quoted data is not executable syntax. Relational expressions remain forbidden. */
-(define tsql_default_dynamic? (lambda (expression) (match expression
-	((symbol quote) _value) false
-	(cons (symbol session) _args) true
-	(cons (symbol now) _args) true
-	(cons head tail) (or (tsql_default_dynamic? head)
-		(reduce tail (lambda (found child) (or found (tsql_default_dynamic? child))) false))
-	_ false)))
 /* Persisted defaults cannot capture batch/prepared variables. Only the
 context intrinsics' explicit invocation reads are meaningful in later scopes. */
 (define tsql_default_expression_allowed? (lambda (expression)
@@ -1234,19 +1225,11 @@ context intrinsics' explicit invocation reads are meaningful in later scopes. */
 		(cons head tail) (and (tsql_default_expression_allowed? head)
 			(reduce tail (lambda (allowed child) (and allowed (tsql_default_expression_allowed? child))) true))
 		_ true))))
-/* Only the typed constant proof may supply a native value. Contextual
-and residual formulas retain their source for the insertion owner. */
-(define tsql_bound_default_attributes (lambda (info source) (begin
-	(define formula (sql_info_formula info))
-	(if (tsql_default_expression_allowed? formula) true
-		(error "DEFAULT requires row- and parameter-free scalar SQL"))
-	(define folded (if (tsql_default_dynamic? formula) (list false nil)
-		(try (lambda () (list true (sql_constant_value formula)))
-			(lambda (_failure) (list false nil)))))
-	(if (car folded)
-		(list "default" (list (quote sql_type_expr) (cadr folded)
-			(sql_info_datatype info) (sql_info_collation info)) "__tsql_default_source" source)
-		(list "default_expression" source "default_deferred" true)))))
+/* Keep the constant DEFAULT grammar. Only the destination can determine
+whether converting a typed constant depends on the writing session. */
+(define tsql_bound_default_attributes (lambda (info source)
+	(list "default" (list (quote sql_type_expr) (sql_constant_value (sql_info_formula info))
+		(sql_info_datatype info) (sql_info_collation info)) "__tsql_default_source" source)))
 /* Parsing a stored scalar expression has its own syntax flags while schema,
 source and permission guards still belong to the enclosing write plan. */
 (define tsql_default_planning_scope (lambda (parent) (begin
