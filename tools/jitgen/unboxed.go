@@ -152,6 +152,9 @@ func (g *unboxedRenderer) call(fn *ssa.Function, args []unboxedValue) unboxedVal
 	var prev *ssa.BasicBlock
 	block := fn.Blocks[0]
 	for {
+		if g.storageMode && isLoopHeader(block) {
+			unboxedReject()
+		}
 		// Read every loop-carried operand before replacing any phi result.
 		var incoming []unboxedValue
 		for _, ins := range block.Instrs {
@@ -480,12 +483,20 @@ func storageVectorEmitter(fn *ssa.Function, receiver string) string {
 		}
 		g := unboxedRenderer{codeGen: &codeGen{storageMode: true}, budget: 256, pkg: fn.Pkg.Pkg, choices: path}
 		rowField := batchRowField(fn)
-		var out unboxedValue
-		if rowField != "" && hasBatchLoop(fn) {
-			out = g.maskedCall(fn)
-		} else {
-			out = g.call(fn, []unboxedValue{{field: "s"}, {expr: "idx"}})
-		}
+		// A uniform branch can bypass a loop completely. Only schedule masks
+		// when the chosen path actually reaches the loop.
+		out := func() (value unboxedValue) {
+			defer func() {
+				if r := recover(); r != nil {
+					if _, ok := r.(unboxedUnsupported); !ok || rowField == "" || !slices.ContainsFunc(fn.Blocks, isLoopHeader) {
+						panic(r)
+					}
+					g = unboxedRenderer{codeGen: &codeGen{storageMode: true}, budget: 256, pkg: fn.Pkg.Pkg, choices: path}
+					value = g.maskedCall(fn)
+				}
+			}()
+			return g.call(fn, []unboxedValue{{field: "s"}, {expr: "idx"}})
+		}()
 		if !out.boxed || out.expr == "" {
 			return reject
 		}
@@ -566,6 +577,9 @@ func (g *unboxedRenderer) storageBinary(v *ssa.BinOp, a, b unboxedValue) unboxed
 	var op string
 	switch v.Op {
 	case token.GTR, token.LSS:
+		if u32 && a.field != "" && b.uniform != nil && b.uniform.Value != nil {
+			return unboxedValue{field: a.field + v.Op.String() + b.uniform.Value.ExactString()}
+		}
 		if !u32 && v.X.Type().Underlying().(*types.Basic).Info()&types.IsUnsigned != 0 {
 			unboxedReject()
 		}
@@ -609,20 +623,18 @@ func batchRowField(fn *ssa.Function) string {
 	return ""
 }
 
-func hasBatchLoop(fn *ssa.Function) bool {
-	for _, b := range fn.Blocks {
-		for _, p := range b.Preds {
-			if b.Dominates(p) {
-				return true
-			}
+func isLoopHeader(b *ssa.BasicBlock) bool {
+	for _, p := range b.Preds {
+		if b.Dominates(p) {
+			return true
 		}
 	}
 	return false
 }
 
 // The SSA graph already contains the loop and all join operands. Schedule
-// the acyclic edges in reverse postorder at generator time. A single natural
-// backedge carries lanes that did not exit, while exit phis accumulate
+// the acyclic edges in reverse postorder at generator time. Backedges to the same
+// header carry lanes that did not exit, while exit phis accumulate
 // completed lanes. No graph, worklist or per-row dispatch at query time.
 func (g *unboxedRenderer) maskedCall(fn *ssa.Function) unboxedValue {
 	if len(fn.Blocks) > 32 || len(fn.FreeVars) != 0 || functionHasJITGenAnnotation(fn, "jitgen:noinline") {
@@ -632,6 +644,7 @@ func (g *unboxedRenderer) maskedCall(fn *ssa.Function) unboxedValue {
 	var order []*ssa.BasicBlock
 	seen := map[*ssa.BasicBlock]bool{}
 	var header, latch *ssa.BasicBlock
+	latches := map[*ssa.BasicBlock]bool{}
 	var visit func(*ssa.BasicBlock)
 	visit = func(b *ssa.BasicBlock) {
 		if seen[b] {
@@ -640,10 +653,11 @@ func (g *unboxedRenderer) maskedCall(fn *ssa.Function) unboxedValue {
 		seen[b] = true
 		for _, s := range b.Succs {
 			if s.Dominates(b) {
-				if latch != nil || len(b.Succs) != 1 {
+				if (header != nil && header != s) || len(b.Succs) != 1 {
 					unboxedReject()
 				}
-				header, latch = s, b
+				header = s
+				latches[b] = true
 				continue
 			}
 			visit(s)
@@ -658,10 +672,13 @@ func (g *unboxedRenderer) maskedCall(fn *ssa.Function) unboxedValue {
 	positions := map[*ssa.BasicBlock]int{}
 	for i, b := range order {
 		positions[b] = i
+		if latches[b] {
+			latch = b
+		}
 	}
 	for _, b := range order {
 		for _, s := range b.Succs {
-			if b != latch && positions[s] <= positions[b] {
+			if !latches[b] && positions[s] <= positions[b] {
 				unboxedReject()
 			}
 		}
@@ -727,7 +744,7 @@ func (g *unboxedRenderer) maskedCall(fn *ssa.Function) unboxedValue {
 			if masks[s] == "" {
 				masks[s] = slotForJoin()
 			}
-			if b == latch && s != header {
+			if latches[b] && s != header {
 				unboxedReject()
 			}
 			emit("batch.Join(%s,%s)", masks[s], edge)
@@ -755,7 +772,7 @@ func (g *unboxedRenderer) maskedCall(fn *ssa.Function) unboxedValue {
 				emit("%s", line)
 			}
 			if b == latch {
-				emit("batch.Any(%s,loop)", edge)
+				emit("batch.Any(%s,loop)", masks[header])
 			}
 		}
 	}

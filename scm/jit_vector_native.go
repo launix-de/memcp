@@ -325,6 +325,7 @@ func compileVectorLoop(filter *Proc, predicates, values []JITVectorColumn, m jit
 }
 
 func (ctx *JITContext) loadVectorColumns(columns []JITVectorColumn, width uint8) [maxVectorInputs]JITValueDesc {
+	ctx.vectorIndex = [2]jitIndexValue{}
 	var loaded [maxVectorInputs]JITValueDesc
 	index := JITValueDesc{Loc: LocSeries, Reg: RegRAX, Type: tagInt, Imm: NewInt(1), Lanes: width}
 	for i, source := range columns {

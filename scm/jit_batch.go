@@ -8,6 +8,13 @@ import (
 	"unsafe"
 )
 
+// Shared across straight-line getters in one loop body. A cached result
+// occupies its own frame slot below all per-getter temporaries.
+type jitIndexValue struct {
+	step, divisor int64
+	slot          int32
+}
+
 // JITBatch emits a getter directly into the surrounding vector loop. Branch
 // joins have stable frame homes. Temporaries live only until the getter
 // returns and never allocate storage proportional to the number of rows.
@@ -59,6 +66,9 @@ func (b *JITBatch) save(v JITValueDesc) JITValueDesc {
 // Op uses unsigned zero-extended lanes for uint32 operations. Narrowing
 // after arithmetic preserves Go wraparound, including underflow before a phi.
 func (b *JITBatch) Op(op JITIntOp, x, y JITValueDesc) JITValueDesc {
+	if op == JITIntSub && y.Loc == LocImm && y.Imm.Int() == 0 {
+		return x
+	}
 	if x.Loc == LocSeries || y.Loc == LocSeries {
 		if x.Loc == LocImm && (op == JITIntMul || op == JITIntAdd) {
 			x, y = y, x
@@ -66,6 +76,23 @@ func (b *JITBatch) Op(op JITIntOp, x, y JITValueDesc) JITValueDesc {
 		if x.Loc == LocSeries && y.Loc == LocImm && uint64(y.Imm.Int()) <= 1<<32-1 {
 			if op == JITIntMul || op == JITIntAdd || ((op == JITUintQuo || op == JITUintRem) && y.Imm.Int() > 0 && x.Imm.Int()%y.Imm.Int() == 0) {
 				return seriesOp(op, x, y)
+			}
+		}
+		if x.Loc == LocSeries && x.MemPtr == 0 && y.Loc == LocImm && (op == JITUintQuo || op == JITUintRem) && b.active.Loc == LocImm && b.active.Imm.Int() == -1 {
+			entry := &b.ctx.vectorIndex[0]
+			if op == JITUintRem {
+				entry = &b.ctx.vectorIndex[1]
+			}
+			if entry.divisor != 0 && entry.step == x.Imm.Int() && entry.divisor == y.Imm.Int() {
+				return JITValueDesc{Loc: LocVectorStack, StackOff: entry.slot, Type: tagInt, Lanes: b.width, NoHeapPointer: true}
+			}
+			if entry.divisor == 0 && b.start == b.ctx.BPOffset {
+				dst := b.home()
+				b.start = b.ctx.BPOffset
+				b.assign(dst, b.Op(op, b.materialize(x), y))
+				*entry = jitIndexValue{x.Imm.Int(), y.Imm.Int(), dst.StackOff}
+				b.ctx.FreeStack(b.ctx.BPOffset - b.start)
+				return dst
 			}
 		}
 		x = b.materialize(x)

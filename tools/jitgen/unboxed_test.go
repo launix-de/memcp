@@ -90,16 +90,18 @@ func TestUnboxedRendererBatchLoop(t *testing.T) {
 	const input = "package sample\nimport \"sync/atomic\"\ntype Scmer struct{}\n" +
 		"type Reader struct { Count uint32 `jit:\"immutable-after-finish\" jitrows:\"true\"`; Hint atomic.Int64 `jit:\"atomic-hint\"`; Fixed Scmer `jit:\"immutable-after-finish\"` }\n" +
 		`func get(s *Reader,i uint32) Scmer {
+ if s.Count>1 {
  n:=uint32(s.Hint.Load())
  for {
  if n==i {break}
  if i<n {n--} else {n++}
  }
  s.Hint.Store(int64(n))
+ }
  return s.Fixed
  }`
 	code := storageVectorEmitter(buildTestSSAFunction(t, input, "get"), "Reader")
-	for _, op := range []string{"batch.LoadHint(", "batch.StoreHint(", "batch.Merge(", "batch.Any(", "scm.JITIntGreater", "scm.JITIntEqual", "4294967295"} {
+	for _, op := range []string{"if s.Count>1", "batch.LoadHint(", "batch.StoreHint(", "batch.Merge(", "batch.Any(", "scm.JITIntGreater", "scm.JITIntEqual", "4294967295"} {
 		if !strings.Contains(code, op) {
 			t.Fatalf("missing %s in %s", op, code)
 		}
