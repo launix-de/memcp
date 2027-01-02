@@ -291,7 +291,7 @@ owner slot; arbitrary six-element expressions are never inferred as sources. */
 		(define handle (table database false name false tx))
 		(with_schema_mutation (list handle) tx (lambda (binding) (begin
 			(if (or (> primary_count 1) (and (> primary_count 0) (tsql_existing_primary? handle binding)))
-				(tsql_raise_error 1779 (concat "Table '" name "' already has a primary key defined on it.") 1) true)
+				(tsql_primary_conflict name) true)
 			(if (and (not (empty_list? versions)) (or (> (count versions) 1)
 				(find (get_schema database name binding) (lambda (column)
 					(has? (list "ROWVERSION" "TIMESTAMP") (toUpper (column "RawType")))) nil)))
@@ -573,11 +573,12 @@ own. Every operand must be safe and at least one must read diagnostic state. */
 	(reduce expressions (lambda (prior expression)
 		(if (equal? prior "invalid") prior
 			(match (tsql_recovery_role expression) "constant" prior role role))) "constant")))
-(define tsql_recovery_required? (lambda (session)
-	(and (or (session "__tsql_error_context") (session "transaction")) (begin
+(define tsql_recovery_required? (lambda (session) (begin
+	(define context (session "__tsql_error_context"))
+	(if (or context (session "transaction")) (begin
 		(define state (tx_state ((tsql_connection_session session) "__memcp_tx")))
-		(and (not (equal? state "deciding"))
-			(or (session "__tsql_error_context") (equal? state "aborted")))))))
+		(if (equal? state "deciding") false context true (equal? state "aborted")))
+		false))))
 (define tsql_recovery_syntax (lambda (schema text session expression) (begin
 	(define planning (newsession))
 	(planning "__tsql_parameter_declarations" (session "__tsql_parameter_declarations"))
@@ -812,6 +813,10 @@ https://learn.microsoft.com/sql/t-sql/statements/set-xact-abort-transact-sql */
 		'("constraint-violation" "foreign" _name _message) "runtime"
 		'("constraint-violation" "unique-declaration" _name _message) "runtime"
 		'("constraint-violation" "not-null-declaration" _name _message) "runtime"
+		'("constraint-violation" "check" _name message) (list "tsql-error" 547 message 1 16)
+		'("constraint-violation" "foreign" _name message) (list "tsql-error" 547 message 1 16)
+		'("constraint-violation" "unique-declaration" _name message) (list "tsql-error" 1505 message 1 16)
+		'("constraint-violation" "not-null-declaration" _name message) (list "tsql-error" 515 message 1 16)
 		'("column-declaration-conflict" "name" _table _column) "runtime"
 		'("catalog-declaration-conflict" "owned-namespace" _message) "runtime"
 		'("catalog-declaration-conflict" "unpublished-table-drop" _message) "runtime"
@@ -909,6 +914,10 @@ batch completes. Modules and dynamic batches borrow that request owner. */
 with the same message keeps its own number. */
 (define tsql_diagnostic_failure_value (lambda (cause)
 	(match (failure_value cause)
+		'("constraint-violation" "check" _name message) (list "tsql-error" 547 message 1 16)
+		'("constraint-violation" "foreign" _name message) (list "tsql-error" 547 message 1 16)
+		'("constraint-violation" "unique-declaration" _name message) (list "tsql-error" 1505 message 1 16)
+		'("constraint-violation" "not-null-declaration" _name message) (list "tsql-error" 515 message 1 16)
 		'("column-declaration-conflict" "name" table column)
 		(list "tsql-error" 2705 (concat "Column names in each table must be unique. Column name '" column "' in table '" table "' is specified more than once.") 1 16)
 		'("cardinality-error" message) (list "tsql-error" 512 message 1 16)
@@ -919,7 +928,40 @@ with the same message keeps its own number. */
 			diagnostic; the native owner has already required full rollback.
 			https://learn.microsoft.com/sql/relational-databases/errors-events/mssqlserver-41325-database-engine-error */
 			(list "tsql-error" 41325 "The current transaction failed to commit due to a serializable validation failure." 1 17)
+			(transaction_rollback_only_failure? cause)
+			(list "tsql-error" 3930 "The transaction is uncommittable; only reads and full rollback are allowed." 1)
 			other))))
+
+/* A duplicate encountered while building a key on existing rows has a
+different diagnostic from a later INSERT. Retain the native failure for the
+transaction owner and distinguish the operation only at the dialect boundary.
+https://learn.microsoft.com/sql/relational-databases/errors-events/mssqlserver-1505-database-engine-error */
+(define tsql_add_unique_key (lambda (target name columns tx options)
+	(try (lambda ()
+		(if (createkey target name true columns tx options) true
+			(and (equal? name "PRIMARY") (tsql_existing_primary? target tx))
+			(tsql_primary_conflict (show target "name" tx))
+			false))
+		(lambda (failure) (error (failure_annotate failure "tsql-key-build" true))))))
+(define tsql_native_error_number (lambda (diagnostic cause)
+	(if (nil? diagnostic) nil
+		(equal? (diagnostic "sqlstate") "23000")
+		(if (or (equal? (diagnostic "code") 1451) (equal? (diagnostic "code") 1452)) 547
+			(and (equal? (diagnostic "code") 1062) (failure_annotation cause "tsql-key-build")) 1505
+			(diagnostic "code"))
+		(diagnostic "code"))))
+(define tsql_error_context (lambda (cause)
+	(match (tsql_diagnostic_failure_value cause)
+		'("tsql-error" number message state severity)
+		(list "error" cause "number" number "message" message "state" state "severity" severity)
+		'("tsql-error" number message state)
+		(list "error" cause "number" number "message" message "state" state "severity" 16)
+		_ (begin
+			(define diagnostic (failure_diagnostic cause))
+			/* Preserve the actual backend code. SQL Server number mappings
+			require their own declared-category proof, never a message match. */
+			(list "error" cause "number" (tsql_native_error_number diagnostic cause)
+				"message" (if diagnostic (diagnostic "message") (string cause)) "state" nil)))))
 
 (define tsql_run_try (lambda (body recovery statement session resultrow resultfields)
 	(try (lambda () (tsql_run_commands body statement (tsql_try_session session) resultrow resultfields))
@@ -928,15 +970,7 @@ with the same message keeps its own number. */
 			recovery capability admits this boundary, never an aborted-tx write. */
 			(tsql_statement_call statement session "catch boundary" true nil (lambda (_tx) true))
 			(define previous (session "__tsql_error_context"))
-			(define diagnostic (if (transaction_rollback_only_failure? err)
-				(list "tsql-error" 3930 "The transaction is uncommittable; only reads and full rollback are allowed." 1)
-				(tsql_diagnostic_failure_value err)))
-			(define context (match diagnostic
-				'("tsql-error" number message state severity)
-				(list "error" err "number" number "message" message "state" state "severity" severity)
-				'("tsql-error" number message state)
-				(list "error" err "number" number "message" message "state" state "severity" 16)
-				_ (list "error" err "number" nil "message" (string err) "state" nil)))
+			(define context (tsql_error_context err))
 			(tsql_install_error_context session context)
 			/* Consume the recovery result before restoring the enclosing context.
 			The eager argument boundary makes this dependency explicit instead of

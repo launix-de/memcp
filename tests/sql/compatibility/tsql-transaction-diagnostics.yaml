@@ -86,3 +86,25 @@ test_cases:
     BEGIN TRY THROW 51003,N'committable SQL diagnostic',1; END TRY
     BEGIN CATCH SELECT XACT_STATE() AS state,@@TRANCOUNT AS depth; ROLLBACK TRANSACTION; END CATCH;
   expect: {rows: 1,data: [{state: 1,depth: 1}]}
+- name: Recovery admission returns a definite boolean for ordinary and handler sessions
+  scm: |
+    (begin
+      (define s (newsession))
+      (define ordinary (tsql_recovery_required? s))
+      (s "transaction" true)
+      (define outside_handler (tsql_recovery_required? s))
+      (s "__tsql_error_context" (list 51001 "caught"))
+      (define caught (tsql_recovery_required? s))
+      (s "__tsql_error_context" nil)
+      (s "transaction" nil)
+      (list ordinary outside_handler caught (tsql_recovery_required? s)))
+  expect:
+    result: [false, false, true, false]
+- name: A handled error outside a transaction does not change ordinary diagnostic values
+  sql: |
+    BEGIN TRY THROW 51007,N'caught outside transaction',1; END TRY
+    BEGIN CATCH SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth; END CATCH;
+    SELECT ERROR_NUMBER() AS number,XACT_STATE() AS state,@@TRANCOUNT AS depth;
+  expect:
+    rows: 2
+    data: [{number: 51007,state: 0,depth: 0},{number: null,state: 0,depth: 0}]

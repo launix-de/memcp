@@ -1,0 +1,34 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://learn.microsoft.com/sql/relational-databases/errors-events/mssqlserver-1505-database-engine-error
+metadata:
+  syntax: tsql
+  requires_tds: true
+  description: Existing duplicate data and duplicate writes retain different diagnostics
+setup:
+- sql: CREATE TABLE build_diagnostic(id INT NOT NULL, v INT NOT NULL)
+- sql: INSERT build_diagnostic VALUES(1,7),(2,7)
+cleanup:
+- sql: DROP TABLE IF EXISTS build_diagnostic
+test_cases:
+- name: Duplicate historical values reject UNIQUE while the earlier update remains private and reversible
+  tds:
+    statements:
+    - sql: SET XACT_ABORT OFF; BEGIN TRANSACTION
+    - sql: UPDATE build_diagnostic SET id=3 WHERE id=2
+    - sql: BEGIN TRY ALTER TABLE build_diagnostic ADD CONSTRAINT UQ_build_diagnostic UNIQUE(v); END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS code, XACT_STATE() AS state, @@TRANCOUNT AS depth; END CATCH
+      expect: {rows: 1, data: [{code: 1505, state: 1, depth: 1}]}
+    - sql: SELECT id,v FROM build_diagnostic ORDER BY id
+      expect: {rows: 2, data: [{id: 1, v: 7}, {id: 3, v: 7}]}
+    - sql: ROLLBACK TRANSACTION
+- name: Building a primary key on duplicate data reports the key build failure
+  sql: BEGIN TRY ALTER TABLE build_diagnostic ADD CONSTRAINT PK_build_bad PRIMARY KEY(v); END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS code; END CATCH
+  expect: {rows: 1, data: [{code: 1505}]}
+- name: The valid key can still be published
+  sql: ALTER TABLE build_diagnostic ADD CONSTRAINT PK_build_good PRIMARY KEY(id)
+- name: A later duplicate insert retains the existing write diagnostic
+  sql: BEGIN TRY INSERT build_diagnostic VALUES(1,9); END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS code; END CATCH
+  expect: {rows: 1, data: [{code: 1062}]}
+- name: Rollback and rejected writes preserve both original rows
+  sql: SELECT id,v FROM build_diagnostic ORDER BY id
+  expect: {rows: 2, data: [{id: 1, v: 7}, {id: 2, v: 7}]}
