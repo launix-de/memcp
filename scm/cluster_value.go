@@ -293,6 +293,26 @@ func (value *receivedClusterValue) unregisterChannel() {
 		}
 	})
 }
+
+// The prepared tree is already wire syntax. Preserve its capture namespace:
+// serializing (quote x) as a fresh literal inside (serialized_value 1 ...)
+// could allocate ID 1 again. Only atoms need the wire printer (e.g. 1.0).
+func writePreparedSyntax(w *schemeTextWriter, expression Scmer) {
+	v := expression.WithoutSourceInfo()
+	if !v.IsSlice() {
+		serializeEx(w, v, &Globalenv, &Globalenv, nil)
+		return
+	}
+	w.WriteByte('(')
+	for i, item := range v.Slice() {
+		if i != 0 {
+			w.WriteByte(' ')
+		}
+		writePreparedSyntax(w, item)
+	}
+	w.WriteByte(')')
+}
+
 func (value *receivedClusterValue) decode() (Scmer, error) {
 	tokens := tokenize("cluster declaration", strings.Clone(string(value.source)), false)
 	expression := readFrom(&tokens)
@@ -300,7 +320,8 @@ func (value *receivedClusterValue) decode() (Scmer, error) {
 		return NewNil(), fmt.Errorf("cluster declaration contains trailing data")
 	}
 	peer := value.peer.Value()
-	if value.lambda && !value.prepared && peer != nil && peer.Prepare != nil {
+	prepare := value.lambda && !value.prepared && peer != nil && peer.Prepare != nil
+	if prepare {
 		var err error
 		expression, err = peer.Prepare(expression)
 		if err != nil {
@@ -318,14 +339,14 @@ func (value *receivedClusterValue) decode() (Scmer, error) {
 	} else if err := validateProcedureWire(expression, make(map[Symbol]struct{}), &Globalenv, false, 0); err != nil {
 		return NewNil(), err
 	}
-	if !value.prepared {
+	if prepare {
 		// Keep prepared source self-contained; a disconnected peer/its callbacks
 		// must not be rooted by a weak cache record or needed for local revival.
 		var prepared bytes.Buffer
-		Serialize(&prepared, expression, &Globalenv, new(SerializationContext))
-		value.source = bytes.Clone(prepared.Bytes())
-		value.prepared = true
+		writePreparedSyntax(&schemeTextWriter{buffer: &prepared, objects: new(SerializationContext)}, expression)
+		value.source = prepared.Bytes()
 	}
+	value.prepared = true
 	expression, err := ResolveSerializedObjects(expression, nil, nil)
 	if err != nil {
 		return NewNil(), err
