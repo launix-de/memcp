@@ -3,6 +3,7 @@ SPDX-License-Identifier: GPL-3.0-or-later */
 
 package scm
 
+import "io"
 import "fmt"
 import "net"
 import "context"
@@ -363,6 +364,52 @@ func TDSServe(a ...Scmer) Scmer {
 	}
 	server.Handler.Execute = execute("execute")
 	server.Handler.Metadata = execute("metadata")
+	server.Handler.Bulk = func(ctx context.Context, session tds.Session, bulk *tds.BulkReader) (completion tds.Completion, err error) {
+		// The stream is one admission, independent of its row count/lifetime.
+		atomic.AddInt64(&TotalHTTPRequests, 1)
+		err = tdsCatch(func() {
+			columns := bulk.Columns()
+			metadata := make([]Scmer, len(columns))
+			for i, column := range columns {
+				fields := append([]Scmer(nil), tdsTypeData(column.WireType).Slice()...)
+				metadata[i] = NewSlice(append(fields, NewString("name"), NewString(column.Name), NewString("flags"), NewInt(int64(column.Flags)), NewString("user_type"), NewInt(int64(column.UserType))))
+			}
+			var active, consumed atomic.Bool
+			active.Store(true)
+			defer active.Store(false)
+			consume := NewFunc(func(a ...Scmer) Scmer {
+				if !active.Load() || !consumed.CompareAndSwap(false, true) {
+					panic("bulk consumer is outside its request or already consumed")
+				}
+				var count int64
+				for {
+					values, readErr := bulk.Next()
+					if readErr == io.EOF {
+						return NewInt(count)
+					}
+					if readErr != nil {
+						panic(readErr)
+					}
+					row := make([]Scmer, len(values))
+					for i, value := range values {
+						row[i] = tdsValueData(value)
+					}
+					Apply(a[0], NewSlice(row))
+					count++
+				}
+			})
+			payload := NewSlice([]Scmer{NewString("columns"), NewSlice(metadata), NewString("consume"), consume})
+			completion = tdsCompletion(call(ctx, "bulk", session.(*tdsSession), payload, NewNil(), NewNil(), NewNil()))
+		})
+		return
+	}
+	server.Handler.State = func(ctx context.Context, s tds.Session) (completion tds.Completion, err error) {
+		err = tdsCatch(func() {
+			ss := s.(*tdsSession)
+			completion = tdsCompletion(Apply(callback, NewString("state"), ss.value, NewNil(), NewNil(), NewNil(), NewAny(ss.state), NewInt(0), NewNil()))
+		})
+		return
+	}
 	server.Handler.Describe = func(ctx context.Context, s tds.Session, r tds.Request) (columns []tds.Column, err error) {
 		err = tdsCatch(func() {
 			columns = tdsColumns(call(ctx, "describe", s.(*tdsSession), tdsRequestData(r), NewNil(), NewNil(), NewNil()))

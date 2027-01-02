@@ -40,6 +40,7 @@ reduced key, foreign dependency or column retirement undoes the whole prefix. */
 									"nulls_not_distinct" (key "nulls_not_distinct")))))) true)
 				(altertable target (if ifexists "drop_if_exists" "drop") name tx nil true))))))))
 
+
 /* Aggregate function registry: maps uppercase name → (reduce neutral ordered).
 ordered=false: ORDER BY in OVER() can be ignored (result independent of row order)
 ordered=true: ORDER BY matters → ORC running aggregate (e.g. GROUP_CONCAT)
@@ -221,9 +222,10 @@ Extracts only the username portion; the @host part is accepted but ignored. */
 )))
 
 /* Recovery admission uses the SQL grammar, including SQL comments.
-Only a complete transaction rollback may execute after a statement abort. */
+The native transaction owner decides whether parsed COMMIT or ROLLBACK may
+recover its parked decision; arbitrary statements receive no such capability. */
 (define sql_recovery_statement? (parser (define recovery (or
-	(parser '((atom "ROLLBACK" true) (? (atom "WORK" true)) (? ";") (regex "$")) true)
+	(parser '((or (atom "ROLLBACK" true) (atom "COMMIT" true)) (? (atom "WORK" true)) (? ";") (regex "$")) true)
 	(parser (regex "(?s:.*)") false))) recovery "^(?:/\\*.*?\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+"))
 
 /* The request boundary and the SQL parser must recognize exactly the
@@ -388,7 +390,6 @@ https://dev.mysql.com/doc/refman/8.4/en/create-table.html */
 				(or (attributes "primary")
 					(not (nil? (find primary_columns (lambda (key) (equal?? key name)) nil)))))))
 		_ definition))))))
-
 
 /* Omitted FOREIGN KEY symbols need real declaration names, never the textual
 representation of SQL/parser NULL. Reserve explicit symbols before numbering
@@ -913,7 +914,9 @@ assignments. The conflict callback always uses the same physical names. */
 			_ expr)))
 	(define show_index_plan (lambda (target_schema target_table where)
 		(list (quote map)
-			(list (quote show) target_schema target_table "indexes")
+			(list (quote show) (list (quote coalesceNil)
+				(list (quote table) target_schema false target_table false (quote tx))
+				(list (quote error) (concat "table " target_schema "." target_table " does not exist"))) "indexes" (quote tx))
 			(list (quote lambda) (list (quote row))
 				(if (nil? where)
 					(list (quote resultrow) (quote row))
@@ -922,10 +925,7 @@ assignments. The conflict callback always uses the same physical names. */
 
 	/* Simple trigger statements (non-IF) */
 	(define sql_trigger_simple_stmt (parser (or
-		/* MySQL no-op used in generated empty trigger branches. Other DO
-		expressions remain unsupported rather than silently dropping evaluation. */
 		(parser '((atom "DO" true) (atom "NULL" true) (? (atom ";" false))) '!nop)
-		/* SET NEW.col = expr[;] */
 		(parser '(
 			(atom "SET" true)
 			(define assignments (+ (parser '(
@@ -933,7 +933,6 @@ assignments. The conflict callback always uses the same physical names. */
 			) '(col expr)) ","))
 			(? (atom ";" false))
 		) (cons '!set assignments))
-		/* SET @var = expr[;] (session variable assignment, ignored in trigger context) */
 		(parser '(
 			(atom "SET" true)
 			(+ (parser '(
@@ -941,7 +940,6 @@ assignments. The conflict callback always uses the same physical names. */
 			) true) ",")
 			(? (atom ";" false))
 		) '!nop)
-		/* INSERT [IGNORE] INTO table SET col=expr, col=expr, ...[;] (MySQL SET syntax) */
 		(parser '(
 			(atom "INSERT" true) (define ignore (? (atom "IGNORE" true))) (atom "INTO" true) (define tbl sql_identifier)
 			(atom "SET" true) (define assignments (+ (parser '((define col sql_identifier) "=" (define expr sql_expression)) '(col expr)) ","))
@@ -950,7 +948,6 @@ assignments. The conflict callback always uses the same physical names. */
 				(map assignments (lambda (a) (match a '(col expr) col)))
 				(list (map assignments (lambda (a) (match a '(col expr) expr))))
 				ignore))
-		/* INSERT [IGNORE] INTO table (...) VALUES (...)[;] */
 		(parser '(
 			(atom "INSERT" true) (define ignore (? (atom "IGNORE" true))) (atom "INTO" true) (define tbl sql_identifier)
 			"(" (define cols (+ sql_identifier ",")) ")"
@@ -958,30 +955,23 @@ assignments. The conflict callback always uses the same physical names. */
 			(define values (+ (parser '("(" (define v (+ sql_expression ",")) ")") v) ","))
 			(? (atom ";" false))
 		) (list '!insert tbl cols values ignore))
-		/* INSERT [IGNORE] INTO table (...) SELECT ...[;] (full SELECT, handles FROM/WHERE/JOIN/etc.) */
 		(parser '(
 			(atom "INSERT" true) (define ignore (? (atom "IGNORE" true))) (atom "INTO" true) (define tbl sql_identifier)
 			"(" (define cols (+ sql_identifier ",")) ")"
 			(define inner sql_select)
 			(? (atom ";" false))
 		) (list '!insert_select tbl cols inner ignore))
-		/* UPDATE tbl1, tbl2 [AS alias], ... SET tbl1.col = expr WHERE ...[;] (multi-table in trigger) */
-		(parser '(
+		(parser (list
 			(atom "UPDATE" true)
 			(define tbldefs (+ tabledefs ","))
 			(atom "SET" true) (define assignments (+ (or
 				(parser '(sql_identifier "." (define col sql_identifier) "=" (define expr sql_expression)) '(col expr))
-				(parser '((define col sql_identifier) "=" (define expr sql_expression)) '(col expr))
-			) ","))
+				(parser '((define col sql_identifier) "=" (define expr sql_expression)) '(col expr))) ","))
 			(? (atom "WHERE" true) (define where sql_expression))
-			(? (atom ";" false))
-		) (begin
+			(? (atom ";" false))) (begin
 				(define defs (merge tbldefs))
-				(if (> (count defs) 1)
-					(list '!update_multi defs assignments where)
-					(list '!update (match (car defs) '(alias _ _ _ _ _declarations) alias) assignments where))))
-		/* DELETE FROM table USING table, table2 [AS alias] WHERE condition[;] (multi-table in trigger) */
-		/* Must be before simple DELETE FROM — otherwise the simple variant greedily matches the table name */
+				(if (> (count defs) 1) (list (quote !update_multi) defs assignments where) (list (quote !update) (match (car defs) (list alias _ _ _ _ declarations) alias) assignments
+					where))))
 		(parser '(
 			(atom "DELETE" true) (atom "FROM" true) (define target sql_identifier)
 			(atom "USING" true)
@@ -989,13 +979,11 @@ assignments. The conflict callback always uses the same physical names. */
 			(? (atom "WHERE" true) (define where sql_expression))
 			(? (atom ";" false))
 		) (list '!delete_using target (merge tbldefs) where))
-		/* DELETE FROM table WHERE condition[;] */
 		(parser '(
 			(atom "DELETE" true) (atom "FROM" true) (define tbl sql_identifier)
 			(? (atom "WHERE" true) (define where sql_expression))
 			(? (atom ";" false))
-		) (list '!delete tbl where))
-	)))
+		) (list '!delete tbl where)))))
 
 	/* Full trigger statement parser including IF...THEN...[ELSE...]END IF */
 	/* IF body can contain nested IF statements recursively */
@@ -1333,7 +1321,7 @@ assignments. The conflict callback always uses the same physical names. */
 		(parser '((atom "VALUES" true) "(" (define e sql_identifier_unquoted) ")") '('get_column "VALUES" true e true)) /* passthrough VALUES for now, the mysql_expression_columns and mysql_update_column_symbols will do their job for now */
 		(parser '((atom "VALUES" true) "(" (define e sql_identifier_quoted) ")") '('get_column "VALUES" true e true)) /* passthrough VALUES for now, the mysql_expression_columns and mysql_update_column_symbols will do their job for now */
 		(parser '((atom "pg_catalog" true) "." (atom "set_config" true) "(" sql_expression "," sql_expression "," sql_expression ")") nil) /* ignore */
-		(parser '((atom "pg_catalog" true) "." (atom "setval" true) "(" "'" sql_identifier "." (define key sql_identifier) "'" "," (define val sql_expression) "," sql_expression ")") (match key (regex "(.*)_(.*?)_seq" _ tbl col) '('altercolumn '('table schema false tbl false) col "auto_increment" val) (error "unknown pg_catalog key: " key)))
+		(parser '((atom "pg_catalog" true) "." (atom "setval" true) "(" "'" sql_identifier "." (define key sql_identifier) "'" "," (define val sql_expression) "," sql_expression ")") (match key (regex "(.*)_(.*?)_seq" _ tbl col) '('altercolumn '('table schema false tbl false (quote tx)) col "auto_increment" val (quote tx)) (error "unknown pg_catalog key: " key)))
 
 		(parser (atom "NULL" true) (sql_null_literal))
 		(parser (atom "TRUE" true) true)
@@ -1461,25 +1449,16 @@ assignments. The conflict callback always uses the same physical names. */
 	(define order nil)
 	(define limit nil)
 	(define offset nil)
-	(define sql_select_order (lambda (query) (match query
-		((symbol query-block) schema tables fields condition group having order limit offset hidden stages facts) order
-		'(schema tables fields condition group having order limit offset) order
-		_ nil
-	)))
-	(define sql_select_limit (lambda (query) (match query
-		((symbol query-block) schema tables fields condition group having order limit offset hidden stages facts) limit
-		'(schema tables fields condition group having order limit offset) limit
-		_ nil
-	)))
-	(define sql_select_offset (lambda (query) (match query
-		((symbol query-block) schema tables fields condition group having order limit offset hidden stages facts) offset
-		'(schema tables fields condition group having order limit offset) offset
-		_ nil
-	)))
 	(define sql_select_clear_stage (lambda (query) (match query
 		((symbol query-block) schema tables fields condition group having order limit offset hidden stages facts)
 		(list (quote query-block) schema tables fields condition group having nil nil nil '() '()
-			(filter facts (lambda (entry) (has? (list 'distinct_after_group 'distinct_projection_group 'row_reservation) (car entry)))))
+			/* Clearing a window preserves deduplication and row reservations. */
+			(merge (list
+				(filter facts (lambda (entry) (equal? (car entry) 'row_reservation)))
+				(if (qassoc_get facts 'distinct_after_group false)
+					(list (list 'distinct_after_group true)) '())
+				(if (qassoc_get facts 'distinct_projection_group false)
+					(list (list 'distinct_projection_group true)) '()))))
 		'(schema tables fields condition group having order limit offset) (list schema tables fields condition group having nil nil nil)
 		_ query
 	)))
@@ -1504,26 +1483,34 @@ assignments. The conflict callback always uses the same physical names. */
 				(list (list "__found_rows_source" schema2 (sql_select_clear_stage query) false nil nil))
 				(list "found_rows" (list (quote aggregate) 1 (quote +) 0))
 				true nil nil nil nil nil '() '() '())))))
-	(define sql_build_select_plan (lambda (query) (begin
-		(define expanded_query (sql_expand_views query policy planning_session tx))
-		(define actual_plan (build_queryplan_term expanded_query planning_session tx))
-		(define execution_plan (if (and (sql_select_calc_found_rows? query)
-			(not (equal? (car actual_plan) (quote found_rows_result))))
-			(begin
-				(define count_plan (build_queryplan_term (sql_select_found_rows_count_query expanded_query) planning_session tx))
-				(list (quote !begin)
-					(list (quote session) "found_rows" 0)
-					(list
-						(list (quote lambda) (list (quote resultrow)) count_plan)
-						(list (quote lambda) (list (quote item))
-							(list (quote session) "found_rows"
-								(list (quote get_assoc) (quote item) "found_rows"))))
+	(define sql_build_select_plan (lambda (query planning_session) (begin
+		/* Expansion already captures declarations under this SELECT's own
+		collector. Titles and lowering must use the same bound query. The
+		separate FOUND_ROWS query below still binds in its consumer context. */
+		(define expanded_query (sql_expand_views (normalize_query_ast query) policy planning_session tx))
+		(planner_guard_star_columns expanded_query planning_session)
+		(neumann_compile_pipeline expanded_query planning_session tx nil
+			(physical_result_consumer nil (lambda (actual_plan context) (begin
+				(define execution_plan (if (and (sql_select_calc_found_rows? query)
+					(not (equal? (car actual_plan) (quote found_rows_result))))
+					(begin
+						/* The count is part of this consumer, not a separately admitted
+						query. Its ordinary builder inherits the same cohort context. */
+						(define count_plan (build_queryplan_term_using_result
+							(sql_select_found_rows_count_query expanded_query) planning_session tx nil
+							(physical_result_consumer context nil)))
+						(list (quote !begin)
+							(list (quote session) "found_rows" 0)
+							(list
+								(list (quote lambda) (list (quote resultrow)) count_plan)
+								(list (quote lambda) (list (quote item))
+									(list (quote session) "found_rows"
+										(list (quote get_assoc) (quote item) "found_rows"))))
+							actual_plan))
 					actual_plan))
-			actual_plan))
-		(list (quote !begin)
-			(list (quote resultfields) (list (quote quote) (queryplan_result_titles expanded_query)))
-			execution_plan)
-	)))
+				(list (quote !begin)
+					(list (quote resultfields) (list (quote quote) (queryplan_result_titles expanded_query)))
+					execution_plan))))))))
 	(define sql_inner_select_kind (lambda (sym) (begin
 		(if (equal?? sym "inner_select")
 			(quote inner_select)
@@ -1569,6 +1556,8 @@ assignments. The conflict callback always uses the same physical names. */
 			_ (error "INSERT VALUES requires at least one row")
 		)
 	))
+	/* ORDER and LIMIT outside a parenthesized last operand belong to
+	the complete set. Inside parentheses they belong to the branch. */
 	(define sql_select_window (parser '(
 		(?
 			(atom "ORDER" true)
@@ -1768,6 +1757,7 @@ assignments. The conflict callback always uses the same physical names. */
 					nil nil order limit offset nil nil nil) planning_session tx)
 	)))
 
+	/* Check incoming declarations before the unqualified row removal. */
 	(define sql_truncate (parser (define target mysql_truncate_target) (begin
 		(define trunc_schema (coalesce (car target) schema))
 		(define tbl (cadr target))
@@ -1971,7 +1961,6 @@ assignments. The conflict callback always uses the same physical names. */
 			(mysql_insert_select_plan (coalesce schema2 schema) tbl columns inner updatecols conflict policy planning_session tx)
 	)))
 
-	/* INSERT [IGNORE] INTO table SET col=expr, col=expr, ...[;] (MySQL SET syntax) */
 	(define sql_insert_set (parser '(
 		(atom "INSERT" true)
 		(define ignoreexists (? (atom "IGNORE" true true true)))
@@ -2020,6 +2009,7 @@ assignments. The conflict callback always uses the same physical names. */
 		(atom "CREATE" true)
 		(atom "TABLE" true)
 		(define ifnotexists (? (parser '((atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)) true)))
+		/* Each child parser exports its VALUE, not its capture environment. */
 		(define target (or
 			(parser '((define schema2 sql_identifier) "." (define id sql_identifier)) (list schema2 id))
 			(parser (define id sql_identifier) (list nil id))))
@@ -2144,18 +2134,18 @@ assignments. The conflict callback always uses the same physical names. */
 			(parser '((atom "CONVERT" true) (atom "TO" true) (atom "CHARACTER" true) (atom "SET" true) (define charset sql_identifier) (? (atom "COLLATE" true) (define coll sql_identifier))) (lambda (id) true))
 			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (atom "IF" true) (atom "EXISTS" true) (define col sql_identifier)) (lambda (id) (list (quote mysql_drop_column) (list (quote table) schema false id false (quote tx)) col true (quote tx))))
 			(parser '((atom "DROP" true) (? (atom "COLUMN" true)) (define col sql_identifier)) (lambda (id) (list (quote mysql_drop_column) (list (quote table) schema false id false (quote tx)) col false (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "MEMORY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "memory" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "SLOPPY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "sloppy" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "CACHE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "cache" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "LOGGING" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "logged" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "LOGGED" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "logged" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "CSV" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "SAFE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "MyISAM" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "InnoDB" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
-			(parser '((atom "ENGINE" true) "=" (atom "CSV" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false) "engine" "safe" (quote tx))))
-			(parser '((atom "COLLATE" true) "=" (define collation (regex "[a-zA-Z0-9_]+"))) (lambda (id) '((quote altertable) '((quote table) schema false id false) "collation" collation)))
-			(parser '((atom "AUTO_INCREMENT" true) "=" (define ai (regex "[0-9]+"))) (lambda (id) '((quote altertable) '((quote table) schema false id false) "auto_increment" ai)))
+			(parser '((atom "ENGINE" true) "=" (atom "MEMORY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "memory" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "SLOPPY" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "sloppy" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "CACHE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "cache" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "LOGGING" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "logged" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "LOGGED" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "logged" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "CSV" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "SAFE" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "MyISAM" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "InnoDB" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "ENGINE" true) "=" (atom "CSV" true)) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "engine" "safe" (quote tx))))
+			(parser '((atom "COLLATE" true) "=" (define collation (regex "[a-zA-Z0-9_]+"))) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "collation" collation (quote tx))))
+			(parser '((atom "AUTO_INCREMENT" true) "=" (define ai (regex "[0-9]+"))) (lambda (id) '((quote altertable) '((quote table) schema false id false (quote tx)) "auto_increment" ai (quote tx))))
 			/* ALTER COLUMN operations for defaults */
 			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "SET" true) (atom "DEFAULT" true) (define def sql_uuid_default)) (lambda (id) '((quote altercolumn) '((quote table) schema false id false (quote tx)) (sql_bind_storage_column schema id col true planning_session tx) "default_expression" def (quote tx))))
 			(parser '((atom "ALTER" true) (atom "COLUMN" true) (define col sql_identifier) (atom "SET" true) (atom "DEFAULT" true) (define def sql_expression)) (lambda (id) '((quote altercolumn) '((quote table) schema false id false (quote tx)) (sql_bind_storage_column schema id col true planning_session tx) "default" def (quote tx))))
@@ -2167,7 +2157,7 @@ assignments. The conflict callback always uses the same physical names. */
 	/* TODO: ignore comments wherever they occur --> Lexer */
 	(define p (parser (or
 		(parser (atom "SHUTDOWN" true) (begin (if policy (policy "system" true true) true) '(shutdown)))
-		(parser (define query sql_select) (sql_build_select_plan query))
+		(parser (define query sql_select) (sql_build_select_plan query planning_session))
 		(parser '((atom "EXPLAIN" true) (atom "IR" true) (define query sql_select)) (explain_queryplan_ir (sql_expand_views query policy planning_session tx) tx))
 		(parser '((atom "EXPLAIN" true) (atom "REORDER" true) (define query sql_select)) (explain_queryplan_reorder (sql_expand_views query policy planning_session tx) planning_session tx))
 		(parser '((atom "EXPLAIN" true) (atom "COMPILE" true) (define query sql_select)) (explain_queryplan_compile (sql_expand_views query policy planning_session tx) parse_started_ns (strlen s) planning_session tx))
@@ -2188,19 +2178,15 @@ assignments. The conflict callback always uses the same physical names. */
 		sql_multi_delete
 		sql_delete
 		sql_truncate
-
-		/* ALTER DATABASE name SET STORAGE key=val, ... */
 		(parser '((atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id sql_identifier)
 			(atom "SET" true) (atom "STORAGE" true)
 			(define opts (+ (parser '((define k sql_identifier) "=" (define v sql_literal)) '(k v)) ",")))
 			(begin (if policy (policy "system" true true) true)
 				'((quote alterdatabase_storage) id (cons (quote list) (merge opts)) nil nil (list (quote session) "__memcp_tx"))))
-		/* ALTER DATABASE name SET STORAGE FROM DATABASE source */
 		(parser '((atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id sql_identifier)
 			(atom "SET" true) (atom "STORAGE" true) (atom "FROM" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define source sql_identifier))
 			(begin (if policy (policy "system" true true) true)
 				'((quote alterdatabase_storage) id nil source nil (list (quote session) "__memcp_tx"))))
-		/* ALTER DATABASE name SET STORAGE FROM TABLE [schema.]table */
 		(parser '((atom "ALTER" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define id sql_identifier)
 			(atom "SET" true) (atom "STORAGE" true) (atom "FROM" true) (atom "TABLE" true)
 			(define source (or
@@ -2210,107 +2196,103 @@ assignments. The conflict callback always uses the same physical names. */
 				(if policy (policy (coalesce source_schema schema) source_table false) true)
 				(if policy (policy "system" true true) true)
 				'((quote alterdatabase_storage) id nil (coalesce source_schema schema) source_table (list (quote session) "__memcp_tx")))))
-
-		/* CREATE {DATABASE | SCHEMA} name FROM source_db */
-		(parser '((atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier) (atom "FROM" true) (define from_db sql_identifier)) (begin (if policy (policy "system" true true) true) '((quote create_sql_database) (quote tx) id (if ifnot true false) nil from_db)))
-		/* CREATE {DATABASE | SCHEMA} name [DEFAULT] CHARACTER SET charset [COLLATE collation] — charset/collation ignored */
-		(parser '((atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier) (? (atom "DEFAULT" true)) (atom "CHARACTER" true) (atom "SET" true) sql_identifier (? (atom "COLLATE" true) sql_identifier)) (begin (if policy (policy "system" true true) true) '((quote create_sql_database) (quote tx) id (if ifnot true false) nil nil)))
-		/* CREATE {DATABASE | SCHEMA} name [SET key=val, ...] */
-		(parser '((atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier) (? (atom "SET" true) (define opts (+ (parser '((define k sql_identifier) "=" (define v sql_literal)) '(k v)) ",")))) (begin (if policy (policy "system" true true) true) '((quote create_sql_database) (quote tx) id (if ifnot true false) (if opts (cons (quote list) (merge opts)) nil) nil)))
-		/* DROP USER [IF EXISTS] user — deletes from system.user and cascades to system.access */
-		(parser '((atom "DROP" true) (atom "USER" true) (? (atom "IF" true) (atom "EXISTS" true)) (define username sql_user_ident))
-			(begin (if policy (policy "system" true true) true)
-				(cons '!begin (list
-					'((quote protect_sql_root_admin) username "drop")
-					(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "access" false)
-						'('list "username")
-						'((quote lambda) '('username) '((quote equal??) (quote username) username))
-						'(list "$update")
-						'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
-						0
-						(quote +)
-						false)
-					(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false)
-						'('list "username")
-						'((quote lambda) '('username) '((quote equal??) (quote username) username))
-						'(list "$update")
-						'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
-						0
-						(quote +)
-						false)
-				))
-		))
+		(parser (list (atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true))
+			(define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier) (atom "FROM" true)
+			(define from_db sql_identifier)) (list (quote create_sql_database) (quote tx) id (if ifnot true false) nil from_db (list
+				(quote quote) (sql_database_create_authorization policy id (if ifnot true false)))))
+		(parser (list (atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true))
+			(define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier) (? (atom "DEFAULT" true))
+			(atom "CHARACTER" true) (atom "SET" true) sql_identifier (? (atom "COLLATE" true) sql_identifier)) (list (quote create_sql_database)
+				(quote tx) id (if ifnot true false) nil nil (list (quote quote) (sql_database_create_authorization policy id (if ifnot true false)))))
+		(parser (list (atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true))
+			(define ifnot (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true))) (define id sql_identifier) (? (atom "SET" true)
+				(define opts (+ (parser (list (define k sql_identifier) "=" (define v sql_literal)) (list k v)) ",")))) (list (quote create_sql_database)
+				(quote tx) id (if ifnot true false) (if opts (cons (quote list) (merge opts)) nil) nil (list (quote quote) (sql_database_create_authorization policy id
+					(if ifnot true false)))))
+		(parser (list (atom "DROP" true) (atom "USER" true) (? (atom "IF" true) (atom "EXISTS" true))
+			(define username sql_user_ident))
+			(begin (if policy (policy "system" true true) true) (cons (quote !begin) (list (list (quote protect_sql_root_admin) username "drop")
+				(compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "access" false (quote tx))
+					(list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal??) (quote username) username))
+					(list list "$update")
+					(list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list
+						(quote $update)) 1 0)))
+					0
+					(quote +)
+					false)
+				(compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx))
+					(list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal??) (quote username) username))
+					(list list "$update")
+					(list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list
+						(quote $update)) 1 0)))
+					0
+					(quote +)
+					false)))))
 		(parser '((atom "CREATE" true) (atom "USER" true) (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)) (define username sql_user_ident)
 			(? '((atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression))))
 			(begin (if policy (policy "system" true true) true)
 				'('insert '('table "system" false "user" false (quote tx)) '(list "username" "password" "admin") '(list '(list username '('password password) false)) '(list) '((quote lambda) '() '((quote error) "user already exists")))
 		))
-		(parser '((atom "ALTER" true) (atom "USER" true) (define username sql_user_ident)
-			(? '((atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression))))
+		(parser (list (atom "ALTER" true) (atom "USER" true) (define username sql_user_ident)
+			(? (list (atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression))))
 			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "password" '('password password))) '__scan_acc)) nil nil false)
-		))
-
-		/* FLUSH PRIVILEGES / FLUSH TABLES / FLUSH ... — no-op in memcp */
+				(compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx))
+					(list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal?) (quote username) username))
+					(list (quote list) "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote begin) (list
+						(quote $update) (list (quote list) "password" (list (quote password) password))) (quote __scan_acc))) nil nil false)))
 		(parser '((atom "FLUSH" true) (+ (or sql_identifier (atom "TABLES" true) (atom "PRIVILEGES" true) ","))) true)
-
-		/* MySQL/MariaDB legacy GRANT ... IDENTIFIED BY creates an account or
-		updates its password. Permission checks precede both account and grant writes;
-		an existing account's admin flag must be preserved on a database grant. */
-		(parser '((atom "GRANT" true) (atom "ALL" true) (? (atom "PRIVILEGES" true)) (atom "ON" true) (atom "*" true) (atom "." true) (atom "*" true) (atom "TO" true) (define username sql_user_ident)
-			(define identified (? (parser '((atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression)) (list password)))))
-			(begin (if policy (policy "system" true true) true)
-				(cons '!begin (list (sql_grant_account_plan username identified)
-					(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "admin" true)) '__scan_acc)) nil nil false)))))
-		/* Existing MemCP grants are database-wide, including db.table syntax. */
+		(parser (list (atom "GRANT" true) (atom "ALL" true) (? (atom "PRIVILEGES" true)) (atom "ON" true) (atom "*" true) (atom "." true)
+			(atom "*" true) (atom "TO" true) (define username sql_user_ident)
+			(define identified (? (parser (list (atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression)) (list password)))))
+			(begin (if policy (policy "system" true true) true) (cons (quote !begin) (list (sql_grant_account_plan username identified)
+				(compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx))
+					(list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal?) (quote username) username))
+					(list (quote list) "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote begin) (list
+						(quote $update) (list (quote list) "admin" true)) (quote __scan_acc))) nil nil false)))))
 		(parser '((atom "GRANT" true) (+ (or sql_identifier "," (atom "SELECT" true) (atom "ALL" true) (atom "PRIVILEGES" true))) (atom "ON" true) (define db sql_identifier) (atom "." true) (or (atom "*" true) sql_identifier) (atom "TO" true) (define username sql_user_ident)
 			(define identified (? (parser '((atom "IDENTIFIED" true) (atom "BY" true) (define password sql_expression)) (list password)))))
 			(begin (if policy (policy "system" true true) true)
 				(cons '!begin (list (sql_grant_account_plan username identified)
 					'('insert '('table "system" false "access" false (quote tx)) '('list "username" "database") '('list '('list username db)) '(list) '((quote lambda) '() false))))))
-
-		/* REVOKE syntax (MySQL-style) -> mirror GRANT behavior */
-		/* REVOKE ALL [PRIVILEGES] ON *.* FROM user -> set admin false */
-		(parser '((atom "REVOKE" true) (atom "ALL" true) (? (atom "PRIVILEGES" true)) (atom "ON" true) (atom "*" true) (atom "." true) (atom "*" true) (atom "FROM" true) (define username sql_user_ident))
+		(parser (list (atom "REVOKE" true) (atom "ALL" true) (? (atom "PRIVILEGES" true)) (atom "ON" true) (atom "*" true) (atom "." true)
+			(atom "*" true) (atom "FROM" true) (define username sql_user_ident))
 			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan) '(session "__memcp_tx") '('table "system" false "user" false) '('list "username") '((quote lambda) '('username) '((quote equal?) (quote username) username)) '('list "$update") '('lambda '('__scan_acc '$update) '('begin '('$update '('list "admin" '('protected_sql_admin_revoke_value username))) '__scan_acc)) nil nil false)
-		))
-		/* REVOKE <anything> ON db.* FROM user -> delete access entry */
-		(parser '((atom "REVOKE" true) (+ (or sql_identifier "," (atom "SELECT" true) (atom "ALL" true) (atom "PRIVILEGES" true))) (atom "ON" true) (define db sql_identifier) (atom "." true) (or (atom "*" true) sql_identifier) (atom "FROM" true) (define username sql_user_ident))
+				(compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "user" false (quote tx))
+					(list (quote list) "username") (list (quote lambda) (list (quote username)) (list (quote equal?) (quote username) username))
+					(list (quote list) "$update") (list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote begin) (list
+						(quote $update) (list (quote list) "admin" (list (quote protected_sql_admin_revoke_value) username))) (quote __scan_acc))) nil nil false)))
+		(parser (list (atom "REVOKE" true) (+ (or sql_identifier "," (atom "SELECT" true) (atom "ALL" true) (atom "PRIVILEGES" true)))
+			(atom "ON" true) (define db sql_identifier) (atom "." true) (or (atom "*" true) sql_identifier) (atom "FROM" true)
+			(define username sql_user_ident))
 			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan)
-					'(session "__memcp_tx")
-					'('table "system" false "access" false)
-					'(list "username" "database")
-					'((quote lambda) '('username 'database) '((quote and) '((quote equal??) (quote username) username) '((quote equal??) (quote database) db)))
-					'(list "$update")
-					'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
+				(compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "access" false (quote tx))
+					(list list "username" "database")
+					(list (quote lambda) (list (quote username) (quote database)) (list (quote and) (list (quote equal??) (quote username) username)
+						(list (quote equal??) (quote database) db)))
+					(list list "$update")
+					(list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list
+						(quote $update)) 1 0)))
 					0
 					(quote +)
-					false
-		)))
-		/* REVOKE <anything> ON db.table FROM user -> treat as db-level and delete access entry */
-		(parser '((atom "REVOKE" true) (+ (or sql_identifier "," (atom "SELECT" true) (atom "ALL" true) (atom "PRIVILEGES" true))) (atom "ON" true) (define db sql_identifier) (atom "." true) sql_identifier (atom "FROM" true) (define username sql_user_ident))
+					false)))
+		(parser (list (atom "REVOKE" true) (+ (or sql_identifier "," (atom "SELECT" true) (atom "ALL" true) (atom "PRIVILEGES" true)))
+			(atom "ON" true) (define db sql_identifier) (atom "." true) sql_identifier (atom "FROM" true)
+			(define username sql_user_ident))
 			(begin (if policy (policy "system" true true) true)
-				(compile_scan_plan (quote scan)
-					'(session "__memcp_tx")
-					'('table "system" false "access" false)
-					'(list "username" "database")
-					'((quote lambda) '('username 'database) '((quote and) '((quote equal??) (quote username) username) '((quote equal??) (quote database) db)))
-					'(list "$update")
-					'((quote lambda) '((quote __scan_acc) (quote $update)) '((quote +) (quote __scan_acc) '((quote if) '((quote $update)) 1 0)))
+				(compile_scan_plan (quote scan) (list session "__memcp_tx") (list (quote table) "system" false "access" false (quote tx))
+					(list list "username" "database")
+					(list (quote lambda) (list (quote username) (quote database)) (list (quote and) (list (quote equal??) (quote username) username)
+						(list (quote equal??) (quote database) db)))
+					(list list "$update")
+					(list (quote lambda) (list (quote __scan_acc) (quote $update)) (list (quote +) (quote __scan_acc) (list (quote if) (list
+						(quote $update)) 1 0)))
 					0
 					(quote +)
-					false
-		)))
-
-		/* SHOW CREATE DATABASE [IF NOT EXISTS] database */
+					false)))
 		(parser '((atom "SHOW" true) (atom "CREATE" true) (or (atom "DATABASE" true) (atom "SCHEMA" true))
 			(define if_not_exists (? (atom "IF" true) (atom "NOT" true) (atom "EXISTS" true)))
 			(define id sql_identifier))
 			'((quote resultrow) '((quote list) "Database" id "Create Database" '((quote format_create_database) id (if if_not_exists true false)))))
-
-		/* SHOW CREATE TABLE [schema.]table */
 		(parser '((atom "SHOW" true) (atom "CREATE" true) (atom "TABLE" true) (define schema2 sql_identifier) (atom "." true) (define id sql_identifier))
 			'((quote resultrow) '((quote list) "Table" id "Create Table" '((quote format_create_table) schema2 id))))
 		(parser '((atom "SHOW" true) (atom "CREATE" true) (atom "TABLE" true) (define id sql_identifier))
@@ -2323,7 +2305,7 @@ assignments. The conflict callback always uses the same physical names. */
 				'((quote lambda) '((quote tbl))
 					'((quote if) '((quote strlike) (quote tbl) (coalesce likepattern "%"))
 						'((quote resultrow) '((quote list) "Table" (quote tbl))) nil))))
-		(parser '((atom "SHOW" true) (atom "TABLE" true) (atom "STATUS" true) (? (atom "FROM" true) (define schema2 sql_identifier)) (? (atom "LIKE" true) (define likepattern sql_expression))) '((quote map) '((quote show) (coalesce schema2 schema)) '((quote lambda) '((quote tbl)) '('if '('strlike 'tbl '('coalesce 'likepattern "%")) '((quote resultrow) '('list "name" 'tbl "rows" "1")))))) /* TODO: engine version row_format avg_row_length data_length max_data_length index_length data_free auto_increment create_time update_time check_time collation checksum create_options comment max_index_length temporary */
+		(parser '((atom "SHOW" true) (atom "TABLE" true) (atom "STATUS" true) (? (atom "FROM" true) (define schema2 sql_identifier)) (? (atom "LIKE" true) (define likepattern sql_expression))) '((quote map) '((quote show) (coalesce schema2 schema)) '((quote lambda) '((quote tbl)) '('if '('strlike 'tbl '('coalesce 'likepattern "%")) '((quote resultrow) '('list "name" 'tbl "rows" "1"))))))
 		(parser '((or (atom "DESCRIBE" true) (atom "DESC" true)) (define schema2 sql_identifier) (atom "." true) (define id sql_identifier)) '((quote map) '((quote show) schema2 id) '((quote lambda) '((quote line)) '((quote resultrow) (quote line)))))
 		(parser '((or (atom "DESCRIBE" true) (atom "DESC" true)) (define id sql_identifier)) '((quote map) '((quote show) schema id) '((quote lambda) '((quote line)) '((quote resultrow) (quote line)))))
 		(parser '((atom "SHOW" true) (? (atom "FULL" true)) (atom "COLUMNS" true) (atom "FROM" true) (define schema2 sql_identifier) (atom "." true) (define id sql_identifier) (atom "LIKE" true) (define likepattern sql_expression))
@@ -2350,8 +2332,6 @@ assignments. The conflict callback always uses the same physical names. */
 				'((quote map) '((quote show) schema id) '((quote lambda) '((quote line)) '((quote resultrow) (quote line))))
 				'((quote map) '((quote show) schema id) (list (quote lambda) '((quote line)) (list (quote if) (transform_col where) (list (quote resultrow) (quote line)) nil))))
 		))
-
-		/* SHOW TRIGGERS [FROM schema] [LIKE pattern] */
 		(parser '((atom "SHOW" true) (atom "TRIGGERS" true)
 			(? (or (atom "FROM" true) (atom "IN" true)) (define tgtschema sql_identifier))
 			(? (atom "LIKE" true) (define likepattern sql_expression)))
@@ -2359,15 +2339,11 @@ assignments. The conflict callback always uses the same physical names. */
 				'((quote lambda) '((quote tr))
 					'((quote if) '((quote strlike) '((quote tr) "Trigger") (coalesce likepattern "%"))
 						'((quote resultrow) (quote tr)) nil))))
-
-		/* SHOW CREATE TRIGGER [schema.]trigger */
 		(parser '((atom "SHOW" true) (atom "CREATE" true) (atom "TRIGGER" true)
 			(define schema2 sql_identifier) (atom "." true) (define id sql_identifier))
 			'((quote resultrow) '((quote format_create_trigger) schema2 id)))
 		(parser '((atom "SHOW" true) (atom "CREATE" true) (atom "TRIGGER" true) (define id sql_identifier))
 			'((quote resultrow) '((quote format_create_trigger) schema id)))
-
-		/* SHOW INDEXES FROM [schema.]table [FROM schema] [WHERE ...] */
 		(parser '((atom "SHOW" true)
 			(or (atom "INDEXES" true) (atom "INDEX" true) (atom "KEYS" true))
 			(atom "FROM" true)
@@ -2378,8 +2354,6 @@ assignments. The conflict callback always uses the same physical names. */
 			(? (atom "WHERE" true) (define where sql_expression)))
 			(match target '(schema2 id)
 				(show_index_plan (coalesce schema3 (coalesce schema2 schema)) id where)))
-
-		/* SHOW ENGINES: list engines recognized by CREATE/ALTER TABLE */
 		(parser '((atom "SHOW" true) (atom "ENGINES" true)) (cons '!begin '(
 			'((quote resultrow) '((quote list) "Engine" "SAFE"    "Support" "DEFAULT" "Comment" "Safe durable engine"              "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
 			'((quote resultrow) '((quote list) "Engine" "LOGGING" "Support" "YES"     "Comment" "Append-only logging engine"      "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
@@ -2389,29 +2363,20 @@ assignments. The conflict callback always uses the same physical names. */
 			'((quote resultrow) '((quote list) "Engine" "InnoDB"  "Support" "YES"     "Comment" "Alias of SAFE"                  "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
 			'((quote resultrow) '((quote list) "Engine" "CSV"     "Support" "YES"     "Comment" "Alias of SAFE"                  "Transactions" "NO" "XA" "NO" "Savepoints" "NO"))
 		)))
-		/* SHOW {CHARSET|CHARACTER SET} [LIKE pattern] */
 		(parser '((atom "SHOW" true) (or (atom "CHARSET" true) '((atom "CHARACTER" true) (atom "SET" true))) (? (atom "LIKE" true) (define likepattern sql_expression))) (cons '!begin '(
 			'((quote resultrow) '((quote list) "Charset" "utf8mb4" "Description" "UTF-8 Unicode" "Default collation" "utf8mb4_general_ci" "Maxlen" 4))
 		)))
-		/* SHOW COLLATION [LIKE pattern] */
 		(parser '((atom "SHOW" true) (atom "COLLATION" true) (? (atom "LIKE" true) (define likepattern sql_expression))) (cons '!begin '(
 			'((quote resultrow) '((quote list) "Collation" "utf8mb4_general_ci" "Charset" "utf8mb4" "Id" 255 "Default" "YES" "Compiled" "YES" "Sortlen" 1))
 			'((quote resultrow) '((quote list) "Collation" "utf8mb4_bin"        "Charset" "utf8mb4" "Id" 254 "Default" "NO"  "Compiled" "YES" "Sortlen" 1))
 		)))
-		/* SHOW PLUGINS: return empty set (ok for most clients) */
 		(parser '((atom "SHOW" true) (atom "PLUGINS" true)) (quote true))
-
-		/* SHOW [FULL] PROCESSLIST */
 		(parser '((atom "SHOW" true) (atom "PROCESSLIST" true))
 			'((quote map) '((quote show_processlist)) '((quote lambda) '((quote row)) '((quote resultrow) (quote row)))))
 		(parser '((atom "SHOW" true) (atom "FULL" true) (atom "PROCESSLIST" true))
 			'((quote map) '((quote show_processlist) true) '((quote lambda) '((quote row)) '((quote resultrow) (quote row)))))
-
-		/* KILL [QUERY|CONNECTION] id */
 		(parser '((atom "KILL" true) (? (or (atom "QUERY" true) (atom "CONNECTION" true))) (define id sql_expression))
 			'((quote kill_query) id))
-
-		/* SHOW [GLOBAL|SESSION] VARIABLES [LIKE pattern] — filter at parse time, dynamic values at query time */
 		(parser '((atom "SHOW" true) (? (or (atom "GLOBAL" true) (atom "SESSION" true))) (atom "VARIABLES" true) (atom "WHERE" true) (define where sql_expression))
 			(begin
 				(define all_rows (sql_system_variable_rows))
@@ -2436,13 +2401,9 @@ assignments. The conflict callback always uses the same physical names. */
 				))))
 			)
 		)
-		/* SHOW timezone — PostgreSQL syntax */
 		(parser '((atom "SHOW" true) (atom "timezone" true)) (list (quote resultrow) (list (quote list) "TimeZone" (list (quote session_globalvar) "time_zone"))))
-		/* SET GLOBAL time_zone */
 		(parser '((atom "SET" true) (atom "GLOBAL" true) (define key sql_identifier) "=" (define value sql_expression)) '((quote globalvars) (toLower key) (sql_set_value value)))
-		(parser '((atom "SET" true) (atom "NAMES" true) (define charset sql_expression) (? (atom "COLLATE" true) (or sql_identifier sql_string))) (quote true)) /* ignore */
-
-
+		(parser '((atom "SET" true) (atom "NAMES" true) (define charset sql_expression) (? (atom "COLLATE" true) (or sql_identifier sql_string))) (quote true))
 		(parser '((atom "DROP" true) (or (atom "DATABASE" true) (atom "SCHEMA" true)) (define if_exists (? (atom "IF" true) (atom "EXISTS" true))) (define id sql_identifier))
 			(begin (if policy (policy "system" true true) true)
 				(list (quote drop_sql_database) (list (quote session) "__memcp_tx") id (if if_exists true false))))
@@ -2459,19 +2420,16 @@ assignments. The conflict callback always uses the same physical names. */
 				(define view_schema (coalesce schema2 schema))
 				(if policy (policy view_schema id true) true)
 				(list (quote drop_sql_view) (list (quote session) "__memcp_tx") view_schema id (if if_exists true false)))))
-		(parser '((atom "RENAME" true) (atom "TABLE" true) (define oldname sql_identifier) (atom "TO" true) (define newname sql_identifier))
-			(list (quote begin)
-				(list (quote define) (quote rename_target) (list (quote table) schema false oldname false (quote tx)))
-				(list (quote renametable) (quote rename_target) newname false
-					(list (quote show) (quote rename_target) "identity" (quote tx)) (quote tx))))
-		/* mysqldump --single-transaction establishes this before START TRANSACTION. */
+		(parser (list (atom "RENAME" true) (atom "TABLE" true) (define oldname sql_identifier) (atom "TO" true)
+			(define newname sql_identifier)) (list (quote begin) (list (quote define) (quote rename_target) (list (quote table) schema false oldname true
+				(quote tx))) (list (quote renametable) (quote rename_target) newname true (list (quote show) (quote rename_target) "identity"
+					(quote tx)) (quote tx))))
 		(parser '((atom "SET" true) (atom "SESSION" true) (atom "TRANSACTION" true)
 			(atom "ISOLATION" true) (atom "LEVEL" true) (atom "REPEATABLE" true) (atom "READ" true)) (quote true))
 		(parser '((atom "SET" true) (? (atom "SESSION" true)) (or (atom "@@" true) (? "@")) (define key sql_identifier)
 			(or "=" (atom ":=" true)) (atom "DEFAULT" true))
 			(list (quote !begin) (list (quote session) (toLower key) nil) 0))
 		(parser '((atom "SET" true) (? (atom "SESSION" true)) (define vars (* (parser '((or (atom "@@" true) (? "@")) (define key sql_identifier) (or "=" (atom ":=" true)) (define value sql_expression)) (list (quote session) (toLower key) (sql_set_value value))) ","))) (cons '!begin (append vars 0)))
-
 		(parser '((atom "LOCK" true) (or (atom "TABLES" true) (atom "TABLE" true))
 			(define locks (+ (parser '((define tbl sql_identifier) (? (atom "AS" true) (define alias sql_identifier)) (define mode sql_lock_table_mode)) (list tbl (not (nil? mode)))) ",")))
 			(list
@@ -2481,8 +2439,6 @@ assignments. The conflict callback always uses the same physical names. */
 						(cons (quote list) (list schema (nth l 0) (nth l 1))))))
 				(quote tx)))
 		(parser '((atom "UNLOCK" true) (or (atom "TABLES" true) (atom "TABLE" true))) '((quote unlocktables) (quote tx)))
-
-		/* Named secondary indexes are catalog declarations. Storage chooses the physical access path. */
 		(parser '((atom "CREATE" true)
 			(atom "UNIQUE" true) (atom "INDEX" true)
 			(define idx sql_identifier)
@@ -2532,9 +2488,6 @@ assignments. The conflict callback always uses the same physical names. */
 				(parser (define tbl sql_identifier) (list nil tbl)))))
 			(match target (list schema2 tbl) (begin (if policy (policy (coalesce schema2 schema) tbl true) true)
 				(list (quote mysql_drop_index) (list (quote table) (coalesce schema2 schema) false tbl false (quote tx)) idx (quote tx)))))
-
-		/* CREATE TRIGGER syntax */
-		/* body from sql_trigger_body is (raw_sql parsed_body) due to capture wrapper */
 		(parser '(
 			(atom "CREATE" true)
 			(atom "TRIGGER" true)
@@ -2552,18 +2505,11 @@ assignments. The conflict callback always uses the same physical names. */
 			(atom "FOR" true) (atom "EACH" true) (atom "ROW" true)
 			(define body sql_trigger_body)
 		) (mysql_trigger_plan schema policy planning_session tx name timing tbl body))
-		/* DROP TRIGGER syntax */
 		(parser (list (atom "DROP" true) (atom "TRIGGER" true) (define if_exists (? (atom "IF" true) (atom "EXISTS" true)))
 			(define name sql_identifier))
 			(list (quote !begin) (list (quote droptrigger) schema name (if if_exists true false) (quote tx)) 0))
-
-		/* USE database - change current schema */
 		(parser '((atom "USE" true) (define db sql_identifier)) (list (quote session) "schema" db))
-
-		/* ANALYZE TABLE (no-op) */
 		(parser '((atom "ANALYZE" true) (atom "TABLE" true) sql_identifier) "ignore")
-
-		/* transaction control */
 		(parser '((atom "START" true) (atom "ACID" true) (atom "TRANSACTION" true)) (list (quote sql_transaction_begin) (quote session) (quote tx) true))
 		(parser '((atom "START" true) (atom "TRANSACTION" true)) (list (quote sql_transaction_begin) (quote session) (quote tx) false))
 		(parser '((atom "BEGIN" true)) (list (quote sql_transaction_begin) (quote session) (quote tx) false))
@@ -2572,8 +2518,7 @@ assignments. The conflict callback always uses the same physical names. */
 		(parser '((atom "ROLLBACK" true) (atom "TO" true) (? (atom "SAVEPOINT" true)) (define name sql_identifier)) (list (quote sql_rollback_to_savepoint) (quote session) (quote tx) (toLower name)))
 		(parser '((atom "RELEASE" true) (atom "SAVEPOINT" true) (define name sql_identifier)) (list (quote sql_release_savepoint) (quote session) (toLower name)))
 		(parser '((atom "ROLLBACK" true) (? (atom "WORK" true))) (list (quote sql_transaction_end) (quote session) false))
-		"" /* comment only command */
-	)))
+		"")))
 	(define parsed ((parser (define command p) command "^(?:/\\*.*?\\*/|--[^\r\n]*[\r\n]|--[^\r\n]*$|[\r\n\t ]+)+") s))
 	(if (if (nil? literal_contracts) false
 		(not (equal? (count literal_contracts) (placeholder_counter "n"))))
