@@ -1,0 +1,419 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: FK and CHECK retirement preserve unrelated standalone indexes in original-T
+    catalog views, ordered replacement, savepoints and durable recovery
+setup:
+- &id015
+  sql: DROP VIEW IF EXISTS cycle_view
+- &id016
+  sql: DROP TABLE IF EXISTS cycle_child
+- &id017
+  sql: DROP TABLE IF EXISTS cycle_parent
+- &id018
+  sql: DROP TABLE IF EXISTS cycle_progress
+- sql: CREATE TABLE cycle_parent(nation SMALLINT PRIMARY KEY)
+- sql: INSERT cycle_parent VALUES(0),(1)
+- sql: CREATE TABLE cycle_progress(id INT PRIMARY KEY,value INT)
+- sql: INSERT cycle_progress VALUES(1,10)
+test_cases:
+- name: A repeated public FK and default with a nullable-to-required cycle commits
+    exact original rows
+  tds:
+    statements:
+    - &id001
+      sql: DROP VIEW IF EXISTS cycle_view
+    - &id002
+      sql: DROP TABLE IF EXISTS cycle_child
+    - &id003
+      sql: CREATE TABLE cycle_child(id INT PRIMARY KEY,land SMALLINT NULL CONSTRAINT
+        DF_cycle_land DEFAULT(0))
+    - &id004
+      sql: INSERT cycle_child VALUES(1,NULL),(2,1)
+    - &id005
+      sql: ALTER TABLE cycle_child ADD CONSTRAINT FK_cycle FOREIGN KEY(land) REFERENCES
+        cycle_parent(nation)
+    - sql: CREATE NONCLUSTERED INDEX IX_cycle ON cycle_child(land)
+    - &id006
+      sql: BEGIN TRANSACTION
+    - &id007
+      sql: UPDATE cycle_progress SET value=17 WHERE id=1
+    - &id008
+      sql: UPDATE cycle_child SET land=0 WHERE land IS NULL
+    - &id009
+      sql: ALTER TABLE cycle_child DROP CONSTRAINT FK_cycle
+    - &id010
+      sql: ALTER TABLE cycle_child DROP CONSTRAINT DF_cycle_land
+    - sql: DROP INDEX IX_cycle ON cycle_child
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - &id011
+      sql: ALTER TABLE cycle_child ALTER COLUMN land SMALLINT NULL
+    - &id012
+      sql: ALTER TABLE cycle_child ADD CONSTRAINT DF_cycle_land DEFAULT(0) FOR land
+    - &id013
+      sql: ALTER TABLE cycle_child ALTER COLUMN land SMALLINT NOT NULL
+    - sql: CREATE NONCLUSTERED INDEX IX_cycle ON cycle_child(land)
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+    - &id014
+      sql: ALTER TABLE cycle_child ADD CONSTRAINT FK_cycle FOREIGN KEY(land) REFERENCES
+        cycle_parent(nation)
+    - sql: COMMIT TRANSACTION
+    - sql: SELECT id,land FROM cycle_child ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          land: 0
+        - id: 2
+          land: 1
+    - sql: SELECT value FROM cycle_progress
+      expect:
+        rows: 1
+        data:
+        - value: 17
+    - sql: SELECT @@TRANCOUNT AS depth
+      expect:
+        rows: 1
+        data:
+        - depth: 0
+    - sql: INSERT cycle_child(id) VALUES(3)
+    - sql: SELECT id,land FROM cycle_child ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          land: 0
+        - id: 2
+          land: 1
+        - id: 3
+          land: 0
+- name: The same public column cycle and a view definition roll back together in the
+    original transaction
+  tds:
+    statements:
+    - *id001
+    - *id002
+    - *id003
+    - *id004
+    - *id005
+    - sql: UPDATE cycle_progress SET value=10
+    - sql: CREATE NONCLUSTERED INDEX IX_cycle ON cycle_child(land)
+    - *id006
+    - *id007
+    - *id008
+    - *id009
+    - *id010
+    - sql: DROP INDEX IX_cycle ON cycle_child
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - *id011
+    - *id012
+    - *id013
+    - sql: CREATE NONCLUSTERED INDEX IX_cycle ON cycle_child(land)
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+    - *id014
+    - sql: CREATE VIEW cycle_view AS SELECT id,land FROM cycle_child
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT id,land FROM cycle_child ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          land: null
+        - id: 2
+          land: 1
+    - sql: SELECT value FROM cycle_progress
+      expect:
+        rows: 1
+        data:
+        - value: 10
+    - sql: SELECT OBJECT_ID(N'dbo.cycle_view',N'V') AS id
+      expect:
+        rows: 1
+        data:
+        - id: null
+- name: An accepted column and foreign-key cycle publishes its view and rows through
+    the same original decision
+  tds:
+    statements:
+    - sql: DROP VIEW IF EXISTS cycle_view
+    - sql: DROP TABLE IF EXISTS cycle_child
+    - sql: CREATE TABLE cycle_child(id INT PRIMARY KEY,land SMALLINT NULL CONSTRAINT
+        DF_cycle_land DEFAULT(0))
+    - sql: INSERT cycle_child VALUES(1,NULL),(2,1)
+    - sql: ALTER TABLE cycle_child ADD CONSTRAINT FK_cycle FOREIGN KEY(land) REFERENCES
+        cycle_parent(nation)
+    - sql: CREATE NONCLUSTERED INDEX IX_cycle ON cycle_child(land)
+    - sql: BEGIN TRANSACTION
+    - sql: UPDATE cycle_progress SET value=17 WHERE id=1
+    - sql: UPDATE cycle_child SET land=0 WHERE land IS NULL
+    - sql: ALTER TABLE cycle_child DROP CONSTRAINT FK_cycle
+    - sql: ALTER TABLE cycle_child DROP CONSTRAINT DF_cycle_land
+    - sql: DROP INDEX IX_cycle ON cycle_child
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - sql: ALTER TABLE cycle_child ALTER COLUMN land SMALLINT NULL
+    - sql: ALTER TABLE cycle_child ADD CONSTRAINT DF_cycle_land DEFAULT(0) FOR land
+    - sql: ALTER TABLE cycle_child ALTER COLUMN land SMALLINT NOT NULL
+    - sql: CREATE NONCLUSTERED INDEX IX_cycle ON cycle_child(land)
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+    - sql: ALTER TABLE cycle_child ADD CONSTRAINT FK_cycle FOREIGN KEY(land) REFERENCES
+        cycle_parent(nation)
+    - sql: CREATE VIEW cycle_view AS SELECT id,land FROM cycle_child
+    - sql: COMMIT TRANSACTION
+    - sql: SELECT id,land FROM cycle_child ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          land: 0
+        - id: 2
+          land: 1
+    - sql: SELECT value FROM cycle_progress
+      expect:
+        rows: 1
+        data:
+        - value: 17
+    - sql: SELECT @@TRANCOUNT AS depth
+      expect:
+        rows: 1
+        data:
+        - depth: 0
+    - sql: INSERT cycle_child(id) VALUES(3)
+    - sql: SELECT id,land FROM cycle_child ORDER BY id
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          land: 0
+        - id: 2
+          land: 1
+        - id: 3
+          land: 0
+    - sql: SELECT id,land FROM cycle_view ORDER BY id
+      connection: observer
+      expect:
+        rows: 3
+        data:
+        - id: 1
+          land: 0
+        - id: 2
+          land: 1
+        - id: 3
+          land: 0
+- name: A CHECK retirement preserves the actual index until its own ordered replacement
+  tds:
+    statements:
+    - sql: DROP VIEW IF EXISTS cycle_view
+    - sql: DROP TABLE IF EXISTS cycle_child
+    - sql: CREATE TABLE cycle_child(id INT PRIMARY KEY,land SMALLINT NULL CONSTRAINT
+        DF_cycle_land DEFAULT(0))
+    - sql: INSERT cycle_child VALUES(1,NULL),(2,1)
+    - sql: ALTER TABLE cycle_child ADD CONSTRAINT FK_cycle FOREIGN KEY(land) REFERENCES
+        cycle_parent(nation)
+    - sql: CREATE NONCLUSTERED INDEX IX_cycle ON cycle_child(land)
+    - sql: ALTER TABLE cycle_child ADD CONSTRAINT CK_cycle CHECK(land>=0)
+    - sql: BEGIN TRANSACTION
+    - sql: ALTER TABLE cycle_child DROP CONSTRAINT CK_cycle
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+    - sql: DROP INDEX IX_cycle ON cycle_child
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - sql: CREATE NONCLUSTERED INDEX IX_cycle ON cycle_child(land DESC) INCLUDE(id)
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+    - sql: ALTER TABLE cycle_child ADD CONSTRAINT CK_cycle CHECK(land>=0)
+    - sql: COMMIT TRANSACTION
+    - sql: SELECT id,land FROM cycle_child ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          land: null
+        - id: 2
+          land: 1
+- name: Unrelated CHECK changes preserve the complete index include order and placement
+    contract
+  scm: (map (show (table "memcp-tests" false "cycle_child" false nil) "logical_indexes"
+    nil) (lambda (r) (list (r "Id") (r "Columns") (r "Included") (r "Descending")
+    (r "RequestedPlacement"))))
+  expect:
+    result:
+    - - IX_cycle
+      - - land
+      - - id
+      - - true
+      - nonclustered
+- name: Savepoint rewind restores the same FK and index directory without touching
+    original rows
+  tds:
+    statements:
+    - sql: DROP VIEW IF EXISTS cycle_view
+    - sql: DROP TABLE IF EXISTS cycle_child
+    - sql: CREATE TABLE cycle_child(id INT PRIMARY KEY,land SMALLINT NULL CONSTRAINT
+        DF_cycle_land DEFAULT(0))
+    - sql: INSERT cycle_child VALUES(1,NULL),(2,1)
+    - sql: ALTER TABLE cycle_child ADD CONSTRAINT FK_cycle FOREIGN KEY(land) REFERENCES
+        cycle_parent(nation)
+    - sql: CREATE NONCLUSTERED INDEX IX_cycle ON cycle_child(land)
+    - sql: BEGIN TRANSACTION
+    - sql: SAVE TRANSACTION before_index_drop
+    - sql: ALTER TABLE cycle_child DROP CONSTRAINT FK_cycle
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+    - sql: DROP INDEX IX_cycle ON cycle_child
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - sql: ROLLBACK TRANSACTION before_index_drop
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+    - sql: SELECT id,land FROM cycle_child ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          land: null
+        - id: 2
+          land: 1
+    - sql: ROLLBACK TRANSACTION
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+- name: A prior private index retirement is not resurrected by a later FK retirement
+  tds:
+    statements:
+    - sql: DROP VIEW IF EXISTS cycle_view
+    - sql: DROP TABLE IF EXISTS cycle_child
+    - sql: CREATE TABLE cycle_child(id INT PRIMARY KEY,land SMALLINT NULL CONSTRAINT
+        DF_cycle_land DEFAULT(0))
+    - sql: INSERT cycle_child VALUES(1,NULL),(2,1)
+    - sql: ALTER TABLE cycle_child ADD CONSTRAINT FK_cycle FOREIGN KEY(land) REFERENCES
+        cycle_parent(nation)
+    - sql: CREATE NONCLUSTERED INDEX IX_cycle ON cycle_child(land)
+    - sql: BEGIN TRANSACTION
+    - sql: DROP INDEX IX_cycle ON cycle_child
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - sql: ALTER TABLE cycle_child DROP CONSTRAINT FK_cycle
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 0
+    - sql: CREATE NONCLUSTERED INDEX IX_cycle ON cycle_child(land)
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+    - sql: ALTER TABLE cycle_child ADD CONSTRAINT FK_cycle FOREIGN KEY(land) REFERENCES
+        cycle_parent(nation)
+    - sql: COMMIT TRANSACTION
+- name: Crash only after the original index and FK state is acknowledged
+  scm: (crash)
+  expect:
+    interrupted_ok: true
+- name: Restart the accepted index and constraint state through the normal runner
+    owner
+  action: restart
+- name: Recovery retains exact nullable rows, one named index and actual FK enforcement
+  tds:
+    statements:
+    - sql: SELECT id,land FROM cycle_child ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          land: null
+        - id: 2
+          land: 1
+    - sql: SELECT COUNT(*) AS n FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.cycle_child')
+        AND name=N'IX_cycle'
+      expect:
+        rows: 1
+        data:
+        - n: 1
+    - sql: BEGIN TRY INSERT cycle_child VALUES(99,999); END TRY BEGIN CATCH SELECT
+        ERROR_NUMBER() AS code; END CATCH
+      expect:
+        rows: 1
+        data:
+        - code: 547
+    - sql: SELECT id,land FROM cycle_child ORDER BY id
+      expect:
+        rows: 2
+        data:
+        - id: 1
+          land: null
+        - id: 2
+          land: 1
+cleanup:
+- *id015
+- *id016
+- *id017
+- *id018

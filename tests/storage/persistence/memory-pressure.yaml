@@ -31,7 +31,7 @@ test_cases:
             (define access (eval (compile_scan_access '("mandant" "standort") predicate)))
             (with_autocommit session (req "__session_state") (req "__query_seq") "mp prepared EXISTS"
               (lambda (tx)
-                (scan_exists tx (table "memcp-tests" false "mp_scan_lifetime" false nil)
+                (scan_exists tx (table "memcp-tests" false "mp_scan_lifetime" false tx)
                   (car access) (cadr access) '("mandant" "standort") (eval predicate)))))
         background: true
         timeout: 15
