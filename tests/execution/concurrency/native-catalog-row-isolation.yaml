@@ -1,0 +1,77 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  syntax: tsql
+  isolated: true
+  description: Native catalog rows follow the original writer's visibility and decision
+setup:
+- sql: DROP FUNCTION IF EXISTS dbo.catalog_row_private
+cleanup:
+- sql: DROP FUNCTION IF EXISTS dbo.catalog_row_private
+test_cases:
+- name: A versioned declaration can start after a catalog reader and remains private
+  steps:
+  - session_id: cr_reader
+    sql: BEGIN TRANSACTION
+  - session_id: cr_reader
+    sql: &read SELECT COUNT(*) AS n FROM sys.objects WHERE name=N'catalog_row_private' AND type=N'FN'
+    expect: &none {rows: 1, data: [{n: 0}]}
+  - session_id: cr_writer
+    sql: BEGIN TRANSACTION
+  - session_id: cr_writer
+    sql: CREATE FUNCTION dbo.catalog_row_private() RETURNS INT AS BEGIN RETURN 7 END
+  - session_id: cr_writer
+    sql: *read
+    expect: {rows: 1, data: [{n: 1}]}
+  - session_id: cr_reader
+    sql: *read
+    expect: *none
+  - session_id: cr_writer
+    sql: ROLLBACK TRANSACTION
+  - session_id: cr_reader
+    sql: *read
+    expect: *none
+  - session_id: cr_reader
+    sql: COMMIT TRANSACTION
+- name: An open cursor-stability writer excludes uncommitted catalog reads
+  steps:
+  - session_id: cr_direct
+    scm: |
+      (begin
+        (define s (newsession))
+        (s "username" "root")
+        (globalvars "__cr_direct_writer" s)
+        (tx_begin s)
+        (schema_write (s "__memcp_tx") "memcp-tests"))
+    expect: {result: true}
+  - session_id: cr_observer
+    sql: *read
+    expect: {error: true, contains: "catalog read conflicts with an unversioned schema writer"}
+  - session_id: cr_direct
+    scm: (begin (tx_rollback (globalvars "__cr_direct_writer")) (globalvars "__cr_direct_writer" nil) true)
+    expect: {result: true}
+  - session_id: cr_observer
+    sql: *read
+    expect: *none
+- name: A catalog reader excludes later unversioned writes until its own decision
+  steps:
+  - session_id: cr_reader
+    sql: BEGIN TRANSACTION
+  - session_id: cr_reader
+    sql: *read
+    expect: *none
+  - session_id: cr_direct
+    scm: &attempt |
+      (begin
+        (define s (newsession))
+        (s "username" "root")
+        (tx_begin s)
+        (define status (try (lambda () (schema_write (s "__memcp_tx") "memcp-tests")) (lambda (e) (string e))))
+        (tx_rollback s)
+        status)
+    expect: {result: "schema change conflicts with another transaction; retry transaction"}
+  - session_id: cr_reader
+    sql: ROLLBACK TRANSACTION
+  - session_id: cr_direct
+    scm: *attempt
+    expect: {result: true}
