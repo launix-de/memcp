@@ -1,0 +1,68 @@
+# Copyright (C) 2026-2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://learn.microsoft.com/sql/t-sql/functions/schema-id-transact-sql
+# https://learn.microsoft.com/sql/t-sql/functions/schema-name-transact-sql
+metadata:
+  syntax: tsql
+  requires_tds: true
+  description: Default and virtual schema names retain their identities in scalar and relational expressions
+test_cases:
+- name: Omitted schema identifies the existing default namespace
+  sql: SELECT SCHEMA_ID() AS implicit_id,SCHEMA_ID(N'dbo') AS explicit_id
+  expect: {rows: 1, data: [{implicit_id: 1, explicit_id: 1}]}
+- name: Both virtual metadata namespaces have stable schema identities
+  sql: SELECT SCHEMA_ID(N'sys') AS system_id,SCHEMA_ID(N'INFORMATION_SCHEMA') AS information_id,SCHEMA_NAME(4) AS system_name,SCHEMA_NAME(3) AS information_name
+  expect: {rows: 1, data: [{system_id: 4, information_id: 3, system_name: sys, information_name: INFORMATION_SCHEMA}]}
+- name: NULL and absent schema names remain absent
+  sql: SELECT SCHEMA_ID(NULL) AS null_id,SCHEMA_ID(N'absent_namespace') AS missing_id,SCHEMA_ID(N'') AS empty_id
+  expect: {rows: 1, data: [{null_id: null, missing_id: null, empty_id: null}]}
+- name: Schema metadata names pad trailing spaces and retain leading or quoted characters
+  sql: SELECT SCHEMA_ID(N'DBO ') AS padded,SCHEMA_ID(N' dbo') AS leading,SCHEMA_ID(N'[dbo]') AS bracketed,SCHEMA_ID(N'"dbo"') AS quoted
+  expect: {rows: 1, data: [{padded: 1, leading: null, bracketed: null, quoted: null}]}
+- name: Runtime schema arguments do not retain a previous namespace
+  sql: |
+    DECLARE @name NVARCHAR(128)=N'dbo',@first INT,@second INT,@missing INT;
+    SET @first=SCHEMA_ID(@name);
+    SET @name=N'sys'; SET @second=SCHEMA_ID(@name);
+    SET @name=NULL; SET @missing=SCHEMA_ID(@name);
+    SELECT @first AS first_id,@second AS second_id,@missing AS missing_id;
+  expect: {rows: 1, data: [{first_id: 1, second_id: 4, missing_id: null}]}
+- name: Absent schema checks select the ordinary false control flow
+  sql: DECLARE @value INT=7; IF SCHEMA_ID(N'absent_namespace') IS NOT NULL SET @value=9; SELECT @value AS value
+  expect: {rows: 1, data: [{value: 7}]}
+- name: Repeated relational inputs retain duplicate and NULL schema values
+  sql: SELECT SCHEMA_ID(v.name) AS id FROM (VALUES (N'dbo'),(N'dbo'),(CAST(NULL AS NVARCHAR(128))),(N'sys')) v(name)
+  expect: {rows: 4, data: [{id: 1}, {id: 1}, {id: null}, {id: 4}]}
+- name: Schema ID rejects an extra argument
+  sql: SELECT SCHEMA_ID(N'dbo',N'sys')
+  expect: {error: true}
+- name: Schema names use the supported default and preserve null or unknown IDs
+  sql: SELECT SCHEMA_NAME() AS implicit_owner,SCHEMA_NAME(1) AS explicit_owner,SCHEMA_NAME(NULL) AS null_owner,SCHEMA_NAME(987654321)
+    AS missing_owner
+  expect:
+    rows: 1
+    data:
+    - implicit_owner: dbo
+      explicit_owner: dbo
+      null_owner: null
+      missing_owner: null
+- name: Schema name reads variable values at execution
+  tds:
+    statements:
+    - sql: DECLARE @owner INT=1; SELECT SCHEMA_NAME(@owner) AS owner; SET @owner=NULL; SELECT SCHEMA_NAME(@owner) AS owner
+      expect:
+        result_sets:
+        - rows: 1
+          data:
+          - owner: dbo
+        - rows: 1
+          data:
+          - owner: null
+- name: Schema name rejects an extra argument
+  sql: SELECT SCHEMA_NAME(1,4)
+  expect: {error: true}
+- name: Empty schema projections preserve the declared wire types
+  tds:
+    statements:
+    - sql: SELECT SCHEMA_ID(N'dbo') AS schema_id,SCHEMA_NAME(1) AS owner WHERE 1=0
+      expect: {rows: 0, column_types: [{name: schema_id, type: INT}, {name: owner, type: NVARCHAR, length: 128}]}

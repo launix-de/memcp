@@ -1,0 +1,130 @@
+# Copyright (C) 2026-2027 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+metadata:
+  version: '1.0'
+  description: Bounded virtual server profile
+  syntax: tsql
+  requires_tds: true
+  isolated: true
+setup: []
+cleanup: []
+test_cases:
+- name: Virtual product identity has a declared bounded result
+  sql: EXEC master.dbo.xp_msver N'ProductName'
+  expect:
+    rows: 1
+    data:
+    - Index: 1
+      Name: ProductName
+      Internal_Value: null
+      Character_Value: MemCP
+- name: Compatibility version is parseable and independent of the binary
+  sql: EXEC sys.xp_msver N'ProductVersion'
+  expect:
+    rows: 1
+    data:
+    - Index: 2
+      Name: ProductVersion
+      Internal_Value: 1048576
+      Character_Value: 16.0.0.1
+- name: Unknown host physical memory remains unknown
+  sql: EXEC xp_msver N'PhysicalMemory'
+  expect:
+    rows: 1
+    data:
+    - Index: 19
+      Name: PhysicalMemory
+      Internal_Value: null
+      Character_Value: null
+- name: Processor count describes one virtual slot
+  sql: EXEC xp_msver N'pRoCeSsOrCoUnT'
+  expect:
+    rows: 1
+    data:
+    - Index: 16
+      Name: ProcessorCount
+      Internal_Value: 1
+      Character_Value: '1'
+- name: Full profile exposes seven bounded virtual facts
+  sql: EXEC xp_msver
+  expect:
+    rows: 7
+- name: Unknown option
+  sql: EXEC xp_msver N'HostName'
+  expect:
+    error: true
+- name: Extra option
+  sql: EXEC xp_msver N'ProductName', N'Platform'
+  expect:
+    error: true
+- name: Unknown named option
+  sql: EXEC xp_msver @unknown=N'ProductName'
+  expect:
+    error: true
+- name: NULL explicit option
+  sql: EXEC xp_msver NULL
+  expect:
+    error: true
+- name: Profile procedure preserves return status and typed nullable result descriptors
+  scm: "(begin\n  (define s (newsession))\n  (s \"username\" \"root\") (s \"schema\"\
+    \ \"memcp-tests\")\n  (define out (newsession))\n  (define status (tsql_execute_request\
+    \ \"memcp-tests\" \"EXEC xp_msver N'PhysicalMemory'\" s nil 0\n    (lambda (row)\
+    \ (out \"row\" row))\n    (lambda (names columns) (out \"columns\" columns))))\n\
+    \  (and (equal? status 1)\n    (equal? ((nth (out \"columns\") 0) \"sql_type\"\
+    ) \"INT\")\n    (equal? ((nth (out \"columns\") 1) \"size\") 64)\n    (equal?\
+    \ ((nth (out \"columns\") 2) \"flags\") 1)\n    (equal? ((nth (out \"columns\"\
+    ) 3) \"size\") 1024)\n    (nil? ((out \"row\") \"Internal_Value\"))\n    (nil?\
+    \ ((out \"row\") \"Character_Value\"))))"
+  expect:
+    result: true
+- name: TDS procedure result columns retain declared dimensions
+  tds:
+    statements:
+    - sql: EXEC xp_msver N'PhysicalMemory'
+      expect:
+        rows: 1
+        data:
+        - Index: 19
+          Name: PhysicalMemory
+          Internal_Value: null
+          Character_Value: null
+        column_types:
+        - name: Index
+          type: INT
+        - name: Name
+          type: NVARCHAR
+          size: 64
+        - name: Internal_Value
+          type: INT
+        - name: Character_Value
+          type: NVARCHAR
+          size: 1024
+- name: Packed Microsoft version uses the declared compatibility profile
+  sql: SELECT @@mIcRoSoFtVeRsIoN AS packed
+  expect:
+    rows: 1
+    data: [{packed: 268435456}]
+- name: Capability batches can branch on packed major and build fields
+  sql: >-
+    DECLARE @supported INT = 0;
+    IF @@MICROSOFTVERSION / POWER(2,24) >= 16 AND (@@MICROSOFTVERSION & 65535) = 0
+      SET @supported = 1;
+    SELECT @supported AS supported
+  expect:
+    rows: 1
+    data: [{supported: 1}]
+- name: Prepared TDS Microsoft version retains an INT descriptor
+  tds:
+    statements:
+    - sql: SELECT @@MICROSOFTVERSION AS packed
+      prepare: true
+      expect:
+        rows: 1
+        data: [{packed: 268435456}]
+        column_types: [{name: packed, type: INT}]
+- name: Unknown global version names remain unsupported
+  sql: SELECT @@MICROSOFTVERSION_UNKNOWN AS packed
+  expect: {error: true}
+- name: Microsoft version is a global value rather than a callable function
+  sql: SELECT @@MICROSOFTVERSION() AS packed
+  expect: {error: true}

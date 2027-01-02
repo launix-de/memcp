@@ -1,0 +1,137 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://learn.microsoft.com/sql/t-sql/data-types/sql-variant-transact-sql
+# https://learn.microsoft.com/sql/t-sql/functions/isnull-transact-sql
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Variant fallback and common values preserve declared intrinsic subtypes and SQL NULLs
+setup: []
+cleanup: []
+test_cases:
+- name: Nested property fallback converts the final variant explicitly
+  sql: SELECT CONVERT(VARCHAR,ISNULL(ISNULL(ISNULL(SERVERPROPERTY('UnknownOne'),SERVERPROPERTY('UnknownTwo')),SERVERPROPERTY('UnknownThree')),'')) AS server_name
+  expect: {rows: 1, data: [{server_name: ''}]}
+- name: ISNULL retains an existing variant value
+  sql: SELECT ISNULL(SERVERPROPERTY('Edition'),'fallback') AS edition
+  expect: {rows: 1, data: [{edition: MemCP}]}
+- name: ANSI and national fallback values use their declared intrinsic contracts
+  sql: SELECT ISNULL(SERVERPROPERTY('Unknown'),CAST('later' AS VARCHAR(5))) AS ansi_value,ISNULL(SERVERPROPERTY('Unknown'),CAST(N'Grüße' AS NVARCHAR(5))) AS national_value
+  expect: {rows: 1, data: [{ansi_value: later, national_value: Grüße}]}
+- name: Integral and Boolean fallback values retain their values
+  sql: SELECT ISNULL(SERVERPROPERTY('Unknown'),CAST(7 AS INT)) AS number_value,ISNULL(SERVERPROPERTY('Unknown'),CAST(1 AS BIT)) AS bit_value
+  expect: {rows: 1, data: [{number_value: 7, bit_value: true}]}
+- name: Literal NULL and an already intrinsic replacement retain SQL variant
+  sql: SELECT ISNULL(NULL,SERVERPROPERTY('Edition')) AS edition,ISNULL(SERVERPROPERTY('Unknown'),SERVERPROPERTY('Edition')) AS fallback
+  expect: {rows: 1, data: [{edition: MemCP, fallback: MemCP}]}
+- name: COALESCE uses variant precedence without discarding the selected payload
+  sql: SELECT COALESCE(SERVERPROPERTY('Edition'),N'other') AS present,COALESCE(SERVERPROPERTY('Unknown'),CAST(7 AS INT)) AS fallback
+  expect: {rows: 1, data: [{present: MemCP, fallback: 7}]}
+- name: CASE converts its selected branch through the common variant contract
+  sql: SELECT CASE WHEN 1=1 THEN CAST(7 AS INT) ELSE SERVERPROPERTY('Edition') END AS number_value,CASE WHEN 1=0 THEN SERVERPROPERTY('Edition') ELSE N'kept' END AS text_value
+  expect: {rows: 1, data: [{number_value: 7, text_value: kept}]}
+- name: Variant ISNULL does not evaluate an unselected replacement value
+  sql: SELECT ISNULL(SERVERPROPERTY('Edition'),1/0) AS edition
+  expect: {rows: 1, data: [{edition: MemCP}]}
+- name: A selected erroneous replacement retains its SQL error
+  sql: SELECT ISNULL(SERVERPROPERTY('Unknown'),1/0) AS invalid
+  expect: {error: true}
+- name: MAX declarations cannot be implicitly stored in a variant
+  sql: SELECT ISNULL(SERVERPROPERTY('Edition'),CAST(N'other' AS NVARCHAR(MAX))) AS invalid
+  expect: {error: true}
+- name: XML cannot be implicitly stored in a variant
+  sql: SELECT ISNULL(SERVERPROPERTY('Edition'),CAST(N'<item/>' AS XML)) AS invalid
+  expect: {error: true}
+- name: Variant results retain wire metadata for fallback payloads and empty results
+  tds:
+    statements:
+    - sql: SELECT ISNULL(SERVERPROPERTY('Unknown'),CAST(N'kept' AS NVARCHAR(4))) AS value
+      expect: {rows: 1, data: [{value: kept}], column_types: [{name: value, type: SQL_VARIANT}]}
+    - sql: SELECT ISNULL(SERVERPROPERTY('Unknown'),CAST(7 AS INT)) AS value WHERE 1=0
+      expect: {rows: 0, column_types: [{name: value, type: SQL_VARIANT}]}
+- name: ISNULL variant binary bytes preserve high bits and zeroes
+  tds:
+    statements:
+    - sql: SELECT ISNULL(SERVERPROPERTY('Unknown'),CAST(0x00ff81 AS VARBINARY(3))) AS value
+      expect: {rows: 1, data: [{value: {binary_hex: "00ff81"}}], column_types: [{name: value, type: SQL_VARIANT}]}
+- name: ISNULL variant exact numeric retains its declared scale
+  tds:
+    statements:
+    - sql: SELECT ISNULL(SERVERPROPERTY('Unknown'),CAST(12.34 AS DECIMAL(8,2))) AS value
+      expect: {rows: 1, data: [{value: "12.34"}], column_types: [{name: value, type: SQL_VARIANT}]}
+- name: ISNULL variant date keeps its typed calendar value
+  tds:
+    statements:
+    - sql: SELECT ISNULL(SERVERPROPERTY('Unknown'),CAST('2026-02-28' AS DATE)) AS value
+      expect: {rows: 1, data: [{value: {temporal_type: date, value: '2026-02-28'}}], column_types: [{name: value, type: SQL_VARIANT}]}
+- name: CAST variant binary bytes preserve high bits and zeroes
+  tds:
+    statements:
+    - sql: SELECT CAST(CAST(0x00ff81 AS VARBINARY(3)) AS SQL_VARIANT) AS value
+      expect: {rows: 1, data: [{value: {binary_hex: "00ff81"}}], column_types: [{name: value, type: SQL_VARIANT}]}
+- name: CAST variant exact numeric retains its declared scale
+  tds:
+    statements:
+    - sql: SELECT CAST(CAST(12.34 AS DECIMAL(8,2)) AS SQL_VARIANT) AS value
+      expect: {rows: 1, data: [{value: "12.34"}], column_types: [{name: value, type: SQL_VARIANT}]}
+- name: CAST variant date keeps its typed calendar value
+  tds:
+    statements:
+    - sql: SELECT CAST(CAST('2026-02-28' AS DATE) AS SQL_VARIANT) AS value
+      expect: {rows: 1, data: [{value: {temporal_type: date, value: '2026-02-28'}}], column_types: [{name: value, type: SQL_VARIANT}]}
+- name: Variant result uses the selected base type for each row and preserves NULL
+  tds:
+    statements:
+    - sql: |
+        SELECT CASE WHEN v.id=1 THEN CAST(CAST(0x00ff81 AS VARBINARY(3)) AS SQL_VARIANT)
+                    WHEN v.id=2 THEN CONVERT(SQL_VARIANT,CAST(12.34 AS DECIMAL(8,2)))
+                    ELSE CAST(NULL AS SQL_VARIANT) END AS value
+        FROM (VALUES (1),(2),(3)) v(id) ORDER BY v.id
+      expect:
+        rows: 3
+        data: [{value: {binary_hex: "00ff81"}}, {value: "12.34"}, {value: null}]
+        column_types: [{name: value, type: SQL_VARIANT}]
+- name: A variant cast cannot specify a length
+  sql: SELECT CAST(1 AS SQL_VARIANT(3)) AS invalid
+  expect: {error: true}
+- name: Explicit variant conversion rejects a MAX declaration even with a short payload
+  sql: SELECT CONVERT(SQL_VARIANT,CAST(N'abc' AS NVARCHAR(MAX))) AS invalid
+  expect: {error: true}
+- name: Variant result preserves money coefficients on both sides of the smallmoney limit
+  tds:
+    statements:
+    - sql: |
+        SELECT CAST(CAST(-12.3456 AS SMALLMONEY) AS SQL_VARIANT) AS small_amount,
+               CAST(CAST(214748.3648 AS MONEY) AS SQL_VARIANT) AS large_amount
+      expect:
+        rows: 1
+        data: [{small_amount: "-12.3456", large_amount: "214748.3648"}]
+        column_types: [{name: small_amount, type: SQL_VARIANT}, {name: large_amount, type: SQL_VARIANT}]
+- name: Variant result keeps seven fractional digits and rounds smalldatetime to the minute
+  tds:
+    statements:
+    - sql: |
+        SELECT CAST(CAST('12:34:56.1234567' AS TIME(7)) AS SQL_VARIANT) AS clock_value,
+               CAST(CAST('2024-02-29T12:34:56.1234567' AS DATETIME2(7)) AS SQL_VARIANT) AS stamp,
+               CAST(CAST('2026-03-15T12:34:45' AS SMALLDATETIME) AS SQL_VARIANT) AS rounded
+      expect:
+        rows: 1
+        data:
+        - clock_value: {temporal_type: time, value: '12:34:56.1234567'}
+          stamp: {temporal_type: datetime2, value: '2024-02-29T12:34:56.1234567Z'}
+          rounded: {temporal_type: smalldatetime, value: '2026-03-15T12:35:00Z'}
+        column_types:
+        - {name: clock_value, type: SQL_VARIANT}
+        - {name: stamp, type: SQL_VARIANT}
+        - {name: rounded, type: SQL_VARIANT}
+- name: Variant result keeps a bigint above binary64 consecutive integer precision and a separate bit
+  tds:
+    statements:
+    - sql: |
+        SELECT CAST(CAST(9007199254740993 AS BIGINT) AS SQL_VARIANT) AS exact_id,
+               CAST(CAST(1 AS BIT) AS SQL_VARIANT) AS enabled
+      expect:
+        rows: 1
+        data: [{exact_id: 9007199254740993, enabled: true}]
+        column_types: [{name: exact_id, type: SQL_VARIANT}, {name: enabled, type: SQL_VARIANT}]

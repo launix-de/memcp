@@ -1,0 +1,49 @@
+# Copyright (C) 2026 Carl-Philip Hänsch
+# SPDX-License-Identifier: GPL-3.0-or-later
+# https://learn.microsoft.com/sql/t-sql/functions/spid-transact-sql
+metadata:
+  syntax: tsql
+  isolated: true
+  requires_tds: true
+  description: Connection identity across requests and transaction decisions
+setup:
+  - sql: DROP TABLE IF EXISTS status_connections
+  - sql: CREATE TABLE status_connections(slot INT PRIMARY KEY,identity_value SMALLINT)
+cleanup:
+  - sql: DROP TABLE IF EXISTS status_connections
+test_cases:
+  - name: SPID is a positive stable identity within one request
+    sql: SELECT CASE WHEN @@SPID>0 AND @@SPID<=32767 AND @@SPID=@@SPID THEN 1 ELSE 0 END AS stable
+    expect: {rows: 1,data: [{stable: 1}]}
+  - name: First named connection records its actual SPID
+    session_id: status_a
+    sql: INSERT status_connections VALUES(1,@@SPID)
+    expect: {affected_rows: 1}
+  - name: The first connection retains SPID across requests and transaction decisions
+    session_id: status_a
+    sql: BEGIN TRANSACTION; COMMIT; SELECT CASE WHEN @@SPID=(SELECT identity_value FROM status_connections WHERE slot=1) THEN 1 ELSE 0 END AS retained
+    expect: {rows: 1,data: [{retained: 1}]}
+  - name: A second connection records a different SPID
+    session_id: status_b
+    sql: INSERT status_connections VALUES(2,@@SPID)
+    expect: {affected_rows: 1}
+  - name: Distinct active connections never alias their SPID
+    sql: SELECT COUNT(DISTINCT identity_value) AS total FROM status_connections
+    expect: {rows: 1,data: [{total: 2}]}
+  - name: SPID bounds are checked without wrapping one identity into another
+    scm: |
+      (and (equal? (tsql_spid 1) 1) (equal? (tsql_spid 32767) 32767)
+        (reduce (list 0 32768) (lambda (valid value)
+          (and valid (try (lambda () (begin (tsql_spid value) false))
+            (lambda (failure) (match (failure_value failure)
+              (list "tsql-error" 8115 _message 1) true _ (error failure)))))) true))
+    expect: {result: true}
+  - name: A description with no result rows still advertises SMALLINT
+    tds:
+      statements:
+        - sql: SELECT @@SPID AS connection_id WHERE 1=0
+          expect: {rows: 0, column_types: [{name: connection_id, type: SMALLINT}]}
+  - name: Reused expressions read the connection identity after rollback
+    session_id: status_b
+    sql: BEGIN TRANSACTION; ROLLBACK; SELECT CASE WHEN @@SPID=(SELECT identity_value FROM status_connections WHERE slot=2) THEN 1 ELSE 0 END AS retained
+    expect: {rows: 1, data: [{retained: 1}]}

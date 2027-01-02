@@ -30,6 +30,16 @@ test_cases:
         rows: 1
         columns: [zero, one, two, large, text]
         data: [{zero: 0, one: 1, two: 2, large: 9007199254740993, text: 'Grüße 🐘'}]
+- name: TDS preserves national literals and converts ordinary literals before concatenation
+  critical: true
+  tds:
+    statements:
+    - sql: SELECT N'Grüße '+N'🐘' AS national_text, N'Grüße '+'🐘' AS mixed_text, DATALENGTH(N'🐘') AS national_bytes, DATALENGTH('🐘') AS literal_bytes
+      expect:
+        rows: 1
+        data:
+        - {national_text: 'Grüße 🐘', mixed_text: 'Grüße ??', national_bytes: 4, literal_bytes: 2}
+
 - name: Native TDS DDL defaults and transaction rollback
   tds:
     statements:
@@ -71,7 +81,7 @@ test_cases:
       expect:
         rows: 1
         data:
-        - text: Grüße 🐘
+        - text: 'Grüße ??'
     - sql: CREATE TABLE dbo.tds_protocol_data (id INT PRIMARY KEY, name NVARCHAR(MAX), val INT)
     - sql: INSERT INTO dbo.tds_protocol_data VALUES (@id,@name,@val)
       parameters:
